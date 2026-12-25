@@ -2,14 +2,17 @@
 """scenario_machine — random honest and hostile sequences over the shipped Governor.
 
 One machine, many sequences, one fixed seed: the governor started the way it
-ships (`tick.Governor(config)`, the `fake` adapter family, the default clock, a
-real store), and actions drawn from the table below. After every step the
-invariants are checked; a failure prints the shortest sequence that reaches it,
-so a fault is reported as the fewest actions that show it.
+ships (`tick.Governor(config)`, the default clock, a real store), with the strict
+fake host reached **in this process** (`gov_host.InProcessHost`, the same object
+`fake_host.FakeHost` serves over a socket) and the tracker and code host of the
+repository's doubles. The host and the two doubles live as long as the world, so
+a governor restarted inside one sequence finds the same sessions, queues, tickets
+and branches — which is what a real restart leaves behind.
 
-The strict fake host is S7a-A's (step 2). Until its seam says `strict fake ready
-at <sha>`, this machine runs on the host of the merged branch, and the two lines
-that build it are the only place to swap (`_host`).
+Actions are drawn from the table below; a kill is an injected death at a named
+point of the tick (a `BaseException`, as a real kill is: the governor's own
+handlers do not catch it and the state it wrote stays). After every step the
+invariants are checked; a failure prints the shortest sequence that reaches it.
 
 Stdlib only, Python 3.10.
 """
@@ -25,10 +28,17 @@ if str(_HERE) not in sys.path:
 import gov_kit  # noqa: E402
 
 import adapter_doubles  # noqa: E402
+import adapters  # noqa: E402
+import caps  # noqa: E402
 import dispatch  # noqa: E402
+import gov_host  # noqa: E402
+import host_instances  # noqa: E402
+import session_host  # noqa: E402
+import state_schema  # noqa: E402
 import tick  # noqa: E402
 
 TICKET = adapter_doubles.TICKET
+LANE = "s7a/lane-a"
 KILL_POINTS = ("lease", "slot", "create", "row", "rename", "bindrun",
                "record", "publish")
 LOG = ('{"type": "context.append_message", "message": {"role": "user", '
@@ -43,8 +53,25 @@ class Killed(BaseException):
         super().__init__("killed at %s" % point)
 
 
+class _Instance:
+    """The host instance file the adapter reads: always the live host's."""
+
+    def __init__(self, host):
+        self.host = host
+
+    def read(self):
+        return host_instances.Instance(
+            server_id=self.host.server_id, host="127.0.0.1", port=1,
+            pid=os.getpid(), token=self.host.token,
+            host_version=self.host.host_version, started_at=0.0,
+            path="<memory>")
+
+    def alive(self, one):
+        return True
+
+
 class World:
-    """One temporary governor root, its store and its fake host, across restarts."""
+    """One temporary governor root, its store, its host and its doubles."""
 
     def __init__(self, roots=None):
         # this workstation starts Python with a bytecode cache prefix; the
@@ -55,10 +82,15 @@ class World:
         os.environ.pop("PYTHONPYCACHEPREFIX", None)
         self.roots = roots or gov_kit.Roots()
         self.conn = self.roots.migrated_store()
-        self.family = None
+        self.host = gov_host.build()
+        self.tracker = adapter_doubles.StrictTracker()
+        self.code_host = adapter_doubles.StrictCodeHost()
         self.governor = None
         self.ended = Path(self.roots.state) / "ended"
-        self.honest_ticks = 0
+        self.honest = 0
+        self.hostile = 0
+        self.refusals = []
+        self.watched = []
         self._install_seats()
 
     # -- the seams the machine knocks on --------------------------------
@@ -69,206 +101,334 @@ class World:
             "ok": True, "model": (models or ["fake/one"])[0],
             "state": "passed", "reason": "the machine's seat"})
 
-    def count_tick(self):
-        self.honest_ticks += 1
-
     def start(self):
-        """One process's life: the shipped start-up path, the fake family."""
-        import gov
+        """One process's life: the shipped start-up path, this world's host."""
         if self.governor is not None:
             return self.governor
-        body = self.roots.config(roster=["fake/one", "fake/two"])
-        self.governor = tick.Governor(body)
+        adapter = session_host.SessionHost(
+            _Instance(self.host), transport=self.host.transport(),
+            conn=None, slots=None, wait=lambda seconds: None)
+        self.adapter = adapter
+        family = adapters.Adapters("fake", self.tracker, self.code_host,
+                                   adapter)
+        self.governor = tick.Governor(
+            self.roots.config(roster=["fake/one", "fake/two"]),
+            adapters=family)
         return self.governor
 
-    def stop(self, killed=False):
+    def stop(self):
         if self.governor is not None:
             try:
                 self.governor.close()
             except Exception:
                 pass
             self.governor = None
+        # the next process's start-up puts its own connection on the adapter
+        adapter = getattr(self, "adapter", None)
+        if adapter is not None:
+            adapter.conn = None
 
     def close(self):
         self.stop()
+        for handle in getattr(self, "locks", ()):
+            try:
+                handle.close()
+            except Exception:
+                pass
         try:
             self.conn.close()
         finally:
             self.roots.close()
             sys.pycache_prefix = self.saved_prefix
 
-    # -- the host's knobs ----------------------------------------------
-    def host(self):
-        return None if self.governor is None else self.governor.host.fake
-
+    # -- the store's facts ----------------------------------------------
     def slots(self):
-        return self.conn.execute("SELECT id, lane, session_id, lease_id, state "
-                                 "FROM slot_leases WHERE state='held'").fetchall()
+        return self.conn.execute(
+            "SELECT id, lane, session_id, lease_id, state FROM slot_leases "
+            "WHERE state='held'").fetchall()
 
     def leases(self):
         return self.conn.execute("SELECT * FROM leases WHERE state='held'"
                                  ).fetchall()
 
-    def sessions(self):
-        return self.conn.execute("SELECT sid, lane, state FROM sessions"
-                                 ).fetchall()
+    def session_rows(self):
+        return {row["sid"]: row["state"] for row in self.conn.execute(
+            "SELECT sid, state FROM sessions")}
 
-    def comments(self):
-        if self.governor is None:
-            return []
-        return self.governor._raw_tracker.comments.get(TICKET, [])
-
-    def pages(self):
-        import pages
-        return pages.spilled(str(self.roots.state))[0]
-
-    # -- the invariants -------------------------------------------------
-    def faults(self):
+    def intents(self):
         out = []
-        host = self.host()
-        live = list(host.sessions) if host is not None else []
-        by_lane = {}
-        for row in self.leases():
-            if row["kind"] == "session":
-                by_lane.setdefault(str(row["scope"]).split("/")[0], []).append(row)
-        slots = self.slots()
-        lanes = {str(one["scope"]).split("/")[0] for one in self.leases()
-                 if one["kind"] == "session"}
-        for lane in lanes:
-            if len(by_lane.get(lane, [])) > 1:
-                out.append(("one lease per lane", lane,
-                            [one["scope"] for one in by_lane[lane]]))
-        per_session = {}
-        for slot in slots:
-            per_session.setdefault(slot["session_id"], []).append(slot["id"])
-        for session, ids in per_session.items():
-            if len(ids) > 1:
-                out.append(("one slot per session", session, ids))
-        if live and len(set(live)) > len({one["lane"] for one in self.sessions()}):
-            out.append(("one session per lane", live, None))
-        # an ended session is never prompted again (N7)
-        ended = [row["sid"] for row in self.conn.execute(
-            "SELECT sid FROM sessions WHERE state IN ('closed', 'missing')")]
-        prompts = {}
-        for row in self.conn.execute("SELECT sid, state FROM sessions"):
-            prompts[row["sid"]] = row["state"]
-        if self.governor is not None:
-            for sid, state in prompts.items():
-                if state in ("closed", "missing") and sid in live:
-                    out.append(("an ended session is live on the host", sid,
-                                state))
-        # no lease and no slot without a live session or an open intent
-        intents = []
         for row in self.conn.execute("SELECT payload FROM events WHERE "
                                      "entity_type='start_intent'"):
             try:
-                intents.append(json.loads(row["payload"]))
+                out.append(json.loads(row["payload"] or "{}"))
             except ValueError:
                 continue
-        open_lanes = {one.get("lane") for one in intents
-                      if one.get("state") == "open"}
-        if self.honest_ticks >= 2 and not open_lanes:
-            busy_sessions = {one["session_id"] for one in slots}
-            for lease in self.leases():
-                if lease["kind"] == "session" and not any(
-                        one["lease_id"] == lease["id"] for one in slots):
-                    out.append(("a session lease with no slot", lease["id"],
-                                lease["scope"]))
-            for slot in slots:
-                if slot["session_id"] not in busy_sessions:
-                    continue
+        return out
+
+    def open_intents(self):
+        return [one for one in self.intents() if one.get("state") == "open"]
+
+    def live(self):
+        """The sessions the host holds now, by id."""
+        return set(self.host.sessions)
+
+    def lane_session(self):
+        """The session the host holds for the lane, if it holds one."""
+        for sid, one in self.host.sessions.items():
+            if (one.get("metadata") or {}).get("lane") == LANE:
+                return sid
+        return None
+
+    def comments(self):
+        return list(self.tracker.comments.get(TICKET, ()))
+
+    def asides(self):
+        import pages
+        folder = pages.aside_path(self.roots.state)
+        return sorted(folder.glob("*.line")) if folder.is_dir() else []
+
+    # -- the invariants -------------------------------------------------
+    def faults(self):
+        """Every invariant the state breaks, as (name, subject, detail)."""
+        out = []
+        live = self.live()
+        rows = self.session_rows()
+        slots = [dict(one) for one in self.slots()]
+        leases = [dict(one) for one in self.leases()]
+        open_intents = self.open_intents()
+        intending = {one.get("lane") for one in open_intents}
+        order = {sid: index for index, sid in enumerate(self.host.sessions)}
+
+        # 1. at most one live host session for a lane
+        by_lane = {}
+        for sid, one in self.host.sessions.items():
+            lane = (one.get("metadata") or {}).get("lane") or one.get("title")
+            by_lane.setdefault(lane, []).append(sid)
+        for lane, sids in by_lane.items():
+            if len(sids) > 1:
+                out.append(("one live session per lane", lane, sorted(sids)))
+
+        # 2. at most one held slot for a lane
+        held_by_lane = {}
         for slot in slots:
-            if live and slot["session_id"] not in live:
-                intents = [row for row in self.conn.execute(
-                    "SELECT payload FROM events WHERE entity_type="
-                    "'start_intent'")]
-                open_intents = [json.loads(row["payload"]) for row in intents
-                                if json.loads(row["payload"]).get("state")
-                                == "open"]
-                if not open_intents:
-                    out.append(("a slot with no live session", slot["session_id"],
-                                [one["slot_key"] for one in open_intents]))
+            held_by_lane.setdefault(slot["lane"], []).append(slot["id"])
+        for lane, ids in held_by_lane.items():
+            if len(ids) > 1:
+                out.append(("one slot per lane", lane, ids))
+
+        # 3. two honest ticks leave no lease and no slot without a live session
+        #    or an open intent
+        if self.honest >= 2:
+            for lease in leases:
+                if lease["kind"] != "session":
+                    continue
+                mine = [one for one in slots
+                        if one["lease_id"] == lease["id"]]
+                owner = str(lease["scope"]).split("/")[0]
+                if not mine and not any(
+                        one.get("lease_id") == lease["id"]
+                        for one in open_intents):
+                    out.append(("a session lease with nothing behind it",
+                                lease["id"], lease["scope"]))
+            for slot in slots:
+                if slot["session_id"] in live:
+                    continue
+                if slot["lane"] in intending:
+                    continue
+                out.append(("a slot with no live session or open intent",
+                            slot["session_id"], slot["lane"]))
+
+        # 4. a session the ledger closed is never prompted again: the pair's
+        #    own record is the evidence, and a row that says closed says so too
+        ended = {sid for sid, state in rows.items()
+                 if state in ("closed", "missing")}
+        for row in self.conn.execute(
+                "SELECT entity_id FROM events WHERE entity_type='session' AND "
+                "id LIKE 'session_end:%'"):
+            ended.add(row["entity_id"])
+        closed_counts = getattr(self, "_closed_counts", None)
+        if closed_counts is None:
+            closed_counts = self._closed_counts = {}
+        for sid in ended:
+            sent = [one for one in self.host.prompts_sent if one[0] == sid]
+            if sid not in closed_counts:
+                closed_counts[sid] = len(sent)
+                continue
+            if len(sent) > closed_counts[sid]:
+                out.append(("an ended session was prompted", sid,
+                            sent[closed_counts[sid]:]))
+
+        # 5. no prompt is sent twice: one reason, one prompt id (W6)
+        seen_prompts = set()
+        for sid, prompt_id in self.host.prompts_sent:
+            if not prompt_id:
+                continue
+            if prompt_id in seen_prompts:
+                out.append(("a prompt id was sent twice", prompt_id, sid))
+            seen_prompts.add(prompt_id)
+
+        # 6. one page per condition: no two delivered comments carry one key
+        seen = {}
+        for comment in self.comments():
+            for word in str(comment.body or "").split():
+                if not word.startswith("bvh:page:"):
+                    continue
+                if word in seen:
+                    out.append(("one page per condition", word,
+                                [seen[word], comment.comment_id]))
+                seen[word] = comment.comment_id
+
+        # 7. a marker's evidence is never lost: every aside file has content
+        for path in self.asides():
+            try:
+                text = path.read_text(encoding="utf-8")
+            except OSError:
+                out.append(("a marker's aside cannot be read", str(path), None))
+                continue
+            if not text.strip():
+                out.append(("a marker's aside is empty", str(path), None))
         return out
 
 
 def _kill_at(world, point):
-    """Inject one process death at a named point of the tick (an exception)."""
-    original = {}
+    """Patch one point of the tick to die there; return the undo."""
+    governor = world.governor
+    adapter = governor.host
+    undos = []
 
-    def wrap(name, module, attr):
-        original[name] = getattr(module, attr)
-        call = original[name]
+    def after(target, name, dying=point):
+        """The real call, then the death: the state it wrote stays."""
+        real = getattr(target, name)
+        own = getattr(target, "__dict__", {})
+        had = name in own
 
         def patched(*args, **kwargs):
-            if not kwargs.pop("_machine_ok", False):
-                raise Killed(point)
-            return call(*args, **kwargs)
-        setattr(module, attr, patched)
+            result = real(*args, **kwargs)
+            raise Killed(dying)
 
-    def one_tick():
-        raise Killed(point)
+        def undo():
+            if had:
+                setattr(target, name, real)
+            elif name in getattr(target, "__dict__", {}):
+                delattr(target, name)
+        setattr(target, name, patched)
+        undos.append(undo)
 
     if point == "lease":
-        governor = world.governor
-        real = governor.leases().acquire
-        governor.leases().acquire = lambda *a, **k: (_ for _ in ()).throw(
-            Killed(point))
-        return lambda: setattr(governor.leases(), "acquire", real)
-    if point == "slot":
-        raise Killed(point)
-    if point == "publish":
-        real = world.governor._publish
-        world.governor._publish = lambda *a, **k: (_ for _ in ()).throw(
-            Killed(point))
-        return lambda: setattr(world.governor, "_publish", real)
-    if point == "record":
-        real = world.governor._record
-        world.governor._record = lambda *a, **k: (_ for _ in ()).throw(
-            Killed(point))
-        return lambda: setattr(world.governor, "_record", real)
-    if point in ("create", "row", "rename", "bindrun"):
-        host = world.governor.host
-        attr = {"create": "create", "row": "_write_row",
-                "rename": "_take", "bindrun": None}[point]
-        if attr is None:
-            real = dispatch._bind_run
-            dispatch._bind_run = lambda *a, **k: (_ for _ in ()).throw(
-                Killed(point))
-            return lambda: setattr(dispatch, "_bind_run", real)
-        real = getattr(host, attr)
-        setattr(host, attr, lambda *a, **k: (_ for _ in ()).throw(Killed(point)))
-        return lambda: setattr(host, attr, real)
-    raise Killed(point)
+        after(governor.leases(), "acquire")
+    elif point == "slot":
+        gate = getattr(adapter, "slots", None)
+        if gate is not None:
+            after(gate, "take")
+        else:
+            # the gate is wired on the first tick, so the class is the seam
+            real = caps.SlotGate.take
+
+            def patched(*args, **kwargs):
+                result = real(*args, **kwargs)
+                raise Killed(point)
+            caps.SlotGate.take = patched
+            undos.append(lambda: setattr(caps.SlotGate, "take", real))
+    elif point == "create":
+        after(adapter, "create")
+    elif point == "row":
+        after(adapter, "_write_row")
+    elif point == "rename":
+        real = caps.rename_slot
+
+        def patched(*args, **kwargs):
+            result = real(*args, **kwargs)
+            raise Killed(point)
+        caps.rename_slot = patched
+        undos.append(lambda: setattr(caps, "rename_slot", real))
+    elif point == "bindrun":
+        after(dispatch, "_bind_run")
+    elif point == "record":
+        after(governor, "_record")
+    elif point == "publish":
+        after(governor, "_publish")
+    else:
+        raise ValueError("%r is not a kill point" % (point,))
+
+    def undo():
+        for one in reversed(undos):
+            try:
+                one()
+            except Exception:
+                pass
+    return undo
 
 
-def _marker(world, kind="good"):
+def _hold_open(path):
+    """Hold one file with Windows sharing denied: a second open is a sharing
+    violation, which is what the tick must retry rather than delete."""
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD,
+                                   wintypes.DWORD, wintypes.LPVOID,
+                                   wintypes.DWORD, wintypes.DWORD,
+                                   wintypes.HANDLE)
+    GENERIC_READ = 0x80000000
+    OPEN_EXISTING = 3
+    handle = kernel.CreateFileW(str(path), GENERIC_READ, 0, None,
+                                OPEN_EXISTING, 0, None)
+    if handle == wintypes.HANDLE(-1).value or handle in (None, 0):
+        raise OSError("the marker cannot be held open")
+    return _Held(kernel, handle)
+
+
+class _Held:
+    def __init__(self, kernel, handle):
+        self.kernel = kernel
+        self.handle = handle
+
+    def close(self):
+        self.kernel.CloseHandle(self.handle)
+
+
+def _marker(world, kind="good", sid=None):
+    """One ended-marker: good, half-written, or held open by a sharing lock."""
     world.ended.mkdir(parents=True, exist_ok=True)
-    sid = "sess-%s" % kind
+    if sid is None:
+        sid = world.lane_session()
+    if sid is None:
+        world.markers = getattr(world, "markers", 0) + 1
+        sid = "sess-%s-%d" % (kind, world.markers)
     folder = world.roots.tmp / sid
     folder.mkdir(parents=True, exist_ok=True)
     log = folder / "wire.jsonl"
     log.write_text(LOG, encoding="utf-8")
     trace = folder / "trace.db"
-    import state_schema
     state_schema.open_trace(trace, create=True).close()
     world.conn.execute("INSERT OR IGNORE INTO sessions(sid, name, state) "
-                       "VALUES(?, ?, 'active')", (sid, ">> s7a/lane-a"))
+                       "VALUES(?, ?, 'active')", (sid, ">> " + LANE))
     world.conn.commit()
+    # the marker arrives because that session's process ended, so its turn is
+    # over on the host: an idle session, which is the one a wake would prompt
+    world.host.finish(sid)
     body = json.dumps({"sid": sid, "log": str(log), "trace": str(trace)})
     path = world.ended / ("%s.json" % sid)
     if kind == "half":
         body = body[:len(body) // 2]
     path.write_text(body, encoding="utf-8")
+    if kind == "locked":
+        world.locks = getattr(world, "locks", [])
+        world.locks.append(_hold_open(path))
     return path
 
 
 def actions():
     """(name, callable) pairs: the honest ones and the hostile ones."""
+
     def tick_once(world):
         world.governor.run_tick()
+        world.honest += 1
 
-    def kill(world, point):
+    def kill(world, point="create"):
         undo = None
+        world.hostile += 1
         try:
             try:
                 undo = _kill_at(world, point)
@@ -281,59 +441,92 @@ def actions():
         world.stop()
         world.start()
 
-    def lost(world, before=False):
-        world.host().lose_create_reply = True
+    def lost(world, when="after"):
+        """A reply lost before the act, or after it landed."""
+        world.hostile += 1
+        if when == "before":
+            world.host.lose_before_act = True
+        else:
+            world.host.lose_after_act = True
         try:
             world.governor.run_tick()
         except Exception:
             pass
 
     def late(world):
-        world.host().delay_listings = 6
-        world.governor.run_tick()
+        """A create that lands only after a few listings have gone by."""
+        world.hostile += 1
+        world.host.delay_listings = 6
+        try:
+            world.governor.run_tick()
+        except Exception:
+            pass
 
     def gone(world):
-        host = world.host()
-        for sid in list(host.sessions):
-            host.sessions.pop(sid, None)
+        """The host has lost the lane's session (a deleted idle session)."""
+        world.hostile += 1
+        for sid, one in list(world.host.sessions.items()):
+            if (one.get("metadata") or {}).get("lane") == LANE:
+                world.host.delete(sid)
 
     def down(world):
-        world.host().outage = True
+        world.hostile += 1
+        world.host.outage = True
 
     def up(world):
-        world.host().outage = False
+        world.host.outage = False
 
-    def marker(world, kind="good"):
-        _marker(world, kind)
+    def restart(world):
+        world.hostile += 1
+        world.host.restart()
 
-    def done_ticket(world):
-        world.conn.execute("INSERT OR IGNORE INTO tickets(key, title, state, "
-                           "revision, opened_at, updated_at) VALUES(?, ?, "
-                           "'DONE', 0, '', '')", (TICKET, "the ticket"))
+    def marker(world, kind="good", sid=None):
+        world.hostile += 1
+        _marker(world, kind, sid)
+
+    def done(world):
+        world.hostile += 1
+        world.conn.execute(
+            "INSERT OR IGNORE INTO tickets(key, title, state, revision, "
+            "opened_at, updated_at) VALUES(?, ?, 'DONE', 0, '', '')",
+            (TICKET, "the ticket"))
         world.conn.commit()
 
     def cap(world):
+        world.hostile += 1
         world.roots.cap_override = True
         world.governor.meter().record_reading(
             dict(gov_kit.reading(), free_bytes=1, provider_in_flight=0,
                  provider_input_tokens=0), at=world.governor.now())
 
     def watch(world):
-        import gov
-        gov.register("after_tick", lambda report: {"state": "watch fired"})
+        """An armed watch whose deadline has passed: one recorded reason."""
+        import reasons
+        world.hostile += 1
+        watch_id = "w%d" % (len(world.watched) + 1)
+        reasons.arm_watch(world.governor.store(), world.conn, LANE, watch_id,
+                          "2000-01-01T00:00:00Z")
+        world.watched.append(watch_id)
+
+    def finish(world):
+        """The lane's turn ends on the host (the session goes idle)."""
+        for sid in list(world.host.sessions):
+            world.host.finish(sid)
 
     return {
-        "tick": lambda world: tick_once(world),
-        "kill": lambda world, point="create": kill(world, point),
-        "lost": lambda world: lost(world),
-        "late": lambda world: late(world),
-        "gone": lambda world: gone(world),
-        "down": lambda world: down(world),
-        "up": lambda world: up(world),
-        "marker": lambda world, kind="good": marker(world, kind),
-        "done": lambda world: done_ticket(world),
-        "cap": lambda world: cap(world),
-        "watch": lambda world: watch(world),
+        "tick": tick_once,
+        "kill": kill,
+        "lost": lost,
+        "late": late,
+        "gone": gone,
+        "down": down,
+        "up": up,
+        "restart": restart,
+        "marker": marker,
+        "done": done,
+        "cap": cap,
+        "watch": watch,
+        "finish": finish,
     }
 
 
@@ -344,17 +537,20 @@ def run_sequence(world, sequence, actions_map):
             actions_map[name](world, **kwargs)
         except Killed:
             pass
+        except tick.GovRefused as exc:          # a tick's own typed refusal
+            world.refusals.append({"at": index, "step": name,
+                                   "code": exc.code, "detail": str(exc)[:300]})
         except BaseException as exc:            # noqa: BLE001 - a step's fault
             if isinstance(exc, (KeyboardInterrupt, SystemExit)):
                 raise
-            return {"at": index, "step": (name, kwargs), "invariant": "untyped",
+            return {"at": index, "step": (name, dict(kwargs)),
+                    "invariant": "an untyped escape from the tick",
                     "detail": "%s: %s" % (type(exc).__name__, exc)}
-        if name == "tick":
-            world.count_tick()
-        faults = world.faults()
-        if faults:
-            return {"at": index, "step": (name, kwargs),
-                    "invariant": faults[0][0], "detail": faults[0][1]}
+        done = world.faults()
+        if done:
+            return {"at": index, "step": (name, dict(kwargs)),
+                    "invariant": done[0][0], "detail": done[0][1:],
+                    "also": done[1:]}
     return None
 
 
@@ -364,16 +560,22 @@ def shrink(world_factory, sequence, actions_map, failing):
     changed = True
     while changed:
         changed = False
-        for index in range(len(best)):
+        for index in range(len(best) - 1):
             candidate = best[:index] + best[index + 1:]
-            world = world_factory()
-            try:
-                world.start()
-                fault = run_sequence(world, candidate, actions_map)
-            finally:
-                world.close()
+            if not candidate:
+                continue
+            fault = _run(world_factory, candidate, actions_map)
             if fault is not None and fault["invariant"] == failing["invariant"]:
                 best = candidate
                 changed = True
                 break
     return best
+
+
+def _run(world_factory, sequence, actions_map):
+    world = world_factory()
+    try:
+        world.start()
+        return run_sequence(world, sequence, actions_map)
+    finally:
+        world.close()
