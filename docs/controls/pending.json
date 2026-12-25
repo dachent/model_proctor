@@ -3170,7 +3170,8 @@
         "run_differs",
         "schema_refused",
         "sprint_missing",
-        "verdict_differs"
+        "verdict_differs",
+        "invalid_waiver"
       ],
       "acceptance_test": "core/tests/test_ab_refusals.py::Store::test_verdict_differs_a_used_id_with_another_content",
       "reason": "no seed: it reads a repository and the host's runs; its codes are shown by tests",
