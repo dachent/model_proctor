@@ -1187,7 +1187,9 @@ def _fuzz_one(case, opener_replies, tier):
         led.create_ticket(conn, "T-1", "ticket", mission_id="m")
         hashes = {round_doc["artifact_sha256"] for round_doc in case["rounds"]}
         hashes.add(case["final_artifact_sha256"])
-        for sha in hashes:
+        # the final text's plan is the newest one, whatever a set's order is
+        for sha in sorted(hashes,
+                          key=lambda one: one == case["final_artifact_sha256"]):
             led.record_plan(conn, "plan-%s" % sha[:8], "T-1", "locator", sha,
                             state="VERIFIED")
         ledger, conn2, writer = _open_rows(db, "T-1")
