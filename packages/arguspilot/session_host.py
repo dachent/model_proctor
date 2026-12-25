@@ -513,9 +513,15 @@ class SessionHost:
             raise _refuse("call", ifc.CHECK_REFUSED,
                           "the host's token is not a token shape; nothing was "
                           "sent")
-        if bearer is not None and not hmac.compare_digest(str(bearer), token):
-            raise _refuse("call", ifc.CHECK_REFUSED,
-                          "the bearer given is not the host's; nothing was sent")
+        if bearer is not None:
+            try:
+                same = hmac.compare_digest(str(bearer), token)
+            except (TypeError, UnicodeError, ValueError):
+                same = False
+            if not same:
+                raise _refuse("call", ifc.CHECK_REFUSED,
+                              "the bearer given is not the host's; nothing was "
+                              "sent")
         try:
             return {"Content-Type": "application/json",
                     "Authorization": "Bearer " + token}
@@ -1369,6 +1375,11 @@ class SessionHost:
         inst = self._instance(instance)
         try:
             one = self.session(sid, instance=inst)
+            if row.get("host_instance_id") != inst.server_id:
+                self.conn.execute(
+                    "UPDATE sessions SET host_instance_id=? WHERE sid=?",
+                    (inst.server_id, sid))
+                self.conn.commit()
             return Binding(lane=row.get("lane"), lease_id=lease_id, state="done",
                            session_id=sid, instance_id=inst.server_id,
                            title=one.title, read_back=one.title)

@@ -837,3 +837,28 @@ class SlotTable(Base):
                                  f"two slots on {lane} at {step}")
             if slots and not live and view["state"] == "found":
                 pass
+
+
+class Notes(Base):
+    """H7: ensure moves the row, and a bearer that is not text is typed."""
+
+    def test_ensure_moves_the_row_to_the_new_instance(self):
+        bound = self.bind()
+        self.conn.execute("UPDATE sessions SET host_instance_id='srv-old' "
+                          "WHERE sid=?", (bound.session_id,))
+        self.conn.commit()
+        row = self.row(bound.session_id)
+        again = self.host.ensure(row, self.lease("s1/lane/2").lease_id,
+                                 slot_key="s1/lane/2")
+        self.assertEqual(again.state, "done")
+        self.assertEqual(self.row(bound.session_id)["host_instance_id"],
+                         "srv-a", "ensure left the old instance on the row")
+
+    def test_a_bearer_that_is_not_text_is_refused_typed(self):
+        bound = self.bind()
+        before = len(self.fake.requests)
+        sent = self.host.prompt(bound.session_id, "go", "p-1",
+                                bearer="tökén-that-is-not-ascii")
+        self.assertEqual(sent.state, "not_done")
+        self.assertEqual(sent.code, ifc.CHECK_REFUSED)
+        self.assertEqual(len(self.fake.requests), before)
