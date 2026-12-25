@@ -3200,6 +3200,76 @@
         "waiver_invalid": "core/tests/test_ab_refusals.py::CommandLine::test_waiver_invalid_a_waiver_argument_without_a_source",
         "record_invalid": "core/tests/test_ab_refusals.py::CommandLine::test_waiver_invalid_a_waiver_argument_without_a_source"
       }
+    },
+    {
+      "id": "ctl-s10-a-launch-gate-run-1",
+      "requirement": "RUN-1",
+      "module": "packages/arguspilot/launch_gate.py",
+      "owner_step": "S10",
+      "codes": [
+        "launch_config_refused",
+        "observed_unreadable"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_launch_gate.py::Config::test_every_wrong_shape_is_one_named_refusal",
+      "reason": "The launch gate refuses a config that is empty, unreadable or wrongly shaped, and a readings file it cannot read; the module is a library with a CLI for the registry, so its two shape codes are not driven by a seed of their own."
+    },
+    {
+      "id": "ctl-s10-a-brief-aut-2",
+      "requirement": "AUT-2",
+      "module": "packages/arguspilot/brief.py",
+      "owner_step": "S10",
+      "codes": [
+        "brief_digest_mismatch",
+        "brief_empty",
+        "brief_incomplete",
+        "brief_shape",
+        "brief_unencodable",
+        "brief_unreadable",
+        "brief_unwritable"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_brief.py::Parts::test_a_header_that_cannot_be_written_is_refused_not_written_cut",
+      "reason": "A brief that cannot be written so that it reads back the same is refused, and a file that is not UTF-8 or has no header is refused; the module is a library with a CLI for the registry, so its shape codes are not driven by a seed of their own."
+    },
+    {
+      "id": "ctl-s10-a-brief-run-2",
+      "requirement": "RUN-2",
+      "module": "packages/arguspilot/brief.py",
+      "owner_step": "S10",
+      "codes": [
+        "argv_target_missing",
+        "argv_too_long",
+        "cmd_target_refused",
+        "shell_target_refused",
+        "brief_delivery_refused"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_brief.py::Wrapper::test_a_batch_file_and_a_shell_are_refused_as_the_target",
+      "reason": "An argv that cannot carry a brief safely is refused before a spawn: a batch file, a shell, a missing target and an element at the 8191-character window; the module is a library with a CLI for the registry."
+    },
+    {
+      "id": "ctl-s10-a-run-lease-sto-2",
+      "requirement": "STO-2",
+      "module": "packages/arguspilot/run_lease.py",
+      "owner_step": "S10",
+      "codes": [
+        "run_kind_refused",
+        "ttl_required",
+        "ttl_too_short",
+        "tree_not_a_directory",
+        "out_not_a_directory",
+        "store_refused",
+        "store_not_named",
+        "child_log_not_a_file",
+        "child_log_unwritable",
+        "spawn_failed",
+        "run_setup_failed",
+        "child_unrecorded",
+        "run_interrupted",
+        "child_failed",
+        "lease_not_released",
+        "lease_ended_elsewhere"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_run_lease.py::Refusals::test_every_bad_input_is_one_typed_refusal",
+      "reason": "The launcher refuses every bad input before a store or a process and names a run that started and did not end cleanly; the two registry rows cover the ttl and the child's exit, and the other codes are reached through the library, not a seed."
     }
   ]
 }
