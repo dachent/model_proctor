@@ -21,6 +21,7 @@ for _path in (str(CORE), str(CORE / "tests"), str(PKG)):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
+import contract_suite  # noqa: E402
 import grant_register  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import jira_adapter  # noqa: E402
@@ -366,8 +367,7 @@ class Adapter(unittest.TestCase):
             transport=jira_adapter.SceneTransport(scene))
 
     def test_a_view_that_names_another_ticket_is_not_evidence(self):
-        adapter = self.adapter({"key": "PROJ-7", "view_key": "PROJ-8",
-                                "state": "INTEGRATE"})
+        adapter = self.adapter({"key": "PROJ-8", "state": "INTEGRATE"})
         with self.assertRaises(ifc.InterfaceRefused) as ctx:
             adapter.read_ticket("PROJ-7")
         self.assertEqual(ctx.exception.code, ifc.ADAPTER_UNKNOWN)
@@ -523,6 +523,7 @@ class Through(unittest.TestCase):
         os.environ[selftest_gate.ENV] = jira_adapter.selftest_token()
         self.addCleanup(self._restore_env, saved)
         self.scene = {"key": "PROJ-7", "state": "INTEGRATE", "revision": 3,
+                      "fields": {}, "links": [],
                       "comments": [{"id": "1001",
                                     "author": {"accountId": OWNER},
                                     "body": "DONE PROJ-7 " + RECORD}]}
@@ -564,10 +565,10 @@ class Through(unittest.TestCase):
     def test_a_plan_publish_is_confirmed_and_reported_as_a_plan(self):
         plan = ifc.PlanView(locator="jira:PROJ-7/comment", digest="d" * 64,
                             version="3", body="## Implementation Plan\n")
-        note = jira_adapter.plan_note("PROJ-7", plan.digest)
+        note = jira_adapter.plan_note("PROJ-7", plan.digest) + "\n" + plan.body
         out = self.send(
             "plan_publish", note,
-            lambda gated, intent: gated.publish_plan("PROJ-7", plan, "3", intent),
+            lambda gated, intent: gated.publish_plan("PROJ-7", plan, "0", intent),
             "bvh:p01-p1")
         self.assertEqual(out.intent.state, "CONFIRMED", out.why)
         self.assertEqual(self.project.adapter.lookup_by_key("bvh:p01-p1").kind,
@@ -655,6 +656,9 @@ class Lines(Base):
         comment("1006", body="- [x] DONE PROJ-7 " + RECORD))}
 
     def approve(self, source, record=RECORD):
+        want = source.rsplit(":", 1)[-1]
+        self.project.tracker.comments = [one for one in self.tracker.comments
+                                         if one.comment_id == want]
         return self.project.wrapper.transition(
             "PROJ-7", "DONE", source_id=source,
             intent_key="bvh:l-" + source.rsplit(":", 1)[-1], record_hash=record)
@@ -688,10 +692,87 @@ class Lines(Base):
                      "jira:comment:1006")
         self.assertEqual(self.tracker.writes, [])
 
+    def test_an_owner_who_spoke_again_after_the_act_is_refused(self):
+        self.project.tracker.comments = [
+            comment("1003"), comment("1007", body="on second thought, not yet")]
+        self.refused(transition_wrapper.OWNER_SPOKE_AGAIN,
+                     self.project.wrapper.transition, "PROJ-7", "DONE",
+                     source_id="jira:comment:1003", intent_key="bvh:l-1003",
+                     record_hash=RECORD)
+        self.assertEqual(self.tracker.writes, [])
+
     def test_another_record_hash_is_not_this_close(self):
         self.refused(transition_wrapper.NOT_AN_OWNER_ACT, self.approve,
                      "jira:comment:1003", record="cd" * 32)
         self.assertEqual(self.tracker.writes, [])
+
+
+class Contract(unittest.TestCase):
+    """B7: S-PLN-A's own contract suite, on this adapter and its scene."""
+
+    def setUp(self):
+        saved = os.environ.get(selftest_gate.ENV)
+        os.environ[selftest_gate.ENV] = jira_adapter.selftest_token()
+        self.addCleanup(self._restore_env, saved)
+
+    @staticmethod
+    def _restore_env(saved):
+        if saved is None:
+            os.environ.pop(selftest_gate.ENV, None)
+        else:
+            os.environ[selftest_gate.ENV] = saved
+
+    def factory(self):
+        return jira_adapter.JiraTrackerAdapter(
+            transport=jira_adapter.SceneTransport(_suite_scene()))
+
+    def test_the_frozen_suite_passes_on_this_adapter(self):
+        contract_suite.check_interface(self, "TrackerAdapter",
+                                       factory=self.factory,
+                                       expect="implemented")
+
+
+def _suite_scene():
+    """The board and the seeds S-PLN-A's suite asks for, in this adapter's scene."""
+    def ticket(key, state, revision=1, links=None, fields=None):
+        return {"key": key, "state": state, "revision": revision,
+                "summary": key, "description": "", "comments": [],
+                "fields": dict(fields or {}), "links": list(links or [])}
+    blocked = {"type": {"name": "Blocks"}, "inwardIssue": {"key": "PROJ-3"}}
+    cycle_a = {"type": {"name": "Blocks"}, "inwardIssue": {"key": "PROJ-8"}}
+    cycle_b = {"type": {"name": "Blocks"}, "inwardIssue": {"key": "PROJ-7"}}
+    tickets = {
+        "PROJ-1": dict(ticket("PROJ-1", "CODING"), comments=[
+            {"id": "p-1", "author": {"accountId": "agent"},
+             "body": "plan: PROJ-1 d1\nbvh:seeded-plan"}]),
+        "PROJ-2": ticket("PROJ-2", "CODING"),
+        "PROJ-3": ticket("PROJ-3", "DONE"),
+        "PROJ-4": ticket("PROJ-4", "DONE"),
+        "PROJ-5": ticket("PROJ-5", "DONE"),
+        "PROJ-6": ticket("PROJ-6", "CODING"),
+        "PROJ-7": ticket("PROJ-7", "CODING", links=[cycle_a]),
+        "PROJ-8": ticket("PROJ-8", "CODING", links=[cycle_b]),
+        "PROJ-9": ticket("PROJ-9", "CODING", links=[blocked]),
+        "PROJ-10": ticket("PROJ-10", "CODING"),
+    }
+    tickets["PROJ-10"]["no_links"] = True
+    return {"tickets": tickets,
+            "settings": [{"name": "done_statuses", "state": "present",
+                          "value": "DONE"},
+                         {"name": "owner_only:DONE", "state": "present",
+                          "value": "owner only"}],
+            "seed": {"ticket_key": "PROJ-1", "second_ticket_key": "PROJ-2",
+                     "planless_key": "PROJ-6", "field_name": "assignment",
+                     "unwritable_field": "readonly",
+                     "board_keys": ["PROJ-1", "PROJ-3", "PROJ-4", "PROJ-5",
+                                    "PROJ-2", "PROJ-6"],
+                     "open_keys": ["PROJ-1", "PROJ-2", "PROJ-6"],
+                     "cycle_keys": ["PROJ-7", "PROJ-8"],
+                     "blocked_pairs": [["PROJ-9", "PROJ-3"]],
+                     "unreadable_link_key": "PROJ-10",
+                     "raw_states": {"PROJ-1": "CODING", "PROJ-3": "DONE"},
+                     "tracker_settings": {"done_statuses": "present",
+                                          "owner_only:DONE": "present"}}}
 
 
 class Shipped(unittest.TestCase):

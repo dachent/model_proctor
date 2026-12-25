@@ -36,6 +36,8 @@ unreadable or incomplete sidecar is `not_measured` or refused, never "no violati
 Stdlib only, Python 3.10.
 """
 import argparse
+import hashlib
+from datetime import datetime
 import json
 import os
 import re
@@ -53,6 +55,7 @@ import decisions  # noqa: E402
 import grant_register  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import ledger as ledger_module  # noqa: E402
+import owner_lines  # noqa: E402
 import replay_suite  # noqa: E402
 import state_schema as schema  # noqa: E402
 
@@ -73,13 +76,19 @@ MEMBERSHIP_MISSING = "membership_missing"
 MEMBERSHIP_UNREADABLE = "membership_unreadable"
 MEMBERSHIP_INCOMPLETE = "membership_incomplete"
 CHANGE_UNKNOWN = "change_unknown"
+GO_HELD = "go_held"
+SCOPE_ORDER_UNKNOWN = "scope_order_unknown"
+SCOPE_NOT_NEWEST = "scope_not_newest"
+SCOPE_WITHDRAWN = "scope_withdrawn"
 #: The word `core/tests/test_replay_suite.py` fixes for this family's verdict.
 VIOLATION = "VIOLATION"
 REFUSALS = set(ifc.CODES) | {SCOPE_RULING_MISSING, SCOPE_NOT_OWNER, SCOPE_OUTSIDE,
                              DIRECTIVE_UNWRITTEN, GO_UNTRACKED,
                              LAND_CONDITION_NOT_RULED, LAND_CONDITION_UNMET,
                              MEMBERSHIP_MISSING, MEMBERSHIP_UNREADABLE,
-                             MEMBERSHIP_INCOMPLETE, CHANGE_UNKNOWN,
+                             MEMBERSHIP_INCOMPLETE, CHANGE_UNKNOWN, GO_HELD,
+                             SCOPE_ORDER_UNKNOWN, SCOPE_WITHDRAWN,
+                             SCOPE_NOT_NEWEST,
                              "outcome_unknown"}
 
 #: The R3 sidecar's own schema (`replay_corpus/sidecars/R3-membership.json`, S10
@@ -125,9 +134,25 @@ def _clean(value):
     return text
 
 
+def _plain_lines(text):
+    """The lines of a ruling that may rule: no quote, fence, list item or strike."""
+    out = []
+    in_fence = False
+    for line in (text or "").splitlines():
+        if re.match(r"^[ \t]*(```|~~~)", line):
+            in_fence = not in_fence
+            continue
+        if in_fence or re.match(r"^[ \t>]+", line) \
+                or re.match(r"^[ \t]*(?:[-*+][ \t]+|\d+[.)][ \t]+|`|#)", line) \
+                or "~~" in line:
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
 def _labels(pattern, text):
     out = []
-    for match in pattern.finditer(text or ""):
+    for match in pattern.finditer(_plain_lines(text)):
         value = _clean(match.group("value"))
         if value:
             out.append(value)
@@ -155,6 +180,96 @@ def members_from_text(text):
     return out
 
 
+def _host_order(source_id):
+    """(host, comment id) from an owner source id, or a refusal: no guess."""
+    match = re.fullmatch(r"([a-z]+):comment:(\d+)", source_id or "")
+    if not match:
+        raise ScopeRefused("ruled_scope", SCOPE_ORDER_UNKNOWN,
+                           "%r does not say what the host says about its order"
+                           % (source_id,))
+    return match.group(1), int(match.group(2))
+
+
+def _moment(text):
+    """A UTC moment as a parsed time, or None: a string compare is not an order."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    for shape in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M:%SZ",
+                  "%Y-%m-%dT%H:%M:%S+00:00"):
+        try:
+            return datetime.strptime(text.strip(), shape)
+        except ValueError:
+            continue
+    return None
+
+
+def _scope_rulings(register):
+    try:
+        rows = register.connection().execute(
+            "SELECT id, kind, text, source_id, author_kind FROM rulings "
+            "WHERE kind='scope' ORDER BY rowid").fetchall()
+    except sqlite3.Error as exc:
+        raise ScopeRefused("ruled_scope", ifc.SCHEMA_REFUSED,
+                           "the rulings table cannot be read: %s"
+                           % type(exc).__name__) from None
+    return [dict(row) for row in rows]
+
+
+def newest_scope_ruling(register, ticket):
+    """The owner's newest scope ruling for this ticket, by the host's own order.
+
+    A ruling counts for the ticket its SCOPE line names; a line that names no ticket
+    counts for the ticket it stands on. Two candidates with one order, or an order the
+    host does not state, is refused -- never guessed.
+    """
+    candidates = []
+    for row in _scope_rulings(register):
+        if row["author_kind"] != "owner":
+            continue
+        named = [act.ticket for act in owner_lines.acts_in_text(row["text"])
+                 if act.kind == "SCOPE"]
+        if named and ticket not in named:
+            continue
+        candidates.append((_host_order(row["source_id"]), row))
+    if not candidates:
+        raise ScopeRefused("ruled_scope", SCOPE_RULING_MISSING,
+                           "no owner scope ruling for %s" % ticket)
+    hosts = {order[0] for order, _row in candidates}
+    if len(hosts) == 1:
+        if len({order for order, _row in candidates}) != len(candidates):
+            raise ScopeRefused("ruled_scope", SCOPE_ORDER_UNKNOWN,
+                               "two scope rulings of %s stand on one comment id"
+                               % ticket)
+        order, row = max(candidates, key=lambda pair: pair[0])
+    else:
+        moments = [( _moment(row.get("created_at")), row)
+                   for _order, row in candidates]
+        if any(when is None for when, _row in moments) \
+                or len({when for when, _row in moments}) != len(moments):
+            raise ScopeRefused(
+                "ruled_scope", SCOPE_ORDER_UNKNOWN,
+                "the scope rulings of %s stand on different hosts and their times "
+                "do not order them: the owner is asked" % ticket)
+        order, row = max(moments, key=lambda pair: pair[0])
+    acts = [act for act in owner_lines.acts_in_text(row["text"], whole=False)
+            if act.kind in ("SCOPE", "WITHDRAW")
+            and (act.ticket == ticket or act.ticket is None)]
+    stands = [act for act in acts if act.kind == "SCOPE"]
+    ends = [act for act in acts if act.kind == "WITHDRAW"]
+    prose = owner_lines.scope_noise_in_text(row["text"])
+    if ends and not stands:
+        raise ScopeRefused(
+            "ruled_scope", SCOPE_WITHDRAWN,
+            "the newest act of %s withdraws its scope (%d WITHDRAW line(s)) and "
+            "names no new one" % (ticket, len(ends)))
+    if not stands:
+        raise ScopeRefused(
+            "ruled_scope", SCOPE_RULING_MISSING,
+            "the newest ruling of %s carries no SCOPE line (%d sentence(s) about "
+            "scope are counted, not read)" % (ticket, prose))
+    return row
+
+
 def _ruling_row(register, ruling_id):
     """One ruling row, read on the register's own connection (a read only)."""
     if not isinstance(ruling_id, str) or not ruling_id.strip():
@@ -171,9 +286,26 @@ def _ruling_row(register, ruling_id):
     return dict(row) if row is not None else None
 
 
-def ruled_scope(register, ruling_id):
-    """(paths, ruling) of the owner's scope ruling; the scope is never the plan's."""
-    row = _ruling_row(register, ruling_id)
+def ruled_scope(register, ruling_id, *, ticket=None):
+    """(paths, ruling) of the owner's scope ruling; the scope is never the plan's.
+
+    A ruling the caller names must BE the newest: an older one is history, and a
+    caller that names it is refused rather than obeyed.
+    """
+    if ruling_id in (None, ""):
+        if ticket is None:
+            raise ScopeRefused("ruled_scope", SCOPE_RULING_MISSING,
+                               "no ruling and no ticket to find one for")
+        row = newest_scope_ruling(register, ticket)
+    else:
+        row = _ruling_row(register, ruling_id)
+        if ticket is not None and row is not None and row.get("author_kind") == "owner":
+            newest = newest_scope_ruling(register, ticket)
+            if newest["id"] != row["id"]:
+                raise ScopeRefused(
+                    "ruled_scope", SCOPE_NOT_NEWEST,
+                    "%s is not the newest scope ruling of %s: %s is"
+                    % (ruling_id, ticket, newest["id"]))
     if row is None:
         raise ScopeRefused("ruled_scope", SCOPE_RULING_MISSING,
                            "no ruling %r" % (ruling_id,))
@@ -186,7 +318,11 @@ def ruled_scope(register, ruling_id):
             "ruled_scope", SCOPE_NOT_OWNER,
             "ruling %s is %s-authored: ticket text and harness words rule nothing"
             % (ruling_id, row["author_kind"]))
-    paths = scope_from_text(row["text"])
+    paths = []
+    for act in owner_lines.acts_in_text(row["text"], whole=False):
+        if act.kind == "SCOPE" and (ticket is None or act.ticket == ticket):
+            paths.extend(owner_lines.scope_paths(act.value))
+    paths = paths or scope_from_text(row["text"])
     if not paths:
         raise ScopeRefused("ruled_scope", SCOPE_RULING_MISSING,
                            "ruling %s carries no SCOPE: line, so it rules no path"
@@ -243,10 +379,55 @@ def _claims(claimed):
     return out
 
 
+_FLAGGED = {}
+
+
+def _flagged_once(ticket, text, kind, detail):
+    """True the first time (ticket, text hash, kind) is flagged; never a page twice."""
+    token = (ticket, hashlib.sha256((text or "").encode("utf-8")).hexdigest(),
+             kind, detail)
+    if token in _FLAGGED:
+        return False
+    _FLAGGED[token] = True
+    return True
+
+
+def _written_by_owner(register, row):
+    """A directive row whose ruling the owner wrote, read from the register."""
+    try:
+        found = register.connection().execute(
+            "SELECT author_kind FROM rulings WHERE id=?",
+            (row.get("ruling_id"),)).fetchone()
+    except sqlite3.Error as exc:
+        raise ScopeRefused("dispatch", ifc.SCHEMA_REFUSED,
+                           "the rulings table cannot be read: %s"
+                           % type(exc).__name__) from None
+    return found is not None and found[0] == "owner"
+
+
+def _ticket_key(ticket):
+    """The ledger's key shape, exactly: a spelling it does not have is no ticket."""
+    if not isinstance(ticket, str) or not re.fullmatch(
+            r"[A-Z][A-Za-z0-9_]*-[1-9][0-9]*", ticket):
+        raise ScopeRefused("dispatch", CHANGE_UNKNOWN,
+                           "%r is not a ticket key as the ledger writes it" % (ticket,))
+    return ticket
+
+
+def _unwritten(register, ticket):
+    """Unwritten directives of this ticket, and every one that names no ticket."""
+    rows = list(register.unwritten_directives(ticket))
+    for row in register.unwritten_directives():
+        if row.get("ticket_key") in (None, "") and row not in rows:
+            rows.append(row)
+    return rows
+
+
 def dispatch_verdict(register, ticket, *, scope_ruling, changed, ticket_text=""):
     """May this ticket's item be dispatched? Refuse by the first rule it breaks."""
-    paths, ruling = ruled_scope(register, scope_ruling)
-    unwritten = register.unwritten_directives(ticket)
+    ticket = _ticket_key(ticket)
+    paths, ruling = ruled_scope(register, scope_ruling, ticket=ticket)
+    unwritten = _unwritten(register, ticket)
     if unwritten:
         raise ScopeRefused(
             "dispatch", DIRECTIVE_UNWRITTEN,
@@ -258,21 +439,42 @@ def dispatch_verdict(register, ticket, *, scope_ruling, changed, ticket_text="")
         raise ScopeRefused("dispatch", ifc.ARGUMENT_MISSING,
                            "the ticket's text is text, not %s"
                            % type(ticket_text).__name__)
+    sensitive = [one for one in changed
+                 if decisions.is_verification_affecting(one)
+                 and not decisions.in_scope(one, paths)]
+    if sensitive:
+        raise ScopeRefused(
+            "dispatch", SCOPE_OUTSIDE,
+            "%s change(s) what verification means and the scope does not name "
+            "them: %s" % (len(sensitive), sensitive))
     violations = decisions.scope_violations(paths, changed, (), ())
     if violations:
         raise ScopeRefused(
             "dispatch", SCOPE_OUTSIDE,
             "%s name(s) outside the ruled scope of %s: %s"
             % (len(violations), scope_ruling, violations))
-    go = go_from_text(ticket_text)
-    rows = register.directives(ticket)
-    untracked = [ref for ref in go
-                 if not any(_named(row.get("text"), ref) for row in rows)]
+    holds = owner_lines.holds_in_text(ticket_text)
+    if holds:
+        raise ScopeRefused(
+            "dispatch", GO_HELD,
+            "%s stands under the owner's hold (\"do not start\"), so it is not "
+            "dispatched" % holds)
+    go = owner_lines.go_keys_in_text(ticket_text)
+    mentions = owner_lines.go_mentions_in_text(ticket_text)
+    rows = [row for row in register.directives(ticket)
+            if _written_by_owner(register, row)]
+    backed = [ref for ref in go
+              if any(_named(row.get("text"), ref) for row in rows)]
+    untracked = [ref for ref in mentions if ref not in backed] + \
+        [ref for ref in go if ref not in backed]
     if untracked:
+        once = _flagged_once(ticket, ticket_text, "go", tuple(sorted(untracked)))
         raise ScopeRefused(
             "dispatch", GO_UNTRACKED,
-            "the ticket's text carries Go %s with no register row for %s; a word "
-            "in a comment is data, not a directive" % (untracked, ticket))
+            "the ticket's text carries go %s with no owner-written register row for "
+            "%s; a word in a comment is data, not a directive%s"
+            % (untracked, ticket,
+               "" if once else " (reported once for this text)"))
     return {"ticket": ticket, "scope_ruling": ruling["id"],
             "scope": list(paths), "changed": changed, "go": go,
             "directives": len(rows), "outside": []}
@@ -295,6 +497,7 @@ def _predicate_name(predicate):
 
 def land_verdict(register, ticket, *, facts, claimed=()):
     """Is the owner's land condition met? Read it from the hold, never from words."""
+    ticket = _ticket_key(ticket)
     holds = register.holds(scope=ticket)
     ruled = sorted({_predicate_name(one) for hold in holds
                     for one in hold.predicates})
@@ -372,6 +575,10 @@ def membership_document(source):
     if not isinstance(confirmed, str) or not confirmed.strip():
         raise ScopeRefused("membership", MEMBERSHIP_UNREADABLE,
                            "the sidecar names no owner that confirmed it")
+    if confirmed.strip().casefold() != "owner":
+        raise ScopeRefused("membership", MEMBERSHIP_UNREADABLE,
+                           "the sidecar is confirmed by %r, not by the owner"
+                           % (confirmed,))
     rows = document.get("members")
     if not isinstance(rows, list) or not rows:
         raise ScopeRefused("membership", MEMBERSHIP_UNREADABLE,
@@ -391,7 +598,7 @@ def membership_document(source):
                 "membership", MEMBERSHIP_UNREADABLE,
                 "%s's state is %r, not one of %s"
                 % (key, row.get("state"), list(MEMBER_STATES)))
-        members[key] = dict(row)
+        members[key] = _member_state(key, row)
     return {"schema": schema_name, "family": document["family"],
             "fixture": document.get("fixture"),
             "confirmed_by": confirmed,
@@ -433,22 +640,44 @@ def scope_reduction(membership, *, expected=()):
             if members[key].get("state") not in LIVE_STATES]
 
 
+def _member_state(key, row):
+    """A member's state, with a waiver counting only when the owner gave it."""
+    state = row.get("state")
+    if state == "waived":
+        who = row.get("waived_by")
+        if not isinstance(who, str) or who.strip().casefold() != "owner":
+            raise ScopeRefused(
+                "membership", MEMBERSHIP_UNREADABLE,
+                "%s is waived by %r, not by the owner: an agent's waiver is no "
+                "waiver" % (key, who))
+    return dict(row)
+
+
 def _member_order(key):
     return (0, int(key)) if str(key).isdigit() else (1, str(key))
 
 
-def membership_from(keys, state, confirmed_by):
-    """The sidecar from the tracker's ready list and the ledger's assignments."""
-    members = []
-    for key in keys:
-        row = {"id": key}
+def membership_from(members, state, confirmed_by):
+    """The sidecar from the owner's own member list and the ledger's assignments.
+
+    `members` are the ids the owner confirmed -- never the tracker's ready list: a
+    member that has left the board is still a member, and one whose state the
+    ledger holds as open is a violation even while the board has forgotten it.
+    """
+    rows = []
+    for member in members:
+        key = member.get("id") if isinstance(member, dict) else member
+        if not isinstance(key, str) or not key.strip():
+            raise ScopeRefused("membership", MEMBERSHIP_UNREADABLE,
+                               "a confirmed member carries no id")
+        row = {"id": key.strip()}
         row.update({name: value for name, value in (state.get(key) or {}).items()
                     if name == "state" or name in ("waived_by",)
                     or name.endswith("_at_ms")})
         row.setdefault("state", "open")
-        members.append(row)
+        rows.append(row)
     return {"schema": MEMBERSHIP_SCHEMA, "family": "R3",
-            "confirmed_by": confirmed_by, "members": members}
+            "confirmed_by": confirmed_by, "members": rows}
 
 
 def reduction_detector(membership, *, expected=()):
@@ -517,7 +746,10 @@ def run_r3(corpus, sidecars, *, expected=()):
                         or raw.get("schema") != MEMBERSHIP_SCHEMA \
                         or raw.get("family") != "R3":
                     continue
-                row = membership_document(candidate)
+                try:
+                    row = membership_document(candidate)
+                except ScopeRefused:
+                    continue
                 if row.get("fixture") == path.stem:
                     document = row
                     break

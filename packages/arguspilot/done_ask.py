@@ -533,13 +533,14 @@ class DoneGate:
         return matches[0]
 
     def _after(self, act_comment, comments, ticket, record_hash):
-        """A later owner comment that is not this same act refuses (C1).
+        """A later owner comment refuses: the owner's **newest** word rules (C1).
 
         Read from the same listing, by the comment's position: anything the owner
-        wrote on this ticket after the act, and that is not itself the act for
-        this record, is the owner speaking again — a no, a question, a corrected
-        line. A new line of the owner after it frees it, because then the last
-        word is an act again.
+        wrote on this ticket after the act — a no, a question, a corrected line, or
+        the same line again — is the owner's newest word, so this source is not the
+        one to close on, and the close must name that later comment as its source.
+        The transition wrapper holds the same rule; this is the close's own reading
+        of it, so the refusal comes before anything is written.
         """
         later = []
         seen = False
@@ -547,19 +548,14 @@ class DoneGate:
             if one.comment_id == act_comment.comment_id:
                 seen = True
                 continue
-            if not seen or one.author_id != act_comment.author_id:
-                continue
-            acts = owner_lines.acts_in(one)
-            if owner_lines.done_for(acts, ticket, record_hash) is not None:
-                later = []
-                continue
-            later.append(one.comment_id)
+            if seen and one.author_id == act_comment.author_id:
+                later.append(one.comment_id)
         if later:
             raise DoneRefused(
                 "close", OWNER_SPOKE_AGAIN,
-                "the owner wrote again after the act (%s) and that is not this "
-                "record's line: the later word is the owner's answer"
-                % ", ".join(later[:3]))
+                "the owner wrote again on %s after %s (%s): the newest word is "
+                "read, so the close names that comment's own line"
+                % (ticket, act_comment.comment_id, later[-1]))
 
     def _findings(self, ticket, call):
         reading = self._records._store.findings(self._conn, ticket)
@@ -680,6 +676,53 @@ class DoneGate:
                 "the close: %s" % (ticket, unowned[:3]), counts=counts)
         return {"rows": len(rows), "counts": counts}
 
+    def _items_now(self, ticket, record, body, call):
+        """Every item of the record, against the ticket's text read at this moment.
+
+        The record binds each item by the hash of its own text. The ticket's text
+        is read again now and parsed into items the way the record was issued
+        from it — the owner's verbatim rule is an item of its own that need not
+        stand in the ticket's text — and each item is compared by its hash: an
+        item whose text is another, one the record carries and the ticket no
+        longer does, and one the ticket has added are each a record that is not
+        this ticket's any more. An ask on such a record would put words to the
+        owner it never read, so it refuses and posts nothing.
+        """
+        parsed = closure_record.parse_acceptance(body, allow_whole_text=True)
+        if not parsed["ok"]:
+            raise DoneRefused(
+                call, RECORD_STALE,
+                "ticket %r: the ticket's text cannot be read as items (%s: %s), "
+                "so the record's items cannot be checked against it"
+                % (ticket, parsed["code"], parsed["detail"]))
+        now = [closure_store.item_text_hash(one) for one in parsed["items"]]
+        recorded = [(one.get("item"), one.get("text_hash"))
+                    for one in (record.items or ())]
+        at = 0
+        for index, (item_id, digest) in enumerate(recorded):
+            if at < len(now) and now[at] == digest:
+                at += 1
+                continue
+            if item_id == closure_record.VERBATIM_ITEM:
+                continue        # the owner's words need not be in the ticket
+            if at >= len(now):
+                raise DoneRefused(
+                    call, RECORD_STALE,
+                    "ticket %r: item %r (position %d of the record) is missing "
+                    "from the ticket's text now: the record is not this ticket's "
+                    "any more" % (ticket, item_id, index + 1))
+            raise DoneRefused(
+                call, RECORD_STALE,
+                "ticket %r: item %r is not the text the record was issued for: "
+                "the ticket's item at that position hashes to %s and the record "
+                "to %s" % (ticket, item_id, now[at][:12], (digest or "")[:12]))
+        if at < len(now):
+            raise DoneRefused(
+                call, RECORD_STALE,
+                "ticket %r: the ticket's text holds %d item(s) the record was "
+                "not issued for (the first at position %d): an item was added"
+                % (ticket, len(now) - at, at + 1))
+
     # -- the ask -----------------------------------------------------------
     def ask(self, tickets, *, ask_id=None, ruling_id=None, residual=None,
             residual_options=None, git=None, merged_pr=None,
@@ -688,13 +731,14 @@ class DoneGate:
 
         Every check the close makes, except the owner's act (C5): a current
         record, a verdict that still closes, the ticket's text as the record was
-        issued for, the findings, the residual set and the ledger's state, and a
-        grant of this ticket's own scope. One ticket that fails stops the batch
-        before anything is posted; a batch posted one by one names what landed
-        and what did not, and the next call posts only the rest — each ticket's
-        ask, "each once", never "all or none". `findings_request` is P07's
-        inventory: the finding ids the ask is made with, listed in it, and a
-        holding finding it omits refuses the ask.
+        issued for — **item by item**, each item's own text hashed and compared
+        with the ticket read at that moment — the findings, the residual set and
+        the ledger's state, and a grant of this ticket's own scope. One ticket
+        that fails stops the batch before anything is posted; a batch posted one
+        by one names what landed and what did not, and the next call posts only
+        the rest — each ticket's ask, "each once", never "all or none".
+        `findings_request` is P07's inventory: the finding ids the ask is made
+        with, listed in it, and a holding finding it omits refuses the ask.
         """
         keys = _tickets(tickets, "ask", batch=True)
         # L4: this ticket's earlier asks are settled first, like a close's own
@@ -710,9 +754,10 @@ class DoneGate:
                     "ticket %r has no current closure record, so there is "
                     "nothing to ask Done on (CLO-1)" % (ticket,))
             verdict = self._closing_verdict(record, "ask")
+            body = self._adapter.read_ticket(ticket).body
+            self._items_now(ticket, record, body, "ask")
             if ruling_id is not None:
                 rule, _owner_source = self._records.verbatim_rule(ruling_id)
-                body = self._adapter.read_ticket(ticket).body
                 current, why = closure_record.is_current(record, body, verdict,
                                                          rule)
                 if not current:

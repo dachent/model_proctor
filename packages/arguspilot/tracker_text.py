@@ -201,8 +201,14 @@ def flatten(value):
     if isinstance(value, str):
         return "\n".join(_escape(line) for line in value.splitlines())
     if isinstance(value, list):
-        return "\n".join(_escape(line) for line in flatten(value[0]).splitlines()) \
-            if value else ""
+        # a list is a doc's content: every block, each flattened as the doc
+        # flattens it (so nothing is escaped twice), and one unknown block makes
+        # the whole text unreadable -- text that gets shorter in silence is never
+        # an answer
+        out = []
+        for child in value:
+            _flatten_block(child, out)
+        return "\n".join(out)
     if not isinstance(value, dict):
         raise UnreadableText(type(value).__name__)
     if "type" not in value:

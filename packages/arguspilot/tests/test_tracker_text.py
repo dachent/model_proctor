@@ -94,6 +94,37 @@ class Table(unittest.TestCase):
                 tracker_text.flatten(doc(node))
 
 
+class Lists(unittest.TestCase):
+    """A list of blocks is a doc's content: every block, and never only the first."""
+
+    BLOCKS = ({"type": "heading", "attrs": {"level": 2},
+               "content": [text("acceptance")]},
+              para(text("first")),
+              {"type": "bulletList", "content": [
+                  {"type": "listItem", "content": [para(text("second"))]}]})
+
+    def test_the_same_blocks_as_a_doc_and_as_a_list_give_one_text(self):
+        flat = tracker_text.flatten(list(self.BLOCKS))
+        self.assertEqual(flat, "## acceptance\nfirst\n- second")
+        self.assertEqual(tracker_text.flatten(doc(*self.BLOCKS)), flat)
+
+    def test_a_list_is_not_escaped_twice(self):
+        blocks = ({"type": "blockquote", "content": [para(text("a"))]},
+                  para(text("# typed")))
+        flat = tracker_text.flatten(list(blocks))
+        self.assertEqual(flat, "> a\n\\# typed")
+        self.assertEqual(tracker_text.flatten(doc(*blocks)), flat)
+
+    def test_a_list_with_an_unknown_block_is_unreadable(self):
+        for block in ({"type": "table"}, {"type": "mystery"},
+                      {"type": "paragraph"}, "not a node"):
+            with self.assertRaises(tracker_text.UnreadableText, msg=str(block)):
+                tracker_text.flatten([para(text("a")), block])
+
+    def test_an_empty_list_is_no_text(self):
+        self.assertEqual(tracker_text.flatten([]), "")
+
+
 class Acts(unittest.TestCase):
     """owner_lines on the flattened text: the whole comment, or no act at all."""
 

@@ -63,6 +63,7 @@ import lease_store as leases_module  # noqa: E402
 import ledger as ledger_module  # noqa: E402
 import outbound_gate  # noqa: E402
 import remote_writes  # noqa: E402
+import transition_wrapper  # noqa: E402
 
 RULE = closure_record.SCENE_RULE
 GREEN = "the suite is green"
@@ -549,6 +550,77 @@ class Ask(Base):
         self.assertEqual(world.tracker.keys, {})
 
 
+class ItemText(Base):
+    """At the ask, each item's text is compared with the ticket read then."""
+
+    def ticket_body(self, world, body):
+        world.tracker.tickets[TICKET] = replace(
+            world.tracker.read_ticket(TICKET), body=body)
+
+    def assertNothingPosted(self, world):
+        asks = [one for one in world.tracker.comments[TICKET]
+                if (one.body or "").startswith("comment: %s" % TICKET)]
+        self.assertEqual(asks, [], "an ask was posted")
+        rows = world.conn.execute(
+            "SELECT COUNT(*) FROM remote_write_intents WHERE kind='comment'"
+        ).fetchone()[0]
+        self.assertEqual(rows, 0, "a comment write was intended")
+
+    def test_one_item_s_other_text_refuses_the_ask(self):
+        world = self.world()
+        world.issue()
+        self.ticket_body(world, BODY.replace(GREEN, "the suite is greener"))
+        refused = self.assertRefused(done_ask.RECORD_STALE, world.do_ask,
+                                     TICKET)
+        self.assertIn("item", refused.detail)
+        self.assertNothingPosted(world)
+
+    def test_the_items_are_compared_even_without_the_ruling(self):
+        # the item check is the record's own, not the ruling's: an ask that names
+        # no ruling is still never posted on a text the record was not issued for
+        world = self.world()
+        world.issue()
+        self.ticket_body(world, BODY.replace(GREEN, "the suite is greener"))
+        refused = self.assertRefused(
+            done_ask.RECORD_STALE, world.done.ask, TICKET,
+            residual_options={"landed_commit": COMMIT,
+                              "read_runs": world.read_runs},
+            git=world.read_branch)
+        self.assertIn("item", refused.detail)
+        self.assertNothingPosted(world)
+
+    def test_a_missing_item_refuses_the_ask(self):
+        world = self.world()
+        world.issue()
+        self.ticket_body(world, "## Acceptance\n- " + RULE)
+        refused = self.assertRefused(done_ask.RECORD_STALE, world.do_ask,
+                                     TICKET)
+        self.assertIn("missing", refused.detail)
+        self.assertNothingPosted(world)
+
+    def test_an_added_item_refuses_the_ask(self):
+        world = self.world()
+        world.issue()
+        self.ticket_body(world, BODY + "\n- another item")
+        refused = self.assertRefused(done_ask.RECORD_STALE, world.do_ask,
+                                     TICKET)
+        self.assertIn("added", refused.detail)
+        self.assertNothingPosted(world)
+
+    def test_the_untouched_ticket_posts_every_item(self):
+        # the twin: the same ask on the text the record was issued from posts,
+        # and every item's own text is in it
+        world = self.world()
+        world.issue()
+        ask = world.do_ask(TICKET)
+        self.assertTrue(ask.delivered, ask.as_dict())
+        posted = [one.body for one in world.tracker.comments[TICKET]
+                  if (one.body or "").startswith("comment: %s" % TICKET)]
+        self.assertEqual(len(posted), 1)
+        self.assertIn("- %s — receipt R-1" % RULE, posted[0])
+        self.assertIn("- %s — receipt R-2" % GREEN, posted[0])
+
+
 class Doubt(Base):
     def test_a_done_whose_reply_was_lost_is_in_doubt_and_not_recorded(self):
         world = self.world(keep_state=True)
@@ -649,13 +721,18 @@ class SpeakAgain(Base):
         self.assertRefused(done_ask.OWNER_SPOKE_AGAIN, world.do_close)
         self.assertEqual(world.tracker.keys, {})
 
-    def test_a_later_same_line_frees_the_act(self):
+    def test_a_later_same_line_is_the_act_itself(self):
+        # the owner's newest word rules (S6-B's one function): the same line again
+        # is the act, and the act is that comment — the older source refuses, and
+        # the close that names the newer comment goes through
         world = self.world()
         issued = world.issue()
         line = done_ask.done_line(TICKET, issued.record.record_hash)
         world.set_answer(line)
         world.say(line, comment_id="2003")
-        closed = world.do_close()
+        refused = self.assertRefused(done_ask.OWNER_SPOKE_AGAIN, world.do_close)
+        self.assertIn("2003", refused.detail)
+        closed = world.do_close(source_id="jira:comment:2003")
         self.assertTrue(closed.confirmed, closed.as_dict())
 
 
@@ -1077,6 +1154,144 @@ class Interrupted(Base):
         world.now += 31
         ask = world.do_ask(TICKET)
         self.assertTrue(ask.delivered, ask.as_dict())
+
+
+class Mutants(Base):
+    """One named test per mutant of review 1 (C8): each must go red on it.
+
+    The mutant each test kills is named in its docstring, so a re-run of the
+    review's mutants has the test it is answered by.
+    """
+
+    def test_findings_unreadable_refuses_by_its_own_name(self):
+        """Mutant: `_findings(ticket, "close")` removed from close()."""
+        world = self.world()
+        world.issue()
+        world.store.record_finding(world.conn, "F-1", TICKET, "review",
+                                   "a finding of this ticket",
+                                   owner_ticket=SECOND,
+                                   at=closure_record.SCENE_NOW)
+        # the finding's latest event cannot be decoded: the read failed, and a
+        # failed read is never "no findings" (CTL-2)
+        world.conn.execute(
+            "INSERT INTO events(id, seq, at, kind, entity_type, entity_id, "
+            "revision_before, revision_after, payload) VALUES(?, "
+            "(SELECT COALESCE(MAX(seq), 0) + 1 FROM events), ?, ?, ?, ?, 1, 2, "
+            "'not a payload')",
+            ("broken:F-1:2", closure_record.SCENE_NOW, "note",
+             closure_store.FINDING_ENTITY, "F-1"))
+        world.conn.commit()
+        refused = self.assertRefused(done_ask.FINDINGS_UNREADABLE,
+                                     world.do_close)
+        self.assertGreaterEqual(refused.counts["failed"], 1)
+        self.assertEqual(world.tracker.keys, {})
+        self.assertEqual(world.ledger.current_state(world.conn, "ticket",
+                                                    TICKET), "INTEGRATE")
+
+    def test_a_ticket_text_changed_after_the_record_refuses_the_close(self):
+        """Mutant: `if not current: raise RECORD_STALE` off in close()."""
+        world = self.world()
+        world.issue()
+        world.tracker.tickets[TICKET] = replace(
+            world.tracker.read_ticket(TICKET),
+            body=BODY + "\n- another item")
+        refused = self.assertRefused(done_ask.RECORD_STALE, world.do_close)
+        self.assertIn("acceptance text changed", refused.detail)
+        self.assertEqual(world.tracker.keys, {})
+        self.assertEqual(world.ledger.current_state(world.conn, "ticket",
+                                                    TICKET), "INTEGRATE")
+
+    def test_a_residual_that_appears_during_the_call_refuses_the_unit(self):
+        """Mutant: the residual set not read again inside the unit."""
+        def hook(ticket):
+            world.store.record_finding(world.conn, "F-LATE", ticket, "review",
+                                       "opened during the call")
+
+        world = self.world()
+        created = world.tracker
+        created.__class__ = Hooked
+        created.hook = hook
+        world.issue()
+        refused = self.assertRefused(done_ask.RESIDUAL_UNOWNED, world.do_close)
+        self.assertIn("F-LATE", refused.detail)
+        # the Done is out, the ledger is not: what closed on a fact that moved
+        # is not recorded as if it had not
+        self.assertEqual(world.tracker.read_ticket(TICKET).state, "DONE")
+        self.assertEqual(world.ledger.current_state(world.conn, "ticket",
+                                                    TICKET), "INTEGRATE")
+
+    def test_the_ask_refuses_a_record_whose_verdict_does_not_close(self):
+        """Mutant: the ask does not check the verdict."""
+        world = self.world(verdict={"id": "V-1", "verdict": "INCOMPLETE",
+                                    "paths": ["pkg/a.py"], "a_tree": "a" * 40,
+                                    "b_tree": None})
+        world.store.issue_record(world.conn, TICKET, BODY, COMMIT, 0,
+                                 verdict_id="V-1",
+                                 items=[("A1", RULE, "R-1", "art")],
+                                 at=closure_record.SCENE_NOW)
+        refused = self.assertRefused(done_ask.VERDICT_NOT_USABLE,
+                                     world.do_ask, TICKET)
+        self.assertIn("no waiver reaches it", refused.detail)
+        self.assertEqual(world.tracker.keys, {})
+
+    def test_the_ask_refuses_a_record_with_no_verdict_at_all(self):
+        """Mutant: the ask does not check the verdict (the no-verdict leg)."""
+        world = self.world(verdict=None)
+        world.store.issue_record(world.conn, TICKET, BODY, COMMIT, 0,
+                                 verdict_id=None, waiver_ids=("W-1",),
+                                 items=[("A1", RULE, "R-1", "art")],
+                                 at=closure_record.SCENE_NOW)
+        refused = self.assertRefused(done_ask.VERDICT_NOT_USABLE,
+                                     world.do_ask, TICKET)
+        self.assertIn("names no verdict", refused.detail)
+        self.assertEqual(world.tracker.keys, {})
+
+    def test_a_batch_with_one_doubt_is_partial_and_named(self):
+        """Mutant: a partial ask reported as CONFIRMED."""
+        world = self.world(tickets={TICKET: {"state": "INTEGRATE"},
+                                    SECOND: {"state": "INTEGRATE"}},
+                           receipts=[{"id": "R-1", "acceptance_item": RULE,
+                                      "ticket": TICKET},
+                                     {"id": "R-2", "acceptance_item": GREEN,
+                                      "ticket": TICKET},
+                                     {"id": "R-3", "acceptance_item": RULE,
+                                      "ticket": SECOND},
+                                     {"id": "R-4", "acceptance_item": GREEN,
+                                      "ticket": SECOND}])
+        world.issue(TICKET)
+        world.issue(SECOND)
+        world.tracker.lookup_by_key = _half_lost(
+            world.tracker.lookup_by_key, "s6-ask:%s:" % SECOND)
+        ask = world.do_ask([TICKET, SECOND])
+        self.assertEqual(ask.state, done_ask.PARTIAL, ask.as_dict())
+        self.assertEqual(ask.code, done_ask.ASK_NOT_DELIVERED)
+        states = [one["state"] for one in ask.rows]
+        self.assertEqual(states[0], "CONFIRMED")
+        self.assertNotEqual(states[1], "CONFIRMED")
+
+    def test_another_account_s_line_is_not_the_owner_s(self):
+        """Mutant: the wrapper's author comparison off."""
+        world = self.world()
+        issued = world.issue()
+        world.set_answer(done_ask.done_line(TICKET,
+                                           issued.record.record_hash),
+                         author="agent-account-2")
+        refused = self.assertRefused(transition_wrapper.SOURCE_NOT_OWNER,
+                                     world.do_close)
+        self.assertIn("not by the owner account", refused.detail)
+        self.assertEqual(world.tracker.keys, {})
+        self.assertEqual(world.ledger.current_state(world.conn, "ticket",
+                                                    TICKET), "INTEGRATE")
+
+
+def _half_lost(function, marker):
+    """A lookup that answers every key but the ones naming `marker`."""
+    def lost(intent_key):
+        if marker in str(intent_key):
+            raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
+                                       ifc.ADAPTER_UNKNOWN, intent_key)
+        return function(intent_key)
+    return lost
 
 
 class Ordinary(Base):

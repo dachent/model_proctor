@@ -535,7 +535,8 @@ class RemoteWriter:
     # -- the key and the attempt -------------------------------------------
     def begin(self, adapter, kind, target, body="", key=None, ticket_key=None,
               run_id=None, key_placement="comment:last-line", created_by=None,
-              expected_version=None, intended=None):
+              expected_version=None, intended=None, state_before=None,
+              store_intended=True):
         self._require_gated(adapter, "begin")
         if kind not in KINDS:
             raise RemoteWriteRefused("begin", ifc.ARGUMENT_MISSING,
@@ -562,9 +563,19 @@ class RemoteWriter:
         stand_version = (None if expected_version is None
                          else _text(expected_version, "begin",
                                     "expected_version", allow_empty=True))
+        if stand_version is None and state_before is not None:
+            # a status write stands on the state it read before the send: the
+            # column holds it, so a resend (a restarted process included) decides
+            # exactly as the first send did (review2 W4)
+            stand_version = _text(state_before, "begin", "state_before",
+                                  allow_empty=True)
         stand_value = (intended if intended is not None
                        else (body_hash(body) if kind == "field_write"
                              else (body if kind == "status_write" else None)))
+        if not store_intended:
+            # D1: a caller whose call checks the platform's own history declares
+            # it, and the intent stores no intended state — no state rule applies
+            stand_value = None
         candidate = Intent(
             intent_id=intent_id, key=key, kind=kind, state="INTENDED",
             target=target, key_placement=key_placement, ticket_key=ticket_key,
@@ -588,7 +599,7 @@ class RemoteWriter:
                         f"the key {key} carries another write (kind "
                         f"{held.kind!r}, target {held.target!r}); nothing is "
                         f"sent")
-                if (stand_version is not None
+                if (expected_version is not None
                         and held.expected_version != stand_version):
                     raise RemoteWriteRefused(
                         "begin", ifc.DUPLICATE_EVENT,
@@ -873,11 +884,15 @@ class RemoteWriter:
                                    f"neither the lookup nor the listing shows "
                                    f"the key yet: the write landed, and nothing "
                                    f"is sent again")
-                if state is not None and reads is None:
+                if state is not None and reads != intent.expected_version:
+                    # neither the state it stood on nor the one it meant: the
+                    # transition may have landed and been moved on, and a resend
+                    # would be a second one (review2 W4)
                     return Reading("doubt", None, False,
-                                   "the lookup misses and the ticket's state "
-                                   "could not be read: in doubt, nothing is sent "
-                                   "again")
+                                   f"the ticket reads {reads!r}, neither the "
+                                   f"state before ({intent.expected_version!r}) "
+                                   f"nor the intended one ({state!r}): in doubt, "
+                                   f"never absent, nothing is sent again")
                 return Reading("absent", None, False, "not found")
             return Reading("doubt", None, False,
                            f"the lookup answered {exc.code}")
@@ -1161,10 +1176,20 @@ class RemoteWriter:
             return
 
     def _settled_end(self, stored, current, read_back, why):
-        """A settled end that is not a landing: CONFIRMED, and never sent again."""
-        return self._overwritten(stored, current, read_back=read_back, why=why)
+        """A settled end that is not a landing: CONFIRMED, and never sent again.
 
-    def _overwritten(self, stored, current, read_back="overwritten", why=None):
+        A conflict is **not** a landing (review2 A8): its row's outcome is
+        `NOT_LANDED_CONFLICT`, so a reader who asks "landed?" is not told yes by a
+        row whose `read_back` says the field moved without our value.
+        """
+        outcome = ("NOT_LANDED_CONFLICT"
+                   if str(read_back).startswith("not_landed_conflict")
+                   else "LANDED")
+        return self._overwritten(stored, current, read_back=read_back, why=why,
+                                 outcome=outcome)
+
+    def _overwritten(self, stored, current, read_back="overwritten", why=None,
+                     outcome="LANDED"):
         """LANDED AND OVERWRITTEN: the write landed, and another value stands now.
 
         The key's note is on the ticket, so the write happened; the field holds
@@ -1186,16 +1211,16 @@ class RemoteWriter:
                 conn.execute(
                     "INSERT INTO remote_write_results(intent_id, outcome, "
                     "read_back, body_hash, written_at, confirmed_at, "
-                    "reconcile_seq) VALUES(?, 'LANDED', ?, ?, ?, ?, 0)",
-                    (stored.intent_id, read_back, stored.body_hash,
+                    "reconcile_seq) VALUES(?, ?, ?, ?, ?, ?, 0)",
+                    (stored.intent_id, outcome, read_back, stored.body_hash,
                      self._now(), self._now()))
             else:
                 conn.execute(
-                    "UPDATE remote_write_results SET outcome='LANDED', "
+                    "UPDATE remote_write_results SET outcome=?, "
                     "read_back=?, body_hash=?, written_at=COALESCE(written_at, "
                     "?), confirmed_at=? WHERE intent_id=?",
-                    (read_back, stored.body_hash, self._now(), self._now(),
-                     stored.intent_id))
+                    (outcome, read_back, stored.body_hash, self._now(),
+                     self._now(), stored.intent_id))
             cursor = conn.execute(
                 "UPDATE remote_write_intents SET state='CONFIRMED' WHERE "
                 "intent_id=? AND state IN ('INTENDED', 'WRITTEN', "
@@ -1298,7 +1323,8 @@ class RemoteWriter:
 
     def send(self, adapter, call, *, kind, target, body="", key=None,
              ticket_key=None, run_id=None, key_placement="comment:last-line",
-             ttl_seconds=60, expected_version=None):
+             ttl_seconds=60, expected_version=None,
+             call_checks_history=False):
         """One write. Withdraw only on the gate's own refusal before entry;
         every other failure is doubt, and after entry this never raises.
 
@@ -1311,12 +1337,39 @@ class RemoteWriter:
         if not callable(call):
             raise RemoteWriteRefused("send", ifc.ARGUMENT_MISSING,
                                      "the call is not callable")
-        # a status write's body is the state it sets: its settle reads the
-        # ticket back, so a transition that landed while the search lags is
-        # never called absent and never sent twice
-        intended = (body if kind == "status_write"
-                    and isinstance(adapter, outbound_gate.GatedTrackerAdapter)
-                    else None)
+        if kind == "field_write" and expected_version is None:
+            raise RemoteWriteRefused(
+                "send", ifc.ARGUMENT_MISSING,
+                "a field write stands on the version it read: pass "
+                "expected_version, or nothing is begun and nothing is sent")
+        # A status write's body is the state it sets, and its settle reads the
+        # ticket back, so a transition that landed while the search lags is never
+        # called absent and never sent twice. A caller that sets
+        # `call_checks_history=True` declares that its own call reads the
+        # platform's history first and never makes a transition that is already
+        # there: then no intended state is stored and no state rule applies, in
+        # send, settle and reconcile alike, so a platform whose proof is a note
+        # (not the state text) is not kept in doubt for ever. The default,
+        # False, is the state rule. Either way, another value for one stored key
+        # is refused.
+        status = (kind == "status_write"
+                  and isinstance(adapter, outbound_gate.GatedTrackerAdapter))
+        before = None
+        intended = (body if status and not call_checks_history else None)
+        if status and not call_checks_history:
+            try:
+                before = getattr(adapter.read_ticket(target), "state", None)
+            except Exception:
+                before = None
+            if before is None:
+                # D2: with the state rule on, a state that cannot be read means
+                # nothing is begun and nothing is sent; the call may be tried
+                # again (it changed nothing)
+                raise RemoteWriteRefused(
+                    "send", ifc.ADAPTER_UNKNOWN,
+                    f"the state of {target!r} before the write could not be "
+                    f"read, so its settle could not tell a landing from another "
+                    f"transition: nothing is begun and nothing is sent")
         stand_version = (expected_version if kind == "field_write" else None)
         if isinstance(ttl_seconds, bool) or not isinstance(
                 ttl_seconds, (int, float)) or not math.isfinite(
@@ -1337,7 +1390,8 @@ class RemoteWriter:
                     adapter, kind, target, body=body, key=key,
                     ticket_key=ticket_key, run_id=run_id,
                     key_placement=key_placement,
-                    expected_version=stand_version, intended=intended)
+                    expected_version=stand_version, intended=intended,
+                    state_before=before, store_intended=not call_checks_history)
                 if mode == "confirmed":
                     return WriteOutcome(intent, result, False,
                                         "already confirmed; the stored result")

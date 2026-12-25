@@ -181,6 +181,9 @@ ACCEPTANCE_TITLES = ("acceptance", "acceptance criteria", "acceptance text",
                      "definition of done", "done when", "done criteria")
 #: A box an author ticked, or left empty: it is not part of the item's text.
 BOX = re.compile(r"^\[[ xX]\][ \t]+")
+#: The marks `tracker_text` escapes on a plain line; a leading backslash before
+#: one of them is that escape, not text the author typed.
+ESCAPED_MARKS = ("#", "> ", "- ", "```", "~~")
 
 
 def heading_of(line):
@@ -277,12 +280,27 @@ def _section_items(body_lines, start):
 
 
 def plain_text(body):
-    """A ticket description as text: ADF is flattened, a string is itself."""
+    """A ticket description as text: a plain string is its author's own text.
+
+    The tracker's text form (`tracker_text`) escapes a **plain** line that begins
+    with one of its marks, so that a line the author typed as `## Acceptance` and
+    a line a quote or a code block carried cannot be confused. A reader of the
+    description undoes that one escape: the mark is the author's, and the heading,
+    the bullet and the fence are what the ticket's words are. ADF is flattened by
+    `jira_plan.text_of`, which escapes nothing.
+    """
     if isinstance(body, str):
-        return body
+        return "\n".join(_unescape(line) for line in body.split("\n"))
     if isinstance(body, (dict, list)):
         return jira_plan.text_of(body)
     return ""
+
+
+def _unescape(line):
+    """A line the text form escaped, as its author typed it (`\\## X` -> `## X`)."""
+    if line.startswith("\\") and line[1:].startswith(ESCAPED_MARKS):
+        return line[1:]
+    return line
 
 
 def canonical_text(text):
@@ -781,16 +799,19 @@ class ClosureRecord:
 
     # -- the field ---------------------------------------------------------
     def publish(self, record, writer, adapter, intent_key=None):
-        """Carry the record hash to the tracker field, over the version read now.
+        """Carry the record hash to the tracker field, over the version it read.
 
         LED-4's one path and PLN-4's version: `read_field` gives the version, the
         gated adapter writes the value over it (nothing is written if it moved),
         and the reply is settled by the writer's own lookup — the current value
         ours is `LANDED`, a value somebody else holds with our note on the ticket
         is `LANDED AND OVERWRITTEN`, which is **not ours** and is refused with
-        its name. A lost reply is re-read, never re-sent. The kind is
-        `field_write`, whose table row wants `Found(kind="field")` and no
-        listing; `body` is the value alone, never the value with a key line.
+        its name. A lost reply is re-read, never re-sent; and a second call under
+        the same key stands on the version the first attempt read, because a
+        write is not re-based by reading again. The kind is `field_write`, whose
+        table row wants `Found(kind="field")` and no listing; `body` is the value
+        alone, never the value with a key line, and the adapter posts the note
+        the interface asks for.
         """
         if record is None or not getattr(record, "record_hash", None):
             raise RecordRefused("publish", ifc.ARGUMENT_MISSING,
@@ -802,24 +823,33 @@ class ClosureRecord:
         if adapter is None or not hasattr(adapter, "set_field"):
             raise RecordRefused("publish", ifc.ADAPTER_UNKNOWN,
                                 "the adapter carries no field write")
-        try:
-            view = adapter.read_field(record.ticket_key, FIELD)
-        except ifc.InterfaceRefused as exc:
-            raise RecordRefused(
-                "publish", exc.code,
-                "the field's version was not read (%s): a write over an unknown "
-                "version can destroy another's value" % exc.code) from None
         key = intent_key or "%sfield:%s:%s" % (KEY_PREFIX, record.ticket_key,
                                                record.record_hash[:12])
         _text("publish", "intent_key", key, required=True)
         value = record.record_hash
+        stored = writer.intent(key[len(KEY_PREFIX):]
+                               if key.startswith(KEY_PREFIX) else key)
+        if stored is not None and stored.expected_version is not None:
+            # the same key again: the version of the first attempt, never a fresh
+            # read (the writer refuses a re-based key, and rightly)
+            version = stored.expected_version
+        else:
+            try:
+                version = adapter.read_field(record.ticket_key, FIELD).version
+            except ifc.InterfaceRefused as exc:
+                raise RecordRefused(
+                    "publish", exc.code,
+                    "the field's version was not read (%s): a write over an "
+                    "unknown version can destroy another's value" % exc.code) \
+                    from None
         try:
             out = writer.send(
                 adapter,
                 lambda gated, intent: gated.set_field(
-                    record.ticket_key, FIELD, value, view.version, intent),
+                    record.ticket_key, FIELD, value, version, intent),
                 kind="field_write", target=record.ticket_key, body=value,
-                key=key, ticket_key=record.ticket_key)
+                key=key, ticket_key=record.ticket_key,
+                expected_version=version)
         except ifc.InterfaceRefused as exc:
             raise RecordRefused("publish", exc.code, exc.detail) from None
         if out.intent.state != "CONFIRMED":
@@ -834,7 +864,7 @@ class ClosureRecord:
                 "write, so the value there is not ours (PLN-A seam, field_write)"
                 % (FIELD, value))
         return {"ticket": record.ticket_key, "field": FIELD, "value": value,
-                "expected_version": view.version, "intent_key": key,
+                "expected_version": version, "intent_key": key,
                 "sent": out.sent,
                 "remote_id": out.result.remote_id if out.result else None}
 

@@ -658,6 +658,7 @@ class BenchTracker:
                 "unwritable_field": "estimate",
                 "second_ticket_key": "PROJ-8",
                 "field_name": "assignment",
+                "raw_states": {"PROJ-1": "In Progress"},
                 "tracker_settings": {"done_statuses": "present",
                                      "owner_only:Done": "present",
                                      "owner_only:Won't Do": "present",
@@ -666,8 +667,8 @@ class BenchTracker:
 
     def __init__(self):
         self.tickets = {
-            "PROJ-1": ifc.TicketView("PROJ-1", "CODING", 2, title="a ticket",
-                                     body="the body"),
+            "PROJ-1": ifc.TicketView("PROJ-1", "In Progress", 2,
+                                     title="a ticket", body="the body"),
             "PROJ-7": ifc.TicketView("PROJ-7", "CODING", 1,
                                      dependencies=("PROJ-1",)),
             "PROJ-8": ifc.TicketView("PROJ-8", "CODING", 1),
@@ -714,7 +715,8 @@ class BenchTracker:
         page = query.get("page") or 1
         size = query.get("page_size") or 50
         board = [self.tickets[key] for key in query["keys"]
-                 if key in self.tickets and self.tickets[key].state != "DONE"]
+                 if key in self.tickets
+                 and key not in ("PROJ-2", "PROJ-3", "PROJ-9")]
         return board[(page - 1) * size:page * size]
 
     def read_settings(self):
@@ -783,9 +785,18 @@ class BenchTracker:
         if not intent_key:
             raise ifc.InterfaceRefused("TrackerAdapter", "comment",
                                        ifc.INTENT_KEY_REQUIRED)
-        self.keys[intent_key] = ifc.Found(intent_key, "c-1", "comment")
-        return ifc.Delivery("written", key=intent_key, remote_id="c-1",
-                            read_back=body)
+        spent = self.keys.get(intent_key)
+        if spent is not None and spent.kind == "comment":
+            return ifc.Delivery("written", key=intent_key,
+                                remote_id=spent.remote_id, read_back=body)
+        self._comment += 1
+        comment = ifc.Comment("c-%d" % self._comment, "author-1", "t",
+                              body=body, key=intent_key)
+        self.comments.setdefault(key, []).append(comment)
+        self.keys[intent_key] = ifc.Found(intent_key, comment.comment_id,
+                                          "comment")
+        return ifc.Delivery("written", key=intent_key,
+                            remote_id=comment.comment_id, read_back=body)
 
     def transition(self, key, state, source_id, intent_key):
         if not key or not source_id:
@@ -797,6 +808,12 @@ class BenchTracker:
         if not intent_key:
             raise ifc.InterfaceRefused("TrackerAdapter", "transition",
                                        ifc.INTENT_KEY_REQUIRED)
+        current = self.tickets[key].state
+        if current == "In Progress":
+            current = "CODING"
+        if not suite._moves(current, state):
+            raise ifc.InterfaceRefused("TrackerAdapter", "transition",
+                                       ifc.ILLEGAL_TRANSITION, state)
         self.keys[intent_key] = ifc.Found(intent_key, "t-1", "transition")
         return ifc.Delivery("written", key=intent_key)
 
@@ -1248,7 +1265,7 @@ class ReadinessSettingsAndReplayTest(unittest.TestCase):
             def list_ready(self, query):
                 if (query.get("page") or 1) == 2:
                     return [self.tickets["PROJ-1"]]
-                return super().list_ready(dict(query, page=1, page_size=50))
+                return super().list_ready(dict(query, page=1, page_size=2))
 
         self.fails(Stale(), "TrackerAdapter",
                    "every page of the board is offered, nothing judged",
@@ -1293,6 +1310,23 @@ class ReadinessSettingsAndReplayTest(unittest.TestCase):
         self.fails(PagesFirst(), "TrackerAdapter",
                    "every page of the board is offered, nothing judged",
                    "are finished or not in the selection")
+
+    def test_a_board_that_rewrites_the_status_text_fails(self):
+        class Lowered(BenchTracker):
+            """Answers the board in lower case: the platform's text, rewritten."""
+
+            def list_ready(self, query):
+                return [dataclasses.replace(ticket,
+                                            state=ticket.state.lower())
+                        for ticket in super().list_ready(query)]
+
+            def read_ticket(self, key):
+                view = super().read_ticket(key)
+                return dataclasses.replace(view, state=view.state.lower())
+
+        self.fails(Lowered(), "TrackerAdapter",
+                   "every page of the board is offered, nothing judged",
+                   "the tracker's own text, unchanged")
 
     def test_a_board_that_loses_the_state_or_the_dependencies_fails(self):
         class Bare(BenchTracker):
@@ -1473,6 +1507,40 @@ class ReadinessSettingsAndReplayTest(unittest.TestCase):
                       "a run states its time, and two runs keep their order"
                       ).run(Fractions())
 
+    def test_a_missing_or_empty_seed_fails_and_names_it(self):
+        """A2: every seed is required, and a missing or empty one is named."""
+        class Bare(unittest.TestCase):
+            def runTest(self):
+                pass
+
+        seeds = {name: value for name, value in
+                 BenchTracker().contract_seed().items()
+                 if name not in suite.SEED_DEFAULTS}
+        for name, value in sorted(seeds.items()):
+            for form in ("missing", "empty"):
+                if form == "empty" and not isinstance(value, (str, dict, list,
+                                                              tuple)):
+                    continue
+                with self.subTest(seed=name, form=form):
+                    class Dropped(BenchTracker):
+                        def contract_seed(self):
+                            carried = dict(BenchTracker().contract_seed())
+                            if form == "missing":
+                                carried.pop(name, None)
+                            elif isinstance(value, dict):
+                                carried[name] = {}
+                            elif isinstance(value, (list, tuple)):
+                                carried[name] = type(value)()
+                            else:
+                                carried[name] = ""
+                            return carried
+
+                    with self.assertRaises(AssertionError) as caught:
+                        suite.check_scenarios(Bare(), "TrackerAdapter",
+                                              factory=Dropped)
+                    self.assertIn(name, str(caught.exception),
+                                  f"a {form} {name} did not name the seed")
+
     def test_a_note_left_behind_by_a_refused_write_fails(self):
         class NotesAnyway(BenchTracker):
             """Writes the note before the version check: a refused write leaves it."""
@@ -1487,7 +1555,7 @@ class ReadinessSettingsAndReplayTest(unittest.TestCase):
 
         self.fails(NotesAnyway(), "TrackerAdapter",
                    "a replayed field write is refused",
-                   "a refused write left its note behind")
+                   "a second note")
 
     def test_a_settings_read_that_drops_a_name_fails(self):
         class Short(BenchTracker):
@@ -1568,7 +1636,7 @@ class ReadinessSettingsAndReplayTest(unittest.TestCase):
                 return delivery
 
         self.fails(Applies(), "TrackerAdapter", "a replayed field write is refused",
-                   "wrote a second value")
+                   "a second note")
         self.fails(NoReadBack(), "TrackerAdapter",
                    "a replayed field write is refused", "must carry the value")
         self.fails(AnotherReadBack(), "TrackerAdapter",
