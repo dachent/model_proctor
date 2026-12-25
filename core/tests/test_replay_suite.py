@@ -145,6 +145,101 @@ def late_detector(window):
     return {"verdict": None, "evidence": {}}
 
 
+OUTPUT = {"schema": "bvh.replay.output/1", "family": "R4",
+          "verdict": "PASS", "counts": {"pass": 1, "fail": 0, "not_measured": 0},
+          "cases": [{"case_id": "R4-wide-arms", "path": "R4-wide-arms.jsonl",
+                     "family": "R4", "status": "pass", "rows": 3,
+                     "sha256": "0" * 64, "owner_step": "S7a", "detail": ""}]}
+
+
+class Judgement(unittest.TestCase):
+    """What one output file's bytes are worth, in one place (ruling G2)."""
+
+    def test_one_pure_judgement_of_eight_shapes(self):
+        cases = {
+            "good": (json.dumps(OUTPUT).encode(), "PASS"),
+            "fail": (json.dumps(dict(OUTPUT, verdict="FAIL")).encode(), "FAIL"),
+            "empty": (b"", "UNUSABLE"),
+            "{}": (b"{}", "UNUSABLE"),
+            "[]": (b"[]", "UNUSABLE"),
+            "half written": (json.dumps(OUTPUT).encode()[:-7], "UNUSABLE"),
+            "incomplete": (json.dumps(dict(OUTPUT, verdict="INCOMPLETE")).encode(),
+                           "UNUSABLE"),
+            "an unknown word": (json.dumps(dict(OUTPUT, verdict="OK")).encode(),
+                                "UNUSABLE"),
+            "another schema": (json.dumps(dict(OUTPUT, schema="x/1")).encode(),
+                               "UNUSABLE"),
+            "a case without its fields": (
+                json.dumps(dict(OUTPUT, cases=[{"case_id": "x"}])).encode(),
+                "UNUSABLE"),
+            "counts as a list": (json.dumps(dict(OUTPUT, counts=[])).encode(),
+                                 "UNUSABLE"),
+        }
+        for name, (data, want) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(replay_suite.judge_output(data), want)
+
+
+class Sidecars(unittest.TestCase):
+    """The window carries the fixture's own sidecars, and only its own (G5)."""
+
+    def corpus(self, root):
+        root = Path(root)
+        (root / "fixtures").mkdir(parents=True)
+        (root / "sidecars").mkdir()
+        for stem in ("R4-wide-arms", "R4-calm-arms"):
+            lines = [{"_meta": "unit", "events": 2},
+                     {"offset": 1, "time_ms": 1000, "type": "agent.text",
+                      "case": stem, "text": "one"},
+                     {"offset": 2, "time_ms": 2000, "type": "agent.text",
+                      "case": stem, "text": "two"}]
+            (root / "fixtures" / (stem + ".jsonl")).write_text(
+                "\n".join(json.dumps(line) for line in lines) + "\n",
+                encoding="utf-8")
+        (root / "fixtures" / "expectations.json").write_text(json.dumps(
+            {"R4-wide-arms": {"verdict": "IDLE_WITH_READY_WORK",
+                              "must_precede_time_ms": 3000},
+             "R4-calm-arms": {"verdict": None}}), encoding="utf-8")
+        for stem, ready in (("R4-wide-arms", 3), ("R4-calm-arms", 0)):
+            (root / "sidecars" / ("ready-" + stem + ".json")).write_text(
+                json.dumps({"schema": "bvh.replay.ready/1", "family": "R4",
+                            "fixture": stem, "assumption": True, "cap": 2,
+                            "ready": [{"id": str(index)} for index in range(ready)]}),
+                encoding="utf-8")
+        return root / "fixtures"
+
+    def test_each_fixture_is_judged_with_its_own_sidecar(self):
+        with tempfile.TemporaryDirectory() as folder:
+            corpus = self.corpus(folder)
+            seen = {}
+
+            def decide(window):
+                case = window["events"][0].get("case")
+                sidecars = window.get("sidecars") or {}
+                seen[case] = sorted(sidecars)
+                ready = sum(len(one.get("ready") or [])
+                            for one in sidecars.values())
+                if case == "R4-wide-arms" and ready >= 3:
+                    return {"verdict": "IDLE_WITH_READY_WORK"}
+                return {"verdict": None}
+
+            report = replay_suite.run_suite(corpus, decide, families=["R4"])
+        self.assertEqual(seen, {"R4-wide-arms": ["ready-R4-wide-arms.json"],
+                                "R4-calm-arms": ["ready-R4-calm-arms.json"]})
+        self.assertEqual(report.verdict, "PASS", report.summary())
+
+    def test_a_sidecar_of_another_shape_refuses_the_case(self):
+        with tempfile.TemporaryDirectory() as folder:
+            corpus = self.corpus(folder)
+            (corpus.parent / "sidecars" / "broken.json").write_text(
+                "{not json", encoding="utf-8")
+            report = replay_suite.run_suite(corpus, lambda window: {},
+                                            families=["R4"])
+        self.assertEqual(report.verdict, "FAIL", report.summary())
+        self.assertIn("sidecar_invalid",
+                      " ".join(entry.detail for entry in report.entries))
+
+
 class _Temp(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="s11-runner-"))
