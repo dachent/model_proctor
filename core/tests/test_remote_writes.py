@@ -175,14 +175,18 @@ class Project:
 
 
 def send(writer, adapter, *, key=None, body="a note", kind="comment",
-         target="PROJ-1", ttl_seconds=60, call=None):
+         target="PROJ-1", ttl_seconds=60, call=None, expected_version=None):
     if call is None:
         def call(gated, intent_key):
             return gated.comment(target, remote_writes.body_with_key(
                 body, intent_key), intent_key)
 
+    options = {}
+    if kind == "field_write":
+        options.update(expected_version=expected_version,
+                       key_placement="field:assignment")
     return writer.send(adapter, call, kind=kind, target=target, body=body,
-                       key=key, ttl_seconds=ttl_seconds)
+                       key=key, ttl_seconds=ttl_seconds, **options)
 
 
 class _Base(unittest.TestCase):
@@ -396,8 +400,12 @@ class KindTableTest(_Base):
                 return a.comment(target, remote_writes.body_with_key(
                     "a note", k), k)
 
+        options = {}
+        if kind == "field_write":
+            options.update(expected_version=version,
+                           key_placement="field:assignment")
         outcome = case.writer.send(adapter, call, kind=kind, target=target,
-                                   body=body, key=key)
+                                   body=body, key=key, **options)
         self.assertEqual(outcome.intent.state, "CONFIRMED",
                          (kind, outcome.why))
         self.assertEqual(outcome.result.outcome, "LANDED", kind)
@@ -1221,6 +1229,96 @@ class Round4Test(_Base):
                                       expected_version="7",
                                       key_placement="field:assignment")
         self.assertEqual(caught.exception.code, ifc.DUPLICATE_EVENT)
+
+    def test_a_landed_field_write_without_its_note_gets_the_note_once(self):
+        """W2: the note is part of settling; a second settle posts none."""
+        class Fields(adapter_doubles.StrictTracker):
+            def __init__(self):
+                super().__init__()
+                self.value = ""
+                self.version = "0"
+                self.notes = []
+                self.posts = 0
+
+            def set_field(self, key, field, value, expected_version, intent_key):
+                self.value = value
+                self.version = "1"
+                raise RuntimeError("the note did not go out")
+
+            def read_field(self, key, field):
+                return ifc.FieldView(self.value, self.version)
+
+            def comment(self, key, body, intent_key):
+                self.posts += 1
+                self.notes.append(ifc.Comment("c-%d" % self.posts, "bot", "t",
+                                              body=body, key=intent_key))
+                return ifc.Delivery("read_back", key=intent_key,
+                                    remote_id="c-%d" % self.posts)
+
+            def lookup_by_key(self, intent_key):
+                raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
+                                           ifc.KEY_LOOKUP_MISSING)
+
+            def read_comments(self, key):
+                return list(self.notes)
+
+            def read_ticket(self, key):
+                return ifc.TicketView(key, "CODING", 0)
+
+        remote = Fields()
+        adapter = self.project.gate.gated_tracker(remote)
+
+        def call(gated, intent_key):
+            return gated.set_field("PROJ-1", "assignment", "ours", "0",
+                                   intent_key)
+
+        outcome = self.project.writer.send(
+            adapter, call, kind="field_write", target="PROJ-1", body="ours",
+            key="bvh:note", ttl_seconds=60, expected_version="0",
+            key_placement="field:assignment")
+        self.assertEqual(outcome.intent.state, "CONFIRMED", outcome.why)
+        self.assertEqual(remote.posts, 1, "the note was not written")
+        self.assertEqual([one.key for one in remote.notes], ["bvh:note"],
+                         "the note carries the intent's own key")
+        # a second settle posts none: the note is already there
+        self.project.writer.settle(adapter, outcome.intent, None)
+        self.assertEqual(remote.posts, 1, "a second settle posted a second note")
+
+    def test_a_kill_between_the_note_and_the_row_posts_no_second_note(self):
+        """W2: the note is there, the row is not; the next settle posts none."""
+        class Fields(adapter_doubles.StrictTracker):
+            def __init__(self):
+                super().__init__()
+                self.value = ""
+                self.version = "0"
+                self.notes = [ifc.Comment("c-1", "bot", "t", body="the field write",
+                                          key="bvh:killed")]
+                self.posts = 0
+
+            def read_field(self, key, field):
+                return ifc.FieldView(self.value, self.version)
+
+            def comment(self, key, body, intent_key):
+                self.posts += 1
+                return ifc.Delivery("read_back", key=intent_key)
+
+            def lookup_by_key(self, intent_key):
+                raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
+                                           ifc.KEY_LOOKUP_MISSING)
+
+            def read_comments(self, key):
+                return list(self.notes)
+
+        remote = Fields()
+        adapter = self.project.gate.gated_tracker(remote)
+        intent, mode, _ = self.project.writer.begin(
+            adapter, "field_write", "PROJ-1", body="ours", key="bvh:killed",
+            expected_version="0", key_placement="field:assignment")
+        self.assertEqual(mode, "new")
+        remote.value, remote.version = "ours", "1"
+        self.project.writer.settle(adapter, intent, None)
+        self.assertEqual(remote.posts, 0,
+                         "a settle posted a note that was already there")
 
     def test_a_tracker_status_write_confirms_on_transition(self):
         remote = Remote(self.project.remote_path, kind="transition")

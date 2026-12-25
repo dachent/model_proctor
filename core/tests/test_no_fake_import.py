@@ -18,7 +18,7 @@ import warnings
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-FAKES = ("fakes", "fake_tracker", "fake_code_host")
+FAKES = ("fakes", "fake_tracker", "fake_code_host", "honest_tracker")
 # The directories that hold shipped code. `core/tests` holds the fakes and their
 # callers, so it is not a product tree.
 PRODUCT = ("core", "packages", "harnesses", "scripts", "evals")
@@ -89,7 +89,8 @@ class Walker(unittest.TestCase):
                            "a walk of the product found almost nothing")
 
     def test_the_fakes_live_under_the_test_tree_and_nowhere_else(self):
-        for name in ("fake_tracker.py", "fake_code_host.py"):
+        for name in ("fake_tracker.py", "fake_code_host.py",
+                     "honest_tracker.py"):
             places = [path.relative_to(ROOT).as_posix()
                       for path in ROOT.rglob(name)
                       if ".git" not in path.parts]

@@ -1732,9 +1732,10 @@ class FieldWriteThroughRemoteWriterTest(unittest.TestCase):
             return watched.set_field("PROJ-1", "assignment", "permit-9", "0",
                                      intent_key)
 
-        outcome = self.project.writer.send(gated, call, kind="field_write",
-                                           target="PROJ-1", body="permit-9",
-                                           key="bvh:field-1")
+        outcome = self.project.writer.send(
+            gated, call, kind="field_write", target="PROJ-1", body="permit-9",
+            key="bvh:field-1", expected_version="0",
+            key_placement="field:assignment")
         self.assertEqual(outcome.intent.state, "CONFIRMED", outcome.why)
         self.assertEqual(outcome.result.outcome, "LANDED", outcome.why)
         self.assertEqual(list(remote.objects()), ["F-1"],

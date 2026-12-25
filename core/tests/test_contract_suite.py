@@ -783,9 +783,18 @@ class BenchTracker:
         if not intent_key:
             raise ifc.InterfaceRefused("TrackerAdapter", "comment",
                                        ifc.INTENT_KEY_REQUIRED)
-        self.keys[intent_key] = ifc.Found(intent_key, "c-1", "comment")
-        return ifc.Delivery("written", key=intent_key, remote_id="c-1",
-                            read_back=body)
+        spent = self.keys.get(intent_key)
+        if spent is not None and spent.kind == "comment":
+            return ifc.Delivery("written", key=intent_key,
+                                remote_id=spent.remote_id, read_back=body)
+        self._comment += 1
+        comment = ifc.Comment("c-%d" % self._comment, "author-1", "t",
+                              body=body, key=intent_key)
+        self.comments.setdefault(key, []).append(comment)
+        self.keys[intent_key] = ifc.Found(intent_key, comment.comment_id,
+                                          "comment")
+        return ifc.Delivery("written", key=intent_key,
+                            remote_id=comment.comment_id, read_back=body)
 
     def transition(self, key, state, source_id, intent_key):
         if not key or not source_id:
@@ -1473,6 +1482,56 @@ class ReadinessSettingsAndReplayTest(unittest.TestCase):
                       "a run states its time, and two runs keep their order"
                       ).run(Fractions())
 
+    def test_a_missing_or_empty_seed_fails_and_names_it(self):
+        """A2: every seed is required, and a missing or empty one is named."""
+        class Bare(unittest.TestCase):
+            def runTest(self):
+                pass
+
+        seeds = {name: value for name, value in
+                 BenchTracker().contract_seed().items()
+                 if name not in suite.SEED_DEFAULTS}
+        for name, value in sorted(seeds.items()):
+            for form in ("missing", "empty"):
+                if form == "empty" and not isinstance(value, (str, dict, list,
+                                                              tuple)):
+                    continue
+                with self.subTest(seed=name, form=form):
+                    class Dropped(BenchTracker):
+                        def contract_seed(self):
+                            carried = dict(BenchTracker().contract_seed())
+                            if form == "missing":
+                                carried.pop(name, None)
+                            elif isinstance(value, dict):
+                                carried[name] = {}
+                            elif isinstance(value, (list, tuple)):
+                                carried[name] = type(value)()
+                            else:
+                                carried[name] = ""
+                            return carried
+
+                    with self.assertRaises(AssertionError) as caught:
+                        suite.check_scenarios(Bare(), "TrackerAdapter",
+                                              factory=Dropped)
+                    self.assertIn(name, str(caught.exception),
+                                  f"a {form} {name} did not name the seed")
+
+    def test_a_note_left_behind_by_a_refused_write_fails(self):
+        class NotesAnyway(BenchTracker):
+            """Writes the note before the version check: a refused write leaves it."""
+
+            def set_field(self, key, field, value, expected_version, intent_key):
+                self._comment += 1
+                self.comments.setdefault(key, []).append(
+                    ifc.Comment("c-%d" % self._comment, "author-1", "t",
+                                body=value, key=intent_key))
+                return super().set_field(key, field, value, expected_version,
+                                         intent_key)
+
+        self.fails(NotesAnyway(), "TrackerAdapter",
+                   "a replayed field write is refused",
+                   "a second note")
+
     def test_a_settings_read_that_drops_a_name_fails(self):
         class Short(BenchTracker):
             def read_settings(self):
@@ -1552,7 +1611,7 @@ class ReadinessSettingsAndReplayTest(unittest.TestCase):
                 return delivery
 
         self.fails(Applies(), "TrackerAdapter", "a replayed field write is refused",
-                   "wrote a second value")
+                   "a second note")
         self.fails(NoReadBack(), "TrackerAdapter",
                    "a replayed field write is refused", "must carry the value")
         self.fails(AnotherReadBack(), "TrackerAdapter",
@@ -1589,6 +1648,36 @@ class ReadinessSettingsAndReplayTest(unittest.TestCase):
         self.assertIn(("CodeHost",
                        "the branch restrictions are read with their state"),
                       scenarios)
+
+
+class SentencesTest(unittest.TestCase):
+    """S1: every numbered sentence of the adapter text has one scenario, and back."""
+
+    def numbers_in_the_text(self):
+        import re
+        text = (ROOT / "core" / "interfaces.py").read_text(encoding="utf-8")
+        return {"T" + one for one in re.findall(r"\[T(\d+)\]", text)}
+
+    def test_every_number_in_the_text_has_a_scenario(self):
+        numbered = self.numbers_in_the_text()
+        self.assertTrue(numbered, "the adapter text carries no numbers")
+        self.assertEqual(numbered, set(suite.SENTENCES),
+                         "a number in the text has no scenario, or a scenario "
+                         "has no number in the text")
+
+    def test_every_number_names_a_scenario_that_exists(self):
+        names = {scenario.name for scenario in suite.SCENARIOS}
+        for number, name in sorted(suite.SENTENCES.items()):
+            with self.subTest(number=number):
+                self.assertIn(name, names, f"{number} names a scenario that is "
+                                           "not in the suite")
+
+    def test_every_number_names_a_wrong_adapter_in_the_step_document(self):
+        doc = (ROOT / "docs" / "steps" / "S-PLN-A.md").read_text(encoding="utf-8")
+        for number in sorted(suite.SENTENCES):
+            with self.subTest(number=number):
+                self.assertIn(number, doc, f"{number} has no wrong adapter in "
+                                           "the step document")
 
 
 class StubModeTest(unittest.TestCase):
