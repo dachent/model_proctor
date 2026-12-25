@@ -543,8 +543,8 @@ def write(conn, store, record, *, ticket=None):
     return event_id
 
 
-def verdict_for(table, *, models=None, environ=None, read_profile=None,
-                governor=None):
+def verdict_for(table, *, models=None, environ=None, lock=None, observed=None,
+                read_profile=None, governor=None):
     """The callable P2's dispatch asks for (Y1: one contract).
 
     `bound(target, *, models, lock, observed)` — the dispatch target, the roster
@@ -558,17 +558,36 @@ def verdict_for(table, *, models=None, environ=None, read_profile=None,
     (review 1, ruling 9).
     """
     roster = models
+    locked_at_install = lock
+    observed_at_install = observed
 
-    def bound(target=None, *, models=None, lock=None, observed=None):
+    def bound(target=None, *, models=None, lock=None, observed=None, seat=None,
+              ticket=None):
+        """The contract: `(target, models=…, lock=…, observed=…)` (Y1).
+
+        `seat=` and `ticket=` name the seat and the ledger row when the caller is
+        not the tick (S7a-C's own cases); the lock and the readings are the
+        caller's, and the ones given at install are used only when it gives
+        none — the tick always gives both, once a tick.
+        """
         if models is None:
-            raise SeatRefused("verdict_for", ifc.ARGUMENT_MISSING,
-                              "the roster is the tick's to give: models= is "
-                              "required, and an empty list refuses")
+            # absent falls back to the roster given at install; an EMPTY list is
+            # what the catalog answered and refuses (Q1). The tick always passes
+            # its own list, so this fallback is for a caller outside the tick.
+            models = roster
+            if models is None:
+                raise SeatRefused("verdict_for", ifc.ARGUMENT_MISSING,
+                                  "no roster: neither the call nor the install "
+                                  "names one")
+        if lock is None:
+            lock = locked_at_install
+        if observed is None:
+            observed = observed_at_install
         parent = governor if governor is not None else (
             target if hasattr(target, "_store") else None)
-        name = getattr(target, "seat", None) or ORCHESTRATOR
+        name = seat or getattr(target, "seat", None) or ORCHESTRATOR
         at = parent.now() if parent is not None else None
-        key = getattr(target, "key", None)
+        key = ticket or getattr(target, "key", None)
         chosen = models
         try:
             verdict = preflight(name, table=table, models=chosen,
