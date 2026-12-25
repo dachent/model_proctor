@@ -881,6 +881,85 @@ class Serial(Base):
         self.assertTrue(world.do_close().confirmed)
 
 
+class Hooked(adapter_doubles.StrictTracker):
+    """The strict tracker, with one act of the world after its transition (C6)."""
+
+    hook = None
+
+    def transition(self, key, state, source_id, intent_key):
+        delivery = super().transition(key, state, source_id, intent_key)
+        if callable(self.hook):
+            self.hook(key)
+        return delivery
+
+
+class Moved(Base):
+    """A fact that moves while the tracker is called is recorded, not hidden (C6)."""
+
+    def _hooked(self, hook):
+        world = self.world()
+        created = world.tracker
+        created.__class__ = Hooked
+        created.hook = hook
+        issued = world.issue()
+        return world, issued
+
+    def test_a_record_cleared_during_the_call_closes_with_a_finding_and_a_page(self):
+        holder = {}
+
+        def hook(ticket):
+            store = holder["store"]
+            store.clear_record(holder["conn"], ticket, "amended during the call",
+                               expected_revision=store.revision(holder["conn"],
+                                                                ticket))
+
+        world, issued = self._hooked(hook)
+        holder.update(store=world.store, conn=world.conn)
+        closed = world.do_close()
+        self.assertTrue(closed.confirmed, closed.as_dict())
+        self.assertEqual(world.ledger.current_state(world.conn, "ticket",
+                                                    TICKET), "DONE")
+        findings = world.store.open_findings(world.conn, TICKET)
+        self.assertEqual(len(findings), 1)
+        self.assertIn("record", findings[0].summary.lower())
+        pages = [one for one in world.tracker.comments[TICKET]
+                 if (one.body or "").startswith("comment: %s" % TICKET)
+                 and "finding" in (one.body or "")]
+        self.assertTrue(pages, "no page named the finding")
+
+    def test_a_verdict_that_moves_during_the_call_closes_with_a_finding(self):
+        def hook(ticket):
+            world.ledger.record_ab_run(world.conn, "MV-A", "A", "a" * 40,
+                                       "m" * 64, sprint="s2",
+                                       status="complete")
+            world.ledger.record_ab_run(world.conn, "MV-B", "B", "b" * 40,
+                                       "m" * 64, sprint="s2",
+                                       status="complete")
+            world.ledger.record_verdict(
+                world.conn, verdict_id="MV-V", sprint="s2", a_run="MV-A",
+                a_tree_sha="a" * 40, verdict="FAIL",
+                compared_paths=["pkg/a.py"], b_run="MV-B", b_tree_sha="b" * 40,
+                planted_checked=1, items=[("MV-I", "pkg/a.py", "changed")])
+
+        world, issued = self._hooked(hook)
+        closed = world.do_close()
+        self.assertTrue(closed.confirmed, closed.as_dict())
+        self.assertEqual(len(world.store.open_findings(world.conn, TICKET)), 1)
+
+    def test_a_finding_opened_during_the_call_closes_with_a_finding(self):
+        def hook(ticket):
+            world.store.record_finding(world.conn, "F-LATE", ticket, "review",
+                                       "opened during the call",
+                                       owner_ticket=SECOND)
+
+        world, issued = self._hooked(hook)
+        closed = world.do_close()
+        self.assertTrue(closed.confirmed, closed.as_dict())
+        open_now = [one.finding_id
+                    for one in world.store.open_findings(world.conn, TICKET)]
+        self.assertIn("F-LATE", open_now)
+
+
 class Ordinary(Base):
     def test_the_normal_way(self):
         world = self.world()

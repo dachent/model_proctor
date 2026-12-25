@@ -861,13 +861,32 @@ class DoneGate:
                                                      ticket)
             made = self._ledger.advance_ticket(self._conn, ticket, "DONE",
                                               expected, at=at or "")
+            finding_id = None
             if moved:
+                finding_id = "close-moved:%s:%s" % (ticket,
+                                                    record.record_hash[:12])
                 self._records._store.record_finding(
-                    self._conn, "close-moved:%s:%s" % (ticket,
-                                                       record.record_hash[:12]),
-                    ticket, "governor",
+                    self._conn, finding_id, ticket, "governor",
                     "closed after the write with a fact that moved: %s"
                     % "; ".join(moved))
+        paged = None
+        if finding_id is not None and self._writer is not None:
+            # one page for the owner: the move is theirs to see (C6)
+            body = jira_adapter.comment_note(
+                ticket, "\nthe ticket closed while a fact it closed on moved "
+                        "(%s); finding %s is open for it"
+                        % ("; ".join(moved), finding_id))
+            key = "%spage:%s:%s" % (remote_writes.KEY_PREFIX, ticket,
+                                    record.record_hash[:12])
+            try:
+                out = self._writer.send(
+                    self._adapter,
+                    lambda gated, intent: gated.comment(ticket, body, intent),
+                    kind="page", target=ticket, body=body, key=key,
+                    ticket_key=ticket)
+                paged = out.intent.state == "CONFIRMED"
+            except ifc.InterfaceRefused:
+                paged = False
         return Closed(ticket=ticket, state=CONFIRMED,
                       observed=outcome.observed, why=outcome.why,
                       record_hash=record.record_hash, grant_id=grant.grant_id,
@@ -957,6 +976,12 @@ class DoneGate:
                 verdict = closure_verdict.assess(self._conn, record.verdict_id)
             except closure_verdict.VerdictRefused:
                 verdict = None
+            if verdict is not None and verdict.sprint:
+                latest = closure_verdict.latest_verdict(self._conn,
+                                                        verdict.sprint)
+                if latest is None or latest["id"] != record.verdict_id:
+                    moved.append("the verdict (the sprint's latest is %r)"
+                                 % (latest["id"] if latest else None))
             rule, _source = self._records.verbatim_rule(ruling_id)
             body = self._adapter.read_ticket(ticket).body
             ok, why = closure_record.is_current(record, body, verdict, rule)
