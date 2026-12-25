@@ -42,12 +42,21 @@ manifest, and that manifest names every leg — each suite, each workflow with i
 test step, and at least one output.
 
 **6. A project whose last runs never ended well is named before the sprint**, not
-at admission. `--pre-sprint` reads the project's run reports, orders them by their
-own `finished_at`, takes the most recent `last_runs.window`, and names the project
-when **none** of them ended well (status `complete`, no failing or erroring test).
-Fewer readable runs than the window is `ab_last_runs_short`: a short history is
-not evidence. A report that cannot be read, or that holds no test result, is a run
-that did not end well — the aborted run is exactly the one this names.
+at admission. `--pre-sprint` reads the project's run reports, orders them by the
+moment each one started (the report's own `started_at`, compared in UTC, then its
+attempt), takes the newest `last_runs.window` distinct runs, and names the project
+when **none** of them ended well (status `complete`, no failing or erroring test):
+one good run in the window is enough. Fewer distinct runs than the window is
+`ab_last_runs_short`: a short history is not evidence. A report that cannot be
+read, or that carries no readable `started_at`, is a run that did not end well —
+the aborted run is exactly the one this names.
+
+**Note on the field.** `scripts/run_report.py` writes `started_at` into every
+per-suite report (the moment that suite's run began, UTC with `Z`) and `join`
+writes the **earliest** of them into the arm report; a joined report that carries
+none is reported as none, never invented. The field is outside everything a
+verdict reads: a test in `core/tests/test_sprint_ab.py` shows `collect` and
+`compare` give the same answer with it, without it and with a byte-different time.
 
 Exit status: 0 the gate passed, 1 refused.
 
@@ -60,6 +69,7 @@ CLI:
   python packages/arguspilot/ab_spec.py --pre-sprint --project <name> --report <r.json>
 """
 import argparse
+import datetime
 import json
 import os
 import subprocess
@@ -76,6 +86,7 @@ import gate_base  # noqa: E402
 import sprint_ab  # noqa: E402
 from ab_git import AbRefused, facts  # noqa: E402
 from ab_table import results_of  # noqa: E402
+from publish_gate import git_env  # noqa: E402
 
 # The controls this module ships; core/control_registry.py scans it.
 CONTROLS = (
@@ -284,7 +295,7 @@ def worktree_changes(repo_path):
         done = subprocess.run(
             ["git", "-C", str(repo_path), "status", "--porcelain",
              "--untracked-files=no"],
-            capture_output=True, text=True, timeout=180)
+            capture_output=True, text=True, timeout=180, env=git_env())
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise Refused("ab_spec_invalid",
                       "the repository cannot be read: %s" % type(exc).__name__) \
@@ -327,46 +338,63 @@ def _good_ending(report):
     return not any(result in RED for result in results_of(report).values())
 
 
-def _finished_at(report):
-    value = report.get("finished_at")
-    return value if isinstance(value, str) and value.strip() else None
+def _started_at(report):
+    """The moment a run started, from the report's own `started_at`, in UTC."""
+    value = report.get("started_at")
+    if not isinstance(value, str) or not value.strip() or value != value.strip():
+        return None
+    try:
+        parsed = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(datetime.timezone.utc)
 
 
 def last_runs(project, paths, policy):
-    """(named, short, detail): the window's runs, ordered by their own finish time."""
+    """(named, short, detail): the window's runs, by the moment each one started.
+
+    A project is named when **none** of the newest `last_runs.window` runs ended
+    well: one good run in the window is enough. Runs are ordered by their own
+    `started_at` compared as moments in UTC, then by attempt; the same run id and
+    attempt counts once; a run that carries no readable start time cannot be
+    placed or shown to have ended well, so it is named with the project.
+    """
     window = int((policy or DEFAULTS)["last_runs"]["window"])
     paths = list(paths)
-    if len(paths) < window:
-        return ([project or "the project"], True,
-                "%s has %d run report(s) for a window of %d: a short history is not "
-                "evidence" % (project or "the project", len(paths), window))
-    reports = []
-    unreadable = []
+    seen = {}
     for path in paths:
         try:
-            reports.append(sprint_ab.load_report(path, "history"))
+            report = sprint_ab.load_report(path, "history")
         except AbRefused as exc:
-            unreadable.append("%s: %s" % (Path(str(path)).name, exc.code))
-    undated = [index for index, one in enumerate(reports)
-               if _finished_at(one) is None]
-    if unreadable or undated:
-        # a run whose report cannot be read, or carries no finish time, is not a
-        # run that ended well: it is named, never passed over
-        why = unreadable + ["report %d names no finished_at" % (index + 1)
-                            for index in undated]
+            report = {"unreadable": "%s: %s" % (Path(str(path)).name, exc.code)}
+        key = (str(report.get("run_id")), report.get("attempt"))
+        seen.setdefault(key, report)
+    reports = list(seen.values())
+    if len(reports) < window:
+        return ([project or "the project"], True,
+                "%s has %d distinct run(s) for a window of %d: a short history is "
+                "not evidence" % (project or "the project", len(reports), window))
+    placed, unplaceable = [], []
+    for report in reports:
+        when = _started_at(report)
+        if when is None:
+            unplaceable.append(str(report.get("run_id")))
+        else:
+            placed.append((when, int(report.get("attempt") or 0), report))
+    if unplaceable:
         return ([project or "the project"], False,
-                "%s's last runs include runs that cannot be placed: %s"
-                % (project or "the project", "; ".join(why)))
-
-    def key(report):
-        return _finished_at(report) or ""
-
-    recent = sorted(reports, key=key, reverse=True)[:window]
-    if all(_good_ending(one) for one in recent):
+                "%s's runs include %s, which carry no readable started_at: a run "
+                "that cannot be placed is not a run that ended well"
+                % (project or "the project", ", ".join(sorted(unplaceable))))
+    placed.sort(key=lambda trio: (trio[0], trio[1]), reverse=True)
+    recent = [report for _when, _attempt, report in placed[:window]]
+    if any(_good_ending(one) for one in recent):
         return [], False, ""
     return ([project or "the project"], False,
-            "%s's last %d run(s) never ended well" % (project or "the project",
-                                                      len(recent)))
+            "%s's last %d run(s) never ended well: none of them ended complete with "
+            "nothing red" % (project or "the project", len(recent)))
 
 
 # ---------------------------------------------------------------------------
@@ -431,30 +459,40 @@ def check(spec, policy=None, stage="before_compare", history=None,
 
         # A ran on the base tree and ended complete, or B is not started on it.
         arms = ARMS if stage == "before_compare" else ARMS[:2]
-        reported = {}
+        seen = {}
         for arm in arms:
             named = (runs.get(arm) or {}).get("report") \
                 if isinstance(runs.get(arm), dict) else None
             if not isinstance(named, str) or not named:
                 raise Refused("ab_preregistration_missing",
                               "arm %r pre-registers no report" % arm)
-            reported[arm] = os.path.normcase(os.path.abspath(named))
             report = _report(named, arm)
-            if report["tree_sha"] != git.get("base_tree_sha") and arm != "candidate":
+            seen[arm] = (str(report.get("run_id")), report.get("attempt"))
+            if arm == "candidate":
+                if report["tree_sha"] != git.get("head_tree_sha"):
+                    raise Refused("ab_preregistration_missing",
+                                  "the candidate ran on tree %s, not on the frozen "
+                                  "head %s"
+                                  % (str(report["tree_sha"])[:7],
+                                     str(git.get("head_tree_sha"))[:7]))
+                continue
+            if report["tree_sha"] != git.get("base_tree_sha"):
                 raise Refused("ab_stale_a",
                               "%s ran on tree %s, not on the base tree %s: that A "
                               "describes another tree"
                               % (arm, str(report["tree_sha"])[:7],
                                  str(git.get("base_tree_sha"))[:7]))
-            if arm != "candidate" and report["status"] != GOOD_ENDING \
+            if report["status"] != GOOD_ENDING \
                     and decision.policy["comparability"]["a_status"] == GOOD_ENDING:
                 raise Refused("ab_a_not_complete",
                               "%s is %r, not %r: a run that did not end gives no "
                               "verdict" % (arm, report["status"], GOOD_ENDING))
-        if reported.get("repeat") == reported.get("reference"):
+        # one run given twice is not a noise floor: the compare refuses it too
+        if seen.get("repeat") == seen.get("reference"):
             raise Refused("ab_preregistration_missing",
-                          "A and its repeat name one report; the noise floor needs "
-                          "two runs, and compare refuses one run twice")
+                          "A and its repeat are run %s attempt %s twice; the noise "
+                          "floor needs two distinct runs"
+                          % (seen["reference"][0], seen["reference"][1]))
         _preregistration(spec, runs, git, stage)
         _waivers_check(spec, decision.policy)
 

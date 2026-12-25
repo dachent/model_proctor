@@ -133,16 +133,16 @@
       ],
       "seed": {
         "files": {
-          "good.json": "{\n  \"run_id\": \"8001\",\n  \"attempt\": 1,\n  \"sha\": \"1111111111111111111111111111111111111111\",\n  \"tree_sha\": \"2222222222222222222222222222222222222222\",\n  \"manifest_sha256\": \"3333333333333333333333333333333333333333333333333333333333333333\",\n  \"status\": \"complete\",\n  \"tests\": {\n    \"pear/tests/test_basket.py::Basket::test_add\": \"pass\"\n  },\n  \"outputs\": \"out-8001\",\n  \"finished_at\": \"2026-12-01T00:00:00Z\"\n}\n",
-          "last.json": "{\n  \"run_id\": \"8002\",\n  \"attempt\": 1,\n  \"sha\": \"1111111111111111111111111111111111111111\",\n  \"tree_sha\": \"2222222222222222222222222222222222222222\",\n  \"manifest_sha256\": \"3333333333333333333333333333333333333333333333333333333333333333\",\n  \"status\": \"incomplete\",\n  \"tests\": {\n    \"pear/tests/test_basket.py::Basket::test_add\": \"pass\"\n  },\n  \"outputs\": \"out-8002\",\n  \"finished_at\": \"2026-12-02T00:00:00Z\"\n}\n"
+          "good.json": "{\n  \"run_id\": \"8001\",\n  \"attempt\": 1,\n  \"sha\": \"1111111111111111111111111111111111111111\",\n  \"tree_sha\": \"2222222222222222222222222222222222222222\",\n  \"manifest_sha256\": \"3333333333333333333333333333333333333333333333333333333333333333\",\n  \"status\": \"complete\",\n  \"absent\": [],\n  \"tests\": {\n    \"pear/tests/test_basket.py::Basket::test_add\": \"pass\"\n  },\n  \"outputs\": \"out-8001/\",\n  \"started_at\": \"2026-12-01T00:00:00Z\"\n}\n",
+          "last.json": "{\n  \"run_id\": \"8002\",\n  \"attempt\": 1,\n  \"sha\": \"1111111111111111111111111111111111111111\",\n  \"tree_sha\": \"2222222222222222222222222222222222222222\",\n  \"manifest_sha256\": \"3333333333333333333333333333333333333333333333333333333333333333\",\n  \"status\": \"incomplete\",\n  \"absent\": [],\n  \"tests\": {\n    \"pear/tests/test_basket.py::Basket::test_add\": \"pass\"\n  },\n  \"outputs\": \"out-8002/\",\n  \"started_at\": \"2026-12-02T00:00:00Z\"\n}\n"
         },
         "expect_exit": 1,
         "expect_code": "ab_last_runs_bad"
       },
       "twin": {
         "files": {
-          "good.json": "{\n  \"run_id\": \"8001\",\n  \"attempt\": 1,\n  \"sha\": \"1111111111111111111111111111111111111111\",\n  \"tree_sha\": \"2222222222222222222222222222222222222222\",\n  \"manifest_sha256\": \"3333333333333333333333333333333333333333333333333333333333333333\",\n  \"status\": \"complete\",\n  \"tests\": {\n    \"pear/tests/test_basket.py::Basket::test_add\": \"pass\"\n  },\n  \"outputs\": \"out-8001\",\n  \"finished_at\": \"2026-12-01T00:00:00Z\"\n}\n",
-          "last.json": "{\n  \"run_id\": \"8002\",\n  \"attempt\": 1,\n  \"sha\": \"1111111111111111111111111111111111111111\",\n  \"tree_sha\": \"2222222222222222222222222222222222222222\",\n  \"manifest_sha256\": \"3333333333333333333333333333333333333333333333333333333333333333\",\n  \"status\": \"complete\",\n  \"tests\": {\n    \"pear/tests/test_basket.py::Basket::test_add\": \"pass\"\n  },\n  \"outputs\": \"out-8002\",\n  \"finished_at\": \"2026-12-02T00:00:00Z\"\n}\n"
+          "good.json": "{\n  \"run_id\": \"8001\",\n  \"attempt\": 1,\n  \"sha\": \"1111111111111111111111111111111111111111\",\n  \"tree_sha\": \"2222222222222222222222222222222222222222\",\n  \"manifest_sha256\": \"3333333333333333333333333333333333333333333333333333333333333333\",\n  \"status\": \"complete\",\n  \"absent\": [],\n  \"tests\": {\n    \"pear/tests/test_basket.py::Basket::test_add\": \"pass\"\n  },\n  \"outputs\": \"out-8001/\",\n  \"started_at\": \"2026-12-01T00:00:00Z\"\n}\n",
+          "last.json": "{\n  \"run_id\": \"8002\",\n  \"attempt\": 1,\n  \"sha\": \"1111111111111111111111111111111111111111\",\n  \"tree_sha\": \"2222222222222222222222222222222222222222\",\n  \"manifest_sha256\": \"3333333333333333333333333333333333333333333333333333333333333333\",\n  \"status\": \"complete\",\n  \"absent\": [],\n  \"tests\": {\n    \"pear/tests/test_basket.py::Basket::test_add\": \"pass\"\n  },\n  \"outputs\": \"out-8002/\",\n  \"started_at\": \"2026-12-02T00:00:00Z\"\n}\n"
         },
         "expect_exit": 0
       },
@@ -169,7 +169,7 @@
       "seed": {
         "files": {
           "policy.json": "{\n  \"schema\": \"bvh.ab.policy/1\",\n  \"last_runs\": {\n    \"window\": 3\n  }\n}\n",
-          "good.json": "{\n  \"run_id\": \"8101\",\n  \"attempt\": 1,\n  \"sha\": \"1111111111111111111111111111111111111111\",\n  \"tree_sha\": \"2222222222222222222222222222222222222222\",\n  \"manifest_sha256\": \"3333333333333333333333333333333333333333333333333333333333333333\",\n  \"status\": \"complete\",\n  \"tests\": {\n    \"pear/tests/test_basket.py::Basket::test_add\": \"pass\"\n  },\n  \"outputs\": \"out-8101\",\n  \"finished_at\": \"2026-12-01T00:00:00Z\"\n}\n"
+          "good.json": "{\n  \"run_id\": \"8101\",\n  \"attempt\": 1,\n  \"sha\": \"1111111111111111111111111111111111111111\",\n  \"tree_sha\": \"2222222222222222222222222222222222222222\",\n  \"manifest_sha256\": \"3333333333333333333333333333333333333333333333333333333333333333\",\n  \"status\": \"complete\",\n  \"absent\": [],\n  \"tests\": {\n    \"pear/tests/test_basket.py::Basket::test_add\": \"pass\"\n  },\n  \"outputs\": \"out-8101/\",\n  \"started_at\": \"2026-12-01T00:00:00Z\"\n}\n"
         },
         "expect_exit": 1,
         "expect_code": "ab_last_runs_short"
@@ -177,7 +177,7 @@
       "twin": {
         "files": {
           "policy.json": "{\n  \"schema\": \"bvh.ab.policy/1\",\n  \"last_runs\": {\n    \"window\": 1\n  }\n}\n",
-          "good.json": "{\n  \"run_id\": \"8101\",\n  \"attempt\": 1,\n  \"sha\": \"1111111111111111111111111111111111111111\",\n  \"tree_sha\": \"2222222222222222222222222222222222222222\",\n  \"manifest_sha256\": \"3333333333333333333333333333333333333333333333333333333333333333\",\n  \"status\": \"complete\",\n  \"tests\": {\n    \"pear/tests/test_basket.py::Basket::test_add\": \"pass\"\n  },\n  \"outputs\": \"out-8101\",\n  \"finished_at\": \"2026-12-01T00:00:00Z\"\n}\n"
+          "good.json": "{\n  \"run_id\": \"8101\",\n  \"attempt\": 1,\n  \"sha\": \"1111111111111111111111111111111111111111\",\n  \"tree_sha\": \"2222222222222222222222222222222222222222\",\n  \"manifest_sha256\": \"3333333333333333333333333333333333333333333333333333333333333333\",\n  \"status\": \"complete\",\n  \"absent\": [],\n  \"tests\": {\n    \"pear/tests/test_basket.py::Basket::test_add\": \"pass\"\n  },\n  \"outputs\": \"out-8101/\",\n  \"started_at\": \"2026-12-01T00:00:00Z\"\n}\n"
         },
         "expect_exit": 0
       },

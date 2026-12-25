@@ -82,6 +82,71 @@ def write_json(document, name="spec.json"):
     return path
 
 
+RUN_REPORT = REPO / "scripts" / "run_report.py"
+
+
+def shipped_reports():
+    """Two arm reports made by `run_report run` and `run_report join`, no field by hand.
+
+    The first run's suite passes, the second run's fails; both are the shipped
+    producer's own output, `started_at` included.
+    """
+    base = Path(tempfile.mkdtemp(prefix="shipped-report-"))
+    repo = base / "project"
+    repo.mkdir()
+    tests = repo / "tests"
+    tests.mkdir()
+    (tests / "test_one.py").write_text(
+        "import unittest\n\n\nclass One(unittest.TestCase):\n"
+        "    def test_ok(self):\n        pass\n", encoding="utf-8")
+    manifest = repo / "m.json"
+    manifest.write_text(json.dumps({"schema": "bvh.ab.manifest/1",
+                                    "suites": ["tests"],
+                                    "outputs": ["r.json"]}), encoding="utf-8")
+    outputs = base / "out"
+    outputs.mkdir()
+
+    def git(*args):
+        done = subprocess.run(["git", "-C", str(repo), "-c",
+                               "user.email=agent@example.invalid", "-c",
+                               "user.name=agent", *args],
+                              capture_output=True, text=True, timeout=120,
+                              env=dict(os.environ, GIT_CONFIG_NOSYSTEM="1"))
+        if done.returncode != 0:
+            raise AssertionError("fixture: git %s: %s" % (args, done.stderr[-300:]))
+
+    def producer(*args, run_id="9"):
+        env = dict(os.environ, GITHUB_RUN_ID=run_id, GITHUB_RUN_ATTEMPT="1",
+                   PYTHONIOENCODING="utf-8")
+        done = subprocess.run([sys.executable, str(RUN_REPORT), *args],
+                              cwd=str(repo), capture_output=True, text=True,
+                              env=env, timeout=600)
+        if done.returncode not in (0, 1):          # 1 is a red suite, whose report is still a report
+            raise AssertionError("run_report %s: %s" % (args, done.stdout[-400:]))
+
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-qm", "one")
+    arm1 = base / "arm-1.json"
+    producer("run", "--suite", "tests", "--out", str(base / "reports" / "tests.json"),
+             run_id="9")
+    producer("join", "--manifest", str(manifest), "--suites", str(base / "reports"),
+             "--outputs", str(outputs), "--run-id", "9", "--attempt", "1",
+             "--sha", "HEAD", "--out", str(arm1))
+    (tests / "test_one.py").write_text(
+        "import unittest\n\n\nclass One(unittest.TestCase):\n"
+        "    def test_ok(self):\n        self.assertEqual(1, 2)\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "the suite turns red")
+    arm2 = base / "arm-2.json"
+    producer("run", "--suite", "tests", "--out", str(base / "reports2" / "tests.json"),
+             run_id="10")
+    producer("join", "--manifest", str(manifest), "--suites", str(base / "reports2"),
+             "--outputs", str(outputs), "--run-id", "10", "--attempt", "1",
+             "--sha", "HEAD", "--out", str(arm2))
+    return str(arm1), str(arm2)
+
+
 def run_cli(*args):
     with tempfile.TemporaryDirectory(prefix="ab-spec-out-") as scratch:
         env = dict(os.environ, TEMP=scratch, TMP=scratch, TMPDIR=scratch,
@@ -275,6 +340,32 @@ class Preregistration(unittest.TestCase):
         self.assertFalse(answer.ok)
         self.assertEqual(answer.codes(), ["ab_preregistration_missing"])
 
+    def test_a_copy_of_as_report_under_another_name_is_no_repeat(self):
+        # the notes: the same run id and attempt is one run, whatever the file.
+        _line, spec = honest_spec()
+        source = Path(spec["runs"]["reference"]["report"])
+        copy = source.with_name("copy-of-a.json")
+        copy.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+        spec["runs"]["repeat"]["report"] = str(copy)
+        answer = ab_spec.check(spec, stage="before_b")
+        self.assertFalse(answer.ok)
+        self.assertEqual(answer.codes(), ["ab_preregistration_missing"])
+
+    def test_a_candidate_from_another_tree_is_refused(self):
+        # ruling 10: before_compare refuses a candidate that ran elsewhere.
+        _line, spec = honest_spec()
+        report_path = Path(spec["runs"]["candidate"]["report"])
+        document = json.loads(report_path.read_text(encoding="utf-8"))
+        document["tree_sha"] = spec["repo"]["base_ref"]
+        folder = Path(tempfile.mkdtemp(prefix="ab-candidate-", dir=shop().dir))
+        elsewhere = folder / "report.json"
+        elsewhere.write_text(json.dumps(document), encoding="utf-8")
+        spec["runs"]["candidate"]["report"] = str(elsewhere)
+        answer = ab_spec.check(spec, stage="before_compare")
+        self.assertFalse(answer.ok)
+        self.assertEqual(answer.codes(), ["ab_preregistration_missing"])
+        self.assertIn("frozen head", answer.detail())
+
     def test_the_answer_carries_no_verdict(self):
         text = json.dumps(healthy("before_compare").as_dict())
         for word in VERDICTS:
@@ -319,25 +410,29 @@ class Shapes(unittest.TestCase):
 
 
 class LastRuns(unittest.TestCase):
-    def _report(self, run_id, status="complete", result="pass", finished=None):
-        document = {"run_id": run_id, "attempt": 1, "sha": "1" * 40,
+    def _report(self, run_id, status="complete", result="pass", started=None,
+                attempt=1):
+        """A report shaped as `scripts/run_report.py join` writes one, plus
+        `started_at` — the field this gate orders by and the one the shipped
+        producer does not write yet (S10-B-q.md)."""
+        document = {"run_id": run_id, "attempt": attempt, "sha": "1" * 40,
                     "tree_sha": "2" * 40, "manifest_sha256": "3" * 64,
-                    "status": status,
+                    "status": status, "absent": [],
                     "tests": {"pear/tests/test_basket.py::Basket::test_add": result},
-                    "outputs": "out-%s" % run_id}
-        if finished:
-            document["finished_at"] = finished
+                    "outputs": "out-%s/" % run_id}
+        if started is not None:
+            document["started_at"] = started
         folder = Path(tempfile.mkdtemp(prefix="ab-last-", dir=shop().dir))
-        path = folder / ("run-%s.json" % run_id)
+        path = folder / ("run-%s-%d.json" % (run_id, attempt))
         path.write_text(json.dumps(document), encoding="utf-8")
         return str(path)
 
     def test_last_runs_never_ended_well_is_named_before_the_sprint(self):
         # #27: named before the sprint starts, from reports that exist by then.
-        good = self._report("8001", finished="2026-12-01T00:00:00Z")
+        good = self._report("8001", started="2026-12-01T00:00:00Z")
         bad = self._report("8002", status="incomplete",
-                           finished="2026-12-02T00:00:00Z")
-        red = self._report("8003", result="fail", finished="2026-12-03T00:00:00Z")
+                           started="2026-12-02T00:00:00Z")
+        red = self._report("8003", result="fail", started="2026-12-03T00:00:00Z")
         got = run_cli("--pre-sprint", "--project", "orchard", "--report", good)
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
         self.assertEqual(report(got)["project"], "orchard")
@@ -353,9 +448,29 @@ class LastRuns(unittest.TestCase):
             self.assertEqual(decision.codes(), ["ab_last_runs_bad"])
             self.assertEqual(decision.named, ["orchard"])
 
+    def test_one_good_run_in_the_window_is_enough(self):
+        # ruling 6: named only when NONE of the window ended well.
+        policy = write_json({"schema": "bvh.ab.policy/1",
+                             "last_runs": {"window": 3}})
+        good_old = self._report("8401", started="2026-12-01T00:00:00Z")
+        bad_mid = self._report("8402", status="incomplete",
+                               started="2026-12-02T00:00:00Z")
+        good_new = self._report("8403", started="2026-12-03T00:00:00Z")
+        decision = ab_spec.pre_sprint("orchard", [good_old, bad_mid, good_new],
+                                      str(policy))
+        self.assertTrue(decision.ok, decision.detail())
+        all_bad = [bad_mid,
+                   self._report("8404", result="fail",
+                                started="2026-12-04T00:00:00Z"),
+                   self._report("8405", status="failed",
+                                started="2026-12-05T00:00:00Z")]
+        decision = ab_spec.pre_sprint("orchard", all_bad, str(policy))
+        self.assertFalse(decision.ok)
+        self.assertEqual(decision.codes(), ["ab_last_runs_bad"])
+
     def test_a_report_that_cannot_be_read_is_a_named_project(self):
         # B11: a missing or empty report is a run that did not end well, never a crash.
-        good = self._report("8101", finished="2026-12-01T00:00:00Z")
+        good = self._report("8101", started="2026-12-01T00:00:00Z")
         folder = Path(tempfile.mkdtemp(prefix="ab-last-", dir=shop().dir))
         empty = folder / "empty.json"
         empty.write_text("", encoding="utf-8")
@@ -365,9 +480,19 @@ class LastRuns(unittest.TestCase):
                 self.assertFalse(decision.ok)
                 self.assertEqual(decision.codes(), ["ab_last_runs_bad"])
                 self.assertEqual(decision.named, ["orchard"])
+
+    def test_a_report_without_a_start_time_is_named(self):
+        # ruling 7: the shipped producer writes no started_at yet, so a run that
+        # cannot be placed is named rather than counted as a good history.
+        honest = self._report("8501")
+        decision = ab_spec.pre_sprint("orchard", [honest])
+        self.assertFalse(decision.ok)
+        self.assertEqual(decision.codes(), ["ab_last_runs_bad"])
+        self.assertIn("started_at", decision.detail())
+
     def test_a_window_shorter_than_asked_is_named_as_short(self):
-        # B13: fewer runs than the window is not evidence either way.
-        good = self._report("8201", finished="2026-12-01T00:00:00Z")
+        # B13: fewer distinct runs than the window is not evidence either way.
+        good = self._report("8201", started="2026-12-01T00:00:00Z")
         policy = write_json({"schema": "bvh.ab.policy/1",
                              "last_runs": {"window": 3}})
         decision = ab_spec.pre_sprint("orchard", [good], str(policy))
@@ -375,17 +500,47 @@ class LastRuns(unittest.TestCase):
         self.assertEqual(decision.codes(), ["ab_last_runs_short"])
         self.assertEqual(decision.named, ["orchard"])
 
-    def test_the_window_is_ordered_by_each_runs_own_finish_time(self):
-        # B13: "last" is by finish time, and one good run in the window is enough.
-        old_bad = self._report("8301", status="incomplete",
-                               finished="2026-12-01T00:00:00Z")
-        newer_good = self._report("8302", finished="2026-12-02T00:00:00Z")
-        newest_good = self._report("8303", finished="2026-12-03T00:00:00Z")
-        # given oldest-last on purpose: the order of the arguments means nothing
-        decision = ab_spec.pre_sprint("orchard", [newer_good, old_bad, newest_good])
+    def test_one_run_given_three_times_fills_no_window(self):
+        # ruling 7: the same run id and attempt counts once.
+        good = self._report("8601", started="2026-12-01T00:00:00Z")
+        copy = self._report("8601", started="2026-12-01T00:00:00Z")
+        policy = write_json({"schema": "bvh.ab.policy/1",
+                             "last_runs": {"window": 3}})
+        decision = ab_spec.pre_sprint("orchard", [good, copy, good], str(policy))
+        self.assertFalse(decision.ok)
+        self.assertEqual(decision.codes(), ["ab_last_runs_short"])
+
+    def test_the_window_is_ordered_by_each_runs_own_moment(self):
+        # ruling 7: moments in UTC, not text. 23:30-05:00 is 04:30Z, later than
+        # 01:00Z — a text sort would call it older and pass a bad newest run.
+        good = self._report("8302", started="2026-12-02T01:00:00Z")
+        late_bad = self._report("8301", status="incomplete",
+                                started="2026-12-01T23:30:00-05:00")
+        decision = ab_spec.pre_sprint("orchard", [good, late_bad])
+        self.assertFalse(decision.ok,
+                         "23:30-05:00 is the newer run, and it is bad")
+        earlier_bad = self._report("8303", status="incomplete",
+                                   started="2026-12-01T20:00:00Z")
+        decision = ab_spec.pre_sprint("orchard", [good, earlier_bad])
         self.assertTrue(decision.ok, decision.detail())
-        decision = ab_spec.pre_sprint("orchard", [old_bad, newer_good, newest_good])
+
+
+    def test_the_reports_the_shipped_producer_writes_are_ordered_by_their_start(self):
+        # ruling of review 2 (Q1): a report made by `run_report`, no field by hand.
+        first, second = shipped_reports()
+        for path in (first, second):
+            document = json.loads(Path(path).read_text(encoding="utf-8"))
+            self.assertRegex(document["started_at"],
+                             r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertLessEqual(
+            json.loads(Path(first).read_text(encoding="utf-8"))["started_at"],
+            json.loads(Path(second).read_text(encoding="utf-8"))["started_at"])
+        decision = ab_spec.pre_sprint("orchard", [first])
         self.assertTrue(decision.ok, decision.detail())
+        decision = ab_spec.pre_sprint("orchard", [first, second])
+        self.assertFalse(decision.ok, "the newer run failed, so the project is named")
+        self.assertEqual(decision.codes(), ["ab_last_runs_bad"])
+        self.assertEqual(decision.named, ["orchard"])
 
 
 if __name__ == "__main__":

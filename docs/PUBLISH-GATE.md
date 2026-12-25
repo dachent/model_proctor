@@ -43,6 +43,14 @@ A project publishes an artifact only when **all** of these hold:
 
 ## The two documents it reads
 
+`--main-ref` — **only** a full `refs/remotes/<remote>/<branch>`, with `<branch>` the
+protected branch named by `--branch` (default `main`). Anything else — `HEAD`, a
+tag, a bare commit, `origin/main`, `refs/heads/main` — is refused with
+`publish_ref_invalid`: nothing but the fetched remote branch may decide what the
+rules are. The commit is resolved with `git show-ref --verify`, and every git call
+runs with `GIT_*` stripped from the environment, so a `GIT_DIR` in the caller's
+shell cannot point the gate at another repository.
+
 `--pipeline` — the config's path *inside the repository* (the gate reads the
 document from the commit; the path is only where to look):
 
@@ -69,34 +77,49 @@ document from the commit; the path is only where to look):
            "control": {"receipt": "receipts/run-77.json"}}}
 ```
 
-`artifact.path` is absolute, or relative to the run document's own folder.
-`claim` is present only when the run parks. The credential is a **name**: its
-value is never read, held, written or printed by this gate; minting and scoping it
-is the pipeline's job.
+`artifact.path` is absolute, or relative to the run document's own folder; a path
+inside the gate's own `--out` folder is refused. `claim` is present only when the
+run parks. The credential is a **name**: its value is never read, held, written or
+printed by this gate; minting and scoping it is the pipeline's job.
 
 ## The two records, and what is refused
 
 On `publish yes` the gate writes `<out>/publish.json`, atomically — the
 **permission**: one `bvh.publish.record/1` naming the run, the target, the stage,
 the artifact and its sha256 and byte count, every gate's answer, the credential
-name, and the config's commit and document hash. On a refusal nothing is written,
-and a stale `publish.json` left in `--out` is removed: an empty folder is the
-evidence of refusal.
+name, the config's commit and document hash, and `gated_at`, the moment the gate
+decided. A refusal removes any permission of an earlier run **first**, before any
+other work, so an empty folder is the evidence of refusal; if one cannot be
+removed the gate exits `2` with `stale_permission_left` and names the path.
+
+**A publisher's own check, before it uses a permission:** the record's `run_id`
+must be the run about to publish, its `artifact.sha256` must be the digest of the
+bytes being deployed, and its `gated_at` must be recent enough for the deployment
+window the project states. A permission that names another run, another artifact or
+an older gate time is not a permission to publish: the gate is the only writer, and
+these three fields are what a reader checks it against.
 
 The **receipt** is not written here. The publish step writes `receipt.json` after
-the deploy, with what it read back from the target:
+the deploy, with what it read back from the target. Its key set is closed and every
+field typed:
 
 ```json
 {"schema": "bvh.publish.receipt/1", "run_id": "run-77",
  "credential": "PUBLISH_TOKEN", "target": "docs-site",
- "artifact": {"path": "dist/report.json", "sha256": "<64 hex>"},
+ "artifact": {"path": "dist/report.json", "sha256": "<64 hex>", "bytes": 42},
  "read_back": {"sha256": "<64 hex>", "bytes": 42},
  "at": "2026-12-19T23:00:00Z"}
 ```
 
+`run_id` is another run's, non-empty and without outer spaces; `read_back.sha256`
+must equal `artifact.sha256` (a read-back that differs shows the publish did not
+land); both byte counts are above zero; `at` is a time with a zone, not in the
+future. Anything missing, extra, null, empty or of another type is refused.
+
 | code | when |
 |---|---|
-| `publish_config_unreadable` | the ref names no commit, or the config is not a UTF-8 JSON object at that commit |
+| `publish_ref_invalid` | `--main-ref` is not `refs/remotes/<remote>/<branch>`, or names no ref of that repository |
+| `publish_config_unreadable` | the commit's config is empty, not UTF-8, not JSON, or git itself failed |
 | `publish_config_not_main` | the run declares another config than the one at `main` |
 | `publish_credential_on_pr` | the run is not a push on `refs/heads/main` |
 | `publish_gate_missing` | the config names a gate the run reports nothing for |
@@ -106,10 +129,12 @@ the deploy, with what it read back from the target:
 | `publish_ticket_closed` | the ticket's state is not `open` |
 | `publish_claim_unproven` | a park without a probe, without a control, or with a control that is no other run's receipt on that target |
 | `publish_scan_refused` | the outbound scan refused the permission (STO-6) |
-| `publish_invalid` | either document is not of its schema, or carries a field this gate does not read |
+| `stale_permission_left` | a permission of an earlier run cannot be removed (exit 2) |
+| `publish_invalid` | either document is not of its schema, carries a field this gate does not read, or names an artifact inside `--out` |
 | `inputs_incomplete`, `inputs_none`, `input_*` | an input file is missing, empty, unreadable or duplicated — `core/gate_base.py`'s counted refusal (CTL-2) |
 
-Exit status: `0` publish allowed, `1` refused, `3` the park claim was accepted.
+Exit status: `0` publish allowed, `1` refused, `2` a stale permission could not be
+removed, `3` the park claim was accepted.
 
 ## What this gate takes on trust, and what it does not show
 

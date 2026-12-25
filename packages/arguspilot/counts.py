@@ -9,10 +9,14 @@ is refused.
 
 **The control corpus.** A folder with `rows.jsonl` (one JSON object per line),
 `classes.txt` (one declared class per line) and `expected.json`, the known answer.
-The tool itself refuses a corpus that does not hold all three awkward shapes
-(`count_corpus_unfit`): a corpus that cannot tell a miscounting script from a
-counting one proves nothing. The candidate is handed `rows.jsonl` and
-`classes.txt` and never `expected.json`: the answer is not a hint.
+The row form: a row is `{"id": ..., "class": ..., "result": ...}`; a row that
+stands for an awkward shape carries `"mark": "duplicate" | "contrary" |
+"unclassifiable"`. The tool counts those marks itself and refuses a corpus whose
+`expected.json` disagrees with its own rows (`count_corpus_unfit`): a corpus that
+cannot tell a miscounting script from a counting one proves nothing. The candidate
+is handed a **copy of the rows** in a scratch folder of its own, under a neutral
+name, with that folder as its working directory and a clean environment — never
+the corpus's path, its folder, or its answer.
 
 **The contract every registered script implements.** Each row is accounted
 exactly once, in this order:
@@ -57,10 +61,13 @@ CLI:
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+from publish_gate import git_env
 
 _REPO = Path(__file__).resolve().parents[2]
 _CORE = _REPO / "core"
@@ -78,8 +85,8 @@ CONTROLS = (
     "s10-count-corpus-unfit",
 )
 
-CODES = ("count_corpus_unfit", "count_script_missing", "count_script_failed",
-         "count_mis_total")
+CODES = ("count_corpus_unfit", "count_record_invalid", "count_script_missing",
+         "count_script_failed", "count_mis_total")
 
 EXPECTED_SCHEMA = "bvh.counts.expected/1"
 RECORD_SCHEMA = "bvh.counts.record/1"
@@ -116,7 +123,15 @@ def _counts(value, what):
 
 
 def read_corpus(corpus):
-    """(folder, classes, rows, expected) with the corpus fit to judge a script."""
+    """(folder, classes, rows, expected) with the corpus fit to judge a script.
+
+    The corpus's own answer is checked against the rows themselves: every row
+    that stands for an awkward shape carries `mark` in `MARKS` (the row form is
+    stated in the module docstring), the tool counts those marks, and a corpus
+    whose `expected.json` disagrees with its own rows is refused. So a corpus of
+    one plain row cannot claim to carry a duplicate, a contrary and an
+    unclassifiable row.
+    """
     folder = _absolute(corpus)
     sources = [gate_base.Source("expected", str(folder / EXPECTED_NAME),
                                 kind="json-object"),
@@ -124,27 +139,74 @@ def read_corpus(corpus):
                gate_base.Source("classes", str(folder / CLASSES_NAME), kind="bytes")]
     inputs = gate_base.read_required(sources)
     expected = inputs.value("expected")
-    classes_text = (folder / CLASSES_NAME).read_text(encoding="utf-8")
+    try:
+        classes_text = (folder / CLASSES_NAME).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise Refused("count_corpus_unfit",
+                      "%s cannot be read as UTF-8: %s"
+                      % (CLASSES_NAME, type(exc).__name__)) from None
+    try:
+        lines = (folder / ROWS_NAME).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise Refused("count_corpus_unfit",
+                      "%s cannot be read as UTF-8: %s"
+                      % (ROWS_NAME, type(exc).__name__)) from None
     classes = [line.strip() for line in classes_text.splitlines() if line.strip()]
     if not isinstance(expected, dict) or expected.get("schema") != EXPECTED_SCHEMA:
         raise Refused("count_corpus_unfit",
                       "the corpus is not a %s document" % EXPECTED_SCHEMA)
-    if sorted(expected.get("classes") or []) != sorted(classes):
+    if not isinstance(expected.get("classes"), list) or \
+            not all(isinstance(one, str) and one for one in expected["classes"]):
+        raise Refused("count_corpus_unfit",
+                      "the corpus's classes are not a list of names")
+    if sorted(expected["classes"]) != sorted(classes):
         raise Refused("count_corpus_unfit",
                       "%s and the corpus document name different classes"
                       % CLASSES_NAME)
-    for key in ("rows",) + CHECKED:
-        if key not in expected:
+    for key in ("rows", "total") + SHAPES:
+        if not isinstance(expected.get(key), int) or isinstance(expected[key], bool) \
+                or expected[key] < 0:
             raise Refused("count_corpus_unfit",
-                          "the corpus names no %s, so nothing is known to compare "
-                          "a script with" % key)
-    short = [shape for shape in SHAPES
-             if _counts(expected[shape], "the corpus's %s" % shape) < 1]
-    if short:
+                          "the corpus's %s is %r, not a count"
+                          % (key, expected.get(key)))
+    per_class = expected.get("per_class")
+    if not isinstance(per_class, dict) or not all(
+            isinstance(name, str) and isinstance(value, int)
+            and not isinstance(value, bool) and value >= 0
+            for name, value in per_class.items()):
         raise Refused("count_corpus_unfit",
-                      "the corpus holds no %s row; a corpus that cannot tell a "
-                      "miscounting script from a counting one proves nothing"
-                      % " and no ".join(short))
+                      "the corpus's per_class is not a mapping of class to count")
+    if sum(per_class.values()) != expected["total"]:
+        raise Refused("count_corpus_unfit",
+                      "the corpus's per_class adds up to %d, not to its total %d"
+                      % (sum(per_class.values()), expected["total"]))
+    marks = {shape: 0 for shape in SHAPES}
+    plain = 0
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError) as exc:
+            raise Refused("count_corpus_unfit",
+                          "a row is not JSON: %s" % type(exc).__name__) from None
+        if not isinstance(row, dict) or "mark" not in row:
+            plain += 1
+            continue
+        if row["mark"] not in SHAPES:
+            raise Refused("count_corpus_unfit",
+                          "a row is marked %r, which is none of %s"
+                          % (row["mark"], list(SHAPES)))
+        marks[row["mark"]] += 1
+    for shape, counted in sorted(marks.items()):
+        if counted != expected[shape]:
+            raise Refused("count_corpus_unfit",
+                          "the corpus says %d %s row(s); its own rows are marked "
+                          "%d" % (expected[shape], shape, counted))
+    if plain + sum(marks.values()) != expected["rows"]:
+        raise Refused("count_corpus_unfit",
+                      "the corpus names %d rows; it holds %d"
+                      % (expected["rows"], plain + sum(marks.values())))
     accounted = sum(expected[part] for part in
                     ("duplicate", "contrary", "unclassifiable", "total"))
     if accounted != expected["rows"]:
@@ -155,30 +217,39 @@ def read_corpus(corpus):
 
 
 def run_script(script, rows, classes):
-    """One candidate script's answer on one rows file; a typed refusal otherwise."""
+    """One candidate script's answer, from a copy of the rows alone (B4, B8).
+
+    The child gets a fresh scratch folder holding a copy of the rows and of the
+    class list under neutral names, that folder as its working directory, and a
+    clean environment; the corpus's folder, the expected answer and every path to
+    them appear in no argument, no variable and no cwd.
+    """
     path = _absolute(script)
     if not path.is_file():
         raise Refused("count_script_missing", "no count script at %s" % script)
-    work = tempfile.mkdtemp(prefix="counts-run-")
-    classes_file = Path(work) / CLASSES_NAME
-    classes_file.write_text("\n".join(classes) + "\n", encoding="utf-8",
-                            newline="\n")
-    env = dict(os.environ, TEMP=work, TMP=work, TMPDIR=work,
-               PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
+    work = Path(tempfile.mkdtemp(prefix="counts-run-"))
     try:
-        done = subprocess.run([sys.executable, "-I", "-B", str(path),
-                               str(_absolute(rows)), str(classes_file)],
-                              cwd=work, env=env, capture_output=True, text=True,
-                              encoding="utf-8", errors="replace",
-                              timeout=SCRIPT_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        raise Refused("count_script_failed",
-                      "the script did not finish in %ds" % SCRIPT_TIMEOUT) from None
-    except OSError as exc:
-        raise Refused("count_script_failed",
-                      "%s: %s" % (type(exc).__name__, exc)) from None
+        shutil.copyfile(_absolute(rows), work / "input.jsonl")
+        (work / "classes.txt").write_text("\n".join(classes) + "\n", encoding="utf-8",
+                                          newline="\n")
+        env = git_env()
+        env.update(TEMP=str(work), TMP=str(work), TMPDIR=str(work),
+                   PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1",
+                   HOME=str(work), USERPROFILE=str(work), LOCALAPPDATA=str(work),
+                   APPDATA=str(work))
+        try:
+            done = subprocess.run([sys.executable, "-I", "-B", str(path),
+                                   "input.jsonl", "classes.txt"],
+                                  cwd=str(work), env=env, capture_output=True,
+                                  text=True, encoding="utf-8", errors="replace",
+                                  timeout=SCRIPT_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            raise Refused("count_script_failed",
+                          "the script did not finish in %ds" % SCRIPT_TIMEOUT) from None
+        except OSError as exc:
+            raise Refused("count_script_failed",
+                          "%s: %s" % (type(exc).__name__, exc)) from None
     finally:
-        import shutil
         shutil.rmtree(work, ignore_errors=True)
     text = (done.stdout or "").strip()
     if TRACEBACK in (done.stderr or "") or TRACEBACK in text:
@@ -263,14 +334,19 @@ def _row(script, corpus, rows, answer=None, expected=None):
 def check_record(record, corpus, expected):
     """A typed count: the script first on the corpus, then on the project's rows."""
     if not isinstance(record, dict) or record.get("schema") != RECORD_SCHEMA:
-        raise Refused("count_mis_total", "the record is not a %s document"
-                      % RECORD_SCHEMA)
+        raise Refused("count_record_invalid",
+                      "the record is not a %s document" % RECORD_SCHEMA)
     script = record.get("script")
     path = script.get("path") if isinstance(script, dict) else None
     if not isinstance(path, str) or not path.strip():
-        raise Refused("count_script_missing",
+        raise Refused("count_record_invalid",
                       "the record names no count script: a typed total with no "
                       "script that measured it is a number, not a count")
+    rows = record.get("rows")
+    if not isinstance(rows, str) or not rows.strip():
+        raise Refused("count_record_invalid",
+                      "the record names no rows of the project: a count that "
+                      "counted nothing of the project is the corpus's own answer")
     _folder, corpus_classes, corpus_rows, _expected = read_corpus(corpus)
     # 1. the script counts the control corpus as the corpus says it should
     on_corpus = run_script(path, corpus_rows, corpus_classes)
@@ -278,18 +354,13 @@ def check_record(record, corpus, expected):
     if found:
         raise Refused("count_mis_total", "; ".join(found))
     # 2. then the same script counts the project's own rows
-    rows = record.get("rows")
     classes = record.get("classes", corpus_classes)
-    if not isinstance(classes, list) or not all(isinstance(one, str) and one
-                                                for one in classes):
-        raise Refused("count_mis_total", "the record's classes are not a list of names")
-    if rows is None:
-        answer, rows_path = on_corpus, corpus_rows
-    else:
-        if not isinstance(rows, str) or not rows.strip():
-            raise Refused("count_mis_total", "the record's rows path is not a path")
-        rows_path = _absolute(rows)
-        answer = run_script(path, rows_path, classes)
+    if not isinstance(classes, list) or not classes or not all(
+            isinstance(one, str) and one for one in classes):
+        raise Refused("count_record_invalid",
+                      "the record's classes are not a list of names")
+    rows_path = _absolute(rows)
+    answer = run_script(path, rows_path, classes)
     # 3. the record must say what that run said
     measured = {part: answer[part] for part in CHECKED}
     apart = []

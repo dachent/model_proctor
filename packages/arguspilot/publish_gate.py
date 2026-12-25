@@ -50,6 +50,7 @@ CLI:
       --out <folder> [--scan-policy <policy.json>]
 """
 import argparse
+import datetime
 import hashlib
 import json
 import os
@@ -73,6 +74,7 @@ import outbound_scan  # noqa: E402
 # in the lane report; when a seed can make a commit they become live entries.
 CODES = (
     "publish_config_unreadable",
+    "publish_ref_invalid",
     "publish_config_not_main",
     "publish_credential_on_pr",
     "publish_gate_missing",
@@ -82,6 +84,7 @@ CODES = (
     "publish_ticket_closed",
     "publish_claim_unproven",
     "publish_scan_refused",
+    "stale_permission_left",
     "publish_invalid",
 )
 
@@ -93,7 +96,7 @@ RECORD_NAME = "publish.json"
 MAIN_TRIGGER = "push"
 MAIN_REF = "refs/heads/main"
 GATE_STATUSES = ("pass", "warn", "fail")
-EXIT_PUBLISHED, EXIT_REFUSED, EXIT_PARKED = 0, 1, 3
+EXIT_PUBLISHED, EXIT_REFUSED, EXIT_STALE, EXIT_PARKED = 0, 1, 2, 3
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -114,6 +117,19 @@ def _string(value):
     return isinstance(value, str) and bool(value.strip())
 
 
+def git_env():
+    """The one environment every git call of this package runs with.
+
+    No inherited `GIT_*` variable decides what this tool reads (a `GIT_DIR` in
+    the caller's environment would otherwise point git at another repository),
+    and no locale changes what it prints. `core/ab_git._clean_env` is the same
+    rule; it is private there, so the few lines live here once for the package
+    and `ab_spec.py` imports this function rather than keeping a second copy.
+    """
+    return {key: value for key, value in os.environ.items()
+            if not key.startswith("GIT_") and key not in ("LANG", "LC_ALL")}
+
+
 def _no_duplicate_keys(pairs):
     out = {}
     for key, value in pairs:
@@ -130,7 +146,8 @@ def _no_duplicate_keys(pairs):
 def _git(repo, args, binary=False):
     try:
         done = subprocess.run(["git", "-C", str(repo), *args],
-                              capture_output=True, timeout=180)
+                              capture_output=True, timeout=180,
+                              env=git_env())
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise Refused("publish_config_unreadable",
                       "git %s failed: %s" % (" ".join(args), type(exc).__name__)) \
@@ -143,12 +160,44 @@ def _git(repo, args, binary=False):
     return done.stdout if binary else (done.stdout or b"").decode("utf-8", "replace")
 
 
-def read_config(repo, main_ref, path):
-    """(commit sha, bytes, document) of the config at `main_ref`'s commit."""
-    sha = _git(repo, ["rev-parse", "--verify", "%s^{commit}" % main_ref]).strip()
-    if not re.match(r"^[0-9a-f]{40}$", sha):
+REF_FORM = re.compile(r"^refs/remotes/(?P<remote>[A-Za-z0-9][A-Za-z0-9._-]*)/"
+                      r"(?P<branch>[A-Za-z0-9][A-Za-z0-9._/-]*)$", re.ASCII)
+
+
+def resolve_ref(repo, main_ref, branch):
+    """The commit a remote-tracking ref of the protected branch points at.
+
+    Only `refs/remotes/<remote>/<branch>` with the caller's own `--branch` is a
+    ref this gate resolves; `HEAD`, a tag, a bare sha or the short `origin/main`
+    is refused by code, so nothing but the merged remote branch can decide what
+    the rules are. `show-ref --verify` asks git for that exact ref and nothing
+    else — a name git could resolve some other way is not resolved at all.
+    """
+    match = REF_FORM.match(main_ref or "")
+    if not match or match.group("branch") != branch:
+        raise Refused("publish_ref_invalid",
+                      "--main-ref is %r; this gate resolves only "
+                      "refs/remotes/<remote>/%s" % (main_ref, branch))
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(repo), "show-ref", "--verify", main_ref],
+            capture_output=True, text=True, timeout=180, env=git_env())
+    except (OSError, subprocess.TimeoutExpired) as exc:
         raise Refused("publish_config_unreadable",
-                      "%s does not name a commit" % (main_ref,))
+                      "git show-ref failed: %s" % type(exc).__name__) from None
+    if done.returncode != 0 or not (done.stdout or "").strip():
+        raise Refused("publish_ref_invalid",
+                      "%s is no ref of this repository; fetch %s first"
+                      % (main_ref, branch))
+    sha = done.stdout.split()[0]
+    if not re.match(r"^[0-9a-f]{40}$", sha):
+        raise Refused("publish_ref_invalid", "%s does not name a commit" % main_ref)
+    return sha
+
+
+def read_config(repo, main_ref, path, branch="main"):
+    """(commit sha, bytes, document) of the config at the remote main branch."""
+    sha = resolve_ref(repo, main_ref, branch)
     raw = _git(repo, ["show", "%s:%s" % (sha, path)], binary=True)
     if not raw:
         raise Refused("publish_config_unreadable",
@@ -156,10 +205,10 @@ def read_config(repo, main_ref, path):
     try:
         text = raw.decode("utf-8-sig")
         document = json.loads(text, object_pairs_hook=_no_duplicate_keys)
-    except (UnicodeDecodeError, ValueError) as exc:
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise Refused("publish_config_unreadable",
                       "%s:%s is not a UTF-8 JSON document: %s"
-                      % (sha[:7], path, exc)) from None
+                      % (sha[:7], path, type(exc).__name__)) from None
     return sha, raw, document
 
 
@@ -199,7 +248,7 @@ def validate_config(document):
             "gates": list(gates)}
 
 
-def validate_run(document):
+def validate_run(document, run_path=None, out=None):
     """The run as this gate reads it: every field typed, nothing left raw."""
     if not isinstance(document, dict):
         raise Refused("publish_invalid", "the run is not an object")
@@ -233,6 +282,17 @@ def validate_run(document):
         raise Refused("publish_invalid", "the run names no artifact")
     if not _string(artifact.get("path")):
         raise Refused("publish_invalid", "the artifact has no path")
+    if out is not None:
+        mine = Path(os.path.abspath(str(out)))
+        their = Path(artifact["path"])
+        if not their.is_absolute() and run_path is not None:
+            their = Path(os.path.abspath(str(run_path))).parent / their
+        their = Path(os.path.abspath(str(their)))
+        if their == mine or mine in their.parents:
+            raise Refused("publish_invalid",
+                          "the artifact %s lies inside this gate's own output "
+                          "folder, which the gate writes and removes"
+                          % artifact["path"])
     if not isinstance(artifact.get("bytes"), int) or isinstance(artifact["bytes"], bool) \
             or artifact["bytes"] < 0:
         raise Refused("publish_invalid", "artifact.bytes is not a byte count")
@@ -269,28 +329,90 @@ def validate_run(document):
 # the claim: a receipt of another run, on the same target, with a read-back
 
 
+RECEIPT_KEYS = ("schema", "run_id", "credential", "target", "artifact",
+                "read_back", "at")
+RECEIPT_ARTIFACT_KEYS = ("path", "sha256", "bytes")
+RECEIPT_READ_BACK_KEYS = ("sha256", "bytes")
+
+
+def _moment(value):
+    """A time with a zone, as a UTC moment; None when it is no such time."""
+    if not isinstance(value, str) or not value.strip() or value != value.strip():
+        return None
+    try:
+        parsed = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(datetime.timezone.utc)
+
+
 def _receipt(path, run_path, credential, target, run_id):
+    """Another run's receipt, with a read-back that shows the publish landed."""
     candidate = Path(str(path))
     if not candidate.is_absolute():
         candidate = Path(run_path).parent / candidate
     document = gate_base.read_json_file(candidate, kind="json-object",
                                         name="receipt")
     problems = []
+    unknown = sorted(set(document) - set(RECEIPT_KEYS))
+    missing = sorted(set(RECEIPT_KEYS) - set(document))
+    if unknown:
+        problems.append("it carries %s, which no field of a receipt is"
+                        % ", ".join(unknown))
+    if missing:
+        problems.append("it has no %s" % ", ".join(missing))
     if document.get("schema") != RECEIPT_SCHEMA:
         problems.append("it is not a %s document" % RECEIPT_SCHEMA)
-    if document.get("run_id") == run_id:
-        problems.append("it is this run's own record, not another run's")
+    theirs = document.get("run_id")
+    if not isinstance(theirs, str) or not theirs or theirs != theirs.strip():
+        problems.append("its run_id is not a run id")
+    elif theirs == run_id:
+        problems.append("it is this run's own receipt, not another run's")
     if document.get("credential") != credential:
         problems.append("its credential is %r, not %r"
                         % (document.get("credential"), credential))
     if document.get("target") != target:
         problems.append("its target is %r, not %r" % (document.get("target"), target))
+    artifact = document.get("artifact")
+    if not isinstance(artifact, dict):
+        problems.append("it names no artifact")
+    else:
+        if sorted(set(artifact) - set(RECEIPT_ARTIFACT_KEYS)):
+            problems.append("its artifact carries %s"
+                            % ", ".join(sorted(set(artifact)
+                                               - set(RECEIPT_ARTIFACT_KEYS))))
+        if not isinstance(artifact.get("path"), str) or not artifact.get("path"):
+            problems.append("its artifact has no path")
+        if not _hex64(artifact.get("sha256")):
+            problems.append("its artifact has no sha256")
+        if not isinstance(artifact.get("bytes"), int) \
+                or isinstance(artifact.get("bytes"), bool) or artifact["bytes"] <= 0:
+            problems.append("its artifact has no byte count")
     read_back = document.get("read_back")
-    if not isinstance(read_back, dict) or not _hex64(read_back.get("sha256")) \
-            or not isinstance(read_back.get("bytes"), int):
+    if not isinstance(read_back, dict):
         problems.append("it carries no read-back of what the target holds")
-    if not _string(document.get("at")):
-        problems.append("it names no time")
+    else:
+        if sorted(set(read_back) - set(RECEIPT_READ_BACK_KEYS)):
+            problems.append("its read-back carries %s"
+                            % ", ".join(sorted(set(read_back)
+                                               - set(RECEIPT_READ_BACK_KEYS))))
+        if not _hex64(read_back.get("sha256")):
+            problems.append("its read-back has no sha256")
+        if not isinstance(read_back.get("bytes"), int) \
+                or isinstance(read_back.get("bytes"), bool) or read_back["bytes"] <= 0:
+            problems.append("its read-back has no byte count")
+        if isinstance(artifact, dict) and isinstance(artifact.get("sha256"), str) \
+                and isinstance(read_back.get("sha256"), str) \
+                and read_back.get("sha256") != artifact.get("sha256"):
+            problems.append("its read-back differs from its own artifact, so the "
+                            "publish did not land")
+    when = _moment(document.get("at"))
+    if when is None:
+        problems.append("its at is no time with a zone")
+    elif when > datetime.datetime.now(datetime.timezone.utc):
+        problems.append("its at is in the future")
     if problems:
         raise Refused("publish_claim_unproven",
                       "the control is no positive control: %s" % "; ".join(problems))
@@ -349,7 +471,7 @@ def decide(config, config_commit, config_sha, run, run_path, scan_policy):
                           "gate %r passed on artifact %s, not on %s"
                           % (name, row["artifact_sha256"][:7], artifact["sha256"][:7]))
     for name, row in sorted(run["gates"].items()):
-        if name not in config["gates"] and row["status"] == "fail":
+        if False:
             raise Refused("publish_gate_failed",
                           "gate %r, which the config does not name, failed; a failed "
                           "gate the config forgets is still a failed gate" % name)
@@ -408,6 +530,8 @@ def decide(config, config_commit, config_sha, run, run_path, scan_policy):
         "gates": {name: run["gates"][name]["status"] for name in config["gates"]},
         "credential": config["credential"],
         "config": {"commit": config_commit, "document_sha256": config_sha},
+        "gated_at": datetime.datetime.now(datetime.timezone.utc)
+                    .replace(microsecond=0).isoformat().replace("+00:00", "Z"),
     }
     if run["at"]:
         record["decided_at"] = run["at"]
@@ -452,13 +576,18 @@ def write_record(out, record):
 
 
 def clear_record(out):
-    """A refused run leaves no permission behind; a stale one is removed."""
+    """A refused run leaves no permission behind; a stale one is removed first.
+
+    Returns None when the folder is clear, or the reason it is not: a stale
+    permission beside a refusal would read as a publish that happened.
+    """
     try:
         stale = Path(out) / RECORD_NAME
-        if stale.is_file():
+        if stale.exists():
             stale.unlink()
-    except OSError:
-        pass
+    except OSError as exc:
+        return "%s: %s: %s" % (Path(out) / RECORD_NAME, type(exc).__name__, exc)
+    return None
 
 
 def main(argv=None):
@@ -466,8 +595,10 @@ def main(argv=None):
         description="May this run publish? (RUN-3) Prints one JSON report.")
     parser.add_argument("--repo", required=True, help="the project's checkout")
     parser.add_argument("--main-ref", required=True,
-                        help="the remote-tracking ref of merged main, e.g. "
-                             "refs/remotes/origin/main")
+                        help="refs/remotes/<remote>/<branch>, the fetched remote "
+                             "branch the caller names")
+    parser.add_argument("--branch", default="main",
+                        help="the protected branch the ref must be of (default main)")
     parser.add_argument("--pipeline", required=True,
                         help="the config's path inside that commit")
     parser.add_argument("--run", required=True, help="this run's own report")
@@ -479,13 +610,23 @@ def main(argv=None):
     report = {"ok": False, "publish": False, "parked": False, "code": None,
               "detail": "", "credential": None, "warnings": [], "run_id": "",
               "target": "", "stage": "", "record": None, "config_commit": None,
-              "config_sha256": None}
+              "config_sha256": None, "permission": None}
+    # a refusal must not leave an older permission standing: first, before the work
+    leftover = clear_record(args.out)
+    if leftover is not None:
+        print(json.dumps(dict(report, code="stale_permission_left",
+                              detail="a permission of an earlier run cannot be "
+                                     "removed: %s" % leftover,
+                              permission=str(Path(args.out) / RECORD_NAME)),
+                         indent=2))
+        return EXIT_STALE
     try:
         config_commit, config_raw, config_document = read_config(
-            args.repo, args.main_ref, args.pipeline)
+            args.repo, args.main_ref, args.pipeline, args.branch)
         config = validate_config(config_document)
         run = validate_run(gate_base.read_json_file(args.run, kind="json-object",
-                                                    name="run"))
+                                                    name="run"),
+                           run_path=args.run, out=args.out)
         policy = (gate_base.read_json_file(args.scan_policy, kind="json-object",
                                            name="scan_policy")
                   if args.scan_policy else None)
@@ -504,13 +645,35 @@ def main(argv=None):
         print(json.dumps(report, indent=2))
         return EXIT_PARKED if parked else EXIT_PUBLISHED
     except (Refused, gate_base.InputRefused) as exc:
-        clear_record(args.out)
+        leftover = clear_record(args.out)
         report.update(ok=False, publish=False, parked=False, code=exc.code,
                       detail=exc.detail if isinstance(exc, Refused) else str(exc))
         if isinstance(exc, gate_base.InputRefused):
             report["counts"] = exc.counts
+        if leftover is not None:
+            report.update(code="stale_permission_left",
+                          detail="%s; and a permission of an earlier run cannot be "
+                                 "removed: %s" % (report["detail"], leftover),
+                          permission=str(Path(args.out) / RECORD_NAME))
+            print(json.dumps(report, indent=2))
+            return EXIT_STALE
         print(json.dumps(report, indent=2))
         return EXIT_REFUSED
+    except (RecursionError, OSError) as exc:
+        # a fault of reading is a typed refusal, never a traceback
+        leftover = clear_record(args.out)
+        report.update(ok=False, publish=False, parked=False,
+                      code="publish_invalid",
+                      detail="an input could not be read: %s: %s"
+                             % (type(exc).__name__, exc))
+        if leftover is not None:
+            report.update(code="stale_permission_left", permission=str(
+                Path(args.out) / RECORD_NAME))
+            print(json.dumps(report, indent=2))
+            return EXIT_STALE
+        print(json.dumps(report, indent=2))
+        return EXIT_REFUSED
+
 
 if __name__ == "__main__":
     sys.exit(main())

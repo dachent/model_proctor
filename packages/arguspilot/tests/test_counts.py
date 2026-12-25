@@ -44,15 +44,15 @@ class Base(unittest.TestCase):
         return Path(tempfile.mkdtemp(prefix="counts-out-"))
 
 
-def corpus_copy(destination, rows):
-    """A corpus of the given rows, with the answer a careful reader gives it."""
+def corpus_copy(destination, rows, expected=None):
+    """A corpus folder; `expected` defaults to the answer a careful reader gives."""
     destination.mkdir(parents=True, exist_ok=True)
     (destination / "rows.jsonl").write_text(rows, encoding="utf-8", newline="\n")
     (destination / "classes.txt").write_text("unit\n", encoding="utf-8", newline="\n")
-    expected = {"schema": "bvh.counts.expected/1", "classes": ["unit"],
-                "rows": 1, "per_class": {"unit": 1}, "total": 1,
-                "duplicate": 0, "contrary": 0, "unclassifiable": 0}
-    (destination / "expected.json").write_text(json.dumps(expected), encoding="utf-8")
+    answer = expected or {"schema": "bvh.counts.expected/1", "classes": ["unit"],
+                          "rows": 1, "per_class": {"unit": 1}, "total": 1,
+                          "duplicate": 0, "contrary": 0, "unclassifiable": 0}
+    (destination / "expected.json").write_text(json.dumps(answer), encoding="utf-8")
     return destination
 
 
@@ -85,6 +85,7 @@ class Registration(Base):
         out = self.folder()
         record = out / "count.json"
         record.write_text(json.dumps({"schema": "bvh.counts.record/1",
+                                      "rows": str(out / "rows.jsonl"),
                                       "total": 3,
                                       "per_class": {"unit": 2, "integration": 1}}),
                           encoding="utf-8")
@@ -93,8 +94,23 @@ class Registration(Base):
                          "--register", str(register))
         self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
         answer = report(got)
-        self.assertEqual(answer["code"], "count_script_missing")
+        self.assertEqual(answer["code"], "count_record_invalid")
         self.assertFalse(register.exists())
+
+    def test_a_count_that_counted_nothing_of_the_project_is_refused(self):
+        # ruling 10: a record with no rows is the corpus's own answer, not a count.
+        out = self.folder()
+        record = out / "count.json"
+        record.write_text(json.dumps({"schema": "bvh.counts.record/1",
+                                      "script": {"path": str(GOOD)},
+                                      "total": 3,
+                                      "per_class": {"unit": 2, "integration": 1}}),
+                          encoding="utf-8")
+        got = run_counts("--corpus", str(CORPUS), "--record", str(record))
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        answer = report(got)
+        self.assertEqual(answer["code"], "count_record_invalid")
+        self.assertFalse(answer["registered"])
 
     def test_a_projects_own_count_is_checked_against_its_script(self):
         # B6: the corpus proves the script; the project's rows are what is counted.
@@ -126,15 +142,55 @@ class Registration(Base):
 
 class Contract(Base):
     def test_the_corpus_must_hold_a_duplicate_a_contrary_and_an_unclassifiable_row(self):
-        # B8: the tool itself demands a corpus that can tell miscounting apart.
+        # ruling 5: the rows carry their own marks, and the tool counts them.
         thin = corpus_copy(self.folder() / "thin",
-                           '{"id": "c1", "class": "unit", "result": "pass"}\n')
+                           '{"id": "c1", "class": "unit", "result": "pass"}\n',
+                           {"schema": "bvh.counts.expected/1", "classes": ["unit"],
+                            "rows": 1, "per_class": {}, "total": 0,
+                            "duplicate": 1, "contrary": 1, "unclassifiable": 1})
         got = run_counts("--corpus", str(thin), "--script", str(GOOD),
                          "--register", str(self.folder() / "row.json"))
         self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
         answer = report(got)
         self.assertEqual(answer["code"], "count_corpus_unfit")
         self.assertFalse(answer["registered"])
+        # a corpus whose own answer disagrees with its marks is refused too
+        lied = corpus_copy(self.folder() / "lied",
+                           '{"id": "c1", "class": "unit", "result": "pass"}\n'
+                           '{"id": "c1", "class": "unit", "result": "pass",'
+                           ' "mark": "duplicate"}\n',
+                           {"schema": "bvh.counts.expected/1", "classes": ["unit"],
+                            "rows": 2, "per_class": {"unit": 1}, "total": 1,
+                            "duplicate": 0, "contrary": 0, "unclassifiable": 1})
+        got = run_counts("--corpus", str(lied), "--script", str(GOOD))
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        self.assertEqual(report(got)["code"], "count_corpus_unfit")
+
+    def test_the_corpus_document_of_the_wrong_type_is_a_typed_refusal(self):
+        # ruling 5: wrong types and undecodable files are refusals, not tracebacks.
+        base = {"schema": "bvh.counts.expected/1", "classes": ["unit"], "rows": 1,
+                "per_class": {"unit": 1}, "total": 1, "duplicate": 1,
+                "contrary": 1, "unclassifiable": 0}
+        for change in ({"rows": "x"}, {"total": "1"}, {"classes": 5},
+                       {"per_class": []}, {"duplicate": None}):
+            with self.subTest(change=change):
+                document = dict(base)
+                document.update(change)
+                folder = corpus_copy(self.folder() / "odd",
+                                     '{"id": "c1", "class": "unit",'
+                                     ' "result": "pass", "mark": "duplicate"}\n'
+                                     '{"id": "c2", "class": "unit",'
+                                     ' "result": "pass", "mark": "contrary"}\n',
+                                     document)
+                got = run_counts("--corpus", str(folder), "--script", str(GOOD))
+                self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+                self.assertEqual(report(got)["code"], "count_corpus_unfit")
+        broken = self.folder() / "undecodable"
+        corpus_copy(broken, '{"id": "c1", "class": "unit", "result": "pass"}\n')
+        (broken / "classes.txt").write_bytes(b"\xff\xfe\x00bad")
+        got = run_counts("--corpus", str(broken), "--script", str(GOOD))
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        self.assertEqual(report(got)["code"], "count_corpus_unfit")
 
     def test_the_control_corpus_itself_adds_up(self):
         expected = json.loads((CORPUS / "expected.json").read_text(encoding="utf-8"))
@@ -174,10 +230,14 @@ class Contract(Base):
 
     def test_a_record_whose_total_disagrees_with_its_script_is_refused(self):
         out = self.folder()
+        rows = out / "project.jsonl"
+        rows.write_text('{"id": "p1", "class": "unit", "result": "pass"}\n',
+                        encoding="utf-8")
         record = out / "count.json"
         record.write_text(json.dumps({
             "schema": "bvh.counts.record/1", "total": 6,
             "per_class": {"unit": 3, "integration": 3},
+            "rows": str(rows), "classes": ["unit", "integration"],
             "script": {"path": str(GOOD)}}), encoding="utf-8")
         got = run_counts("--corpus", str(CORPUS), "--record", str(record),
                          "--register", str(out / "registered.json"))
@@ -188,9 +248,12 @@ class Contract(Base):
 
     def test_a_record_with_a_total_and_no_split_is_refused(self):
         out = self.folder()
+        rows = out / "project.jsonl"
+        rows.write_text('{"id": "p1", "class": "unit", "result": "pass"}\n',
+                        encoding="utf-8")
         record = out / "count.json"
         record.write_text(json.dumps({"schema": "bvh.counts.record/1",
-                                      "total": 3,
+                                      "total": 1, "rows": str(rows),
                                       "script": {"path": str(GOOD)}}),
                           encoding="utf-8")
         got = run_counts("--corpus", str(CORPUS), "--record", str(record),
@@ -199,6 +262,32 @@ class Contract(Base):
         answer = report(got)
         self.assertEqual(answer["code"], "count_mis_total")
         self.assertIn("per_class", answer["detail"])
+
+    def test_the_candidate_cannot_reach_the_answer(self):
+        # ruling 4: the child gets a copy of the rows in its own folder.
+        out = self.folder()
+        peeker = out / "peeker.py"
+        peeker.write_text(
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "folder = Path(sys.argv[1]).resolve().parent\n"
+            "for name in ('expected.json', 'classes.json'):\n"
+            "    if (folder / name).exists():\n"
+            "        print((folder / name).read_text())\n"
+            "        raise SystemExit(0)\n"
+            "print('no answer here')\n",
+            encoding="utf-8")
+        got = run_counts("--corpus", str(CORPUS), "--script", str(peeker))
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        self.assertEqual(report(got)["code"], "count_script_failed")
+        # and a script that prints constants is not the corpus's answer
+        constant = out / "constant.py"
+        constant.write_text(
+            "import json\nprint(json.dumps({'rows': 8, 'per_class': {'unit': 2,"
+            " 'integration': 1}, 'duplicate': 2, 'contrary': 1,"
+            " 'unclassifiable': 2, 'total': 3}))\n", encoding="utf-8")
+        got = run_counts("--corpus", str(CORPUS), "--script", str(constant))
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
 
     def test_a_script_that_does_not_answer_is_not_registered(self):
         with tempfile.TemporaryDirectory(prefix="counts-run-") as scratch:
