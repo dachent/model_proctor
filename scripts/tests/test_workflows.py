@@ -14,6 +14,7 @@ two spaces, steps at six, a step's body until the next step.
 Run: python -m unittest discover -s scripts/tests -v
 """
 
+import json
 import re
 import unittest
 from pathlib import Path
@@ -23,6 +24,10 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 
 PRODUCER = "packages/arguspilot/replay_outputs.py produce"
 JOIN = "scripts/run_report.py join"
+POINTER = "evals/ab/current.json"
+SPRINT_MANIFEST = "scripts/check_sprint_manifest.py"
+AB_SPEC = "packages/arguspilot/ab_spec.py"
+GATE = "packages/arguspilot/ab_verdict.py gate"
 
 
 def read(path):
@@ -133,6 +138,74 @@ class ProducerBeforeJoin(unittest.TestCase):
         for job in ("reference", "repeat"):
             self.check("ab-arm-a.yml", job, "One report for this arm",
                        base_corpus=True)
+
+
+class SprintGateBeforeB(unittest.TestCase):
+    """W3: the sprint's manifest, spec and gate are judged before the B run starts."""
+
+    STEP = "A/B gate: the sprint's pre-registration, before the B run starts (AB-1)"
+
+    def steps(self):
+        return read(WORKFLOWS / "ci.yml")["suites"]
+
+    def titles(self):
+        return [name_of(body, name) for name, body in self.steps()]
+
+    def body(self, title):
+        for name, lines in self.steps():
+            if name_of(lines, name) == title:
+                return lines
+        raise AssertionError("ci.yml has no step %r; it has %s" % (title, self.titles()))
+
+    def test_the_gate_is_judged_before_the_b_run_starts(self):
+        titles = self.titles()
+        self.assertIn(self.STEP, titles,
+                      "ci.yml has no pre-B gate step; it has %s" % titles)
+        self.assertLess(titles.index(self.STEP), titles.index("Suite matrix"),
+                        "the gate runs after the B run has been spent")
+        joined = [one for one in titles if one.startswith("One report for arm B")]
+        self.assertTrue(joined, titles)
+        self.assertLess(titles.index(self.STEP), titles.index(joined[0]),
+                        "the gate runs after the arm B join")
+
+    def test_each_call_stops_the_job_and_none_is_swallowed(self):
+        body = self.body(self.STEP)
+        text = "\n".join(body)
+        self.assertNotIn("continue-on-error", text)
+        self.assertNotIn("|| true", text)
+        for needle, guard in (
+                (SPRINT_MANIFEST, r"if \(\$LASTEXITCODE -ne 0\) \{ .*exit 1 \}"),
+                (AB_SPEC, r"if \(\$LASTEXITCODE -ne 0\) \{ .*exit 1 \}"),
+                (GATE, r"if \(\$LASTEXITCODE -ne 0\) \{ .*exit \$LASTEXITCODE \}")):
+            with self.subTest(call=needle):
+                at = line_of(body, needle)
+                self.assertGreaterEqual(at, 0, "the step never calls %s" % needle)
+                self.assertNotIn("|| true", body[at])
+                following = "\n".join(body[at:at + 3])
+                self.assertRegex(following, guard,
+                                 "%s is called without its exit stopping the job"
+                                 % needle)
+        self.assertIn("--stage before_b", text)
+        self.assertIn("--brief-out", text)
+
+    def test_the_brief_is_kept_even_when_the_gate_stops(self):
+        steps = self.steps()
+        titles = [name_of(body, name) for name, body in steps]
+        after = titles[titles.index(self.STEP):]
+        kept = [(name_of(body, name), body) for name, body in steps
+                if "ab-gate/" in "\n".join(body) and "upload-artifact" in "\n".join(body)]
+        self.assertTrue(kept, "no step keeps the gate's brief: %s" % titles)
+        name, body = kept[0]
+        self.assertIn(name, after, "the brief is kept before the gate writes it")
+        self.assertIn("if: always()", "\n".join(body),
+                      "the brief is kept only on success")
+
+    def test_the_pointer_names_a_sprint_whose_manifest_exists(self):
+        pointer = json.loads((ROOT / POINTER).read_text(encoding="utf-8"))
+        sprint = pointer.get("sprint")
+        self.assertTrue(sprint, pointer)
+        self.assertTrue((ROOT / "evals" / "ab" / sprint / "manifest.json").is_file(),
+                        "evals/ab/%s/manifest.json is not there" % sprint)
 
 
 if __name__ == "__main__":

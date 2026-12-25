@@ -31,6 +31,39 @@ jobs:
       - name: Scope gate (Kimi only; no org-specific strings)
         shell: bash
         run: bash scripts/scope_gate.sh
+      - name: "A/B gate: the sprint's pre-registration, before the B run starts (AB-1)"
+        # A sprint that cannot be judged does not spend a B run. The sprint's own
+        # pre-registration is evals/ab/<sprint>/manifest.json (its base, the four
+        # outputs, its generators by digest); the pointer beside it says which
+        # sprint this tree carries. The spec the compare reads is ab_spec's
+        # --stage before_b answer, and a collected record, when the
+        # pre-registration holds one, is the gate's own exit. Every one of them
+        # stops this job -- the gate with 1 for FAIL, 2 for a refusal, 3 for
+        # NOT_MEASURED or INCOMPLETE -- and the brief is kept either way.
+        shell: pwsh
+        run: |
+          if (-not (Test-Path evals/ab/current.json)) { Write-Host "no evals/ab/current.json at this tree: no sprint pre-registration to judge"; exit 0 }
+          $sprint = (Get-Content evals/ab/current.json -Raw | ConvertFrom-Json).sprint
+          if (-not $sprint) { Write-Host "evals/ab/current.json names no sprint"; exit 1 }
+          $folder = "evals/ab/$sprint"
+          New-Item -ItemType Directory -Force -Path ab-gate | Out-Null
+          python scripts/check_sprint_manifest.py check --manifest "$folder/manifest.json" --repo . --head HEAD --json-out ab-gate/manifest.json 2>&1 | Tee-Object -FilePath ab-gate/manifest.txt
+          if ($LASTEXITCODE -ne 0) { Write-Host "the sprint manifest cannot be judged: no B run"; exit 1 }
+          if (Test-Path "$folder/spec.json") {
+            python packages/arguspilot/ab_spec.py --spec "$folder/spec.json" --stage before_b 2>&1 | Tee-Object -FilePath ab-gate/spec.txt
+            if ($LASTEXITCODE -ne 0) { Write-Host "the spec or its pre-registration cannot be judged: no B run"; exit 1 }
+          } else { Write-Host "no $folder/spec.json yet: the spec is not judged before this B run" }
+          if (Test-Path "$folder/record.json") {
+            python packages/arguspilot/ab_verdict.py gate --record "$folder/record.json" --brief-out ab-gate/brief.md --json-out ab-gate/gate.json 2>&1 | Tee-Object -FilePath ab-gate/gate.txt
+            if ($LASTEXITCODE -ne 0) { Write-Host "the A/B gate stops this job with exit $LASTEXITCODE"; exit $LASTEXITCODE }
+          } else { Write-Host "no $folder/record.json yet: the gate has no collected record before this B run" }
+      - name: Keep the A/B gate's brief, also when it stops the job
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ab-gate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ab-gate/
+          if-no-files-found: warn
       - name: Suite matrix
         shell: pwsh
         run: |
