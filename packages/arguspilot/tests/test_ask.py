@@ -315,6 +315,14 @@ class OwnerCommand(unittest.TestCase):
                                                  "command_unparsed", "bad")))
         self.assertEqual(caught.exception.code, "command_unparsed")
 
+    def test_the_owner_shell_is_detected_and_recorded(self):
+        owner = ask.detect_owner({"PSModulePath": "C:\\Modules"},
+                                 recorded_at="2026-12-24T12:00:00")
+        self.assertEqual(owner["shell"], "powershell")
+        self.assertEqual(owner["recorded_at"], "2026-12-24T12:00:00")
+        cmd = ask.detect_owner({"ComSpec": "C:\\cmd.exe"})
+        self.assertIn(cmd["shell"], ("cmd", "unknown"))
+
     def test_the_parse_check_parses_and_runs_nothing(self):
         with tempfile.TemporaryDirectory(prefix="ask-run-") as scratch:
             target = Path(scratch) / "wrote.txt"
