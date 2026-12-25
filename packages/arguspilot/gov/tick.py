@@ -21,7 +21,10 @@ Start-up, in this order, and every fault is typed (B9):
   5. the spill drained, the spool taken, **the holds evaluated** — also when the
      tick is paused or stopped (B13) — a **cap reading taken by the tick itself**,
      the cap decision, dispatch (release gate, pause, targets, starts and wakes,
-     red main, asks, preflight records), the sweep and the session-end pair;
+     red main, asks, preflight records), the sweep, the session-end pair, **the
+     hour's backup** (`gov/backups.py`, the plan's interval) and **the log's
+     ceiling** (`gov/wal.py`, the configuration's number: cut, or held and
+     paged once);
   6. **the tick record is written always** when the store can be read, then the
      board is published and the heartbeat runs — a heartbeat exists only for a
      tick that completed.
@@ -72,7 +75,9 @@ CONFIG_REQUIRED = ("db", "spool", "state", "custody", "gov", "manifest",
                    "authorized", "adapters")
 CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
                    "instance_id", "host_pages", "installed", "roster",
-                   "profile", "seats", "lock")
+                   "profile", "seats", "lock", "backups",
+                   "backup_interval_seconds", "wal_ceiling_bytes",
+                   "host_instances", "host_token", "fake_state")
 ERROR_ALREADY_EXISTS = 183
 MARKER_KEYS = ("sid", "log", "trace")
 #: A marker that cannot be read is paged after this many ticks (Z1).
@@ -151,6 +156,8 @@ class TickReport:
     spool: dict = field(default_factory=dict)
     hold: dict = field(default_factory=dict)
     cap: dict = field(default_factory=dict)
+    backup: dict = field(default_factory=dict)
+    wal: dict = field(default_factory=dict)
     dispatch: dict = field(default_factory=dict)
     sweep: dict = field(default_factory=dict)
     sessions: list = field(default_factory=list)
@@ -167,9 +174,9 @@ class TickReport:
     def as_dict(self):
         return {name: getattr(self, name) for name in
                 ("at", "tick", "adapters", "release", "schema", "env", "spool",
-                 "hold", "cap", "dispatch", "sweep", "sessions", "pages",
-                 "conditions", "drain", "moved_aside", "named", "heartbeat",
-                 "asks", "elapsed_ns", "refused")}
+                 "hold", "cap", "backup", "wal", "dispatch", "sweep",
+                 "sessions", "pages", "conditions", "drain", "moved_aside",
+                 "named", "heartbeat", "asks", "elapsed_ns", "refused")}
 
 
 def _path(config, name, required):
@@ -213,6 +220,17 @@ class Governor:
         self.seat_table = config.get("seats")
         self.lock_path = config.get("lock")
         self.installed = bool(config.get("installed"))
+        # S7b: the hour's backup and the log's ceiling are the configuration's
+        # numbers, read once at start so a bad one refuses the governor here and
+        # not on a tick that has already written
+        import backups as backups_module
+        import wal as wal_module
+        try:
+            self.backup_interval = backups_module.interval_of(config)
+            self.backups_folder = backups_module.folder_of(config, self.db)
+            self.wal_ceiling = wal_module.ceiling_of(config)
+        except (backups_module.BackupTickRefused, wal_module.WalRefused) as exc:
+            raise GovRefused("config", exc.code, exc.detail) from None
         self._clock = clock.Clock(at)
         self._wait = wait
         self._ledger = None
@@ -417,6 +435,12 @@ class Governor:
         report.sweep = self._sweep()
         report.sessions = self._sessions(report)
         report.asks = self._asks(report)
+        # S7b: the tick's own backup and the log's ceiling, after everything
+        # that writes for this tick and before the record that names them
+        report.backup = self._backup(report)
+        report.wal = self._wal(report)
+        if report.wal.get("entity"):
+            seen.append(report.wal["entity"])
         report.tick = self._tick_number()
         closed = pages.clear_conditions(self._store(), self._store().connection(),
                                         set(seen), at=report.at)
@@ -515,6 +539,39 @@ class Governor:
     def _dispatch(self, comparison, report):
         import dispatch
         return dispatch.tick(self, report, comparison, at=report.at)
+
+    def _backup(self, report):
+        """The hour's backup (S7b): taken when due, named when it cannot be."""
+        import backups
+        try:
+            return backups.hour(self._store(), self._store().connection(),
+                                self.backups_folder, self.backup_interval,
+                                at=report.at)
+        except Exception as exc:                  # noqa: BLE001 - one named fault
+            return {"state": backups.REFUSED, "at": report.at,
+                    "code": getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
+                    "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
+
+    def _wal(self, report):
+        """The log against its ceiling (S7b): cut, or held and paged once."""
+        import dispatch
+        import wal as wal_module
+        try:
+            body = wal_module.check(self._store(), self.wal_ceiling,
+                                    at=report.at)
+        except Exception as exc:                  # noqa: BLE001 - one named fault
+            return {"state": wal_module.REFUSED, "bytes": None,
+                    "ceiling": self.wal_ceiling,
+                    "code": getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
+                    "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
+        if body.get("state") in (wal_module.HELD, wal_module.OVER):
+            # one condition for one ceiling: no size, no count, no path in the key
+            digest = pages.digest_of([("ceiling", body["ceiling"])])
+            body["entity"] = "%s:%s" % (wal_module.PAGE_CODE, digest[:16])
+            body["page"] = dispatch.page_condition(
+                self, report, wal_module.PAGE_CODE,
+                [("ceiling", body["ceiling"])], wal_module.PAGE_TEXT, report.at)
+        return body
 
     def _asks(self, report):
         """The open Done asks, each made when it can be (W9); a fault is named."""
@@ -616,6 +673,11 @@ class Governor:
                    "hold": {key: report.hold.get(key)
                             for key in ("evaluated", "released", "still_held")},
                    "cap": report.cap.get("state"),
+                   "backup": {key: report.backup.get(key) for key in
+                              ("state", "path", "bytes", "events", "head",
+                               "code", "last_at", "interval_seconds")},
+                   "wal": {key: report.wal.get(key) for key in
+                           ("state", "bytes", "ceiling", "cut", "checkpoint")},
                    "dispatch": report.dispatch.get("state"),
                    "sweep": report.sweep.get("state"),
                    "sessions": len(report.sessions),
@@ -930,31 +992,39 @@ class Governor:
 def reading_now(state_root, leases=None, host=None, policy=None):
     """The cap reading the tick takes itself: disk, RAM, the classes, the host.
 
-    What the host can answer is measured: a session whose activity is `busy` is
-    one request in flight. What nothing can answer is named as unmeasured in
-    `provider_source` — the token count is not readable from here (GOV-5's
-    preflight owns it), so it is counted as zero **and said so**, rather than
-    stopping every dispatch on a term no lane can feed yet.
+    What the host can answer is measured, through the adapter's own call: a held
+    slot's session is read with `session(sid)` — the same call dispatch uses,
+    the one the shipped adapter has — and a session whose activity is not one of
+    `caps.IDLE` is one request in flight. A session that cannot be read counts as
+    busy: it may be running, and a cap that counts it as free is a cap that
+    starts work the provider has no room for (it is named in `provider_source`).
+    What nothing can answer is named as unmeasured in `provider_source` — the
+    token count is not readable from here (GOV-5's preflight owns it), so it is
+    counted as zero **and said so**, rather than stopping every dispatch on a
+    term no lane can feed yet.
     """
+    import caps
     usage = shutil.disk_usage(state_root)
-    busy, seen = 0, 0
+    busy, seen, unreadable = 0, 0, 0
     rows = []
     if leases is not None:
         try:
             rows = leases.held_slots()
         except Exception:                  # noqa: BLE001 - unreadable holds
             rows = []
-    if host is not None and hasattr(host, "activity"):
+    if host is not None and hasattr(host, "session"):
         for slot in rows:
             seen += 1
             try:
-                activity = host.activity(slot.session_id)
-            except Exception:              # noqa: BLE001 - unreadable is not busy
+                record = host.session(slot.session_id)
+            except Exception:              # noqa: BLE001 - unreadable is busy
+                busy += 1
+                unreadable += 1
                 continue
-            state = getattr(activity, "activity", None)
-            if state is None and isinstance(activity, dict):
-                state = activity.get("state")
-            if str(state or "").lower() not in ("idle", ""):
+            state = getattr(record, "activity", None)
+            if state is None and getattr(record, "busy", None) is not None:
+                state = "busy" if getattr(record, "busy") else "idle"
+            if str(state or "").strip().lower() not in caps.IDLE:
                 busy += 1
     row = {"free_bytes": int(usage.free), "ram_bytes": _free_ram(),
            "wt_bytes": _folder_bytes(_root("wt")),
@@ -962,8 +1032,9 @@ def reading_now(state_root, leases=None, host=None, policy=None):
            "session_bytes": _folder_bytes(_root("sessions")),
            "provider_in_flight": busy, "provider_input_tokens": 0,
            "provider_credit": None,
-           "provider_source": "tick: %d busy of %d slots; tokens unmeasured "
-                              "(counted 0, GOV-5 owns them)" % (busy, seen)}
+           "provider_source": "tick: %d busy of %d slots (%d unreadable counted "
+                              "busy); tokens unmeasured (counted 0, GOV-5 owns "
+                              "them)" % (busy, seen, unreadable)}
     return row
 
 

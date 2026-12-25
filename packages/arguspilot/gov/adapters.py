@@ -89,6 +89,15 @@ def _fake(*, conn=None, leases=None, config=None, wait=None):
 
     The fake host is S7a-A's loopback server; the adapter speaks to it through
     the shipped `HTTPTransport`, so the path under test is the shipped one.
+
+    Two keys let a smoke case put the world where a second process can reach it
+    (S7b): `host_instances` names a folder of host instance records (and
+    `host_token` the bearer file beside them), so the host is another process —
+    the shipped `host_instances` reader and transport, nothing else; and
+    `fake_state` names one JSON file the tracker keeps its state in, so a
+    governor stopped, restored and started again finds the remote it wrote to.
+    Without them both are what they were: a host in this process and a tracker
+    in this process.
     """
     import adapter_doubles
     import fake_host
@@ -96,6 +105,19 @@ def _fake(*, conn=None, leases=None, config=None, wait=None):
     import session_host
 
     token = "tok-fake-0123456789"
+    external = (config or {}).get("host_instances")
+    if external is not None:
+        reader = host_instances.HostInstances(
+            root=external, token_path=(config or {}).get("host_token"))
+        adapter = session_host.SessionHost(
+            reader, transport=session_host.HTTPTransport(), conn=conn,
+            slots=getattr(session_host, "SlotGate")(leases)
+            if leases is not None else None,
+            pages=config.get("host_pages"), wait=wait or (lambda seconds: None))
+        adapter.fake = None
+        tracker = _tracker(config, adapter_doubles)
+        return Adapters("fake", tracker, adapter_doubles.StrictCodeHost(),
+                        adapter)
     fake = fake_host.FakeHost(server_id=config.get("instance_id") or "srv-fake",
                               host_version="2.10.2", token=token)
     fake.start()
@@ -119,8 +141,17 @@ def _fake(*, conn=None, leases=None, config=None, wait=None):
         wait=wait or (lambda seconds: None))
     adapter.fake = fake
     adapter.instance = instance
-    return Adapters("fake", adapter_doubles.StrictTracker(),
+    return Adapters("fake", _tracker(config, adapter_doubles),
                     adapter_doubles.StrictCodeHost(), adapter)
+
+
+def _tracker(config, adapter_doubles):
+    """The tracker of this family: one file when the config names one (S7b)."""
+    state = (config or {}).get("fake_state")
+    if state is None:
+        return adapter_doubles.StrictTracker()
+    import file_doubles
+    return file_doubles.FileTracker(state)
 
 
 def _kimi_code(*, conn=None, leases=None, config=None, wait=None):
