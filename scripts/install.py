@@ -294,6 +294,10 @@ def main(argv=()):
     parser.add_argument(
         "--principal", default=None,
         help="with --governor-release: the login the release is locked against")
+    parser.add_argument(
+        "--runtime", type=Path, default=None,
+        help="with --governor-release: the interpreter to copy into the release "
+             "(default: the running one)")
     args = parser.parse_args(list(argv))
     if args.governor_release:
         if args.gov_root is None:
@@ -305,6 +309,8 @@ def main(argv=()):
             forwarded += ["--repo-root", str(args.repo_root)]
         if args.principal is not None:
             forwarded += ["--principal", args.principal]
+        if args.runtime is not None:
+            forwarded += ["--runtime", str(args.runtime)]
         return governor.main(forwarded)
     tool_dir = args.tool_dir or TOOL_DIR
     skills_dir = args.skills_dir or Path(_paths().get("skills"))

@@ -77,8 +77,8 @@ SCHEMA = release_module.SCHEMA
 CHUNK = 64 * 1024
 ENTRY = os.path.join("packages", "arguspilot", "gov", "tick.py")
 #: What a release carries besides the commit: the interpreter copy and the config.
-RUNTIME_NAMES = ("python.exe", "pythonw.exe", "python310.dll", "vcruntime140.dll",
-                 "vcruntime140_1.dll", "Lib")
+RUNTIME_NAMES = ("python.exe", "pythonw.exe", "python310.dll", "python3.dll",
+                 "vcruntime140.dll", "vcruntime140_1.dll", "Lib", "DLLs")
 ACCESS_DENIED = 5
 
 
@@ -120,9 +120,18 @@ def _text(value, call, name, required=True):
     return value
 
 
+def _long(path):
+    """The extended-length spelling: a release's runtime tree has deep paths."""
+    text = os.path.abspath(str(path))
+    prefix = chr(92) * 2 + "?" + chr(92)
+    if os.name != "nt" or text.startswith(prefix):
+        return str(path)
+    return prefix + text
+
+
 def _sha256(path):
     digest = hashlib.sha256()
-    with open(str(path), "rb") as stream:
+    with open(_long(path), "rb") as stream:
         for block in iter(lambda: stream.read(CHUNK), b""):
             digest.update(block)
     return digest.hexdigest()
@@ -324,23 +333,20 @@ def copy_runtime(source, folder):
     return {"runtime": str(target), "files": copied, "source": str(source)}
 
 
-def write_config(root, folder, at=None):
+def write_config(root, folder, at=None, family="kimi-code"):
     """The governor's configuration, with every path absolute and created."""
     root = Path(root)
     body = {"db": str(root / "control.db"), "spool": str(root / "spool"),
             "state": str(root / "state"), "custody": str(root / "custody"),
             "gov": str(root), "sessions": str(root / "sessions"),
             "manifest": str(Path(folder) / MANIFEST_NAME),
-            "authorized": str(root / AUTHORIZED_NAME)}
+            "authorized": str(root / AUTHORIZED_NAME),
+            # the host adapter family the tick wires; the release's own config
+            "adapters": family}
     for key in ("spool", "state", "custody", "sessions"):
         Path(body[key]).mkdir(parents=True, exist_ok=True)
     import state_schema
-    conn = state_schema.open_control(body["db"], create=True)
-    try:
-        state_schema.apply_migrations(conn) if hasattr(
-            state_schema, "apply_migrations") else None
-    finally:
-        conn.close()
+    state_schema.open_control(body["db"], create=True).close()
     target = Path(folder) / CONFIG_NAME
     temporal = target.with_suffix(".json.tmp")
     temporal.write_text(json.dumps(body, indent=2, sort_keys=True) + "\n",
@@ -518,13 +524,19 @@ def lock_release(root, folder, revision, principal=None, at=None):
     if applied.get("error"):
         record["locked"] = False
         record["acl_detail"] = "the lock was not applied: %s" % (applied["error"],)
+    store_lock_state(root, revision, record)
+    return record
+
+
+def store_lock_state(root, revision, record):
+    """The lock record beside the release; a fixture's stub writes one too."""
     target = lock_state_path(root, revision)
     target.parent.mkdir(parents=True, exist_ok=True)
     temporal = target.with_suffix(".json.tmp")
     temporal.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n",
                         encoding="utf-8")
     os.replace(str(temporal), str(target))
-    return record
+    return str(target)
 
 
 def lock_state(root, revision):
@@ -548,6 +560,42 @@ def unlock_release(folder, previous=None, principal=None):
 
 
 # -- readiness, the one gate `point` and `confirm` ask ----------------------
+def compare_manifest(manifest, folder):
+    """The manifest against what is on disk, with the long-path spelling.
+
+    `gov/release.py` reads the manifest; this comparison is the installer's own
+    because a full release holds the runtime's deep tree and the plain path
+    spelling cannot open it (CTL-2's `\?\` rule).
+    """
+    folder = Path(folder)
+    counts = {"found": 0, "read": 0, "failed": 0}
+    changed, missing, failed = [], [], []
+    started = __import__("time").perf_counter_ns()
+    for name in sorted(manifest["files"]):
+        counts["found"] += 1
+        path = folder / name
+        try:
+            actual = _sha256(path)
+        except FileNotFoundError:
+            counts["failed"] += 1
+            missing.append(name)
+            continue
+        except OSError as exc:
+            counts["failed"] += 1
+            failed.append("%s (%s)" % (name, type(exc).__name__))
+            continue
+        counts["read"] += 1
+        if actual != manifest["files"][name]:
+            changed.append(name)
+    elapsed = __import__("time").perf_counter_ns() - started
+    ok = (counts["failed"] == 0 and counts["read"] == counts["found"]
+          and not changed and not missing)
+    return release_module.Comparison(str(manifest["revision"]), ok,
+                                     tuple(changed), tuple(missing),
+                                     tuple(failed), counts, int(elapsed),
+                                     release_module.utc_now())
+
+
 def readiness(root, revision):
     """A release that may be authorized: complete, matching its manifest, locked."""
     root = gov_root(root)
@@ -568,7 +616,7 @@ def readiness(root, revision):
     if body is not None:
         if body.get("revision") != revision:
             why.append("the manifest names %r, not the release" % (body.get("revision"),))
-        comparison = release_module.compare(body, str(folder))
+        comparison = compare_manifest(body, folder)
         if not comparison.ok:
             why.append("the folder does not match its manifest (changed %d, "
                        "missing %d, unreadable %d)"
@@ -619,7 +667,7 @@ def _write_manifest(folder, sha, source, at=None):
 
 
 def install_release(repo, revision, root, *, principal=None, runtime_source=None,
-                    first_tick=True, at=None):
+                    first_tick=True, family="kimi-code", at=None):
     """Export, check, lock, check again, authorize (or point), then one tick.
 
     A repeat is not a failure: a complete and locked release says "installed".
@@ -635,7 +683,26 @@ def install_release(repo, revision, root, *, principal=None, runtime_source=None
     state = readiness(root, sha)
     if state["ready"]:
         record.update(state="installed", after="ready", ready=state)
-        return _maybe_first_tick(record, root, sha, principal, first_tick, at)
+        current = authorized(str(root))
+        record["previous"] = current
+        standing = _standing_switch(root)
+        if standing and standing.get("revision") == sha                 and standing.get("switched") is not True:
+            # pointed at but never confirmed: the verb runs the first tick it owes
+            record["pointed"] = standing
+            record["previous"] = standing.get("previous")
+            record["task"] = task_definition(final, principal)
+            record["definition"] = _write_definition(root, record["task"])
+            return _maybe_first_tick(record, root, sha, principal, first_tick,
+                                     at)
+        if current is not None and current != sha:
+            # installed and locked but not yet the authorized one: this is the
+            # upgrade, and its first tick decides (the same verb, one order)
+            record.update(_point(str(root), sha, current, at=at))
+            record["task"] = task_definition(final, principal)
+            record["definition"] = _write_definition(root, record["task"])
+            return _maybe_first_tick(record, root, sha, principal, first_tick,
+                                     at)
+        return record
 
     if final.is_dir() and not partial.is_dir():
         detail = "; ".join(state["why"])
@@ -652,6 +719,11 @@ def install_release(repo, revision, root, *, principal=None, runtime_source=None
     if not partial.is_dir():
         export_into(repo, sha, partial)
     comparison = compare_with_commit(repo, sha, partial)
+    if comparison["missing"] and not comparison["changed"]             and not comparison["extra"]:
+        # a partial folder from a killed install: go on where it stopped
+        export_into(repo, sha, partial)
+        comparison = compare_with_commit(repo, sha, partial)
+        record["resumed"] = comparison["missing"]
     record["comparison"] = comparison
     if not comparison["ok"]:
         raise InstallRefused(
@@ -661,17 +733,15 @@ def install_release(repo, revision, root, *, principal=None, runtime_source=None
             % (comparison["missing"][:5], comparison["extra"][:5],
                comparison["changed"][:5]), record=record)
 
-    # 4. the runtime and the config
+    # 4. the runtime, then the rename, then the files the release writes itself
     record["runtime"] = copy_runtime(runtime_source or sys.base_prefix, partial)
-    record["config"] = write_config(root, partial, at=at)
-    _write_manifest(partial, sha, "%s@%s" % (Path(repo).name, sha), at=at)
-
-    # 3. the rename, when the partial folder is complete
     if final.is_dir():
         raise InstallRefused("install_release", ifc.POLICY_REFUSED,
                              "%s appeared while the release was built" % (final,))
     os.replace(str(partial), str(final))
     record["folder"] = str(final)
+    record["config"] = write_config(root, final, at=at, family=family)
+    _write_manifest(final, sha, "%s@%s" % (Path(repo).name, sha), at=at)
 
     # 5. the lock, proven on three attempts; the state beside the release
     record["lock"] = lock_release(root, final, sha, principal, at=at)
@@ -681,7 +751,7 @@ def install_release(repo, revision, root, *, principal=None, runtime_source=None
 
     # 6. the folder against its manifest again, then authorize or point
     manifest = release_module.read_manifest(str(final / MANIFEST_NAME))
-    after = release_module.compare(manifest, str(final))
+    after = compare_manifest(manifest, final)
     record["after_lock"] = after.as_dict()
     if not after.ok:
         raise InstallRefused(
@@ -711,8 +781,34 @@ def _write_definition(root, definition):
     return str(target)
 
 
+def point(root, revision, at=None):
+    """Authorize `revision` and remember the release the phase ran before."""
+    root = gov_root(root)
+    revision = _text(revision, "point", "the revision")
+    if not (Path(root) / RELEASES_DIR / revision).is_dir():
+        raise InstallRefused("point", ifc.POLICY_REFUSED,
+                             "%s holds no release of %s" % (root, revision))
+    previous = authorized(str(root))
+    body = _point(str(root), revision, previous, at=at)
+    pointed = body.get("pointed") or {}
+    return {"state": "pointed", "revision": pointed.get("revision"),
+            "previous": pointed.get("previous"), "at": pointed.get("at")}
+
+
 def _point(root, revision, previous, at=None):
-    """Authorize the new release and keep the previous **confirmed** one."""
+    """Authorize the new release and keep the previous **confirmed** one.
+
+    Two points in a row keep the release that ran (ruling 6): if the switch
+    standing at `previous` was never confirmed, its own previous is the one.
+    """
+    standing = Path(root) / "switch.json"
+    if standing.is_file():
+        try:
+            body = json.loads(standing.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            body = None
+        if isinstance(body, dict) and body.get("revision") == previous                 and body.get("switched") is not True:
+            previous = body.get("previous")
     confirmed = _confirmed_previous(root, previous)
     body = {"revision": revision, "previous": confirmed, "at": _stamp(at)}
     target = Path(root) / "switch.json"
@@ -783,6 +879,18 @@ def _maybe_first_tick(record, root, sha, principal, first_tick, at=None):
                   why="the new release's first tick did not complete")
     _write_switch(root, sha, back, switched=False, at=at)
     return record
+
+
+def _standing_switch(root):
+    """The switch standing at `root`: a pointed release nobody confirmed yet."""
+    path = Path(root) / "switch.json"
+    if not path.is_file():
+        return None
+    try:
+        body = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return body if isinstance(body, dict) else None
 
 
 def _write_switch(root, revision, previous, switched, at=None):
