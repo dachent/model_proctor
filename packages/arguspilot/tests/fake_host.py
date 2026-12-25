@@ -100,6 +100,7 @@ class FakeHost:
         self.outage = False
         self.swallow = {}
         self.drip = None
+        self.drip_headers = None
         self.error = None
         self.error_on = None
         self.lose_on = None
@@ -282,6 +283,11 @@ class FakeHost:
             self.error = None
             self._answer(handler, 200, code, msg, None)
             return
+        if self.drip_headers is not None and name == "list":
+            seconds = self.drip_headers
+            self.drip_headers = None
+            self._drip(handler, seconds, 16, None, headers_first=False)
+            return
         if self.drip is not None and name == "list":
             seconds, chunk, length = self.drip
             self.drip = None
@@ -343,8 +349,17 @@ class FakeHost:
         except OSError:
             pass
 
-    def _drip(self, handler, seconds, chunk, length):
-        """A body that arrives a chunk at a time: the deadline has to end it."""
+    def _drip(self, handler, seconds, chunk, length, headers_first=True):
+        """A body (or the headers) that arrives a chunk at a time."""
+        if not headers_first:
+            try:
+                for _ in range(int(seconds) * 5):
+                    handler.wfile.write(b" ")
+                    handler.wfile.flush()
+                    threading.Event().wait(0.2)
+            except OSError:
+                pass
+            return
         handler.send_response(200)
         handler.send_header("Content-Type", "application/json")
         if length:

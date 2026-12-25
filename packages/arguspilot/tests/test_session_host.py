@@ -607,10 +607,16 @@ class Review2(Base):
         self.assertEqual(report["notes"], [])
 
     def test_b3_a_process_with_no_readable_creation_time_is_never_quiet(self):
+        """H4: stop() itself, with a recorded process whose time cannot be read."""
         import stop as stop_module
         bound = self.bind()
         observed = [{"sid": bound.session_id, "pid": os.getpid(),
                      "created_at": None}]
+        with self.assertRaises(stop_module.StopRefused) as caught:
+            stop_module.stop(self.host, [{"sid": bound.session_id}],
+                             observed=observed, wait=lambda seconds: None,
+                             deadline_s=0.5)
+        self.assertIn("creation time cannot be read", str(caught.exception))
         self.assertFalse(stop_module.alive(ifc.ProcessIdentity(os.getpid(),
                                                               None)))
 

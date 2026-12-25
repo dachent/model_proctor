@@ -260,6 +260,8 @@ class HTTPTransport:
                 connection = http.client.HTTPConnection(
                     instance.host, instance.port, timeout=self.limit)
                 holder["connection"] = connection
+                connection.connect()
+                holder["sock"] = connection.sock
                 payload = None if body is None else json.dumps(body)
                 connection.request(method, target, payload, headers)
                 holder["sent"] = True
@@ -292,22 +294,27 @@ class HTTPTransport:
             result.append(_Answer(status, parsed if isinstance(parsed, dict)
                                   else {}, text[:200]))
 
+        deadline = time.monotonic() + self.limit
         worker = threading.Thread(target=work, daemon=True)
         worker.start()
-        worker.join(self.limit)
+        # a 20 ms margin: the shutdown below costs the clock's own granularity
+        worker.join(max(0.0, deadline - time.monotonic() - 0.02))
         if worker.is_alive():
-            connection = holder.get("connection")
-            sock = getattr(connection, "sock", None)
+            sock = holder.get("sock")
             if sock is not None:
-                try:
-                    sock.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass
-            worker.join(1.0)
-            if not getattr(holder, "sent", False) and not holder.get("sent") \
-                    and refused:
-                return _Answer(-1)
-            return _Answer(0)
+                # the shutdown runs beside the caller, so the call ends at its
+                # deadline and the reader is still released at once
+                def abort(sock=sock):
+                    try:
+                        sock.settimeout(0.0)
+                    except OSError:
+                        pass
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                threading.Thread(target=abort, daemon=True).start()
+            return _Answer(-1) if refused else _Answer(0)
         return result[0] if result else _Answer(0)
 
 
