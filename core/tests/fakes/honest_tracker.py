@@ -88,7 +88,11 @@ class HonestTracker(FakeTracker):
         return super().read_comments(key)
 
     def validate_delivery(self, key, expected):
-        """A platform validates over its own search window, not on one miss."""
+        """A platform validates over its own window — search, listing, validate.
+
+        The three delays the review found one by one are all here at once: the
+        search misses, the listing is late, and the validation itself has to wait.
+        """
         if not key or expected is None:
             raise ifc.InterfaceRefused("TrackerAdapter", "validate_delivery",
                                        ifc.ARGUMENT_MISSING)
