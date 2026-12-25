@@ -721,3 +721,119 @@ class Versions(Base):
         made = self.bind(lane="s1/other", scope="s1/other")
         self.assertEqual(made.state, "not_done")
         self.assertEqual(self.host.cancel(bound.session_id).state, "not_done")
+
+
+class SlotTable(Base):
+    """H6: the slot table's rows, and a random walk over them."""
+
+    def test_the_table_has_a_row_for_every_ruled_transition(self):
+        rows = {(state, event) for state, event, _ in session_host.SLOT_TABLE}
+        for ruled in (("fresh", "start"),
+                      ("slot_taken", "create_done_readback_lost"),
+                      ("unknown", "never_landed_after_settle"),
+                      ("fresh", "lookup_found"),
+                      ("fresh", "lookup_failed"),
+                      ("fresh", "connection_refused"),
+                      ("done", "wake_unknown"),
+                      ("unknown", "restart_lookup_found")):
+            self.assertIn(ruled, rows)
+        for state, event, (state_to, slot, record) in \
+                session_host.SLOT_TABLE:
+            self.assertIn(state_to, ("slot_taken", "adopted", "unknown",
+                                     "not_done", "done"))
+            self.assertIn(slot, ("held", "freed", "own_or_new", "none"))
+            self.assertIn(record, ("creating", "created", "not_created",
+                                   "unknown", "record_closed"))
+
+    def test_a_wake_finds_the_prompt_and_takes_no_slot(self):
+        held = self.lease("s1/lane")
+        bound = self.host.bind("s1/lane", held.lease_id, "s1/lane")
+        self.assertEqual(self.host.prompt(bound.session_id, "go", "p-1").state,
+                         "done")
+        self.fake.swallow[bound.session_id] = 1
+        held_before = len(self.leases.held_slots("s1/lane"))
+        again = self.host.wake(bound.session_id, "go", "p-1",
+                               lane="s1/lane", slot_key="s1/lane",
+                               lease_id=held.lease_id)
+        self.assertEqual(again.state, "done")
+        self.assertIn("look-up", again.detail)
+        self.assertEqual(len(self.leases.held_slots("s1/lane")), held_before,
+                         "a landed wake took another slot")
+
+    def test_a_never_landed_create_closes_its_record_and_frees_the_slot(self):
+        self.host.settle_s = 0.0
+        self.fake.lose_on = ("create", "after")
+        self.fake.delay_listings = 99
+        held = self.lease("s1/lane")
+        first = self.host.bind("s1/lane", held.lease_id, "s1/lane")
+        self.assertEqual(first.state, "not_done", first.detail)
+        self.assertIn("did not land", first.detail)
+        self.assertEqual(self.leases.held_slots("s1/lane"), [],
+                         "a create that never landed kept its slot")
+        self.fake.delay_listings = 0
+        second = self.host.bind("s1/lane", held.lease_id, "s1/lane")
+        self.assertEqual(second.state, "done", second.detail)
+        self.assertEqual(self.fake.creates, 2, "the second send never happened")
+
+    def test_a_random_walk_keeps_one_session_and_one_slot_per_lane(self):
+        import random
+        rng = random.Random(20261224)
+        lanes = ["s1/a", "s1/b", "s1/c"]
+        self.host.settle_s = 0.0
+        for step in range(1000):
+            lane = lanes[rng.randrange(len(lanes))]
+            scope = lane
+            held = None
+            try:
+                held = self.leases.acquire("session", scope, "gov", (), 600)
+            except ifc.InterfaceRefused:
+                held = None
+            action = rng.choice(("bind", "bind", "wake", "restart", "rename",
+                                 "archive", "reconcile"))
+            try:
+                if action == "bind" and held is not None:
+                    self.fake.lose_on = rng.choice(
+                        (None, None, ("create", "after")))
+                    self.fake.delay_listings = rng.choice((0, 0, 0, 5))
+                    self.host.bind(lane, held.lease_id, scope)
+                elif action == "reconcile" and held is not None:
+                    self.host.reconcile(held.lease_id, lane=lane,
+                                        slot_key=scope)
+                elif action == "wake":
+                    view = self.host.lane_view(lane)
+                    if view["state"] == "found" and held is not None:
+                        self.host.wake(view["session_id"], "go",
+                                       "p-%d" % step, lane=lane,
+                                       slot_key=scope,
+                                       lease_id=held.lease_id)
+                elif action == "restart":
+                    self.fake.restart()
+                    self.publish(self.fake)
+                elif action == "rename" and held is not None:
+                    view = self.host.lane_view(lane)
+                    if view["state"] == "found":
+                        self.host.rename(view["session_id"],
+                                         session_host.title_for(lane))
+                elif action == "archive":
+                    self.fake.add("session_hidden", ">> s1/hidden",
+                                  archived=True)
+            except session_host.SessionHostRefused:
+                pass
+            finally:
+                self.fake.lose_on = None
+                self.fake.delay_listings = 0
+            view = self.host.lane_view(lane)
+            self.assertIn(view["state"], ("found", "absent", "unknown"))
+            live = [one for one in self.fake.sessions.values()
+                    if (one["metadata"] or {}).get("lane") == lane
+                    and not one["archived"]]
+            self.assertLessEqual(len(live), 1,
+                                 f"two live sessions on {lane} at {step}")
+            if live:
+                self.assertNotEqual(view["state"], "absent",
+                                    f"{lane} reads absent while one lives")
+            slots = self.leases.held_slots(lane)
+            self.assertLessEqual(len(slots), 1,
+                                 f"two slots on {lane} at {step}")
+            if slots and not live and view["state"] == "found":
+                pass

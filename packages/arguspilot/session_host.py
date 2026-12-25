@@ -438,9 +438,13 @@ class SessionHost:
                 body = json.loads(row["payload"])
             except (TypeError, ValueError):
                 continue
-            if body.get("phase") == "unknown" and isinstance(
-                    body.get("at_epoch"), (int, float)):
+            phase = body.get("phase")
+            if phase != "unknown":
+                # the newest record is a settled phase: the unknown is closed
+                return None
+            if isinstance(body.get("at_epoch"), (int, float)):
                 return float(body["at_epoch"])
+            return None
         return None
 
     def _prompt_entity(self, sid, prompt_id):
@@ -1312,7 +1316,15 @@ class SessionHost:
         """
         lease_id = _text(lease_id, "reconcile", "a lease id")
         inst = self._instance(instance)
-        found = self._by_lease(inst, lease_id)
+        try:
+            found = self._by_lease(inst, lease_id)
+        except SessionHostRefused as exc:
+            self._unknown("lease:" + lease_id, lane=lane, detail=exc.code)
+            return Binding(lane=lane, lease_id=lease_id, state="unknown",
+                           code=exc.code,
+                           detail="the look-up failed; nothing is settled",
+                           slot_id=slot_id, slot_key=slot_key,
+                           holds_slot=bool(slot_id))
         waited = False
         if not found and wait:
             self.wait(RECONCILE_WAIT_S)
@@ -1424,15 +1436,40 @@ class SessionHost:
     # -- a wake is a start too --------------------------------------------
     def wake(self, sid, text, prompt_id, *, lane, slot_key, lease_id,
              instance=None, bearer=None, model=None):
-        """Take the slot, then prompt a retained session (a wake starts work)."""
+        """A wake looks itself up first, then takes a slot, then prompts.
+
+        H6: the look-up comes before the slot (a wake on a prompt that already
+        landed takes no slot at all), an own held slot is reused rather than
+        refused `lease_held` against oneself, and an unknown outcome keeps the
+        slot.
+        """
+        sid = _text(sid, "wake", "a session")
+        prompt_id = _text(prompt_id, "wake", "a prompt id")
         inst = self._instance(instance)
-        slot = self._take(lane, slot_key, None, self.ttl_seconds, lease_id)
+        recorded = self._unknown_since(self._prompt_entity(sid, prompt_id))
+        if recorded is not None:
+            seen = self._prompt_gone(inst, sid, prompt_id)
+            if seen is False:
+                return _outcome("wake", "done",
+                                detail="the look-up found the prompt; nothing "
+                                       "was sent", session_id=sid,
+                                prompt_id=prompt_id, holds_slot=False)
+            if seen is None or (time.time() - recorded) < self.settle_s:
+                return _outcome("wake", "unknown",
+                                detail="the prompt is not settled and SES-1's "
+                                       "time has not passed; nothing was sent",
+                                session_id=sid, prompt_id=prompt_id,
+                                holds_slot=True)
+        slot_id = self._slot_for(lane, slot_key)
+        if slot_id is None:
+            slot = self._take(lane, slot_key, None, self.ttl_seconds, lease_id)
+            slot_id = slot.slot_id
         sent = self.prompt(sid, text, prompt_id, instance=inst, bearer=bearer,
                            model=model)
         if sent.not_done:
-            self._release(slot.slot_id, slot_key)
+            self._release(slot_id, slot_key)
             return replace(sent, slot_id=None, slot_key=None, holds_slot=False)
-        return replace(sent, slot_id=slot.slot_id, slot_key=slot_key,
+        return replace(sent, slot_id=slot_id, slot_key=slot_key,
                        holds_slot=True)
 
     def release(self, binding):
