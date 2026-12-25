@@ -99,6 +99,33 @@ def judge_output(data) -> str:
     return GOOD
 
 
+#: The one directory the four replay outputs live in (the manifest's paths).
+REPLAY_DIR = "replay"
+
+
+def is_replay_output(path) -> bool:
+    """Is this manifest path one of the replay outputs, and not a plain output?
+
+    A sprint names outputs of its own -- a plot, a table -- beside the four replay
+    documents, and the compare judges those with its own rule. Only a path under
+    `replay/` is a replay output, and a spelling trick never makes one plain: the
+    separators are normalised (a backslash is a slash), `.` and empty parts are
+    dropped, `..` is resolved, and the first part is compared without case.
+    """
+    if not isinstance(path, str) or not path.strip():
+        return False
+    parts = []
+    for part in path.strip().replace("\\", "/").split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if parts:
+                parts.pop()
+            continue
+        parts.append(part)
+    return bool(parts) and parts[0].lower() == REPLAY_DIR
+
+
 def output_states(folder, outputs) -> dict:
     """{path: GOOD|BAD|UNUSABLE} for the manifest's outputs under one folder."""
     states = {}
