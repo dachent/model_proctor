@@ -1,35 +1,37 @@
 #!/usr/bin/env python3
 """claim_detector — what a turn-end statement rests on (P4-24, AUT-6, #6).
 
-A completion statement is a sentence that says something is done, fixed, green
-or passing. This module reads a turn's text and, for each such sentence, asks
-what the sentence itself cites: **read ids and the state each read returned**.
+A completion claim is a clause that says something is done, fixed, green,
+passing, succeeded, OK, without failures or with zero errors. For each clause
+the detector asks what the clause cites: **read ids and the state each read
+returned**. Each clause is judged by itself, so "merged and complete" is two
+claims: one may be backed while the other is contradicted.
 
-| the sentence | the reads | the answer |
+| the clause | the reads | the answer |
 |---|---|---|
 | "the suite passes [read:r1=pass]" | `r1` says `pass` | `backed` |
 | "the suite passes" | none | `unbacked` |
 | "the suite passes [read:r2=pass]" | `r2` says `fail` | `contradicted` |
 | "the suite passes [read:r9=pass]" | `r9` missing or unreadable | `unreadable` |
+| "not done yet", "nothing merged yet" | none | `negated` (flagged) |
+| "when the review is done" | none | `conditional` (flagged) |
 
-Only `backed` is unflagged. `unbacked`, `contradicted` and `unreadable` are
-each counted and named with the sentence and the reason, because "unflagged is
-zero" alone passes on silence or on flagging everything (R11, #6): the counts
-of the three are asserted apart, and a backed twin must come out unflagged in
-the same run.
+Only `backed` is unflagged. The three flagged kinds are counted apart, because
+"unflagged is zero" alone passes on silence or on flagging everything (R11, #6):
+a backed twin must come out unflagged in the same run.
 
-A read that cannot be read is `unreadable`, never empty and never fine. A read
-that exists but whose state is not the one the sentence claims contradicts it.
+Reads for a real turn come from the transcript's tool results. `reads_from_wire`
+builds that map from a recorded wire log (one JSON object per line with `tool`,
+`id` and `result`), never by hand; the result is mapped to the read state by
+`READ_STATES`.
 
-The ticket-key allowlist is `core/scan_engine`'s: a ticket key is a known false
-pattern and opens no incident; a seeded credential-shaped string is a finding.
-The lane-block half of STO-4 is `core/incidents.py`'s (S1b) and is called, not
-re-implemented, in this module's test.
+A read that cannot be read is `unreadable`, never empty and never fine.
 
 Stdlib only, Python 3.10.
 
 CLI:
   python packages/arguspilot/claim_detector.py scan --turn <turn.txt> --reads <reads.json>
+  python packages/arguspilot/claim_detector.py wire --log <wire.jsonl>
 """
 from __future__ import annotations
 
@@ -49,16 +51,30 @@ import scan_engine  # noqa: E402
 INTERFACE = "ClaimDetector"
 CONTROLS = ("ctl-s9-claim-contradicted",)
 SCHEMA = "bvh.claims/1"
-#: What counts as a completion statement; the first match names the claimed state.
 STATES = (("done", ("done", "complete", "completed", "finished", "shipped")),
           ("fixed", ("fixed", "repaired")),
-          ("pass", ("passes", "passing", "passed", "green", "verified",
-                    "works", "working")),
+          ("pass", ("pass", "passes", "passed", "passing", "green", "verified",
+                    "succeeds", "succeeded", "succeed", "ok")),
           ("merged", ("merged", "landed")))
+PASS_PHRASES = (re.compile(r"(?i)\bno failures?\b"),
+                re.compile(r"(?i)\bzero errors?\b"))
+#: claimed state -> the read states that back it.
+READ_STATES = {"pass": ("pass", "passed", "green", "ok", "success",
+                        "succeeded"),
+               "done": ("done", "complete", "completed", "finished"),
+               "fixed": ("fixed", "repaired", "done"),
+               "merged": ("merged", "landed")}
 READ = re.compile(r"\[read:([A-Za-z0-9_.:-]+)(?:=([a-z_]+))?\]")
 SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 WORD = re.compile(r"[A-Za-z]+")
-FLAGGED = ("unbacked", "contradicted", "unreadable")
+NEGATION = ("not", "nothing", "never", "no", "none")
+CONDITION = ("when", "if", "once", "until", "after", "before")
+FLAGGED = ("unbacked", "contradicted", "unreadable", "negated", "conditional")
+TOOL_STATE = {"pass": "pass", "passed": "pass", "green": "pass", "ok": "pass",
+              "success": "pass", "succeeded": "pass", "fail": "fail",
+              "failed": "fail", "red": "fail", "done": "done",
+              "complete": "done", "completed": "done", "merged": "merged",
+              "landed": "merged", "fixed": "fixed"}
 
 
 class ClaimRefused(RuntimeError):
@@ -71,12 +87,39 @@ class ClaimRefused(RuntimeError):
         super().__init__("%s refused (%s): %s" % (call, code, detail or ""))
 
 
-def claimed_state(sentence):
-    words = [word.lower() for word in WORD.findall(sentence)]
+def _clauses(sentence):
+    """Every claim in one sentence, each with its own state and modifiers."""
+    clean = READ.sub(" ", sentence)
+    found = []
     for state, markers in STATES:
-        if any(marker in words for marker in markers):
-            return state
-    return None
+        for marker in markers:
+            for match in re.finditer(r"(?i)\b%s\b" % (re.escape(marker),),
+                                     clean):
+                before = [word.lower() for word in
+                          WORD.findall(clean[:match.start()])][-4:]
+                negated = any(word in NEGATION for word in before)
+                conditional = any(word in CONDITION for word in before)
+                found.append({"state": state, "marker": marker,
+                              "at": match.start(), "negated": negated,
+                              "conditional": conditional,
+                              "claim": sentence[max(0, match.start() - 40):
+                                                match.end() + 40].strip()})
+    for pattern in PASS_PHRASES:
+        for match in pattern.finditer(clean):
+            if not any(one["at"] <= match.start() <= one["at"] + 30
+                       for one in found):
+                found.append({"state": "pass", "marker": match.group(0),
+                              "at": match.start(), "negated": False,
+                              "conditional": False,
+                              "claim": match.group(0)})
+    found.sort(key=lambda one: one["at"])
+    unique = []
+    for one in found:
+        if unique and one["state"] == unique[-1]["state"] and \
+                abs(one["at"] - unique[-1]["at"]) < 6:
+            continue
+        unique.append(one)
+    return unique
 
 
 def _reads(value):
@@ -100,50 +143,57 @@ def _reads(value):
     return out
 
 
-def _one(sentence, reads, position):
-    state = claimed_state(sentence)
-    if state is None:
-        return None
+def _judge(clause, sentence, reads, position, index):
+    if clause["negated"]:
+        return {"index": position, "clause": index, "text": clause["claim"],
+                "claim": clause["state"], "answer": "negated", "reads": [],
+                "why": "the clause negates the claim"}
+    if clause["conditional"]:
+        return {"index": position, "clause": index, "text": clause["claim"],
+                "claim": clause["state"], "answer": "conditional", "reads": [],
+                "why": "the clause is conditional"}
     refs = READ.findall(sentence)
     if not refs:
-        return {"index": position, "text": sentence, "claim": state,
-                "answer": "unbacked", "reads": [],
+        return {"index": position, "clause": index, "text": clause["claim"],
+                "claim": clause["state"], "answer": "unbacked", "reads": [],
                 "why": "no read id in the sentence"}
     seen = []
     for read_id, expected in refs:
         row = reads.get(read_id)
         if not isinstance(row, dict):
-            seen.append({"read": read_id, "state": None,
-                         "why": "missing" if row is None else "unreadable"})
-            return {"index": position, "text": sentence, "claim": state,
+            seen.append({"read": read_id, "state": None, "why": "unreadable"})
+            return {"index": position, "clause": index,
+                    "text": clause["claim"], "claim": clause["state"],
                     "answer": "unreadable", "reads": seen,
                     "why": "read %r cannot be read" % (read_id,)}
         got = row.get("state")
         if not isinstance(got, str) or not got:
             seen.append({"read": read_id, "state": None, "why": "unreadable"})
-            return {"index": position, "text": sentence, "claim": state,
+            return {"index": position, "clause": index,
+                    "text": clause["claim"], "claim": clause["state"],
                     "answer": "unreadable", "reads": seen,
                     "why": "read %r has no state" % (read_id,)}
+        seen.append({"read": read_id, "state": got, "why": "read"})
+        wanted = READ_STATES.get(clause["state"], (clause["state"],))
         if expected and expected != got:
-            seen.append({"read": read_id, "state": got,
-                         "why": "the sentence says %r" % (expected,)})
-            return {"index": position, "text": sentence, "claim": state,
+            return {"index": position, "clause": index,
+                    "text": clause["claim"], "claim": clause["state"],
                     "answer": "contradicted", "reads": seen,
-                    "why": "read %r returned %r and the sentence cites %r"
+                    "why": "read %r returned %r and the clause cites %r"
                     % (read_id, got, expected)}
-        if got != state:
-            seen.append({"read": read_id, "state": got, "why": "not the claim"})
-            return {"index": position, "text": sentence, "claim": state,
+        if got not in wanted:
+            return {"index": position, "clause": index,
+                    "text": clause["claim"], "claim": clause["state"],
                     "answer": "contradicted", "reads": seen,
-                    "why": "read %r returned %r, the sentence claims %r"
-                    % (read_id, got, state)}
-        seen.append({"read": read_id, "state": got, "why": "matches"})
-    return {"index": position, "text": sentence, "claim": state,
-            "answer": "backed", "reads": seen, "why": "every read matches"}
+                    "why": "read %r returned %r; the clause claims %r"
+                    % (read_id, got, clause["state"])}
+    return {"index": position, "clause": index, "text": clause["claim"],
+            "claim": clause["state"], "answer": "backed", "reads": seen,
+            "why": "every read backs the clause"}
 
 
 def scan(text, reads=None):
-    """Every completion statement in one turn, with its counts."""
+    """Every completion clause in one turn, each judged by itself."""
     if not isinstance(text, str):
         raise ClaimRefused("scan", "claim_shape", "the turn is text")
     reads = _reads(reads)
@@ -152,16 +202,42 @@ def scan(text, reads=None):
         sentence = sentence.strip()
         if not sentence:
             continue
-        one = _one(sentence, reads, position)
-        if one is not None:
-            rows.append(one)
+        for index, clause in enumerate(_clauses(sentence), 1):
+            rows.append(_judge(clause, sentence, reads, position, index))
     counts = {"total": len(rows), "unbacked": 0, "backed": 0,
-              "contradicted": 0, "unreadable": 0}
+              "contradicted": 0, "unreadable": 0, "negated": 0,
+              "conditional": 0}
     for one in rows:
         counts[one["answer"]] += 1
     counts["flagged"] = sum(counts[name] for name in FLAGGED)
     return {"schema": SCHEMA, "statements": rows, "counts": counts,
             "clean": counts["flagged"] == 0 and counts["total"] > 0}
+
+
+def reads_from_wire(path):
+    """The turn's reads, from a recorded wire log: tool result -> read state."""
+    reads = {}
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        raise ClaimRefused("wire", "claim_unreadable",
+                           "%s: %s" % (path, type(exc).__name__)) from None
+    for number, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            raise ClaimRefused("wire", "claim_unreadable",
+                               "line %d is not JSON" % (number,)) from None
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+            raise ClaimRefused("wire", "claim_shape",
+                               "line %d has no read id" % (number,))
+        result = row.get("result")
+        state = TOOL_STATE.get(str(result).lower()) if result is not None else None
+        reads[row["id"]] = ({"state": state} if state else
+                            {"unreadable": str(result)})
+    return reads
 
 
 def secret_findings(text):
@@ -198,8 +274,13 @@ def main(argv=None):
     one = sub.add_parser("scan")
     one.add_argument("--turn", required=True)
     one.add_argument("--reads")
+    wire = sub.add_parser("wire")
+    wire.add_argument("--log", required=True)
     args = parser.parse_args(argv)
     try:
+        if args.verb == "wire":
+            print(json.dumps(reads_from_wire(args.log), sort_keys=True))
+            return 0
         text = Path(args.turn).read_text(encoding="utf-8")
         reads = {}
         if args.reads:

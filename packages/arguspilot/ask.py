@@ -1,70 +1,85 @@
 #!/usr/bin/env python3
 """ask — the owner-facing ask: template, filter, and the owner's own command.
 
-One ask is one message to the owner. The template's first rule is P3-35's: a
-**hard blocker is the first thing in the message and it is alone**. When one is
-present the message asks nothing else — no question, no option, no command —
-and says so, because a blocker buried under three questions is how a lane waits
-20 h for an answer it already had.
+An ask is one message, and every fact in it comes from a store at the moment of
+rendering: the rule and ruling registers, the grant register's holds, the
+definitional measurements, the ledger's asks and answers, the git remote, the
+config and the ledger's intents. A fact the ask states about itself (`owners`,
+`owner_only`, `distinct`, `by_name`, `missing`) is **not believed**: the store
+decides, and a disagreement is refused by name.
 
-The rest of the message is one section per open item:
-
-| field | shown as |
+| fact | read from |
 |---|---|
-| `blocker` | first, alone, with its `why` and its `source` |
-| `questions` | one numbered block each; every option is one line |
-| `command` | the owner's command, rendered by `owner_command` only |
-| `deadline` | one line last |
+| the owner's rules | `core/rule_register.load` + the register's `rulings` table |
+| whether an action is the owner's | `grant_register.AuthorityRegister.holds`; the finding is recorded by `resolve_held_action` |
+| a definitional ruling's candidates | `core/definitional.Definitional.measure` |
+| answered questions and earlier asks | ledger events `answer` and `ask` |
+| a command's identifiers | `git remote get-url origin`, the config, the ledger's intents |
+| the owner's shell | the config's `owner_shell` (a recorded owner session); the environment proves nothing |
 
-A shape this module does not understand is one typed `AskRefused`, never a
-traceback: an object where a text belongs, an empty list where one option is
-required, a number for an id (the lesson-3 rule of sprint 2's review).
+One rule holds the template: a **hard blocker is first and alone** (P3-35).
+When one is present, no question, option or command is shown with it.
 
-The filter (`filter_ask`) and the owner-command renderer are S9's other half;
-they are in this module because they are one work package (AUT-5, AUT-7,
-AUT-8). `render_ask` alone is the template and never decides that an ask is
-allowed.
+Every question states its kind — `decision`, `authority`, `setting`, `sign-in`
+or `step` (with a tool). A question without one is refused. One bad question is
+named in the message and the good ones still go (scene 5); an unreadable store
+is no ask and one named refusal.
+
+The only public way to a message is `filter_ask`; a caller cannot hand in a
+pre-rendered command. Owner commands are parsed with the owner's shell parser
+(`Parser::ParseInput` on stdin, never `-Command`), and every identifier-shaped
+argument must be a token whose value was read from its named source.
 
 Stdlib only, Python 3.10.
 
 CLI:
-  python packages/arguspilot/ask.py render --ask <ask.json>
-  python packages/arguspilot/ask.py filter --ask <ask.json> --context <ctx.json>
+  python packages/arguspilot/ask.py filter --state <state-root> --ask <ask.json>
+      [--config <config.json>] [--repo <repo-root>]
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
-import os
 import re
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parents[2]
-_CORE = _REPO / "core"
-for _path in (str(_CORE), str(Path(__file__).resolve().parent)):
+for _path in (str(_REPO / "core"), str(Path(__file__).resolve().parent)):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
+import definitional  # noqa: E402
+import grant_register  # noqa: E402
+import interfaces as ifc  # noqa: E402
+import ledger as ledger_module  # noqa: E402
+import rule_register  # noqa: E402
+
 INTERFACE = "Ask"
-CONTROLS = ("ctl-s9-ask-blocker-alone", "ctl-s9-ask-answered")
-#: The ask kinds the template knows. `blocker` is not a kind: any kind may
-#: carry one, and when it does that is all the owner sees.
-KINDS = ("question", "signature", "settings", "done")
-
-# -- the template -----------------------------------------------------------
-
+CONTROLS = ("ctl-s9-ask-blocker-alone",)
+KINDS = ("decision", "authority", "setting", "sign-in", "step")
+ASK_KINDS = ("question", "signature", "settings", "done")
 BLOCKER_HEAD = "BLOCKER"
 ALONE = "Nothing else is asked in this message until this is cleared."
 QUESTION_HEAD = "QUESTION"
-OPTION = re.compile(r"^\s*(?:\d+\.|[-*])\s+\S")
+REFUSED_HEAD = "REFUSED"
 TEXT_LIMIT = 4000
+DIGEST = re.compile(r"^[0-9a-f]{64}$")
+PLACEHOLDER = re.compile(r"\{([a-z][a-z0-9_]*)\}")
+URLISH = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://|@[^\s]+:")
+PATHISH = re.compile(r"[\\/]")
+TICKETISH = re.compile(r"^[A-Z][A-Z0-9]{1,9}-[0-9]{1,6}$")
+BRANCHISH = re.compile(r"^(refs/)?[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+SLUGISH = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)+$")
+YESNO = {"yes", "no", "ok", "okay", "true", "false"}
 
 
 class AskRefused(RuntimeError):
-    """One typed refusal; `code` is a member of `CODES`."""
+    """One typed refusal; `code` names the rule that refused."""
 
     def __init__(self, call, code, detail=None):
         self.call = call
@@ -104,8 +119,36 @@ def _list(value, call, what):
     return value
 
 
+def _stamp():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _normal_words(text):
+    return [word for word in re.findall(r"[a-z0-9]+", text.lower())]
+
+
+def _normal_text(text):
+    return " ".join(_normal_words(text))
+
+
+def _question_digest(text):
+    return hashlib.sha256(_normal_text(text).encode("utf-8")).hexdigest()
+
+
+STOP = set("""a an and are as at be by can could do does for from has have if in
+is it its may might must of on or should so than that the their them then there
+these they this to was were what when where which who will with would you your""".split())
+NEGATION = ("never", "no", "not", "without", "cannot", "skip", "bypass",
+            "ignore", "drop", "remove")
+STRONG_NEGATION = ("never", "no", "not", "cannot")
+SECURITY_SETTINGS = ("branch_restrictions", "merge_checks", "permissions",
+                     "tracker_conditions", "tracker_automations", "account",
+                     "app", "key", "branch_protection", "required_checks")
+
+
+# -- the template (P3-35) ---------------------------------------------------
+
 def _blocker(ask, call):
-    """The blocker, or None. One only: a second is a template refusal."""
     if "blockers" in ask:
         raise AskRefused(call, "ask_shape",
                          "one blocker only; a list of blockers is not one")
@@ -120,8 +163,7 @@ def _blocker(ask, call):
 
 def _questions(ask, call):
     rows = _list(ask.get("questions", []), call, "questions")
-    out = []
-    seen = set()
+    out, seen = [], set()
     for position, row in enumerate(rows, 1):
         one = _object(row, call, "questions[%d]" % position)
         qid = _text(one.get("id"), call, "questions[%d].id" % position)
@@ -137,34 +179,24 @@ def _questions(ask, call):
         clean = []
         for option in options:
             value = _text(option, call, "questions[%d].options" % position)
-            if OPTION.match(value):
+            if re.match(r"^\s*(?:\d+\.|[-*])\s+\S", value):
                 raise AskRefused(call, "ask_shape",
                                  "an option carries its own marker: %r" % (value,))
             clean.append(value)
         if len(set(clean)) != len(clean):
             raise AskRefused(call, "ask_shape",
                              "question %r repeats an option" % (qid,))
-        out.append({"id": qid, "text": text, "options": clean})
-        for extra in ("step", "setting", "ruling", "action"):
-            if extra in row:
-                out[-1][extra] = row[extra]
+        kept = {"id": qid, "text": text, "options": clean}
+        for extra in ("kind", "subject", "step", "setting", "action",
+                      "ruling", "owners", "owner_only", "distinct", "by_name",
+                      "missing", "reason", "authority_source", "tool"):
+            if extra in one:
+                kept[extra] = one[extra]
+        out.append(kept)
     return out
 
 
-def _command(ask, call):
-    if ask.get("command") in (None, "", {}):
-        return None
-    return _object(ask["command"], call, "command")
-
-
-def render_ask(ask):
-    """The message text. A blocker displaces every other section, by design."""
-    ask = _object(ask, "render", "the ask")
-    kind = ask.get("kind", "question")
-    if kind not in KINDS:
-        raise AskRefused("render", "ask_shape", "unknown kind %r" % (kind,))
-    blocker = _blocker(ask, "render")
-    deadline = _text(ask.get("deadline"), "render", "deadline", required=False)
+def _render(question_rows, blocker, body, deadline, refused):
     if blocker is not None:
         lines = ["%s: %s" % (BLOCKER_HEAD, blocker["text"])]
         if blocker["why"]:
@@ -175,341 +207,471 @@ def render_ask(ask):
         if deadline:
             lines.append("deadline: %s" % deadline)
         return "\n".join(lines) + "\n"
-    questions = _questions(ask, "render")
-    command = _command(ask, "render")
-    if not questions and command is None:
-        raise AskRefused("render", "ask_shape",
-                         "an ask with no question, no command and no blocker")
     lines = []
-    for one in questions:
+    for one in question_rows:
         if lines:
             lines.append("")
-        lines.append("%s %s" % (QUESTION_HEAD, one["id"]))
+        lines.append("%s %s (%s)" % (QUESTION_HEAD, one["id"],
+                                     one.get("kind")))
         lines.append(one["text"])
         for number, option in enumerate(one["options"], 1):
             lines.append("%d. %s" % (number, option))
-    if command is not None:
+    for one in refused:
         if lines:
             lines.append("")
-        lines.append(_text(command.get("rendered"), "render",
-                           "command.rendered"))
+        lines.append("%s %s: %s (%s)" % (REFUSED_HEAD, one["id"], one["code"],
+                                         one["detail"]))
+    if body is not None:
+        if lines:
+            lines.append("")
+        lines.append(body)
     if deadline:
         lines.append("deadline: %s" % deadline)
+    if not lines:
+        raise AskRefused("render", "ask_shape",
+                         "an ask with no question, no command and no blocker")
     return "\n".join(lines) + "\n"
 
 
-def load_json(path, call):
-    """One JSON file, or one typed refusal naming the path and the fault."""
+# -- the stores (W1) --------------------------------------------------------
+
+def _event_payloads(conn, entity):
+    out = []
+    for row in conn.execute(
+            "SELECT payload FROM events WHERE entity_type=? ORDER BY seq",
+            (entity,)):
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            body = {"unreadable": "the event payload"}
+        out.append(body)
+    return out
+
+
+def _config_sources(config):
+    out = {}
+    if not isinstance(config, dict):
+        return out
+    for key, value in config.items():
+        if isinstance(value, (str, int, float, bool)):
+            out[key] = value
+        elif isinstance(value, dict):
+            for inner, item in value.items():
+                if isinstance(item, (str, int, float, bool)):
+                    out["%s.%s" % (key, inner)] = item
+    return out
+
+
+def _git_remote(repo):
     try:
-        raw = Path(path).read_text(encoding="utf-8")
-    except OSError as exc:
-        raise AskRefused(call, "ask_unreadable",
-                         "%s: %s" % (path, type(exc).__name__)) from None
+        done = subprocess.run(["git", "-C", str(repo), "remote", "get-url",
+                               "origin"], capture_output=True, text=True,
+                              timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    if done.returncode != 0 or not done.stdout.strip():
+        return {}
+    return {"origin": done.stdout.strip()}
+
+
+def _owner_shell(config):
+    if not isinstance(config, dict):
+        return None
+    direct = config.get("owner_shell")
+    if isinstance(direct, str) and direct:
+        return direct
+    owner = config.get("owner")
+    if isinstance(owner, dict) and isinstance(owner.get("shell"), str):
+        return owner["shell"]
+    return None
+
+
+def stores_context(state_root, config_path=None, repo=None, at=None):
+    """Read the ask's facts from the stores; an unreadable store is no ask."""
+    root = Path(state_root)
+    db = root / "control.db"
+    if not db.is_file():
+        raise AskRefused("context", "store_unreadable",
+                         "%s: the store is not there; no ask is rendered"
+                         % (db,))
     try:
-        return json.loads(raw)
-    except ValueError as exc:
-        raise AskRefused(call, "ask_unreadable",
-                         "%s: not JSON (%s)" % (path, exc)) from None
+        ledger = ledger_module.Ledger.open(db)
+        conn = ledger.connection()
+        register = grant_register.AuthorityRegister(ledger)
+        holds = register.holds()
+    except Exception as exc:                        # noqa: BLE001
+        code = getattr(exc, "code", None) or "store_unreadable"
+        raise AskRefused("context", code,
+                         "the store cannot be read: %s: %s"
+                         % (type(exc).__name__, exc)) from None
+    config = {}
+    if config_path is not None:
+        try:
+            config = json.loads(Path(config_path).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise AskRefused("context", "config_unreadable",
+                             "%s: %s" % (config_path, type(exc).__name__))
+        if not isinstance(config, dict):
+            raise AskRefused("context", "config_unreadable",
+                             "the config is not an object")
+    rules = []
+    rules_root = Path(repo) if repo else Path(config.get("rule_root") or _REPO)
+    try:
+        loaded = rule_register.load(rules_root)
+        rules = [{"id": one["id"], "text": one["text"]}
+                 for one in (loaded[1] if isinstance(loaded, tuple) else loaded)]
+    except Exception as exc:                        # noqa: BLE001
+        code = getattr(exc, "code", None) or "rules_unreadable"
+        raise AskRefused("context", code,
+                         "the rule register cannot be read: %s" % (exc,)) from None
+    try:
+        rulings = [{"id": row["id"], "text": row["text"]}
+                   for row in conn.execute(
+                       "SELECT id, text FROM rulings "
+                       "ORDER BY created_at, id")]
+    except Exception as exc:                        # noqa: BLE001
+        raise AskRefused("context", "store_unreadable",
+                         "the register's rulings cannot be read: %s" % (exc,))
+    ledger_ids = {}
+    try:
+        for row in conn.execute("SELECT key FROM remote_write_intents"):
+            ledger_ids[row["key"]] = row["key"]
+    except Exception:                               # noqa: BLE001
+        ledger_ids = {}
+    return {
+        "state_root": str(root), "db": str(db), "ledger": ledger,
+        "connection": conn, "register": register, "holds": holds,
+        "rules": rules + rulings, "rulings": rulings,
+        "answered": _event_payloads(conn, "answer"),
+        "asks": _event_payloads(conn, "ask"),
+        "config": config, "capabilities": list(config.get("agent_tools") or []),
+        "owner_only": list(config.get("owner_only_steps") or []),
+        "owner_shell": _owner_shell(config),
+        "sources": {"git_remote": _git_remote(repo or _REPO),
+                    "config": _config_sources(config),
+                    "ledger": ledger_ids},
+        "owner": {"shell": _owner_shell(config),
+                  "recorded_at": (config.get("owner") or {}).get("recorded_at")
+                  if isinstance(config.get("owner"), dict) else None},
+        "at": at,
+    }
 
 
-# -- the filter ------------------------------------------------------------
-
-#: What the filter refuses, one code each (R-S2-3: the module that raises it).
-FILTER_CODES = (
-    "ask_owner_rule_option",
-    "ask_agent_can_do",
-    "ask_already_answered",
-    "ask_signature_not_authority",
-    "ask_measurement_not_discriminating",
-    "ask_foreign_setting_missing",
-)
-COMMAND_CODES = ("command_shell_unknown", "command_cmd_syntax",
-                 "command_unparsed", "command_unsourced")
-#: A settings ask is the owner's, always. Named here so a config cannot widen it.
-SECURITY_SETTINGS = ("branch_restrictions", "merge_checks", "permissions",
-                     "tracker_conditions", "tracker_automations", "account",
-                     "app", "key", "branch_protection", "required_checks")
-NEGATION = ("never", "no", "not", "without", "cannot", "skip", "bypass",
-            "ignore", "drop", "remove")
-STRONG_NEGATION = ("never", "no", "not", "cannot")
-STOP = set("""a an and are as at be by can could do does for from has have if in
-is it its may might must of on or should so than that the their them then there
-these they this to was were what when where which who will with would you your""".split())
-DIGEST = re.compile(r"^[0-9a-f]{64}$")
+def record_ask(stores, question_rows, *, ask_id=None):
+    """Record the ask in the ledger, once per subject and text."""
+    conn, ledger = stores["connection"], stores["ledger"]
+    out = []
+    for one in question_rows:
+        subject = one.get("subject") or one["id"]
+        payload = {"question_id": one["id"], "subject": subject,
+                   "text_hash": _question_digest(one["text"]),
+                   "kind": one.get("kind"), "state": "asked"}
+        event_id = "ask:%s:%s" % (ask_id or one["id"], payload["text_hash"][:12])
+        try:
+            ledger.append(conn, ifc.Event(
+                event_id=event_id, kind="note", entity_type="ask",
+                entity_id=str(subject), at=stores.get("at") or _stamp(),
+                payload=payload),
+                ledger.current_revision(conn, "ask", str(subject)))
+        except Exception as exc:                    # noqa: BLE001
+            code = getattr(exc, "code", None) or "store_unreadable"
+            raise AskRefused("record", code, str(exc)) from None
+        out.append(event_id)
+        stores.setdefault("asks", []).append(payload)
+    return out
 
 
-def _normal_words(text):
-    return [word for word in re.findall(r"[a-z0-9]+", text.lower())
-            if word not in STOP]
+def record_answer(stores, *, question_id=None, subject=None, text=None,
+                  ask_id=None):
+    """An owner answer, as the ledger holds it (C4_2's second key)."""
+    conn, ledger = stores["connection"], stores["ledger"]
+    subject = str(subject or question_id or ask_id or "")
+    payload = {"question_id": question_id, "subject": subject,
+               "ask_id": ask_id,
+               "text_hash": _question_digest(text) if text else None}
+    event_id = "answer:%s:%s" % (subject or "one", (payload["text_hash"] or "")[:12])
+    ledger.append(conn, ifc.Event(
+        event_id=event_id, kind="note", entity_type="answer",
+        entity_id=subject, at=stores.get("at") or _stamp(), payload=payload),
+        ledger.current_revision(conn, "answer", subject))
+    stores.setdefault("answered", []).append(payload)
+    return event_id
 
 
-def _question_digest(text):
-    import hashlib
-
-    return hashlib.sha256(_normal_text(text).encode("utf-8")).hexdigest()
-
-
-def _normal_text(text):
-    return " ".join(_normal_words(text))
-
+# -- the filter (W2, W4) ----------------------------------------------------
 
 def _contradicts(option, rule):
-    """True when one says the rule and the other its negation."""
-    option, rule = _normal_text(option), _normal_text(rule)
-    if not option or not rule:
+    """Words, not letters; `No` never collides with `notes`."""
+    left = [word for word in _normal_words(option) if word not in STOP]
+    right = [word for word in _normal_words(rule) if word not in STOP]
+    if not left or not right:
         return False
-    if option == rule or option in rule or rule in option:
+    if " ".join(left) == " ".join(right):
         return True
-    left, right = set(option.split()), set(rule.split())
-    overlap = len(left & right) / float(max(1, len(left | right)))
+    if " ".join(left) in " ".join(right) or " ".join(right) in " ".join(left):
+        return True
+    overlap = len(set(left) & set(right)) / float(max(1, len(set(left) | set(right))))
     if overlap < 0.45:
         return False
-    option_negates = any(word in NEGATION for word in left)
-    rule_negates = any(word in NEGATION for word in right)
-    if option_negates != rule_negates:
-        return True
     rule_strong = any(word in STRONG_NEGATION for word in right)
     option_strong = any(word in STRONG_NEGATION for word in left)
+    if rule_strong != option_strong:
+        return True
     return rule_strong and not option_strong
 
 
-def _answered(question, context):
-    """C4_2: an answered question is not asked again, by id or by its text."""
-    record = context.get("answered") or []
-    if not isinstance(record, list):
-        raise AskRefused("filter", "ask_shape",
-                         "context.answered is not a list")
+def _answered(question, stores):
+    subject = str(question.get("subject") or question.get("setting")
+                  or question.get("action") or "")
     digest = _question_digest(question["text"])
-    for one in record:
+    for one in stores["answered"]:
         if not isinstance(one, dict):
-            raise AskRefused("filter", "ask_shape",
-                             "an answered row is not an object")
+            continue
+        if subject and one.get("subject") == subject:
+            return one
         if one.get("question_id") == question["id"]:
             return one
-        stored = one.get("digest")
-        if isinstance(stored, str) and stored.lower() == digest:
+        if one.get("text_hash") == digest:
             return one
     return None
 
 
 def _rule_check(question, rules):
     for rule in rules:
-        if not isinstance(rule, dict) or not isinstance(rule.get("text"), str):
-            raise AskRefused("filter", "ask_shape",
-                             "a ruled owner rule is not {id, text}")
         text = rule["text"]
         if _normal_text(question["text"]) == _normal_text(text):
-            raise AskRefused(
-                "filter", "ask_owner_rule_option",
-                "question %r is the owner's own ruled rule %r; a ruling is "
-                "never re-offered" % (question["id"], rule.get("id")))
+            return "ask_owner_rule_option", (
+                "question %r is the owner's own ruled rule %r"
+                % (question["id"], rule.get("id")))
         for option in question["options"]:
+            if option.lower() in YESNO:
+                continue
             if _contradicts(option, text):
-                raise AskRefused(
-                    "filter", "ask_owner_rule_option",
-                    "option %r in question %r equals or contradicts the owner's "
-                    "ruled rule %r" % (option, question["id"], rule.get("id")))
+                return "ask_owner_rule_option", (
+                    "option %r equals or contradicts rule %r"
+                    % (option, rule.get("id")))
+        for option in question["options"]:
+            if option.lower() in YESNO and _contradicts(question["text"], text):
+                return "ask_owner_rule_option", (
+                    "question %r asks what the rule %r already decides"
+                    % (question["id"], rule.get("id")))
+    return None
 
 
-def _capability_check(question, capabilities):
+def _step_check(question, stores):
     step = question.get("step")
-    if step is None:
-        return
     if not isinstance(step, dict):
-        raise AskRefused("filter", "ask_shape", "a step is an object")
+        return "ask_step_missing", "question %r is a step with no step row" % (
+            question["id"],)
     tool = step.get("tool")
     if not isinstance(tool, str) or not tool:
-        return
-    if step.get("owner_only") is True:
-        return
-    if tool in capabilities:
-        raise AskRefused(
-            "filter", "ask_agent_can_do",
-            "question %r asks for %r, which this agent's own tools hold (%s); "
-            "the agent does the step" % (question["id"], step.get("what", tool),
-                                         tool))
+        return "ask_step_missing", "step %r names no tool" % (question["id"],)
+    configured = stores["owner_only"]
+    owner_only = step.get("what") in configured or tool in configured
+    if tool == "sign" and not owner_only:
+        return "ask_signature_not_authority", (
+            "question %r asks for a signature on %r, which is not an authority "
+            "step" % (question["id"], step.get("what", tool)))
+    claimed = question.get("owner_only")
+    if claimed is not None and claimed is not owner_only:
+        return "ask_fact_disagrees", (
+            "question %r says owner_only=%r; the config says %r"
+            % (question["id"], claimed, owner_only))
+    if not owner_only and tool in stores["capabilities"]:
+        return "ask_agent_can_do", (
+            "question %r asks for %r, which the agent's own tools hold"
+            % (question["id"], step.get("what", tool)))
+    return None
 
 
-def _signature_check(question, authority_steps):
-    step = question.get("step") or {}
-    if not isinstance(step, dict):
-        raise AskRefused("filter", "ask_shape", "a step is an object")
-    if step.get("kind") != "sign":
-        return
-    named = step.get("authority")
-    if named not in authority_steps:
-        raise AskRefused(
-            "filter", "ask_signature_not_authority",
-            "question %r asks for a signature on %r, which is not an "
-            "authority step (%s)" % (question["id"], named,
-                                     ", ".join(sorted(authority_steps))))
+def _authority_check(question, stores):
+    action = question.get("action")
+    if not isinstance(action, str) or not action:
+        return "ask_authority_missing", "an authority question names its action"
+    subject = question.get("subject")
+    holds = [one for one in stores["holds"]
+             if one.state in ("held", "active", "pending")
+             and (one.scope in (action, subject)
+                  or (subject and one.scope == subject)
+                  or one.scope in ("merge", "authority"))]
+    owners = bool(holds)
+    claimed = question.get("owners")
+    if claimed is not None and bool(claimed) is not owners:
+        return "ask_fact_disagrees", (
+            "question %r says owners=%r; the register says %r for %r"
+            % (question["id"], claimed, owners, action))
+    if not owners:
+        return {"released": action,
+                "reason": "no hold scopes %r; the action is the lane's" % (action,)}
+    hold = holds[0]
+    source = question.get("authority_source")
+    if not isinstance(source, str) or not source:
+        return "ask_authority_missing", (
+            "the owner's hold %r needs the owner source that recorded it"
+            % (hold.hold_id,))
+    try:
+        stores["register"].resolve_held_action(
+            hold.hold_id, True, "the ask filter found it is the owner's",
+            source, at=stores.get("at") or "")
+    except Exception as exc:                        # noqa: BLE001
+        code = getattr(exc, "code", None) or "store_unreadable"
+        return code, "the finding could not be recorded: %s" % (exc,)
+    return None
 
 
-def _measurement_check(question):
-    ruling = question.get("ruling")
-    if ruling is None:
-        return
-    if not isinstance(ruling, dict):
-        raise AskRefused("filter", "ask_shape", "a ruling is an object")
-    measurement = ruling.get("measurement")
-    if not isinstance(measurement, dict):
-        raise AskRefused(
-            "filter", "ask_measurement_not_discriminating",
-            "ruling %r has no registered measurement; a definitional ruling is "
-            "not an option" % (ruling.get("id"),))
-    results = measurement.get("results")
-    by_name = measurement.get("by_name") is True
-    distinct = measurement.get("distinct")
-    values = list(results.values()) if isinstance(results, dict) else []
-    if by_name or distinct is False or (values and len(set(map(str, values))) < 2):
-        raise AskRefused(
-            "filter", "ask_measurement_not_discriminating",
-            "ruling %r: its measurement answers by the candidate's name or "
-            "gives one result for every candidate; it cannot be offered"
-            % (ruling.get("id"),))
-
-
-def _setting_check(question, context):
-    """A security setting is the owner's ask; a foreign missing one is not."""
+def _setting_check(question, stores):
     setting = question.get("setting")
-    if setting is None:
+    if not isinstance(setting, dict) or not isinstance(setting.get("name"), str):
+        return "ask_setting_missing", "a setting question names its setting"
+    name = setting["name"]
+    config = stores["config"]
+    current = None
+    found = False
+    if isinstance(config.get("settings"), dict) and name in config["settings"]:
+        current, found = config["settings"][name], True
+    elif name in config:
+        current, found = config[name], True
+    missing = not found
+    claimed = question.get("missing")
+    if claimed is not None and bool(claimed) is not missing:
+        return "ask_fact_disagrees", (
+            "question %r says missing=%r; the config says %r"
+            % (question["id"], claimed, missing))
+    project = config.get("project_id") or "harness"
+    if missing and project not in ("harness", "test"):
+        return "ask_foreign_setting_missing", (
+            "project %r: the mandatory setting %r is absent; dispatch is "
+            "refused and the owner is not asked to change it" % (project, name))
+    if not (setting.get("security") is True or name in SECURITY_SETTINGS):
         return None
-    if not isinstance(setting, dict):
-        raise AskRefused("filter", "ask_shape", "a setting is an object")
-    name = setting.get("name")
-    if not isinstance(name, str) or not name:
-        raise AskRefused("filter", "ask_shape", "a setting has no name")
-    project = context.get("project")
-    if setting.get("missing") is True:
-        if project not in ("harness", "test"):
-            reason = setting.get("reason") or "absent"
-            raise AskRefused(
-                "filter", "ask_foreign_setting_missing",
-                "project %r: the mandatory setting %r is %s; its dispatch is "
-                "refused and the owner is not asked to change it"
-                % (project, name, reason))
-    security = setting.get("security") is True or name in SECURITY_SETTINGS
-    if not security:
-        return None
-    for field in ("old", "new", "why"):
+    for field in ("new", "why"):
         if not isinstance(setting.get(field), str) or not setting[field].strip():
-            raise AskRefused("filter", "ask_shape",
-                             "a security-setting ask names its %s" % (field,))
-    return {"setting": name, "old": setting["old"], "new": setting["new"],
+            return "ask_setting_missing", "the setting ask names its %s" % (field,)
+    return {"setting": name, "old": current, "new": setting["new"],
             "why": setting["why"], "routed": "owner"}
 
 
-def _authority_question(question, context):
-    """AUT-1: an action wrongly marked as the owner's is released, not asked."""
-    action = question.get("action")
-    if action is None:
-        return None
-    if not isinstance(action, dict) or not isinstance(action.get("action"), str):
-        raise AskRefused("filter", "ask_shape",
-                         "an action row is {action, marked, owners}")
-    known = context.get("authority_actions") or []
-    if not isinstance(known, list):
-        raise AskRefused("filter", "ask_shape",
-                         "context.authority_actions is not a list")
-    for one in known:
-        if not isinstance(one, dict):
-            raise AskRefused("filter", "ask_shape",
-                             "an authority row is not an object")
-        if one.get("action") != action["action"]:
-            continue
-        if one.get("owners") is False:
-            return {"released": action["action"],
-                    "reason": one.get("reason") or "the register records it "
-                    "as the lane's action"}
-        if one.get("owners") is True:
-            return {"asked": action["action"]}
-    raise AskRefused("filter", "ask_shape",
-                     "action %r is in no authority row; an unknown owner does "
-                     "not become an ask" % (action["action"],))
+def _measurement_check(question, stores):
+    ruling = question.get("ruling")
+    if not isinstance(ruling, dict) or not isinstance(ruling.get("id"), str):
+        return "ask_ruling_missing", "a ruling question names its ruling"
+    try:
+        measured = definitional.Definitional(
+            stores["register"]).measure(ruling["id"])
+    except Exception as exc:                        # noqa: BLE001
+        code = getattr(exc, "code", None) or "store_unreadable"
+        return "ask_measurement_unreadable", (
+            "ruling %r cannot be measured: %s" % (ruling["id"], exc))
+    results = getattr(measured, "results", None)
+    if not isinstance(results, dict) or len(set(map(str, results.values()))) < 2:
+        return "ask_measurement_not_discriminating", (
+            "ruling %r: the measurement gives one result for every candidate"
+            % (ruling["id"],))
+    if question.get("by_name") is True:
+        return "ask_fact_disagrees", (
+            "question %r says by_name=true; the measurement's results differ"
+            % (question["id"],))
+    if question.get("distinct") is False:
+        return "ask_fact_disagrees", (
+            "question %r says distinct=false; the measurement's results differ"
+            % (question["id"],))
+    return None
 
 
-def filter_ask(ask, context, *, done_module=None, command_runner=None):
-    """Filter one ask, then render what survives. A refusal is raised, typed.
-
-    Returns `{"ask", "rendered", "blocker", "released", "routed", "answered"}`.
-    `released` names an action the register says is the lane's, with its reason;
-    `routed` names a settings ask that is the owner's by rule.
-    """
-    ask = _object(ask, "filter", "the ask")
-    context = _object(context, "filter", "the context")
-    kind = ask.get("kind", "question")
+def _question_verdict(one, stores):
+    kind = one.get("kind")
     if kind not in KINDS:
+        return "ask_kind_missing", "question %r states no kind" % (one["id"],)
+    answered = _answered(one, stores)
+    if answered is not None:
+        return "ask_already_answered", (
+            "question %r was answered already (%r)"
+            % (one["id"], answered.get("subject") or answered.get("question_id")))
+    rule_hit = _rule_check(one, stores["rules"])
+    if rule_hit is not None:
+        return rule_hit
+    if kind == "step":
+        return _step_check(one, stores)
+    if kind == "authority":
+        return _authority_check(one, stores)
+    if kind == "setting":
+        found = _setting_check(one, stores)
+        return found if isinstance(found, tuple) else None
+    if kind == "decision" and one.get("ruling") is not None:
+        return _measurement_check(one, stores)
+    if kind == "sign-in":
+        return None
+    return None
+
+
+def filter_ask(ask, stores, *, done_module=None, command_runner=None,
+               token_runner=None, record=True):
+    """The one public way to a message: filter, render, record the ask."""
+    ask = _object(ask, "filter", "the ask")
+    if not isinstance(stores, dict) or "connection" not in stores:
+        raise AskRefused("filter", "store_unreadable",
+                         "the ask's facts come from a store, not from the ask")
+    kind = ask.get("kind", "question")
+    if kind not in ASK_KINDS:
         raise AskRefused("filter", "ask_shape", "unknown kind %r" % (kind,))
-    rules = context.get("rules") or []
-    capabilities = context.get("capabilities") or []
-    authority_steps = set(context.get("authority_steps") or [])
-    if not isinstance(rules, list) or not isinstance(capabilities, list):
-        raise AskRefused("filter", "ask_shape",
-                         "context.rules and context.capabilities are lists")
     questions = _questions(ask, "filter")
     blocker = _blocker(ask, "filter")
-    kept, released, routed = [], [], []
+    if (not questions and blocker is None and not ask.get("command")
+            and kind != "done"):
+        raise AskRefused("filter", "ask_shape",
+                         "an ask with no question, no command and no blocker")
+    kept, refused, released, routed = [], [], [], []
     body = None
     if blocker is None:
         for one in questions:
-            if _answered(one, context) is not None:
-                raise AskRefused(
-                    "filter", "ask_already_answered",
-                    "question %r was answered already; a re-ask is not an ask"
-                    % (one["id"],))
-            _rule_check(one, rules)
-            _capability_check(one, capabilities)
-            _signature_check(one, authority_steps)
-            _measurement_check(one)
-            verdict = _authority_question(one, context)
-            if verdict is not None and "released" in verdict:
+            verdict = _question_verdict(one, stores)
+            if isinstance(verdict, dict) and "released" in verdict:
                 released.append(verdict)
                 continue
-            routing = _setting_check(one, context)
-            if routing is not None:
-                routed.append(routing)
-                one = dict(one)
-                one["text"] = ("%s (the setting %s changes from %r to %r; "
-                               "why: %s)"
-                               % (one["text"], routing["setting"],
-                                  routing["old"], routing["new"],
-                                  routing["why"]))
+            if verdict is not None:
+                refused.append({"id": one["id"], "code": verdict[0],
+                                "detail": verdict[1]})
+                continue
+            routing = None
+            if one.get("kind") == "setting":
+                routing = _setting_check(one, stores)
+                if isinstance(routing, dict):
+                    routed.append(routing)
+                    one = dict(one)
+                    one["text"] = (
+                        "%s (setting %s: %r -> %r; why: %s)"
+                        % (one["text"], routing["setting"], routing["old"],
+                           routing["new"], routing["why"]))
             kept.append(one)
         if ask.get("command") not in (None, "", {}):
-            owner = ask.get("owner") or context.get("owner") or {}
+            owner = {"shell": stores.get("owner_shell")}
             command = owner_command(dict(ask["command"], owner=owner),
-                                    context.get("sources") or {},
-                                    runner=command_runner)
+                                    stores["sources"], runner=command_runner,
+                                    token_runner=token_runner)
             body = command["rendered"]
         if kind == "done":
             body = done_body(ask.get("done"), done_module)
     if not kept and blocker is None and body is None:
         return {"ask": ask, "rendered": "", "blocker": None,
-                "released": released, "routed": routed,
-                "answered": False, "nothing": True}
-    message = {"kind": kind, "blocker": blocker, "questions": kept,
-               "deadline": ask.get("deadline")}
-    if body is not None:
-        message["command"] = {"rendered": body}
-    rendered = render_ask(message)
-    return {"ask": ask, "rendered": rendered, "blocker": blocker,
-            "released": released, "routed": routed, "answered": False,
-            "nothing": False}
+                "refused": refused, "released": released, "routed": routed,
+                "recorded": [], "nothing": True}
+    message = _render(kept, blocker, body, ask.get("deadline"), refused)
+    recorded = []
+    if record and kept:
+        recorded = record_ask(stores, kept, ask_id=ask.get("ask_id"))
+    return {"ask": ask, "rendered": message, "blocker": blocker,
+            "refused": refused, "released": released, "routed": routed,
+            "recorded": recorded, "nothing": not kept and blocker is None
+            and body is None}
 
 
 def done_body(done, done_module=None):
-    """S6's Done body, called and never copied. The module arrives or not."""
+    """S6's Done body, called and never copied."""
     if not isinstance(done, dict):
         raise AskRefused("filter", "ask_shape",
-                         "a Done ask carries its ticket, record, verdict, items")
+                         "a Done ask carries ticket, record, verdict, items")
     if done_module is None:
-        try:
-            import done_ask as done_module           # noqa: F811
-        except ImportError:
-            raise AskRefused(
-                "filter", "done_unavailable",
-                "packages/arguspilot/done_ask.py is not in this tree (S6-C); "
-                "S9 never writes a second Done body") from None
+        import done_ask as done_module                    # noqa: F811
     try:
         return done_module.ask_body(done["ticket"], done["record"],
                                     done["verdict"], done.get("items") or ())
@@ -523,11 +685,8 @@ def done_body(done, done_module=None):
         raise AskRefused("filter", code, str(exc)) from None
 
 
-# -- the owner's command (AUT-8) -------------------------------------------
+# -- the owner's command (W3) ----------------------------------------------
 
-PLACEHOLDER = re.compile(r"\{([a-z][a-z0-9_]*)\}")
-#: cmd.exe syntax that is not PowerShell syntax. `%VAR%` and `/b` switches are
-#: the shapes the owner's PowerShell parse either rejects or would run wrongly.
 CMD_SYNTAX = (re.compile(r"%[A-Za-z_][A-Za-z0-9_]*%"),
               re.compile(r"(?i)^\s*@?echo\s+off\b"),
               re.compile(r"(?i)\bif\s+errorlevel\b"),
@@ -539,25 +698,13 @@ $tokens = $null
 $errors = $null
 [void][System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$errors)
 if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Output $_.Message }; exit 1 }
-exit 0
+$texts = @($tokens | ForEach-Object { $_.Text })
+ConvertTo-Json -Compress -InputObject $texts
 """
 
 
-def detect_owner(environ=None, *, recorded_at=""):
-    """The owner's shell, detected once and recorded with its evidence."""
-    environ = dict(os.environ if environ is None else environ)
-    if environ.get("PSModulePath") or environ.get("POWERSHELL_DISTRIBUTION_CHANNEL"):
-        shell, why = "powershell", "PSModulePath is in the environment"
-    elif environ.get("ComSpec") and os.name == "nt":
-        shell, why = "cmd", "no PowerShell marker; ComSpec only"
-    else:
-        shell, why = "unknown", "no shell marker"
-    return {"shell": shell, "why": why, "recorded_at": recorded_at,
-            "source": "environment"}
-
-
-def _powershell_parse(text):
-    """Parse, do not run. `pwsh` missing is a refusal, never a pass."""
+def _powershell(text):
+    """Parse only; return the parser's token texts. Never runs the text."""
     with tempfile.TemporaryDirectory(prefix="ask-parse-") as scratch:
         script = Path(scratch) / "parse.ps1"
         script.write_text(PARSE_SCRIPT, encoding="utf-8", newline="\n")
@@ -576,7 +723,22 @@ def _powershell_parse(text):
         detail = (done.stdout or done.stderr or "").strip().splitlines()
         raise AskRefused("owner_command", "command_unparsed",
                          detail[0] if detail else "the parser refused it")
-    return True
+    try:
+        tokens = json.loads(done.stdout or "[]")
+    except ValueError:
+        raise AskRefused("owner_command", "command_unparsed",
+                         "the parser's token answer is not JSON") from None
+    return [str(one) for one in (tokens if isinstance(tokens, list) else [tokens])]
+
+
+def _identifier(text):
+    if not isinstance(text, str) or not text:
+        return False
+    if text.startswith("-") or text.startswith("$"):
+        return False
+    return bool(URLISH.search(text) or PATHISH.search(text)
+                or TICKETISH.match(text) or BRANCHISH.match(text)
+                or SLUGISH.match(text))
 
 
 def _resolve(sources, spec):
@@ -588,28 +750,22 @@ def _resolve(sources, spec):
     if not isinstance(key, str) or not key:
         return None
     part = sources.get(kind)
-    if isinstance(part, dict):
-        return part.get(key)
-    return None
+    return part.get(key) if isinstance(part, dict) else None
 
 
-def owner_command(command, sources, *, runner=None):
-    """Render the owner's command only when its shell, syntax and sources hold.
-
-    Every identifier travels as a token with a named source; the template holds
-    no value of its own. The command is parsed with the owner's shell parser
-    before it is returned, and a cmd.exe-syntax command for a PowerShell owner
-    is refused without being parsed at all.
-    """
+def owner_command(command, sources, *, runner=None, token_runner=None):
+    """Render only when the shell, the tokens and the parser all agree."""
     command = _object(command, "owner_command", "the command")
+    if "rendered" in command:
+        raise AskRefused("owner_command", "command_unsourced",
+                         "a pre-rendered command is not accepted; the filter "
+                         "renders it")
     owner = command.get("owner") or {}
-    if not isinstance(owner, dict):
-        raise AskRefused("owner_command", "ask_shape", "owner is an object")
-    shell = owner.get("shell")
+    shell = owner.get("shell") if isinstance(owner, dict) else None
     if shell not in ("powershell", "cmd"):
         raise AskRefused("owner_command", "command_shell_unknown",
-                         "the owner's shell is %r; a command is not shown "
-                         "unparsed" % (shell,))
+                         "the owner's shell is not recorded (%r); the "
+                         "environment does not prove it" % (shell,))
     template = _text(command.get("template"), "owner_command",
                      "command.template")
     tokens = _object(command.get("tokens", {}), "owner_command",
@@ -622,14 +778,13 @@ def owner_command(command, sources, *, runner=None):
         if actual is None:
             raise AskRefused(
                 "owner_command", "command_unsourced",
-                "token %r carries a typed value with no readable source (%r); "
-                "an identifier is read from git remote, config or ledger"
+                "token %r carries a typed value with no readable source (%r)"
                 % (name, token.get("source")))
         if str(actual) != value:
             raise AskRefused(
                 "owner_command", "command_unsourced",
-                "token %r does not match its source %r: typed values are not "
-                "shown" % (name, token.get("source")))
+                "token %r does not match its source %r" % (name,
+                                                           token.get("source")))
         values[name] = value
     text = template
     for name in PLACEHOLDER.findall(template):
@@ -645,12 +800,19 @@ def owner_command(command, sources, *, runner=None):
     if shell == "powershell":
         for pattern in CMD_SYNTAX:
             if pattern.search(text):
+                raise AskRefused("owner_command", "command_cmd_syntax",
+                                 "the owner's shell is PowerShell and the "
+                                 "command carries cmd.exe syntax")
+        parse = token_runner or runner or _powershell
+        tokens_out = parse(text)
+        if tokens_out is True:
+            tokens_out = []
+        for token in tokens_out:
+            if _identifier(token) and token not in values.values():
                 raise AskRefused(
-                    "owner_command", "command_cmd_syntax",
-                    "the owner's shell is PowerShell and the command carries "
-                    "cmd.exe syntax (%s)" % (pattern.pattern,))
-        parse = runner or _powershell_parse
-        parse(text)
+                    "owner_command", "command_unsourced",
+                    "the command carries the identifier %r, which is typed in "
+                    "the template and read from no source" % (token,))
     else:
         for marker in ("$(", "|", ">&"):
             if marker in text:
@@ -665,29 +827,38 @@ def owner_command(command, sources, *, runner=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="ask")
     sub = parser.add_subparsers(dest="verb", required=True)
-    render = sub.add_parser("render")
-    render.add_argument("--ask", required=True)
     filt = sub.add_parser("filter")
+    filt.add_argument("--state", required=True)
     filt.add_argument("--ask", required=True)
-    filt.add_argument("--context", required=True)
+    filt.add_argument("--config")
+    filt.add_argument("--repo")
+    check = sub.add_parser("check")
+    check.add_argument("--ask", required=True)
     args = parser.parse_args(argv)
     try:
-        body = load_json(args.ask, args.verb)
-        if args.verb == "render":
-            answer = {"ok": True, "rendered": render_ask(body)}
-        else:
-            context = load_json(args.context, "filter")
-            answer = dict(filter_ask(body, context), ok=True)
-            answer.pop("ask", None)
+        raw = Path(args.ask).read_text(encoding="utf-8")
+        ask = json.loads(raw)
+        if args.verb == "check":
+            _questions(ask, "check")
+            _blocker(ask, "check")
+            answer = {"ok": True, "shape": "valid"}
+            print(json.dumps(answer, sort_keys=True))
+            return 0
+        stores = stores_context(args.state, args.config, args.repo)
+        answer = filter_ask(ask, stores)
+        answer.pop("ask", None)
+        answer["ok"] = True
+        print(json.dumps(answer, sort_keys=True, default=str))
+        return 0
+    except (OSError, ValueError) as exc:
+        print(json.dumps({"ok": False, "code": "ask_unreadable",
+                          "detail": "%s: %s" % (type(exc).__name__, exc)},
+                         sort_keys=True))
+        return 1
     except AskRefused as exc:
         print(json.dumps({"ok": False, "code": exc.code,
                           "detail": exc.detail}, sort_keys=True))
         return 1
-    if args.verb == "render":
-        print(answer["rendered"], end="")
-    else:
-        print(json.dumps(answer, sort_keys=True))
-    return 0
 
 
 if __name__ == "__main__":

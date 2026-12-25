@@ -1,6 +1,7 @@
 """OPS-1 verbs: one legal next action, one reconcile, init over the own code."""
 import hashlib
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -53,12 +54,33 @@ def build(root, state="CODING", ticket="TIKE-1", sid="S-1", lane="s1/a"):
     return ledger
 
 
+CONFIG = {
+    "schema": "bvh.project-config/v1", "project_id": "proj-fixture",
+    "tracker": {"kind": "fixture", "url": "https://tracker.invalid",
+                "project": "DEMO",
+                "statuses": {"workable": ["CODING"], "done": ["DONE"],
+                             "held": ["BLOCKED"]}},
+    "code": {"host": "fixture-host", "repo": "org/name"},
+    "selection": {"keys": ["A-1"]},
+    "plan_home": {"kind": "comment", "allowed_authors": ["owner"]},
+    "verification": {"trusted_commands": [["make"]],
+                     "verify_timeout_s": 600, "stagnation_threshold": 3,
+                     "max_dispatches": 3},
+    "settings": {"release_refs": ["refs/heads/release/*"]},
+    "policy": {},
+    "data_policy": {"scan": "secret-engine/v1", "fail_closed": True,
+                    "publish": {"surfaces": ["plan"]}},
+}
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.holder = tempfile.TemporaryDirectory(prefix="ops-")
         self.addCleanup(self.holder.cleanup)
         self.root = Path(self.holder.name) / "state"
         self.root.mkdir()
+        self.config = Path(self.holder.name) / "config.json"
+        self.config.write_text(json.dumps(CONFIG), encoding="utf-8")
 
 
 class Verbs(Base):
@@ -67,7 +89,8 @@ class Verbs(Base):
                      "resume", "cancel", "export-evidence"):
             self.assertIn(verb, ops.VERBS)
         with tempfile.TemporaryDirectory(prefix="ops-cli-") as scratch:
-            done = run_module("ops.py", "init", "--state", str(self.root))
+            done = run_module("ops.py", "init", "--state", str(self.root),
+                              "--config", str(self.config))
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertTrue((self.root / "control.db").is_file())
             self.assertTrue((self.root / "init.json").is_file())
@@ -75,12 +98,31 @@ class Verbs(Base):
                               "--sid", "S-1")
         self.assertEqual(done.returncode, 0, done.stderr)
 
+    def test_init_without_a_config_is_refused(self):
+        done = run_module("ops.py", "init", "--state", str(self.root))
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(json.loads(done.stdout)["code"], "config_required")
+
+    def test_a_second_init_says_already_initialized(self):
+        first = ops.init(self.root, config_path=self.config)
+        self.assertFalse(first["resumed"])
+        with self.assertRaises(ops.OpsRefused) as caught:
+            ops.init(self.root, config_path=self.config)
+        self.assertEqual(caught.exception.code, "already_initialized")
+
+    def test_a_kill_between_store_and_record_is_resumed(self):
+        state_schema.open_control(self.root / "control.db", create=True).close()
+        answer = ops.init(self.root, config_path=self.config)
+        self.assertTrue(answer["resumed"])
+        self.assertTrue((self.root / "init.json").is_file())
+
     def test_init_refuses_while_a_governor_runs(self):
         from datetime import datetime
 
         state_service.write_snapshot(
             self.root, {}, 3, at=datetime.now().strftime("%Y-%m-%dT%H:%M:%S"))
-        done = run_module("ops.py", "init", "--state", str(self.root))
+        done = run_module("ops.py", "init", "--state", str(self.root),
+                          "--config", str(self.config))
         self.assertEqual(done.returncode, 1)
         self.assertEqual(json.loads(done.stdout)["code"], "lock_held")
         self.assertNotIn("Traceback", done.stderr)
@@ -159,25 +201,76 @@ class Spool(Base):
 
 
 class Doctor(Base):
-    def test_a_missing_wal_is_unreadable_and_the_store_is_named(self):
+    def test_the_doctor_reads_the_store_and_names_an_unrecorded_figure(self):
         ledger = build(self.root)
         ledger.close()
         answer = ops.doctor(self.root, now="2026-12-24T12:00:00")
         rows = {one["name"]: one for one in answer["rows"]}
-        self.assertEqual(rows["store_bytes"]["state"], "OK")
-        self.assertGreater(rows["store_bytes"]["value"], 0)
-        self.assertEqual(rows["wal_bytes"]["state"], "UNREADABLE")
+        self.assertEqual(rows["last_tick"]["state"], "NOT_RECORDED")
+        self.assertEqual(rows["wal_bytes"]["state"], "OK")
+        self.assertEqual(rows["receipts"]["state"], "OK")
+
+
+class RealGovernor(Base):
+    def test_a_real_tick_feeds_status_doctor_next_and_evidence(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import gov_kit
+        import tick
+
+        saved_prefix = sys.pycache_prefix
+        saved_env = os.environ.pop("PYTHONPYCACHEPREFIX", None)
+        self.addCleanup(lambda: os.environ.__setitem__("PYTHONPYCACHEPREFIX", saved_env) if saved_env else None)
+        sys.pycache_prefix = None
+        self.addCleanup(setattr, sys, "pycache_prefix", saved_prefix)
+        roots = gov_kit.Roots()
+        self.addCleanup(roots.close)
+        roots.migrated_store().close()
+        governor = tick.Governor(roots.config())
+        self.addCleanup(governor.close)
+        report = governor.run_tick()
+        self.assertFalse(report.refused)
+        self.assertGreater(report.tick, 0)
+        answer = ops.status(roots.state, db_path=roots.db)
+        rows = {one["name"]: one for one in answer["rows"]}
+        self.assertEqual(rows["last_tick"]["state"], "OK")
+        doctor = ops.doctor(roots.state, db_path=roots.db)
+        self.assertTrue(any(one["name"] == "last_tick"
+                            for one in doctor["rows"]))
+        ledger = ledger_module.Ledger.open(roots.db)
+        try:
+            conn = ledger.connection()
+            session_import.import_bootstrap(
+                conn, [{"name": ">> s9/lane-a", "host_session_id": "S-9"}],
+                lambda one: {"session_id": one, "name": ">> s9/lane-a"})
+            ledger.create_ticket(conn, "TIKE-9", "fixture",
+                                 at="2026-12-25T09:00:00")
+            for step in ("PLAN_PUBLISHED", "PLAN_VERIFIED", "CODING"):
+                ledger.advance_ticket(
+                    conn, "TIKE-9", step,
+                    ledger.current_revision(conn, "ticket", "TIKE-9"),
+                    at="2026-12-25T09:00:00")
+        finally:
+            ledger.close()
+        nxt = ops.next_action(roots.state, sid="S-9", tickets=["TIKE-9"],
+                              db_path=roots.db)
+        self.assertEqual(nxt["action"]["action"], "code")
+        evidence = ops.export_evidence(roots.state, out=roots.state / "e.json",
+                                       db_path=roots.db)
+        bundle = json.loads(Path(evidence["path"]).read_text(encoding="utf-8"))
+        self.assertIn("evidence", bundle)
+        self.assertIn("asks", bundle["evidence"])
 
 
 class Evidence(Base):
     def test_the_bundle_hash_is_computed_from_the_file(self):
+        ledger = build(self.root)
+        ledger.close()
         answer = ops.export_evidence(self.root)
         body = Path(answer["path"]).read_bytes()
         self.assertEqual(hashlib.sha256(body).hexdigest(), answer["sha256"])
         bundle = json.loads(body)
-        self.assertTrue(bundle["snapshot"]["state"]["stale"])
-        self.assertEqual(bundle["snapshot"]["state"]["reason"],
-                         "snapshot_missing")
+        self.assertIn("evidence", bundle)
+        self.assertEqual(bundle["evidence"]["receipts"], [])
 
 
 if __name__ == "__main__":

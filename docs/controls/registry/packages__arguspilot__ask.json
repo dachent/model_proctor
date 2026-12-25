@@ -11,7 +11,7 @@
       "entry_point": [
         "python",
         "{repo}/packages/arguspilot/ask.py",
-        "render",
+        "check",
         "--ask",
         "{tree}/ask.json"
       ],
@@ -29,40 +29,7 @@
         "expect_exit": 0
       },
       "acceptance_test": "packages/arguspilot/tests/test_ask.py::Template::test_a_blocker_is_first_and_alone",
-      "note": "a second blocker is refused; one blocker renders alone and the message passes"
-    },
-    {
-      "id": "ctl-s9-ask-answered",
-      "requirement": "AUT-5",
-      "owner_step": "S9",
-      "module": "packages/arguspilot/ask.py",
-      "state": "live",
-      "entry_point": [
-        "python",
-        "{repo}/packages/arguspilot/ask.py",
-        "filter",
-        "--ask",
-        "{tree}/ask.json",
-        "--context",
-        "{tree}/context.json"
-      ],
-      "seed": {
-        "files": {
-          "ask.json": "{\n  \"kind\": \"question\",\n  \"questions\": [\n    {\n      \"id\": \"q-1\",\n      \"text\": \"Which path should the lane read?\",\n      \"options\": [\n        \"the drop folder\",\n        \"the inbox folder\"\n      ]\n    }\n  ]\n}\n",
-          "context.json": "{\n  \"project\": \"harness\",\n  \"rules\": [],\n  \"capabilities\": [],\n  \"authority_steps\": [],\n  \"authority_actions\": [],\n  \"answered\": [\n    {\n      \"question_id\": \"q-1\"\n    }\n  ],\n  \"sources\": {},\n  \"owner\": {\n    \"shell\": \"powershell\"\n  }\n}\n"
-        },
-        "expect_exit": 1,
-        "expect_code": "ask_already_answered"
-      },
-      "twin": {
-        "files": {
-          "ask.json": "{\n  \"kind\": \"question\",\n  \"questions\": [\n    {\n      \"id\": \"q-1\",\n      \"text\": \"Which path should the lane read?\",\n      \"options\": [\n        \"the drop folder\",\n        \"the inbox folder\"\n      ]\n    }\n  ]\n}\n",
-          "context.json": "{\n  \"project\": \"harness\",\n  \"rules\": [],\n  \"capabilities\": [],\n  \"authority_steps\": [],\n  \"authority_actions\": [],\n  \"answered\": [],\n  \"sources\": {},\n  \"owner\": {\n    \"shell\": \"powershell\"\n  }\n}\n"
-        },
-        "expect_exit": 0
-      },
-      "acceptance_test": "packages/arguspilot/tests/test_ask.py::Filter::test_an_answered_question_is_not_asked_twice",
-      "note": "an answered question is refused by id; the unanswered twin is rendered"
+      "note": "a second blocker is refused; one blocker is a valid template (the message itself is rendered only through the filter)"
     }
   ]
 }

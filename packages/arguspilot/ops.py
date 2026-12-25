@@ -114,19 +114,26 @@ def _request(verb, *, sid=DEFAULT_SID, tickets=(), ticket=None, payload=None,
 
 def init(state_root, *, config_path=None, db_path=None, holder="ops-init",
          now=None):
-    """Onboard from config: validate it, create the store, take the init lock."""
-    config = None
-    digest = None
-    if config_path is not None:
+    """Onboard from config (required): validate it, create the store, record it."""
+    if config_path is None:
+        raise OpsRefused("init", "config_required",
+                         "OPS-1 init is onboarding from the config; no config, "
+                         "no init")
+    try:
         raw = Path(config_path).read_bytes()
         digest = hashlib.sha256(raw).hexdigest()
-        try:
-            config = project_config.validate(project_config.load(config_path))
-        except Exception as exc:                    # noqa: BLE001
-            code = getattr(exc, "code", None) or "config_invalid"
-            raise OpsRefused("init", code, str(exc)) from None
+        config = project_config.validate(project_config.load(config_path))
+    except Exception as exc:                        # noqa: BLE001
+        code = getattr(exc, "code", None) or "config_invalid"
+        raise OpsRefused("init", code, str(exc)) from None
     root = _state(state_root)
+    target = root / "init.json"
+    if target.exists():
+        raise OpsRefused("init", "already_initialized",
+                         "%s exists; a second init would overwrite the record "
+                         "of the first" % (target,))
     db = Path(db_path) if db_path else root / "control.db"
+    resumed = db.exists()
     db.parent.mkdir(parents=True, exist_ok=True)
     try:
         store = state_schema.open_control(db, create=True)
@@ -142,45 +149,41 @@ def init(state_root, *, config_path=None, db_path=None, holder="ops-init",
         _leases.close()
         store.close()
     record = {"schema": SCHEMA, "verb": "init", "initialized": True,
+              "resumed": bool(resumed),
               "holder": answer.get("holder"), "store": str(db),
-              "config": str(config_path) if config_path else None,
+              "config": str(config_path),
               "config_sha256": digest,
               "config_keys": sorted(config) if isinstance(config, dict) else [],
               "at": now or datetime.now(timezone.utc).isoformat()}
-    target = root / "init.json"
     target.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n",
                       encoding="utf-8", newline="\n")
     return record
 
 
-def status(state_root, *, now=None):
-    return views.status(state_root, now=now)
+def status(state_root, *, now=None, db_path=None):
+    return views.status(state_root, now=now, db_path=db_path)
 
 
-def doctor(state_root, *, now=None):
-    """The status figures plus the monitor's own, each with its read time."""
-    answer = views.status(state_root, now=now)
-    root = Path(state_root)
-    db = root / "control.db"
-    wal = root / "control.db-wal"
-    rows = []
-    if db.is_file():
-        size = db.stat().st_size
-        rows.append({"name": "store_bytes", "state": "OK", "value": size,
-                     "at": answer.get("tick_at")})
-    else:
-        rows.append({"name": "store_bytes", "state": "UNREADABLE",
-                     "why": "the store is not there", "value": None})
-    if wal.is_file():
-        rows.append({"name": "wal_bytes", "state": "OK",
-                     "value": wal.stat().st_size, "at": None})
-    else:
-        rows.append({"name": "wal_bytes", "state": "UNREADABLE",
-                     "why": "the WAL file is not there (an empty WAL and a "
-                            "missing one are not the same answer)",
-                     "value": None})
-    return {"schema": SCHEMA, "verb": "doctor", "status": answer,
-            "rows": rows}
+def doctor(state_root, *, now=None, db_path=None):
+    """The status figures plus the evidence rows, each with its read time."""
+    answer = views.status(state_root, now=now, db_path=db_path)
+    db = Path(db_path) if db_path else Path(state_root) / "control.db"
+    rows = list(answer["rows"])
+    try:
+        bundle = views.evidence(state_root, db_path=db)
+        rows.append({"name": "receipts", "label": "receipts on record",
+                     "state": "OK", "value": len(bundle["receipts"]),
+                     "at": None})
+        rows.append({"name": "asks", "label": "asks on record", "state": "OK",
+                     "value": len(bundle["asks"]), "at": None})
+        rows.append({"name": "verdicts", "label": "verdicts on record",
+                     "state": "OK", "value": len(bundle["verdicts"]),
+                     "at": None})
+    except views.ViewRefused as exc:
+        rows.append({"name": "evidence", "label": "evidence rows",
+                     "state": "UNREADABLE", "value": None,
+                     "why": exc.detail, "at": None})
+    return {"schema": SCHEMA, "verb": "doctor", "status": answer, "rows": rows}
 
 
 def next_action(state_root, *, sid=DEFAULT_SID, tickets=(), db_path=None,
@@ -234,15 +237,18 @@ def submit(state_root, verb, *, sid=DEFAULT_SID, scope=None, ticket=None,
             "request_id": request.request_id, "path": str(path)}
 
 
-def export_evidence(state_root, *, out=None, now=None):
-    """One bundle: the snapshot's own meta, the status answer and its sha256."""
+def export_evidence(state_root, *, out=None, now=None, db_path=None):
+    """The ledger's own evidence rows plus the status, by id and hash."""
     root = _state(state_root)
-    answer = views.status(root, now=now)
+    db = Path(db_path) if db_path else root / "control.db"
+    answer = views.status(root, now=now, db_path=db)
+    try:
+        ledger_rows = views.evidence(root, db_path=db)
+    except views.ViewRefused as exc:
+        raise OpsRefused("export-evidence", exc.code, exc.detail) from None
     bundle = {"schema": SCHEMA, "verb": "export-evidence", "at": now or "",
-              "snapshot": {"tick": answer.get("tick"),
-                           "tick_at": answer.get("tick_at"),
-                           "state": answer.get("snapshot")},
-              "status": answer}
+              "snapshot": {"state": answer.get("snapshot")},
+              "status": answer, "evidence": ledger_rows}
     body = json.dumps(bundle, indent=2, sort_keys=True) + "\n"
     digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
     target = Path(out) if out else root / "evidence.json"
@@ -277,9 +283,9 @@ def main(argv=None):
             answer = init(args.state, config_path=args.config, db_path=args.db,
                           now=args.now)
         elif args.verb == "status":
-            answer = status(args.state, now=args.now)
+            answer = status(args.state, now=args.now, db_path=args.db)
         elif args.verb == "doctor":
-            answer = doctor(args.state, now=args.now)
+            answer = doctor(args.state, now=args.now, db_path=args.db)
         elif args.verb == "next":
             answer = next_action(args.state, sid=args.sid,
                                  tickets=_tickets(args.tickets),
@@ -289,7 +295,8 @@ def main(argv=None):
                                tickets=_tickets(args.tickets),
                                db_path=args.db, revision=args.revision)
         elif args.verb == "export-evidence":
-            answer = export_evidence(args.state, out=args.out, now=args.now)
+            answer = export_evidence(args.state, out=args.out, now=args.now,
+                                     db_path=args.db)
         else:
             answer = submit(args.state, args.verb, sid=args.sid,
                             scope=args.scope, ticket=args.ticket,

@@ -1,34 +1,38 @@
 #!/usr/bin/env python3
 """views — status, ETA and the tracker view, from what the stores say.
 
-Three readers, one rule: **a source that cannot be read is said to be
-unreadable**. Not empty, not zero, not fine. The status renderer takes the
-governor's snapshot (`core/state_service.read_snapshot`) and, for each source it
-names, prints the value with the time it was read; a missing, half-written,
-future-dated or old reading is `UNREADABLE` or `STALE` and says which. The ETA
-is shown only from a measured cycle-time basis, and a shown ETA carries that
-basis and its error against the actual finish. The tracker view puts the ledger
-state beside the tracker state and flags the ticket that differs; the board
-shows the ledger state, because the ledger is what the harness itself wrote.
+OPS-1: every figure is rendered from `control.db` (or the file that really holds
+it), read where it is, with the time it was read. Five states, told apart:
 
-| reader | input | never |
-|---|---|---|
-| `status` | the snapshot, when it was read | never "healthy" on a stale snapshot |
-| `eta` | measured cycle times | never a number with no basis |
-| `tracker_view` | ledger rows and tracker rows | never a divergent ticket unmarked |
+| state | means |
+|---|---|
+| `OK` | the figure was read, and is inside its staleness bound |
+| `STALE` | read, older than its bound |
+| `UNREADABLE` | the source is there and cannot be read (or is missing) |
+| `NOT_RECORDED` | no step writes this figure yet; the seam names the owner step |
+| `UNKNOWN` | a wrong shape that is neither absence nor a reading |
+
+`NOT_RECORDED` is a different word from `UNREADABLE` on purpose: a figure nobody
+records is not a broken store. The status reads the tick events, the store's own
+tables (`tickets`, `owner_holds`, incidents, `remote_write_intents`, `usage`,
+`backups`, `receipts`), the spool folder and the WAL file. The ETA comes from
+finished runs (`runs.started_at` -> `runs.ended_at`), never a caller's file.
+`evidence()` bundles the ledger's own evidence rows: receipts, verdicts and asks
+by id and hash.
 
 Stdlib only, Python 3.10.
 
 CLI:
-  python packages/arguspilot/views.py status --state <state-root>
+  python packages/arguspilot/views.py status --state <state-root> [--db X]
+  python packages/arguspilot/views.py eta --state <state-root> --remaining N
   python packages/arguspilot/views.py tracker --ledger <rows.json> --tracker <rows.json>
-  python packages/arguspilot/views.py eta --cycles <cycles.json> --remaining 3
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
-import re
+import sqlite3
 import statistics
 import sys
 from datetime import datetime, timezone
@@ -42,26 +46,30 @@ for _path in (str(_REPO / "core"), str(Path(__file__).resolve().parent)):
 import state_service  # noqa: E402
 
 INTERFACE = "Views"
-CONTROLS = ("ctl-s9-eta-basis",)
+CONTROLS = ("ctl-s9-tracker-unreadable",)
 SCHEMA = "bvh.views/1"
-UNREADABLE = "UNREADABLE"
-STALE = "STALE"
-OK = "OK"
-#: name, label, staleness bound in seconds (None: a count, not a reading).
+OK, STALE, UNREADABLE, NOT_RECORDED, UNKNOWN = (
+    "OK", "STALE", "UNREADABLE", "NOT_RECORDED", "UNKNOWN")
+#: name, label, staleness bound (None: a count), and the step that records it.
 SOURCES = (
-    ("last_tick", "last completed tick", 60),
-    ("restriction_read", "last restriction read", 900),
-    ("tracker_read", "last tracker read", 120),
-    ("backup", "last backup", 90000),
-    ("spool_oldest", "oldest spool request", 300),
-    ("wal_bytes", "WAL bytes", None),
-    ("governor_restarts", "governor restarts", None),
-    ("code_host_requests", "code-host requests (last hour)", 3600),
-    ("code_host_429", "code-host 429 replies (last hour)", 3600),
-    ("outcome_unknown", "open OUTCOME_UNKNOWN rows", None),
-    ("usage", "usage as reported", 3600),
+    ("last_tick", "last completed tick", 60, "S7a"),
+    ("tickets", "tickets in the ledger", None, "S2"),
+    ("open_holds", "holds still held", None, "S2"),
+    ("open_incidents", "open incidents", None, "S1b"),
+    ("outcome_unknown", "open OUTCOME_UNKNOWN rows", None, "S2"),
+    ("leases_held", "leases held", None, "S2"),
+    ("backup", "last backup", 90000, "S2"),
+    ("spool_oldest", "oldest spool request", 300, "S2"),
+    ("wal_bytes", "WAL bytes", None, "S2"),
+    ("usage", "last usage reported", 3600, "S2"),
+    ("tracker_read", "last tracker read", 120, "S5"),
+    ("restriction_read", "last restriction read", 900, "S5"),
+    ("governor_restarts", "governor restarts", None, "S7b"),
+    ("code_host_requests", "code-host requests (last hour)", 3600, "S5"),
+    ("code_host_429", "code-host 429 replies (last hour)", 3600, "S5"),
 )
-COLON_TIME = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}")
+TIME_SHAPES = ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M:%S.%f",
+               "%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S.%f%z")
 
 
 class ViewRefused(RuntimeError):
@@ -75,15 +83,15 @@ class ViewRefused(RuntimeError):
 
 
 def _time(text):
-    if not isinstance(text, str) or not COLON_TIME.match(text.strip()):
+    if not isinstance(text, str) or not text.strip():
         return None
-    try:
-        value = datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if value.tzinfo is None:
-        value = value.astimezone()
-    return value
+    for shape in TIME_SHAPES:
+        try:
+            value = datetime.strptime(text.strip(), shape)
+        except ValueError:
+            continue
+        return value if value.tzinfo else value.astimezone()
+    return None
 
 
 def _now(value=None):
@@ -97,110 +105,240 @@ def _now(value=None):
     return parsed
 
 
-def _reading(raw, bound, now):
-    """One source's row. Every wrong shape is named, never shown as fine."""
-    if raw is None:
-        return {"state": UNREADABLE, "why": "not in the snapshot", "value": None}
-    at, value = raw, raw
-    if isinstance(raw, dict):
-        at, value = raw.get("at"), raw.get("value")
-        if value is None and "value" not in raw:
-            return {"state": UNREADABLE, "why": "no value", "value": None}
-        if at is None:
-            return {"state": UNREADABLE, "why": "no read time", "value": None}
-    if bound is None:
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            return {"state": UNREADABLE, "why": "not a number",
-                    "value": None}
-        return {"state": OK, "value": value, "age": None, "at": None}
-    if isinstance(value, (dict, list)):
-        return {"state": UNREADABLE, "why": "not a reading", "value": None}
-    stamp = _time(at)
+def _row(name, label, state, *, value=None, at=None, why=None, step=None):
+    return {"name": name, "label": label, "state": state, "value": value,
+            "at": at, "why": why, "step": step}
+
+
+def _aged(row, bound, now):
+    if row["at"] is None:
+        return row
+    stamp = _time(row["at"])
     if stamp is None:
-        return {"state": UNREADABLE, "why": "timestamp is half-written",
-                "value": None}
+        row.update(state=UNREADABLE, why="timestamp is half-written", value=None)
+        return row
     age = (now - stamp).total_seconds()
     if age < 0:
-        return {"state": UNREADABLE, "why": "future-dated", "value": None,
-                "at": at}
-    state = STALE if bound is not None and age > bound else OK
-    why = "older than %ds" % bound if state == STALE else None
-    return {"state": state, "value": value, "age": age, "at": at, "why": why}
+        row.update(state=UNREADABLE, why="future-dated", value=None)
+        return row
+    row["age"] = age
+    if bound is not None and age > bound:
+        row["state"] = STALE
+        row["why"] = "older than %ds" % bound
+    return row
 
 
-def status(state_root, now=None):
-    """Every named source with its reading, from the governor's snapshot."""
-    reference = _now(now)
-    snapshot = state_service.read_snapshot(
-        state_root, now=reference.replace(tzinfo=None).strftime("%Y-%m-%dT%H:%M:%S"))
+def _open(db):
+    if not Path(db).is_file():
+        raise ViewRefused("status", "store_unreadable",
+                          "%s: the store is not there" % (db,))
+    try:
+        conn = sqlite3.connect(str(db))
+        conn.row_factory = sqlite3.Row
+        return conn
+    except sqlite3.Error as exc:
+        raise ViewRefused("status", "store_unreadable",
+                          "%s: %s" % (db, exc)) from None
+
+
+def _one(conn, sql, args=()):
+    return conn.execute(sql, args).fetchone()
+
+
+def _status_rows(root, db, now):
     rows = []
-    payload = snapshot.payload if isinstance(snapshot.payload, dict) else {}
-    for name, label, bound in SOURCES:
-        row = _reading(payload.get(name), bound, reference)
-        row.update({"name": name, "label": label})
-        rows.append(row)
-    return {"schema": SCHEMA, "tick": snapshot.tick, "tick_at": snapshot.tick_at,
-            "snapshot": {"stale": bool(snapshot.stale),
-                         "reason": snapshot.reason},
-            "rows": rows}
+    conn = _open(db)
+    try:
+        tick = _one(conn, "SELECT at, entity_id, payload FROM events "
+                          "WHERE entity_type='tick' ORDER BY seq DESC LIMIT 1")
+        if tick is None:
+            rows.append(_row("last_tick", "last completed tick", NOT_RECORDED,
+                             why="no tick event yet", step="S7a"))
+        else:
+            at = tick["at"]
+            body = {}
+            try:
+                body = json.loads(tick["payload"] or "{}")
+            except ValueError:
+                body = {}
+            rows.append(_aged(_row("last_tick", "last completed tick", OK,
+                                   value=body.get("release_revision"), at=at),
+                              60, now))
+        tickets = _one(conn, "SELECT COUNT(DISTINCT entity_id) AS n FROM events "
+                             "WHERE entity_type='ticket'")["n"]
+        rows.append(_row("tickets", "tickets in the ledger", OK, value=tickets))
+        holds = _one(conn, "SELECT COUNT(*) AS n FROM owner_holds "
+                           "WHERE state IN ('held','active','pending')")["n"]
+        rows.append(_row("open_holds", "holds still held", OK, value=holds))
+        unknown = _one(conn, "SELECT COUNT(*) AS n FROM remote_write_intents "
+                             "WHERE state IN ('INTENDED','WRITTEN','OUTCOME_UNKNOWN')")["n"]
+        rows.append(_row("outcome_unknown", "open OUTCOME_UNKNOWN rows", OK,
+                         value=unknown))
+        held = _one(conn, "SELECT COUNT(*) AS n FROM leases "
+                          "WHERE state='held'")["n"]
+        rows.append(_row("leases_held", "leases held", OK, value=held))
+        incidents = _one(conn, "SELECT COUNT(*) AS n FROM incidents "
+                               "WHERE status='open'")["n"]
+        rows.append(_row("open_incidents", "open incidents", OK, value=incidents))
+        backup = _one(conn, "SELECT MAX(at) AS at, COUNT(*) AS n FROM backups")
+        if backup["n"] == 0:
+            rows.append(_row("backup", "last backup", NOT_RECORDED,
+                             why="no backup row", step="S2"))
+        else:
+            rows.append(_aged(_row("backup", "last backup", OK,
+                                   value=backup["n"], at=backup["at"]),
+                              90000, now))
+        usage = _one(conn, "SELECT reported_at, usage_state FROM usage "
+                           "WHERE usage_state='reported' "
+                           "ORDER BY reported_at DESC LIMIT 1")
+        if usage is None:
+            rows.append(_row("usage", "last usage reported", NOT_RECORDED,
+                             why="no reported usage row", step="S2"))
+        else:
+            rows.append(_aged(_row("usage", "last usage reported", OK,
+                                   value="reported", at=usage["reported_at"]),
+                              3600, now))
+        restarts = _one(conn, "SELECT COUNT(*) AS n FROM events "
+                              "WHERE entity_type='governor_restart'")
+        if restarts["n"] == 0:
+            rows.append(_row("governor_restarts", "governor restarts",
+                             NOT_RECORDED, why="no restart event", step="S7b"))
+        else:
+            rows.append(_row("governor_restarts", "governor restarts", OK,
+                             value=restarts["n"]))
+        requests = _one(conn, "SELECT COUNT(*) AS n FROM remote_write_intents "
+                              "WHERE created_at >= datetime('now','-1 hour')")
+        rows.append(_row("code_host_requests", "code-host requests (last hour)",
+                         OK, value=requests["n"]))
+        replies = _one(conn, "SELECT COUNT(*) AS n FROM events "
+                             "WHERE entity_type='code_host_429'")
+        if replies["n"] == 0:
+            rows.append(_row("code_host_429", "code-host 429 replies (last "
+                             "hour)", NOT_RECORDED, why="no 429 event",
+                             step="S5"))
+        else:
+            rows.append(_row("code_host_429", "code-host 429 replies (last "
+                             "hour)", OK, value=replies["n"]))
+    except sqlite3.Error as exc:
+        conn.close()
+        raise ViewRefused("status", "store_unreadable", str(exc)) from None
+    conn.close()
+    spool = Path(root) / "spool"
+    if spool.is_dir():
+        stamps = []
+        failed = 0
+        for entry in spool.rglob("*.json"):
+            try:
+                stamps.append(entry.stat().st_mtime)
+            except OSError:
+                failed += 1
+        if failed:
+            rows.append(_row("spool_oldest", "oldest spool request",
+                             UNREADABLE, why="%d file(s) cannot be read"
+                             % failed))
+        elif not stamps:
+            rows.append(_row("spool_oldest", "oldest spool request", OK,
+                             value="empty"))
+        else:
+            age = now.timestamp() - min(stamps)
+            row = _row("spool_oldest", "oldest spool request",
+                       STALE if age > 300 else OK, value=int(age))
+            row["age"] = age
+            rows.append(row)
+    else:
+        rows.append(_row("spool_oldest", "oldest spool request", UNREADABLE,
+                         why="the spool folder is not there"))
+    wal = Path(root) / "control.db-wal"
+    try:
+        if wal.exists():
+            rows.append(_row("wal_bytes", "WAL bytes", OK,
+                             value=wal.stat().st_size))
+        else:
+            rows.append(_row("wal_bytes", "WAL bytes", OK, value=0,
+                             why="no WAL file (nothing uncheckpointed)"))
+    except OSError as exc:
+        rows.append(_row("wal_bytes", "WAL bytes", UNREADABLE, why=str(exc)))
+    missing = {"tracker_read": "S5", "restriction_read": "S5"}
+    present = {row["name"] for row in rows}
+    for name, label, bound, step in SOURCES:
+        if name in present:
+            continue
+        rows.append(_row(name, label, NOT_RECORDED,
+                         why="no step records it yet", step=missing.get(name, step)))
+    order = [one[0] for one in SOURCES]
+    rows.sort(key=lambda one: order.index(one["name"]))
+    return rows
+
+
+def status(state_root, now=None, db_path=None):
+    """Every figure from the store or the file that holds it."""
+    reference = _now(now)
+    root = Path(state_root)
+    db = Path(db_path) if db_path else root / "control.db"
+    try:
+        rows = _status_rows(root, db, reference)
+        snapshot = state_service.read_snapshot(
+            root, now=reference.replace(tzinfo=None).strftime("%Y-%m-%dT%H:%M:%S"))
+        snap = {"stale": bool(snapshot.stale), "reason": snapshot.reason,
+                "tick": snapshot.tick, "tick_at": snapshot.tick_at}
+    except ViewRefused as exc:
+        return {"schema": SCHEMA, "snapshot": {"stale": True,
+                                               "reason": exc.code},
+                "rows": [_row(name, label, UNREADABLE, why=exc.detail,
+                              step=step) for name, label, _b, step in SOURCES]}
+    return {"schema": SCHEMA, "snapshot": snap, "rows": rows}
 
 
 def render_status(answer):
-    """The status text. A stale or missing snapshot is never printed healthy."""
     if not isinstance(answer, dict) or not isinstance(answer.get("rows"), list):
         raise ViewRefused("render", "view_shape", "not a status answer")
-    snap = answer.get("snapshot") or {}
     lines = []
+    snap = answer.get("snapshot") or {}
     if snap.get("stale"):
-        lines.append("SNAPSHOT: %s (%s); every reading below is as old as the "
-                     "snapshot" % (STALE, snap.get("reason") or "stale"))
+        lines.append("SNAPSHOT: STALE (%s)" % (snap.get("reason") or "stale"))
     else:
-        lines.append("SNAPSHOT: %s tick %s at %s"
-                     % (OK, answer.get("tick"), answer.get("tick_at")))
+        lines.append("SNAPSHOT: OK tick %s at %s"
+                     % (snap.get("tick"), snap.get("tick_at")))
     for row in answer["rows"]:
-        if row["state"] == UNREADABLE:
-            lines.append("%s: %s (%s)" % (row["label"], UNREADABLE,
-                                          row.get("why") or "unreadable"))
-            continue
-        if row["state"] == STALE:
-            lines.append("%s: %s %s (%s, read %s)"
-                         % (row["label"], STALE, row.get("value"),
-                            row.get("why"), row.get("at")))
-            continue
-        if row.get("age") is None:
+        if row["state"] == OK:
             lines.append("%s: %s" % (row["label"], row.get("value")))
+        elif row["state"] == STALE:
+            lines.append("%s: STALE %s (%s)" % (row["label"], row.get("value"),
+                                                row.get("why")))
+        elif row["state"] == NOT_RECORDED:
+            lines.append("%s: NOT_RECORDED (no step records it yet; seam %s)"
+                         % (row["label"], row.get("step")))
         else:
-            lines.append("%s: %s (read %s, age %ds)"
-                         % (row["label"], row.get("value"), row.get("at"),
-                            int(row["age"])))
+            lines.append("%s: %s (%s)" % (row["label"], row["state"],
+                                          row.get("why") or "unreadable"))
     return "\n".join(lines) + "\n"
 
 
-def _cycles(rows):
+def _runs(db):
+    conn = _open(db)
+    try:
+        rows = conn.execute(
+            "SELECT started_at, ended_at FROM runs "
+            "WHERE started_at IS NOT NULL AND ended_at IS NOT NULL").fetchall()
+    finally:
+        conn.close()
     good, named = [], []
-    if rows is None:
-        rows = []
-    if not isinstance(rows, list):
-        raise ViewRefused("eta", "view_shape", "cycles is a list")
     for index, row in enumerate(rows, 1):
-        value = row.get("seconds") if isinstance(row, dict) else row
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            named.append({"index": index, "why": "not a number"})
+        start, end = _time(row["started_at"]), _time(row["ended_at"])
+        if start is None or end is None or end < start:
+            named.append({"index": index, "why": "half-written run times"})
             continue
-        if value <= 0:
-            named.append({"index": index, "why": "not a positive duration"})
-            continue
-        good.append(float(value))
+        good.append((end - start).total_seconds())
     return good, named
 
 
-def eta(cycles, remaining, now=None):
-    """An ETA only from measured cycles; a shown ETA carries basis and error."""
-    if isinstance(remaining, bool) or not isinstance(remaining, int) \
-            or remaining < 0:
+def eta(state_root, remaining, now=None, db_path=None):
+    """The ETA from the ledger's finished runs; no runs, no number."""
+    if isinstance(remaining, bool) or not isinstance(remaining, int) or remaining < 0:
         raise ViewRefused("eta", "view_shape",
                           "remaining is a whole number of steps")
-    good, named = _cycles(cycles)
+    db = Path(db_path) if db_path else Path(state_root) / "control.db"
+    good, named = _runs(db)
     if not good:
         return {"schema": SCHEMA, "shown": False,
                 "reason": "no measured cycle-time basis", "named": named,
@@ -212,12 +350,11 @@ def eta(cycles, remaining, now=None):
     finish = reference.timestamp() + seconds
     return {"schema": SCHEMA, "shown": True, "basis": basis,
             "remaining": remaining, "estimate_seconds": seconds,
-            "eta": datetime.fromtimestamp(finish, timezone.utc).isoformat(),
+            "eta": datetime.fromtimestamp(finish).astimezone().isoformat(),
             "named": named, "error": None}
 
 
 def eta_error(answer, actual_seconds):
-    """The shown ETA's error against the actual finish; not measured without one."""
     if not answer.get("shown"):
         return {"measured": False, "why": "no ETA was shown"}
     if isinstance(actual_seconds, bool) or not isinstance(
@@ -229,54 +366,46 @@ def eta_error(answer, actual_seconds):
             "basis": answer["basis"]}
 
 
+def _short(value):
+    return ("%.1f" % value).rstrip("0").rstrip(".")
+
+
 def render_eta(answer, actual_seconds=None):
     if not isinstance(answer, dict):
         raise ViewRefused("render", "view_shape", "not an ETA answer")
     if not answer.get("shown"):
         return "ETA: not shown (%s)\n" % (answer.get("reason") or "no basis")
     basis = answer["basis"]
-    text = ("ETA: %s (%d remaining; basis %d measured cycle(s), median %ss, "
+    text = ("ETA: %s (%d remaining; basis %d finished run(s), median %ss, "
             "range %ss-%ss)"
             % (answer["eta"], answer["remaining"], basis["n"],
                _short(basis["median_seconds"]), _short(basis["min_seconds"]),
                _short(basis["max_seconds"])))
-    if actual_seconds is not None:
-        error = eta_error(answer, actual_seconds)
-        if error["measured"]:
-            text += "; error %ss against the actual finish" % _short(
-                error["error_seconds"])
-        else:
-            text += "; error not measured (%s)" % error["why"]
-    else:
+    if actual_seconds is None:
         text += "; error not measured (the actual finish is not read yet)"
+    else:
+        error = eta_error(answer, actual_seconds)
+        text += ("; error %ss against the actual finish"
+                 % _short(error["error_seconds"])) if error["measured"] else \
+                "; error not measured (%s)" % error["why"]
     return text + "\n"
 
 
-def _short(value):
-    return ("%.1f" % value).rstrip("0").rstrip(".")
-
-
 def tracker_view(ledger_rows, tracker_rows):
-    """Ledger state beside tracker state; a ticket that differs is flagged."""
     if not isinstance(ledger_rows, list) or not isinstance(tracker_rows, list):
         raise ViewRefused("tracker", "view_shape",
                           "ledger and tracker rows are lists")
-    ledger = {}
-    for row in ledger_rows:
-        if not isinstance(row, dict) or not isinstance(row.get("ticket"), str):
-            raise ViewRefused("tracker", "view_shape",
-                              "a ledger row is {ticket, state}")
-        ledger[row["ticket"]] = row.get("state")
-    tracker = {}
-    for row in tracker_rows:
-        if not isinstance(row, dict) or not isinstance(row.get("ticket"), str):
-            raise ViewRefused("tracker", "view_shape",
-                              "a tracker row is {ticket, state}")
-        tracker[row["ticket"]] = row.get("state")
+    ledger, tracker = {}, {}
+    for rows, out, what in ((ledger_rows, ledger, "ledger"),
+                            (tracker_rows, tracker, "tracker")):
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get("ticket"), str):
+                raise ViewRefused("tracker", "view_shape",
+                                  "a %s row is {ticket, state}" % (what,))
+            out[row["ticket"]] = row.get("state")
     entries = []
     for ticket in sorted(set(ledger) | set(tracker)):
-        board = ledger.get(ticket)
-        seen = tracker.get(ticket)
+        board, seen = ledger.get(ticket), tracker.get(ticket)
         if board is None:
             state, divergent = "no ledger row", True
         elif seen is None:
@@ -298,27 +427,44 @@ def render_tracker(answer):
         raise ViewRefused("render", "view_shape", "not a tracker answer")
     lines = ["TRACKER VIEW (the board shows the ledger state)"]
     for one in answer["entries"]:
-        if one["divergent"]:
-            lines.append("%s: ledger=%s tracker=%s DIVERGENT"
-                         % (one["ticket"], one["ledger"], one["tracker"]))
-        else:
-            lines.append("%s: ledger=%s tracker=%s"
-                         % (one["ticket"], one["ledger"], one["tracker"]))
+        lines.append("%s: ledger=%s tracker=%s%s"
+                     % (one["ticket"], one["ledger"], one["tracker"],
+                        " DIVERGENT" if one["divergent"] else ""))
     return "\n".join(lines) + "\n"
 
 
-def lane_view(governor=None, configured=None):
-    """S7a's lane view when its module is present; otherwise a named absence."""
-    if governor is None:
-        return {"shown": False, "why": "no governor in this tree (S7a)"}
+def evidence(state_root, db_path=None):
+    """The ledger's own evidence rows, by id and hash."""
+    db = Path(db_path) if db_path else Path(state_root) / "control.db"
+    conn = _open(db)
     try:
-        import gov.lane_view as lane_view_module            # noqa: F401
-    except ImportError:
-        return {"shown": False, "why": "gov.lane_view is not importable"}
-    views = lane_view_module.read(governor, configured)
-    return {"shown": True,
-            "lanes": [view.as_dict() if hasattr(view, "as_dict") else view
-                      for view in views]}
+        receipts = [dict(one) for one in conn.execute(
+            "SELECT id, ticket_key, acceptance_item, artifact_hash, "
+            "evidence_hash, terminal_status, issued_at FROM receipts "
+            "ORDER BY issued_at, id")]
+        verdicts = []
+        for row in conn.execute("SELECT id, at, payload FROM events "
+                                "WHERE entity_type='verdict' ORDER BY seq"):
+            try:
+                body = json.loads(row["payload"] or "{}")
+            except ValueError:
+                body = {"unreadable": True}
+            verdicts.append({"id": row["id"], "at": row["at"],
+                             "hash": body.get("artifact_hash")
+                             or body.get("hash")})
+        asks = []
+        for row in conn.execute("SELECT id, entity_id, at, payload FROM events "
+                                "WHERE entity_type='ask' ORDER BY seq"):
+            try:
+                body = json.loads(row["payload"] or "{}")
+            except ValueError:
+                body = {"unreadable": True}
+            asks.append({"id": row["id"], "subject": row["entity_id"],
+                         "at": row["at"], "text_hash": body.get("text_hash")})
+    finally:
+        conn.close()
+    return {"schema": SCHEMA, "verb": "evidence", "receipts": receipts,
+            "verdicts": verdicts, "asks": asks}
 
 
 def main(argv=None):
@@ -326,25 +472,26 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="verb", required=True)
     status_parser = sub.add_parser("status")
     status_parser.add_argument("--state", required=True)
+    status_parser.add_argument("--db")
     status_parser.add_argument("--now")
     tracker = sub.add_parser("tracker")
     tracker.add_argument("--ledger", required=True)
     tracker.add_argument("--tracker", required=True)
     eta_parser = sub.add_parser("eta")
-    eta_parser.add_argument("--cycles", required=True)
+    eta_parser.add_argument("--state", required=True)
+    eta_parser.add_argument("--db")
     eta_parser.add_argument("--remaining", type=int, required=True)
     eta_parser.add_argument("--actual", type=float)
     args = parser.parse_args(argv)
     try:
         if args.verb == "status":
-            print(render_status(status(args.state, args.now)), end="")
+            print(render_status(status(args.state, args.now, args.db)), end="")
         elif args.verb == "tracker":
             ledger = json.loads(Path(args.ledger).read_text(encoding="utf-8"))
             rows = json.loads(Path(args.tracker).read_text(encoding="utf-8"))
             print(render_tracker(tracker_view(ledger, rows)), end="")
         else:
-            cycles = json.loads(Path(args.cycles).read_text(encoding="utf-8"))
-            answer = eta(cycles, args.remaining)
+            answer = eta(args.state, args.remaining, db_path=args.db)
             print(render_eta(answer, args.actual), end="")
         return 0
     except (OSError, ValueError) as exc:

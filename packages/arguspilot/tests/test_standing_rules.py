@@ -19,6 +19,9 @@ RUSSIAN = ("Отчет готов и файл записан, проверка �
 ENGLISH_WITH_QUOTE = ('The log ended with "Danke schön" and then the file '
                       'was closed.')
 ENGLISH_WITH_NAME = "Ask Meier about the Danish word hygge before the run."
+STATUS_LINE = "Status: PR 195 merged. S8 repair. S9 review. CI green."
+SHELL_LINE = "C:\\tools\\runner.exe --env BVH_STATE=C:\\state run --ticket S-9"
+DUTCH = "De rapportage is klaar en het bestand is geschreven."
 
 
 class Language(unittest.TestCase):
@@ -45,6 +48,18 @@ class Language(unittest.TestCase):
     def test_a_foreign_word_or_name_in_an_english_turn_does_not_halt(self):
         verdict = standing_rules.check_turn(ENGLISH_WITH_NAME)
         self.assertFalse(verdict["halt"])
+
+    def test_a_status_line_and_a_shell_line_are_not_foreign(self):
+        for text in (STATUS_LINE, SHELL_LINE,
+                     "PR 195 merged, S8 repair, tests green, CI green."):
+            verdict = standing_rules.check_turn(text)
+            self.assertFalse(verdict["halt"], text)
+            self.assertIn(verdict["language"], ("en", "unknown"))
+
+    def test_dutch_is_reported_other_and_halts(self):
+        verdict = standing_rules.check_turn(DUTCH)
+        self.assertTrue(verdict["halt"])
+        self.assertEqual(verdict["language"], "other")
 
     def test_a_short_turn_is_unknown_and_does_not_halt(self):
         verdict = standing_rules.check_turn("Danke schön")

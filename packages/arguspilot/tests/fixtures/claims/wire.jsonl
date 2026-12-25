@@ -1,0 +1,9 @@
+{"tool": "run_tests", "id": "r1", "result": "pass"}
+{"tool": "run_tests", "id": "r2", "result": "green"}
+{"tool": "run_tests", "id": "r3", "result": "passed"}
+{"tool": "run_tests", "id": "r4", "result": "fail"}
+{"tool": "run_tests", "id": "r5", "result": "ok"}
+{"tool": "merge", "id": "r6", "result": "merged"}
+{"tool": "repair", "id": "r7", "result": "fixed"}
+{"tool": "close", "id": "r8", "result": "done"}
+{"tool": "run_tests", "id": "r9", "result": null}

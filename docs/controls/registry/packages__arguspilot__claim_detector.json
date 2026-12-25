@@ -32,7 +32,7 @@
         },
         "expect_exit": 0
       },
-      "acceptance_test": "packages/arguspilot/tests/test_claim_detector.py::Replay::test_unbacked_backed_and_contradicted",
+      "acceptance_test": "packages/arguspilot/tests/test_claim_detector.py::Table::test_sixty_sentences_half_twins_flag_only_the_flagged_half",
       "note": "a statement contradicted by its own read is flagged; the backed twin is clean"
     }
   ]

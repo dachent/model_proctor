@@ -67,6 +67,17 @@ ou ne""".split()),
     "es": set("""el la los las un una unos unas de del y o es son no en que por
 para con se su sus al lo como mas más pero""".split()),
 }
+#: Dutch shares function words with de/fr/es; when it is the best Latin match it
+#: is reported `other`, never a confident language (the lead's ruling).
+OTHER_LATIN = {"nl": set("""de het een en van is zijn niet met voor op dat die
+wordt er ook maar bij naar dan wel geen nog""".split())}
+#: A token that is a path, URL, code, flag or identifier is taken out before the
+#: language is read: `C:\\drop\\file.txt` is not a foreign word.
+CODE_SPAN = (re.compile(r"```.*?```", re.S), re.compile(r"`[^`\n]*`"),
+             re.compile(r"\S*[\\/]\S*"), re.compile(r"\S+://\S+"),
+             re.compile(r"\b[A-Z][A-Z0-9]{1,9}-[0-9]{1,6}\b"),
+             re.compile(r"\S*_\S*"), re.compile(r"--?[A-Za-z][\w-]*"),
+             re.compile(r"\b[A-Za-z]+[0-9][A-Za-z0-9]*\b"))
 QUOTED = (re.compile(r'"[^"\n]*"'), re.compile(r"'[^'\n]*'"),
           re.compile(r"`[^`\n]*`"), re.compile(r"“[^”\n]*”"),
           re.compile(r"‘[^’\n]*’"))
@@ -146,11 +157,13 @@ def render(rules, *, languages=None, policy=None):
 def _bare(text):
     for pattern in QUOTED:
         text = pattern.sub(" ", text)
+    for pattern in CODE_SPAN:
+        text = pattern.sub(" ", text)
     return text
 
 
 def detect_language(text):
-    """`en`, a named foreign language, or `unknown` for a short turn."""
+    """`en`, a foreign code, or `unknown`; only positive evidence names one."""
     if not isinstance(text, str):
         raise RuleRefused("check", "rules_shape", "the turn is text")
     bare = _bare(text)
@@ -162,17 +175,28 @@ def detect_language(text):
         if len(found) >= 8 and len(found) / float(len(letters)) >= 0.30:
             return name
     words = [word.lower() for word in WORD.findall(bare)]
-    if len(words) < 6:
+    if len(words) < 3:
         return "unknown"
-    hits = sum(1 for word in words if word in ENGLISH)
-    if hits / float(len(words)) >= 0.08:
-        return "en"
-    best, best_hits = "other", 0
+    english = sum(1 for word in words if word in ENGLISH) / float(len(words))
+    best, best_hits = "unknown", 0
     for code, markers in LATIN.items():
         found = sum(1 for word in words if word in markers)
         if found > best_hits:
             best, best_hits = code, found
-    return best if best_hits / float(len(words)) >= 0.08 else "other"
+    other = sum(1 for word in words
+                if any(word in markers for markers in OTHER_LATIN.values()))
+    if (best_hits >= 3 and best_hits / float(len(words)) >= 0.20
+            and english < 0.5):
+        return best
+    if other >= 3 and other / float(len(words)) >= 0.20 and english < 0.5:
+        return "other"
+    if english >= 0.10:
+        return "en"
+    if best_hits >= 2 and best_hits / float(len(words)) >= 0.10:
+        return best
+    if other >= 2 and other / float(len(words)) >= 0.10:
+        return "other"
+    return "unknown"
 
 
 def check_turn(text, *, languages=None, counter=None, turn_id=""):

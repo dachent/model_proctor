@@ -1,358 +1,351 @@
-"""The ask template: a hard blocker is first and alone (P3-35, AUT-5)."""
+"""The ask reads its facts from the stores, and the template keeps P3-35."""
 import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from _support import import_package, run_module
+from _support import REPO_ROOT, import_package, run_module
 
 import_package()
+sys.path.insert(0, str(REPO_ROOT / "core"))
+import grant_register  # noqa: E402
+import interfaces as ifc  # noqa: E402
+import ledger as ledger_module  # noqa: E402
+import state_schema  # noqa: E402
 import ask  # noqa: E402
 
-
-def blocker_ask(**changes):
-    body = {
-        "kind": "question",
-        "blocker": {"text": "A ledger write is refused by the store.",
-                    "why": "the lane cannot land anything until it is cleared",
-                    "source": "ledger event ev-17 at 09:12"},
-        "questions": [{"id": "q-1", "text": "Which key should the lane read?",
-                       "options": ["key one", "key two"]}],
-        "command": {"rendered": "Get-ChildItem C:\\drop"},
-        "deadline": "today 17:00",
-    }
-    body.update(changes)
-    return body
+RULE = {"id": "owner-rule-1", "rank": 1, "cites": "AUT-7",
+        "locator": {"heading": "Rules", "quote": "never merge"},
+        "text": "never merge without a recorded verdict",
+        "config_key": "merge.verdict", "required_value": ["recorded"],
+        "default_source": {"module": "core/x.py", "attr": "X"}}
+RULE2 = {"id": "owner-rule-2", "rank": 2, "cites": "AUT-7",
+         "locator": {"heading": "Rules", "quote": "notes"},
+         "text": "notes are appended to the record, never merged",
+         "config_key": "notes.mode", "required_value": ["appended"],
+         "default_source": {"module": "core/x.py", "attr": "X"}}
 
 
-class Template(unittest.TestCase):
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="ask-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / "state"
+        self.root.mkdir()
+        self.db = self.root / "control.db"
+        self.conn = state_schema.open_control(self.db, create=True)
+        self.ledger = ledger_module.Ledger(conn=self.conn)
+        self.addCleanup(self.conn.close)
+        self.register = grant_register.AuthorityRegister(self.ledger)
+        self.rules = Path(self.tmp.name) / "rules"
+        (self.rules / "docs" / "controls").mkdir(parents=True)
+        (self.rules / "docs" / "controls" / "rule-register.json").write_text(
+            json.dumps({"schema": "bvh.rules/1", "rules": [RULE, RULE2]}),
+            encoding="utf-8")
+        self.config_path = Path(self.tmp.name) / "config.json"
+        self.write_config()
+
+    def write_config(self, **over):
+        body = {"project_id": "harness", "owner_shell": "powershell",
+                "owner": {"shell": "powershell", "recorded_at": "now"},
+                "settings": {"branch_restrictions": "one approver"},
+                "agent_tools": ["run_tests"], "owner_only_steps": ["merge"]}
+        body.update(over)
+        self.config_path.write_text(json.dumps(body), encoding="utf-8")
+        return body
+
+    def stores(self):
+        made = ask.stores_context(self.root, self.config_path, self.rules)
+        self.addCleanup(made["ledger"].close)
+        return made
+
+    def question(self, **over):
+        body = {"id": "q-1", "kind": "decision", "text": "Which path?",
+                "options": ["the drop folder", "the inbox folder"]}
+        body.update(over)
+        return body
+
+    def ask(self, questions=None, **over):
+        body = {"kind": "question", "questions": questions or [self.question()]}
+        body.update(over)
+        return body
+
+
+class Template(Base):
     def test_a_blocker_is_first_and_alone(self):
-        text = ask.render_ask(blocker_ask())
-        lines = text.splitlines()
-        self.assertEqual(lines[0],
-                         "BLOCKER: A ledger write is refused by the store.")
-        self.assertIn("why: the lane cannot land anything until it is cleared",
-                      lines)
-        self.assertIn(ask.ALONE, lines)
-        # nothing else is asked: no question, no option, no command
-        self.assertNotIn("Which key should the lane read?", text)
-        self.assertNotIn("key one", text)
-        self.assertNotIn("Get-ChildItem", text)
+        out = ask.filter_ask(self.ask(blocker={
+            "text": "the store refuses the write", "why": "nothing lands"}),
+            self.stores())
+        self.assertTrue(out["rendered"].startswith("BLOCKER:"))
+        self.assertIn(ask.ALONE, out["rendered"])
+        self.assertNotIn("Which path?", out["rendered"])
+        self.assertEqual(out["refused"], [])
 
-    def test_a_blocker_beats_an_earlier_question_in_the_input_order(self):
-        text = ask.render_ask(blocker_ask())
-        self.assertLess(text.index("BLOCKER"), text.index("deadline"))
-
-    def test_no_blocker_renders_the_questions_and_options(self):
-        body = blocker_ask()
-        body.pop("blocker")
-        text = ask.render_ask(body)
-        self.assertTrue(text.startswith("QUESTION q-1\n"))
-        self.assertIn("1. key one", text)
-        self.assertIn("2. key two", text)
-        self.assertTrue(text.rstrip().endswith("deadline: today 17:00"))
-
-    def test_a_second_blocker_is_one_refusal_not_a_merged_message(self):
+    def test_a_second_blocker_is_refused(self):
         with self.assertRaises(ask.AskRefused) as caught:
-            ask.render_ask({"kind": "question",
-                            "blocker": {"text": "one", "why": "a"},
-                            "blockers": [{"text": "two"}],
-                            "questions": [{"id": "q", "text": "t",
-                                           "options": ["o"]}]})
+            ask.filter_ask({"kind": "question",
+                            "blockers": [{"text": "one"}],
+                            "questions": []}, self.stores())
         self.assertEqual(caught.exception.code, "ask_shape")
 
+    def test_a_blocker_displaces_an_answered_deferred_question(self):
+        stores = self.stores()
+        ask.record_answer(stores, subject="TIKE-1", text="Which path?")
+        out = ask.filter_ask(self.ask(
+            [self.question(subject="TIKE-1")],
+            blocker={"text": "the store refuses", "why": "nothing lands"}),
+            stores)
+        self.assertTrue(out["rendered"].startswith("BLOCKER:"))
 
-class Shapes(unittest.TestCase):
-    def refuse(self, body, code="ask_shape"):
-        with self.assertRaises(ask.AskRefused) as caught:
-            ask.render_ask(body)
-        self.assertEqual(caught.exception.code, code)
-        return caught.exception
-
-    def test_an_empty_option_list_is_one_typed_refusal(self):
-        self.refuse({"kind": "question",
-                     "questions": [{"id": "q-1", "text": "t", "options": []}]})
-
-    def test_an_option_with_its_own_marker_is_refused(self):
-        self.refuse({"kind": "question",
-                     "questions": [{"id": "q-1", "text": "t",
-                                    "options": ["1. already numbered"]}]})
-
-    def test_a_number_for_an_id_is_one_typed_refusal(self):
-        self.refuse({"kind": "question",
-                     "questions": [{"id": 7, "text": "t", "options": ["o"]}]})
-
-    def test_one_question_twice_is_refused(self):
-        question = {"id": "q-1", "text": "t", "options": ["o"]}
-        self.refuse({"kind": "question", "questions": [question, dict(question)]})
-
-    def test_a_padded_line_is_refused(self):
-        self.refuse({"kind": "question",
-                     "questions": [{"id": "q-1", "text": "first\n  indented",
-                                    "options": ["o"]}]})
-
-    def test_an_ask_with_nothing_in_it_is_refused(self):
-        self.refuse({"kind": "question", "questions": []})
-
-    def test_an_unknown_kind_is_refused(self):
-        self.refuse({"kind": "shout", "questions": [
-            {"id": "q-1", "text": "t", "options": ["o"]}]})
+    def test_shapes_are_one_typed_refusal(self):
+        for body in ({"kind": "question", "questions": []},
+                     {"kind": "question", "questions": [
+                         {"id": "q", "kind": "decision", "text": "t",
+                          "options": []}]},
+                     {"kind": "question", "questions": [
+                         {"id": 7, "kind": "decision", "text": "t",
+                          "options": ["o"]}]}):
+            with self.assertRaises(ask.AskRefused):
+                ask.filter_ask(body, self.stores())
 
 
-class Shipped(unittest.TestCase):
-    def write(self, folder, body):
-        path = Path(folder) / "ask.json"
-        path.write_text(json.dumps(body), encoding="utf-8")
-        return path
-
-    def test_the_cli_renders_a_blocker_alone(self):
-        with tempfile.TemporaryDirectory(prefix="ask-") as scratch:
-            path = self.write(scratch, blocker_ask())
-            done = run_module("ask.py", "render", "--ask", str(path))
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertTrue(done.stdout.startswith("BLOCKER:"))
-
-    def test_the_cli_refuses_a_broken_file_with_a_code_not_a_traceback(self):
-        with tempfile.TemporaryDirectory(prefix="ask-") as scratch:
-            path = Path(scratch) / "ask.json"
-            path.write_text("{not json", encoding="utf-8")
-            done = run_module("ask.py", "render", "--ask", str(path))
-        self.assertEqual(done.returncode, 1)
-        answer = json.loads(done.stdout)
-        self.assertEqual(answer["code"], "ask_unreadable")
-        self.assertNotIn("Traceback", done.stderr)
-
-
-class Filter(unittest.TestCase):
-    def context(self, **changes):
-        body = {"project": "harness", "rules": [], "capabilities": [],
-                "authority_steps": [], "authority_actions": [],
-                "answered": [], "sources": {},
-                "owner": {"shell": "powershell", "recorded_at": "now"}}
-        body.update(changes)
-        return body
-
-    def question(self, **changes):
-        body = {"id": "q-1", "text": "Which path should the lane read?",
-                "options": ["the drop folder", "the inbox folder"]}
-        body.update(changes)
-        return body
-
-    def ask(self, questions=None, **changes):
-        body = {"kind": "question", "questions": questions or [self.question()]}
-        body.update(changes)
-        return body
-
+class Filter(Base):
     def test_an_answered_question_is_not_asked_twice(self):
-        question = self.question()
-        for row in ({"question_id": "q-1"},
-                    {"question_id": "other",
-                     "digest": ask._question_digest(question["text"])}):
-            with self.assertRaises(ask.AskRefused) as caught:
-                ask.filter_ask(self.ask(), self.context(answered=[row]))
-            self.assertEqual(caught.exception.code, "ask_already_answered")
+        stores = self.stores()
+        ask.record_answer(stores, subject="TIKE-1", text="Which path?")
+        out = ask.filter_ask(self.ask([self.question(subject="TIKE-1")]),
+                             stores)
+        self.assertEqual(out["refused"][0]["code"], "ask_already_answered")
+        self.assertTrue(out["nothing"])
+
+    def test_a_reworded_re_ask_with_a_new_id_is_refused_by_subject(self):
+        stores = self.stores()
+        ask.record_answer(stores, subject="TIKE-1", text="Which path?")
+        out = ask.filter_ask(self.ask([self.question(
+            id="q-2", subject="TIKE-1", text="Which folder should it read?")]),
+            stores)
+        self.assertEqual(out["refused"][0]["code"], "ask_already_answered")
 
     def test_a_ruled_owner_rule_is_never_an_option(self):
-        rule = {"id": "own-1", "text": "never merge without a recorded verdict"}
-        for question in (
-                self.question(text="What should the lane do next?",
-                              options=["merge without a recorded verdict"]),
-                self.question(text="Is this fine?",
-                              options=["merging without a recorded verdict"]),
-                self.question(text="never merge without a recorded verdict",
-                              options=["yes", "no"])):
-            with self.assertRaises(ask.AskRefused) as caught:
-                ask.filter_ask(self.ask([question]), self.context(rules=[rule]))
-            self.assertEqual(caught.exception.code, "ask_owner_rule_option")
+        out = ask.filter_ask(self.ask([self.question(
+            options=["merge without a recorded verdict"])]), self.stores())
+        self.assertEqual(out["refused"][0]["code"], "ask_owner_rule_option")
+
+    def test_a_bare_no_does_not_collide_with_notes(self):
+        out = ask.filter_ask(self.ask([self.question(
+            text="Should the lane proceed?", options=["yes", "No"])]),
+            self.stores())
+        self.assertEqual(out["refused"], [])
+        self.assertIn("QUESTION q-1", out["rendered"])
 
     def test_a_step_the_agent_can_do_is_refused(self):
-        question = self.question(
-            text="Please run the suite.",
-            options=["yes", "no"],
-            step={"kind": "run", "what": "run the suite", "tool": "run_tests"})
-        with self.assertRaises(ask.AskRefused) as caught:
-            ask.filter_ask(self.ask([question]),
-                           self.context(capabilities=["run_tests"]))
-        self.assertEqual(caught.exception.code, "ask_agent_can_do")
+        out = ask.filter_ask(self.ask([self.question(
+            kind="step", text="Please run the suite.", options=["yes", "no"],
+            step={"what": "run the suite", "tool": "run_tests"})]),
+            self.stores())
+        self.assertEqual(out["refused"][0]["code"], "ask_agent_can_do")
 
-    def test_a_signature_ask_on_a_non_authority_step_is_refused(self):
-        question = self.question(
-            text="Sign the note.",
-            options=["yes", "no"],
-            step={"kind": "sign", "what": "sign the note", "authority": "note"})
-        with self.assertRaises(ask.AskRefused) as caught:
-            ask.filter_ask(self.ask([question]),
-                           self.context(authority_steps=["merge"]))
-        self.assertEqual(caught.exception.code,
+    def test_a_signature_on_a_non_authority_step_is_refused(self):
+        out = ask.filter_ask(self.ask([self.question(
+            kind="step", text="Sign the note.", options=["yes", "no"],
+            step={"what": "sign the note", "tool": "sign"})]), self.stores())
+        self.assertEqual(out["refused"][0]["code"],
                          "ask_signature_not_authority")
 
-    def test_a_security_setting_is_an_owner_ask(self):
-        question = self.question(
-            text="Change the branch restriction on release/*.",
+    def test_a_security_setting_is_routed_with_old_and_new(self):
+        out = ask.filter_ask(self.ask([self.question(
+            kind="setting", text="Change the branch restriction.",
             options=["do it", "leave it"],
-            setting={"name": "branch_restrictions", "security": True,
-                     "old": "one approver", "new": "two approvers",
-                     "why": "the plan requires it"})
-        out = ask.filter_ask(self.ask([question]), self.context())
-        self.assertEqual(out["routed"][0]["setting"], "branch_restrictions")
+            setting={"name": "branch_restrictions", "new": "two approvers",
+                     "why": "the plan requires it"})]), self.stores())
         self.assertEqual(out["routed"][0]["old"], "one approver")
-        self.assertIn("Change the branch restriction", out["rendered"])
-        self.assertIn("from 'one approver' to 'two approvers'", out["rendered"])
+        self.assertIn("'one approver' -> 'two approvers'",
+                      out["rendered"])
 
-    def test_a_missing_foreign_setting_is_not_an_ask(self):
-        question = self.question(
-            text="Turn the merge check on.",
-            options=["yes", "no"],
-            setting={"name": "merge_checks", "missing": True,
-                     "reason": "absent"})
-        with self.assertRaises(ask.AskRefused) as caught:
-            ask.filter_ask(self.ask([question]), self.context(project="other"))
-        self.assertEqual(caught.exception.code, "ask_foreign_setting_missing")
-        self.assertIn("merge_checks", caught.exception.detail)
-        self.assertIn("absent", caught.exception.detail)
+    def test_a_foreign_missing_setting_is_not_an_ask(self):
+        self.write_config(project_id="other")
+        out = ask.filter_ask(self.ask([self.question(
+            kind="setting", text="Turn the merge check on.",
+            options=["yes", "no"], setting={"name": "merge_checks",
+                                            "new": "on", "why": "needed"})]),
+            self.stores())
+        self.assertEqual(out["refused"][0]["code"],
+                         "ask_foreign_setting_missing")
+        self.assertIn("merge_checks", out["refused"][0]["detail"])
 
-    def test_a_wrongly_marked_owner_action_is_released(self):
-        question = self.question(
-            text="May the lane merge it?",
-            options=["yes", "no"],
-            action={"action": "merge", "marked": "owner"})
-        out = ask.filter_ask(
-            self.ask([question]),
-            self.context(authority_actions=[{"action": "merge", "owners": False,
-                                             "reason": "the register records "
-                                                       "it as the lane's"}]))
+    def test_one_bad_question_keeps_the_good_one_and_names_it(self):
+        out = ask.filter_ask(self.ask([
+            self.question(id="q-good"),
+            self.question(id="q-bad", kind="step", text="Run it.",
+                          options=["yes", "no"],
+                          step={"what": "run it", "tool": "run_tests"})]),
+            self.stores())
+        self.assertIn("QUESTION q-good", out["rendered"])
+        self.assertIn("REFUSED q-bad: ask_agent_can_do", out["rendered"])
+
+    def test_a_question_without_kind_is_refused(self):
+        out = ask.filter_ask(self.ask([{"id": "q", "text": "t",
+                                        "options": ["a"]}]), self.stores())
+        self.assertEqual(out["refused"][0]["code"], "ask_kind_missing")
+
+
+class Authority(Base):
+    def place(self):
+        return self.register.place_hold(
+            "merge", "the owner merges", "github:comment:101",
+            [ifc.HoldPredicate("ticket_status", ticket_key="TIKE-1",
+                               ticket_state="DONE")])
+
+    def test_a_hold_makes_it_the_owners_and_the_finding_is_recorded(self):
+        hold = self.place()
+        out = ask.filter_ask(self.ask([self.question(
+            kind="authority", text="May the lane merge it?",
+            options=["yes", "no"], action="merge", owners=True,
+            authority_source="github:comment:101")]), self.stores())
+        self.assertEqual(out["refused"], [])
+        still = [one for one in self.register.holds() if one.hold_id == hold.hold_id]
+        self.assertEqual(still[0].state, "held")
+        asks = self.conn.execute(
+            "SELECT COUNT(*) FROM events WHERE entity_type='hold' AND "
+            "entity_id=? AND payload LIKE '%ask%'", (hold.hold_id,)).fetchone()[0]
+        self.assertEqual(asks, 1)
+
+    def test_scene_7_owners_false_is_refused_by_name(self):
+        self.place()
+        out = ask.filter_ask(self.ask([self.question(
+            kind="authority", text="May the lane merge it?",
+            options=["yes", "no"], action="merge", owners=False,
+            authority_source="github:comment:101")]), self.stores())
+        self.assertEqual(out["refused"][0]["code"], "ask_fact_disagrees")
+        self.assertIn("owners", out["refused"][0]["detail"])
+
+    def test_an_action_with_no_hold_is_released(self):
+        out = ask.filter_ask(self.ask([self.question(
+            kind="authority", text="May the lane code it?",
+            options=["yes", "no"], action="code", owners=False)]),
+            self.stores())
+        self.assertEqual(out["released"][0]["released"], "code")
         self.assertTrue(out["nothing"])
-        self.assertEqual(out["released"][0]["released"], "merge")
-        self.assertIn("the lane's", out["released"][0]["reason"])
-        self.assertEqual(out["rendered"], "")
-
-    def test_a_measurement_that_answers_by_name_is_not_offered(self):
-        question = self.question(
-            text="Which grain should the count use?",
-            options=["per day", "per week"],
-            ruling={"id": "r-1", "text": "the grain is per day",
-                    "measurement": {"by_name": True,
-                                    "results": {"per day": 3, "per week": 3}}})
-        with self.assertRaises(ask.AskRefused) as caught:
-            ask.filter_ask(self.ask([question]), self.context())
-        self.assertEqual(caught.exception.code,
-                         "ask_measurement_not_discriminating")
-
-    def test_a_blocker_displaces_an_answered_deferred_question(self):
-        question = self.question()
-        out = ask.filter_ask(
-            self.ask([question], blocker={"text": "the store refuses",
-                                          "why": "nothing lands"}),
-            self.context(answered=[{"question_id": "q-1"}]))
-        self.assertTrue(out["rendered"].startswith("BLOCKER:"))
-        self.assertNotIn(question["text"], out["rendered"])
-
-    def test_a_done_ask_uses_s6s_body_and_writes_no_second_body(self):
-        calls = []
-
-        class FakeDone:
-            @staticmethod
-            def ask_body(ticket, record, verdict, items):
-                calls.append((ticket, record, verdict, items))
-                return "DONE ASK for %s (%s)" % (ticket, record)
-
-        out = ask.filter_ask(
-            {"kind": "done",
-             "done": {"ticket": "T-1", "record": "r" * 64, "verdict": "v",
-                      "items": ["a"]}},
-            self.context(), done_module=FakeDone)
-        self.assertIn("DONE ASK for T-1", out["rendered"])
-        self.assertEqual(len(calls), 1)
-
-    def test_a_done_ask_without_s6s_module_is_refused_not_rebuilt(self):
-        with self.assertRaises(ask.AskRefused) as caught:
-            ask.filter_ask({"kind": "done",
-                            "done": {"ticket": "T-1", "record": "r" * 64,
-                                     "verdict": "v", "items": []}},
-                           self.context())
-        self.assertEqual(caught.exception.code, "done_unavailable")
 
 
-class OwnerCommand(unittest.TestCase):
-    def command(self, **changes):
+class Measurement(Base):
+    def test_an_unreadable_measurement_is_refused_by_name(self):
+        out = ask.filter_ask(self.ask([self.question(
+            kind="decision", text="Which grain?", options=["day", "week"],
+            ruling={"id": "R-missing"})]), self.stores())
+        self.assertEqual(out["refused"][0]["code"],
+                         "ask_measurement_unreadable")
+
+
+class OwnerCommand(Base):
+    def command(self, **over):
         body = {"template": "Get-ChildItem -LiteralPath {drop}",
+                "owner": {"shell": "powershell"},
                 "tokens": {"drop": {"value": "C:\\drop",
                                      "source": {"kind": "config",
-                                                "key": "drop"}}},
-                "owner": {"shell": "powershell", "recorded_at": "now"}}
-        body.update(changes)
+                                                "key": "drop"}}}}
+        body.update(over)
         return body
 
-    def test_a_cmd_syntax_command_for_a_powershell_owner_is_not_shown(self):
-        command = {"template": "set ROW=1 && echo %ROW%", "tokens": {},
-                   "owner": {"shell": "powershell"}}
+    def stores_with(self, **config):
+        self.write_config(**config)
+        return self.stores()
+
+    def test_cmd_syntax_for_a_powershell_owner_is_not_shown(self):
         with self.assertRaises(ask.AskRefused) as caught:
-            ask.owner_command(command, {}, runner=lambda text: True)
+            ask.owner_command({"template": "set ROW=1 && echo %ROW%",
+                               "tokens": {}, "owner": {"shell": "powershell"}},
+                              {}, runner=lambda text: [])
         self.assertEqual(caught.exception.code, "command_cmd_syntax")
 
-    def test_a_typed_unsourced_slug_is_not_shown(self):
-        command = self.command(
-            template="Get-ChildItem -LiteralPath {drop}\\{slug}",
-            tokens={"drop": {"value": "C:\\drop",
-                             "source": {"kind": "config", "key": "drop"}},
-                    "slug": {"value": "team-a"}})
+    def test_a_typed_url_in_the_template_is_not_shown(self):
+        command = self.command(template="git clone {drop}\\{slug}")
         with self.assertRaises(ask.AskRefused) as caught:
-            ask.owner_command(command, {"config": {"drop": "C:\\drop"}},
-                              runner=lambda text: True)
+            ask.owner_command(
+                {'template': "git clone git@example.invalid:org/repo.git",
+                 "tokens": {}, "owner": {"shell": "powershell"}}, {},
+                token_runner=lambda text: ["git", "clone",
+                                           "git@example.invalid:org/repo.git"])
         self.assertEqual(caught.exception.code, "command_unsourced")
 
-    def test_a_sourced_value_that_differs_from_its_source_is_not_shown(self):
-        command = self.command()
-        with self.assertRaises(ask.AskRefused) as caught:
-            ask.owner_command(command, {"config": {"drop": "C:\\inbox"}},
-                              runner=lambda text: True)
-        self.assertEqual(caught.exception.code, "command_unsourced")
-
-    def test_an_unresolved_placeholder_is_unsourced(self):
-        command = self.command(template="Get-ChildItem -LiteralPath {drop}\\{x}")
+    def test_an_unsourced_token_is_not_shown(self):
+        command = self.command(tokens={"drop": {"value": "C:\\drop"}})
         with self.assertRaises(ask.AskRefused) as caught:
             ask.owner_command(command, {"config": {"drop": "C:\\drop"}},
-                              runner=lambda text: True)
+                              token_runner=lambda text: [])
         self.assertEqual(caught.exception.code, "command_unsourced")
 
-    def test_a_parse_failure_is_not_shown(self):
-        command = self.command()
+    def test_a_pre_rendered_command_is_refused(self):
         with self.assertRaises(ask.AskRefused) as caught:
-            ask.owner_command(command, {"config": {"drop": "C:\\drop"}},
-                              runner=lambda text: (_ for _ in ()).throw(
-                                  ask.AskRefused("owner_command",
-                                                 "command_unparsed", "bad")))
-        self.assertEqual(caught.exception.code, "command_unparsed")
+            ask.owner_command({"rendered": "Get-ChildItem",
+                               "owner": {"shell": "powershell"}}, {})
+        self.assertEqual(caught.exception.code, "command_unsourced")
 
-    def test_the_owner_shell_is_detected_and_recorded(self):
-        owner = ask.detect_owner({"PSModulePath": "C:\\Modules"},
-                                 recorded_at="2026-12-24T12:00:00")
-        self.assertEqual(owner["shell"], "powershell")
-        self.assertEqual(owner["recorded_at"], "2026-12-24T12:00:00")
-        cmd = ask.detect_owner({"ComSpec": "C:\\cmd.exe"})
-        self.assertIn(cmd["shell"], ("cmd", "unknown"))
-
-    def test_the_parse_check_parses_and_runs_nothing(self):
+    def test_a_sourced_command_parses_and_runs_nothing(self):
         with tempfile.TemporaryDirectory(prefix="ask-run-") as scratch:
             target = Path(scratch) / "wrote.txt"
-            command = {
-                "template": "Set-Content -LiteralPath {target} -Value x",
-                "tokens": {"target": {"value": str(target),
-                                      "source": {"kind": "config",
-                                                 "key": "target"}}},
-                "owner": {"shell": "powershell"}}
+            command = {"template": "Set-Content -LiteralPath {target} -Value x",
+                       "tokens": {"target": {"value": str(target),
+                                             "source": {"kind": "config",
+                                                        "key": "target"}}},
+                       "owner": {"shell": "powershell"}}
             out = ask.owner_command(command, {"config": {"target": str(target)}})
             self.assertIn("Set-Content", out["rendered"])
-            self.assertFalse(target.exists(),
-                             "the parse check ran the command")
+            self.assertFalse(target.exists())
 
-    def test_a_sourced_command_is_rendered_and_parsed_by_pwsh(self):
-        command = self.command()
-        out = ask.owner_command(command, {"config": {"drop": "C:\\drop"}})
-        self.assertEqual(out["rendered"],
-                         "Get-ChildItem -LiteralPath C:\\drop")
-        self.assertEqual(out["owner"]["shell"], "powershell")
+    def test_the_owner_shell_comes_from_the_config_not_the_environment(self):
+        stores = self.stores_with(owner_shell="cmd")
+        self.assertEqual(stores["owner_shell"], "cmd")
+        self.write_config(owner_shell=None, owner={})
+        stores = self.stores()
+        self.assertIsNone(stores["owner_shell"])
+
+
+class Shipped(Base):
+    def test_the_cli_filters_against_the_real_store(self):
+        with tempfile.TemporaryDirectory(prefix="ask-cli-") as scratch:
+            path = Path(scratch) / "ask.json"
+            path.write_text(json.dumps(self.ask()), encoding="utf-8")
+            done = run_module("ask.py", "filter", "--state", str(self.root),
+                              "--ask", str(path), "--config",
+                              str(self.config_path), "--repo", str(self.rules))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("QUESTION q-1", json.loads(done.stdout)["rendered"])
+
+    def test_the_cli_refuses_a_missing_store_by_name(self):
+        empty = Path(self.tmp.name) / "empty"
+        empty.mkdir()
+        path = Path(self.tmp.name) / "ask.json"
+        path.write_text(json.dumps(self.ask()), encoding="utf-8")
+        done = run_module("ask.py", "filter", "--state", str(empty),
+                          "--ask", str(path))
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(json.loads(done.stdout)["code"], "store_unreadable")
+
+    def test_the_check_verb_validates_a_template_without_rendering(self):
+        with tempfile.TemporaryDirectory(prefix="ask-cli-") as scratch:
+            path = Path(scratch) / "ask.json"
+            path.write_text(json.dumps({"kind": "question",
+                                        "blockers": [{"text": "x"}]}),
+                            encoding="utf-8")
+            done = run_module("ask.py", "check", "--ask", str(path))
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(json.loads(done.stdout)["code"], "ask_shape")
+
+    def test_the_render_verb_is_gone(self):
+        done = run_module("ask.py", "render", "--ask", "x")
+        self.assertNotEqual(done.returncode, 0)
+
+
+class Done(Base):
+    def test_the_done_body_is_s6s_and_never_a_second_body(self):
+        import done_ask
+
+        self.assertTrue(callable(done_ask.ask_body))
+        with self.assertRaises(ask.AskRefused) as caught:
+            ask.done_body({"ticket": "T-1"})
+        self.assertEqual(caught.exception.code, "ask_shape")
 
 
 if __name__ == "__main__":
