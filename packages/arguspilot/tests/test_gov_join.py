@@ -251,6 +251,67 @@ class K2Provider(GovCase):
         self.assertIn("401", json.dumps(record.get("held")))
 
 
+class K1BarEpisode(GovCase):
+    """K1 also covers S5's hook: its pages go through the governor's path."""
+
+    def _hook(self, host, page, keys, governor):
+        import bar_hook
+        return bar_hook.Hook(
+            host=host, account="gov-bot", refs=["integration/s2"],
+            expected={"integration/s2": {"required_approvals": "present"}},
+            page=page, posted=lambda key: key in keys,
+            conn=self.conn, ledger=governor.store(),
+            state_path=str(Path(self.roots.state) / "bar-drift.json"))
+
+    def test_a_settings_drift_cured_and_returned_pages_again(self):
+        from test_gov_bar_real import FakeHost
+        host = FakeHost(prs=[], settings={"integration/s2": [
+            ifc.SettingView("required_approvals", "not_wanted", "not set")]})
+        paged, keys = [], set()
+
+        def page(reason, key):
+            paged.append((reason.code, key))
+            keys.add(key)
+            return "sent"
+
+        governor = self.governor()
+        hook = self._hook(host, page, keys, governor)
+        hook.tick(now=1000.0, webhook="forced")
+        self.assertTrue(paged, "the drift sent no page")
+        host.settings["integration/s2"] = [ifc.SettingView(
+            "required_approvals", "present", "1")]
+        hook.tick(now=1100.0, webhook="forced")     # cured
+        host.settings["integration/s2"] = [ifc.SettingView(
+            "required_approvals", "not_wanted", "not set")]
+        hook.tick(now=1200.0, webhook="forced")     # back
+        self.assertEqual(len(paged), 2,
+                         "a returned drift sent no second page: %s" % (paged,))
+        self.assertNotEqual(paged[0][1], paged[1][1],
+                            "the second episode kept the first key")
+
+    def test_a_failed_revoke_cured_and_returned_pages_again(self):
+        from test_gov_bar_real import FakeHost
+        host = FakeHost(prs=[])
+        paged, keys = [], set()
+
+        def page(reason, key):
+            paged.append((reason.code, key))
+            keys.add(key)
+            return "sent"
+
+        governor = self.governor()
+        hook = self._hook(host, page, keys, governor)
+        import refusal
+        reason = refusal.make("revoke_failed", "7", "the host did not show it gone")
+        hook._page(reason, "revoke_failed:7:head")
+        hook._clear("revoke_failed", "7")
+        hook._page(reason, "revoke_failed:7:head")
+        self.assertEqual(len(paged), 2,
+                         "a returned revoke failure sent no second page: %s"
+                         % (paged,))
+        self.assertNotEqual(paged[0][1], paged[1][1])
+
+
 class K3Unreadable(GovCase):
     """K3: an unreadable slot is busy, and named."""
 
