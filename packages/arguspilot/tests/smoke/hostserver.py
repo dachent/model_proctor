@@ -118,7 +118,8 @@ def main(argv=None):
                 op = (body or {}).get("op")
                 answer = {"op": op, "ok": True}
                 if op == "finish":
-                    wanted = [body["sid"]] if body.get("sid")                         else list(host.sessions)
+                    wanted = [body["sid"]] if body.get("sid") \
+                        else list(host.sessions)
                     answer["ended"] = [sid for sid in wanted
                                        if host.finish(sid) is not None]
                 elif op == "finish_one":

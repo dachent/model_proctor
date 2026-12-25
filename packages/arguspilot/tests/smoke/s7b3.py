@@ -813,7 +813,8 @@ def case_b2(base, seed):
                 measured["in_flight_after_%s" % key] = (
                     ((step["report"] or {}).get("cap") or {}).get("reading")
                     or {}).get("provider_in_flight")
-                measured["new_starts_after_%s" % key] =                     step_decision.get("new_starts")
+                measured["new_starts_after_%s" % key] = \
+                    step_decision.get("new_starts")
                 measured["started_after_%s" % key] = [
                     one.get("lane") for one in
                     ((step["report"] or {}).get("dispatch") or {})
@@ -822,7 +823,8 @@ def case_b2(base, seed):
             if getattr(family.session_host, "fake", None) is not None:
                 family.session_host.fake.stop()
         state = root.host.state()
-        measured["cancels"] = state["routes"].get("cancel", 0) +             state["routes"].get("abort", 0)
+        measured["cancels"] = state["routes"].get("cancel", 0) + \
+            state["routes"].get("abort", 0)
         measured["sessions_at_end"] = len(state["sessions"])
         measured["all_started_alive"] = all(
             sid in state["sessions"] for sid in measured["running_after_start"])
@@ -967,7 +969,9 @@ def _volume(base, name, seed, count, ceiling, page_expected):
                     blocks = _tick_wal(conn)
                 finally:
                     conn.close()
-                if blocks and blocks[-1].get("state") == "under" and                         int(blocks[-1].get("bytes") or 0) <= ceiling:
+                last = blocks[-1] if blocks else {}
+                over_ceiling = int(last.get("bytes") or 0)
+                if last.get("state") == "under" and over_ceiling <= ceiling:
                     seen_under = True
                     break
                 time.sleep(0.05)
@@ -988,7 +992,9 @@ def _volume(base, name, seed, count, ceiling, page_expected):
               and measured["wal_after_release"] <= ceiling
               and (measured["busy_tick_bytes"] or 0) > 0)
         if page_expected:
-            ok = ok and measured["page_events"] == 1                 and measured["comments"] == 1                 and measured["recorded_under_after_release"]
+            ok = (ok and measured["page_events"] == 1
+                  and measured["comments"] == 1
+                  and measured["recorded_under_after_release"])
         else:
             ok = ok and measured["under_all_along"]
         if int(measured.get("ticks_committed") or 0) < PLAN_TRANSACTIONS:

@@ -92,7 +92,8 @@ def read_bound_of(config):
     value = (config or {}).get(READ_BOUND_KEY)
     if value is None:
         return DEFAULT_READ_BOUND_SECONDS
-    if isinstance(value, bool) or not isinstance(value, (int, float))             or not value > 0:
+    if isinstance(value, bool) \
+            or not isinstance(value, (int, float)) or not value > 0:
         raise WalRefused("read_bound", ifc.REQUEST_INVALID,
                          "%s is a positive number of seconds, not %r"
                          % (READ_BOUND_KEY, value))
@@ -123,8 +124,9 @@ def reader(store, what="the store", bound_seconds=DEFAULT_READ_BOUND_SECONDS):
     not held past the bound. Nothing hands the connection out, so a consumer
     cannot keep the transaction open after it returns.
     """
-    if isinstance(bound_seconds, bool) or not isinstance(bound_seconds,
-                                                         (int, float))             or not bound_seconds > 0:
+    if isinstance(bound_seconds, bool) \
+            or not isinstance(bound_seconds, (int, float)) \
+            or not bound_seconds > 0:
         raise WalRefused("reader", ifc.ARGUMENT_MISSING,
                          "a bound is a positive number of seconds")
     conn = store.connection()
