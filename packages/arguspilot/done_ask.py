@@ -1154,7 +1154,14 @@ def run_scene(scene):
                 evidence=scene.get("evidence"),
                 residual=closure_record.scene_residual(
                     scene.get("residual") or ()),
-                git=scene.get("git"), at=SCENE_NOW)
+                git=scene.get("git"), at=SCENE_NOW,
+                merged_pr=scene.get("merged_pr") or ifc.PrView(
+                    repo=SCENE_REPO, number=1, head_ref="step/scene",
+                    head_sha=scene.get("landed_commit") or SCENE_COMMIT,
+                    base_ref="integration/s2", base_sha="0" * 40,
+                    author_id="agent-account-1", state="merged",
+                    mergeable=True,
+                    merge_sha=scene.get("landed_commit") or SCENE_COMMIT))
             return {"case": case, "closed": closed.as_dict()}
         if case == "observe":
             return {"case": case, "observed": world["done"].observe(
