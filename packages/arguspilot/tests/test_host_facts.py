@@ -118,3 +118,43 @@ class Facts(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Drips(unittest.TestCase):
+    """H5: one deadline per call, whatever drips, each under 1.2 times it."""
+
+    def setUp(self):
+        self.fake = fake_host.FakeHost(token=TOKEN).start()
+        self.addCleanup(self.fake.stop)
+        for index in range(5):
+            self.fake.add("session_%03d" % index, ">> s1/bulk")
+        self.instance = session_host.Instance(
+            server_id=self.fake.server_id, host="127.0.0.1",
+            port=self.fake.port, pid=0, token=TOKEN)
+        self.limit = 0.5
+
+    def _timed(self):
+        import time
+        started = time.monotonic()
+        answer = session_host.HTTPTransport(limit=self.limit)(
+            self.instance, "GET", "/api/v1/sessions", None,
+            {"Authorization": "Bearer " + TOKEN})
+        return time.monotonic() - started, answer
+
+    def test_a_dripped_body_with_a_length_ends_at_the_deadline(self):
+        self.fake.drip = (5, 8, True)
+        took, answer = self._timed()
+        self.assertEqual(answer.status, 0, "a dripped body held the call")
+        self.assertLess(took, self.limit * 1.2, took)
+
+    def test_a_dripped_body_without_a_length_ends_at_the_deadline(self):
+        self.fake.drip = (5, 8, False)
+        took, answer = self._timed()
+        self.assertEqual(answer.status, 0)
+        self.assertLess(took, self.limit * 1.2, took)
+
+    def test_dripped_headers_end_at_the_deadline(self):
+        self.fake.drip_headers = 5
+        took, answer = self._timed()
+        self.assertEqual(answer.status, 0, "dripped headers held the call")
+        self.assertLess(took, self.limit * 1.2, took)

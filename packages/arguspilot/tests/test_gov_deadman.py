@@ -144,3 +144,11 @@ class Heartbeat(Base):
                        {"epoch": "soon"}):
             self.assertEqual(deadman.decide(record, "ok", 9e9)["page"],
                              deadman.PAGE_UNKNOWN, record)
+
+
+class BigEpoch(unittest.TestCase):
+    def test_a_huge_or_odd_epoch_is_unknown_not_a_traceback(self):
+        for record in ({"epoch": 10 ** 400}, {"epoch": float("inf")},
+                       {"epoch": float("nan")}, {"epoch": -1 * 10 ** 400}):
+            verdict = deadman.decide(record, "ok", 9e9)
+            self.assertEqual(verdict["page"], deadman.PAGE_UNKNOWN, record)

@@ -1,0 +1,406 @@
+[
+  {
+    "test": "packages/arguspilot/tests/fake_host.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_deadman.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_liveness.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_retry.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_stop.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_host_facts.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_deadman.py::BigEpoch.test_a_huge_or_odd_epoch_is_unknown_not_a_traceback",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_deadman.py::Heartbeat.test_a_half_last_line_is_read_and_a_missing_one_is_unknown",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_deadman.py::Page.test_a_page_without_its_read_back_is_not_delivered",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_deadman.py::Page.test_a_stale_governor_pages_and_restarts",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_liveness.py::Artifact.test_done_without_its_artifact_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_liveness.py::Counter.test_in_progress_without_progress_is_flagged_in_five_minutes",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_liveness.py::Row657.test_each_sentence_has_its_own_case",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_liveness.py::Turn.test_a_wrapper_that_exits_while_its_child_runs_is_not_complete",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_retry.py::R096.test_a_classified_retry_and_a_kill_of_a_lane_turn_resume",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_retry.py::Retry.test_only_a_classified_failure_is_retried",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_retry.py::Retry.test_rq5_28_stops_after_one_retry",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_retry.py::Retry.test_the_model_text_is_not_the_classifier",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_stop.py::Faults.test_k1_a_process_whose_creation_time_is_unreadable_is_not_quiet",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_stop.py::Faults.test_k2_a_job_that_answers_none_is_not_quiet",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_stop.py::Job.test_a_process_that_cannot_be_joined_is_ended_and_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_stop.py::Job.test_a_started_tree_is_killed_and_breakaway_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_stop.py::Job.test_a_suspended_start_puts_the_child_in_the_job",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_stop.py::ReadBack.test_a_confirmed_gone_session_counts_as_stopped",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_stop.py::ReadBack.test_a_failed_cancel_does_not_abandon_the_rest",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_stop.py::ReadBack.test_a_failed_job_kill_is_never_quiet",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_stop.py::ReadBack.test_a_lane_and_a_started_process_leave_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_stop.py::ReadBack.test_a_session_still_busy_after_the_cancel_is_not_quiet",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_stop.py::ReadBack.test_an_unreadable_session_is_never_quiet",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_stop.py::ReadBack.test_children_first_and_a_stranger_untouched",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_stop.py::Target.test_a_stop_by_image_name_and_a_bash_number_are_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_stop.py::Target.test_an_unreadable_creation_time_is_not_alive",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_host_facts.py::Drips.test_a_dripped_body_with_a_length_ends_at_the_deadline",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_host_facts.py::Drips.test_a_dripped_body_without_a_length_ends_at_the_deadline",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_host_facts.py::Drips.test_dripped_headers_end_at_the_deadline",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_host_facts.py::Facts.test_10_archived_defaults_to_false_and_true_is_only_the_archived",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_host_facts.py::Facts.test_11_an_unknown_prompt_id_answers_40402_for_an_abort",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_host_facts.py::Facts.test_1_no_query_gives_a_page_of_fifty_with_more",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_host_facts.py::Facts.test_2_page_zero_is_refused_and_page_one_is_first",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_host_facts.py::Facts.test_3_page_mode_gives_no_token_and_the_pages_differ",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_host_facts.py::Facts.test_4_a_page_past_the_end_is_empty",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_host_facts.py::Facts.test_5_token_mode_gives_a_token_while_there_is_more",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_host_facts.py::Facts.test_6_page_size_bounds",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_host_facts.py::Facts.test_7_junk_in_an_enum_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_host_facts.py::Facts.test_8_an_unknown_parameter_is_ignored",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_host_facts.py::Facts.test_9_busy_and_has_prompt_are_optional",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_host_facts.py::Facts.test_the_facts_are_in_the_table",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Bind.test_a_create_states_the_model",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Bind.test_a_create_that_never_lands_is_unknown_and_holds_its_slot",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Bind.test_a_host_that_is_down_before_the_start_holds_no_slot",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Bind.test_a_lost_create_reply_is_adopted_from_the_look_up",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Bind.test_a_refused_create_frees_the_slot_and_is_not_done",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Bind.test_a_second_bind_on_one_lease_adopts_and_creates_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Bind.test_every_start_records_instance_session_and_name",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Bind.test_two_sessions_on_one_lease_are_refused_not_adopted",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Bootstrap.test_a_session_in_neither_list_is_named_even_without_a_lease",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Contract.test_a_refused_code_is_a_refusal_that_names_it",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Contract.test_every_call_the_adapter_makes_is_a_table_row",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Contract.test_the_deadline_is_one_limit_for_the_whole_call",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Contract.test_the_table_is_the_one_the_host_serves",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Guard.test_a_session_bound_to_another_instance_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Guard.test_a_token_of_the_wrong_shape_is_refused_typed",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Guard.test_a_wrong_bearer_sends_nothing_and_leaks_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Guard.test_an_abort_outside_the_table_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Instances.test_an_empty_or_foreign_record_beside_a_live_one_is_skipped",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Instances.test_no_live_record_refuses_and_a_second_live_one_refuses",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Notes.test_a_bearer_that_is_not_text_is_refused_typed",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Notes.test_ensure_moves_the_row_to_the_new_instance",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Outage.test_a_refused_connection_is_not_done_and_the_return_needs_the_row",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::PageOver.test_a_listing_over_a_page_finds_a_session_on_the_second_page",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Prompts.test_a_cancel_alone_leaves_the_queue_running",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Prompts.test_a_prompt_takes_its_id_and_a_steer_is_a_prompt_with_delivery",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Prompts.test_a_prompt_that_landed_with_a_lost_reply_runs_once",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Prompts.test_a_swallowed_prompt_is_not_resent_inside_the_window",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Prompts.test_a_swallowed_prompt_is_sent_once_more_after_the_wait",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Prompts.test_the_queue_abort_then_cancel_is_the_stop_order",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Race.test_a_wake_takes_a_slot_first",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Race.test_two_children_one_slot_one_starts",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Review2.test_b1_an_idle_session_answers_cancelled_false_and_the_stop_is_quiet",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Review2.test_b3_a_process_with_no_readable_creation_time_is_never_quiet",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Review2.test_b4_a_look_up_pages_through_more_than_a_page_of_sessions",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Review2.test_b5_a_lost_answer_before_the_act_is_unknown_and_keeps_the_slot",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Review2.test_b7_a_used_prompt_id_is_landed_not_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Review2.test_the_lane_view_is_found_absent_or_unknown",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Row662.test_swallowed_prompt_and_deleted_session",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Row667.test_each_owner_sentence",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::SlotTable.test_a_never_landed_create_closes_its_record_and_frees_the_slot",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::SlotTable.test_a_random_walk_keeps_one_session_and_one_slot_per_lane",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::SlotTable.test_a_wake_finds_the_prompt_and_takes_no_slot",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::SlotTable.test_the_table_has_a_row_for_every_ruled_transition",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::SlotsByFault.test_k4_a_read_back_lost_after_a_done_create_is_unknown_and_kept",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::SlotsByFault.test_k5_a_never_landed_create_closes_the_record_and_frees_the_slot",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Titles.test_a_child_names_its_parent_by_id_and_title",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Titles.test_the_title_is_made_in_one_place",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::UntypedFourOhFour.test_k3_a_404_that_is_not_the_envelope_is_a_failed_read",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Versions.test_an_unknown_host_version_pages_once_and_refuses_writes",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Versions.test_both_versions_over_the_wire",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Versions.test_the_answer_rule_of_2102",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Versions.test_the_answer_rule_of_2110",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py::Versions.test_the_table_names_both_versions",
+    "kind": "added"
+  }
+]

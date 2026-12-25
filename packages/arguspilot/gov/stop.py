@@ -157,90 +157,122 @@ def _descendants(pid, table):
     return out
 
 
-def _survey(host, settled, observed, verdicts, table):
-    """The state of the tree: reads, processes (and descendants), the job."""
-    readback, failures = {}, []
-    for sid in settled:
-        try:
-            record = host.session(sid)
-            queue = host.prompts(sid)
-        except Exception as exc:
-            if getattr(exc, "code", None) == ifc.KEY_LOOKUP_MISSING:
-                readback[sid] = {"read": "gone"}
+def follow_roots(observed, table):
+    """The processes to watch: the recorded ROOTS and their descendants once.
+
+    Found on the first pass and kept, so a helper that dies between two passes
+    does not take the knowledge of its children with it.
+    """
+    watched = {}
+    for root in observed or ():
+        for one in _recorded([root], root.get("sid") if isinstance(root, dict)
+                             else None):
+            if one.pid in watched:
                 continue
-            readback[sid] = {"read": "failed",
-                             "why": f"{type(exc).__name__}: {exc}"}
-            failures.append({"sid": sid, "step": "readback",
-                             "why": readback[sid]["why"]})
+            watched[one.pid] = one
+            for child in _descendants(one.pid, table):
+                watched.setdefault(child, ifc.ProcessIdentity(child, None))
+    return watched
+
+
+def _read_state(host, sid):
+    """One session's state as the host's own answer says it."""
+    try:
+        record = host.session(sid)
+        queue = host.prompts(sid)
+    except Exception as exc:
+        if getattr(exc, "code", None) == ifc.KEY_LOOKUP_MISSING:
+            return ("gone",)
+        return ("failed", f"{type(exc).__name__}: {exc}")
+    return ("ok", record.activity, bool(getattr(queue, "active", None)),
+            tuple(getattr(queue, "queued", ()) or ()))
+
+
+def lives(host, settled, watched, verdicts, table, passes=2, creation_time=None,
+          running=None):
+    """Everything of the tree that still lives, named; `[]` means quiet (H4).
+
+    One function over: the session's activity and its **active and queued
+    prompts**, read after the last cancel and twice, the same answer both times;
+    every recorded process and every descendant found from the recorded roots by
+    creation time; and the job's verdicts. `None`, an unreadable table, a
+    creation time that cannot be read, a kill that answers `None`, and a 404
+    that is not the host's typed envelope are all **not quiet**, and each is
+    named. Only the host's typed envelope says a session is gone, and a gone
+    session's processes are still looked at.
+    """
+    problems = []
+    for sid in settled:
+        values = [_read_state(host, sid) for _ in range(passes)]
+        first = values[0]
+        if any(one != first for one in values[1:]):
+            problems.append(f"{sid}: its two reads disagree")
             continue
-        alive_now = []
-        for one in _recorded(observed, sid):
-            if alive(one):
-                alive_now.append(one.as_dict())
-                for child in _descendants(one.pid, table):
-                    if lease_store._running(child) is not False:
-                        alive_now.append({"pid": child, "descendant": True})
-        readback[sid] = {"read": "ok", "activity": record.activity,
-                         "queued": list(getattr(queue, "queued", ())),
-                         "processes": alive_now}
+        if first[0] == "failed":
+            problems.append(f"{sid}: its read failed ({first[1]})")
+        elif first[0] == "ok":
+            if first[1] != "idle":
+                problems.append(f"{sid}: activity {first[1]!r}")
+            if first[2]:
+                problems.append(f"{sid}: a prompt is active")
+            if first[3]:
+                problems.append(f"{sid}: {len(first[3])} queued")
+    if table is None:
+        problems.append("the process table could not be read")
+        table = {}
+    read_running = running or lease_store._running
+    read_created = creation_time or ifc.process_creation_time
+    for pid, identity in sorted((watched or {}).items()):
+        now_made = read_created(pid)
+        if identity.created_at is None or now_made is None:
+            # K1: a process whose creation time cannot be read now is not dead;
+            # it is not known, and only the pid proven gone is quiet
+            if read_running(pid) is not False:
+                problems.append(f"{pid}: running and its creation time cannot "
+                                f"be read")
+            continue
+        if alive(identity, creation_time, running):
+            problems.append(f"{pid}: still running")
+        for child in _descendants(pid, table):
+            if (running or lease_store._running)(child) is not False:
+                problems.append(f"{child}: a descendant of {pid} is alive")
     if verdicts is not None:
         given = verdicts if isinstance(verdicts, (list, tuple)) else [verdicts]
         if not given or any(one is not True for one in given):
-            failures.append({"step": "job",
-                             "why": "a job kill was not confirmed"})
-    return readback, failures
-
-
-def _quiet(readback, failures):
-    if failures:
-        return False
-    for one in readback.values():
-        if one["read"] == "gone":
-            continue
-        if one["read"] != "ok":
-            return False
-        if one.get("activity") != "idle":
-            return False
-        if one.get("queued"):
-            return False
-        if one.get("processes"):
-            return False
-    return True
+            problems.append("a job kill was not confirmed")
+    return problems
 
 
 def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
-         wait_seconds=2.0, deadline_s=30.0):
+         wait_seconds=2.0, deadline_s=30.0, creation_time=None, running=None):
     """Stop the tree by looping to a wanted state, not by a list of verbs.
 
     Each pass asks every session of the tree — children first — to drop its
     queue (`abort` per id) and cancel; **any answer or fault is noted and the
-    next session follows**, so one bad row never abandons the rest. Then the
-    states, the recorded processes and their descendants, and the job's verdicts
-    are read. Quiet needs every session idle or gone, no recorded process and no
-    descendant alive, and every kill confirmed `True`. A pass that leaves work
-    standing is repeated until the deadline.
+    next session follows**. Then `lives()` is read (after the last cancel, twice
+    for the states, the recorded roots and their descendants, and the job's
+    verdicts), and a pass that leaves work standing is repeated until the
+    deadline. Quiet is `lives()` answering `[]`.
     """
     settled = order(sessions)
     if not settled:
         raise StopRefused("stop", ifc.ARGUMENT_MISSING,
                           "a stop names the tree it stops")
-    notes = []
+    notes, aborted = [], []
     before = {}
-    aborted = []
     for sid in settled:
-        try:
-            record = host.session(sid)
-            queue = host.prompts(sid)
-            before[sid] = {"read": "ok", "activity": record.activity,
-                           "last_turn_outcome": record.last_turn_outcome,
-                           "queued": list(queue.queued),
-                           "processes": [one.as_dict() for one in
-                                         _recorded(observed, sid) if alive(one)]}
-        except Exception as exc:
-            before[sid] = {"read": "failed",
-                           "why": f"{type(exc).__name__}: {exc}"}
+        state = _read_state(host, sid)
+        before[sid] = {"read": state[0],
+                       "activity": state[1] if len(state) > 1 else None,
+                       "queued": list(state[3]) if len(state) > 3 else None,
+                       "processes": [one.as_dict() for one in
+                                     _recorded(observed, sid) if alive(one,
+                                                                       creation_time,
+                                                                       running)]}
+    table = lease_store._process_table()
+    watched = follow_roots(observed, table)
     verdicts = None
-    readback, failures = {}, []
+    problems = []
     started = time.monotonic()
     while True:
         for sid in settled:
@@ -253,13 +285,8 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
             for prompt_id in list(getattr(queue, "queued", ()) or ()):
                 try:
                     result = host.abort(sid, prompt_id)
-                    state = _outcome_state(result)
                     aborted.append({"sid": sid, "prompt_id": prompt_id,
-                                    "state": state})
-                    if state != "done":
-                        notes.append({"sid": sid, "step": "abort",
-                                      "prompt_id": prompt_id,
-                                      "why": getattr(result, "detail", "")})
+                                    "state": _outcome_state(result)})
                 except Exception as exc:
                     notes.append({"sid": sid, "step": "abort",
                                   "prompt_id": prompt_id,
@@ -277,22 +304,29 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
             try:
                 verdicts = kill_started()
             except Exception as exc:
-                verdicts = [False]
+                verdicts = [None]
                 notes.append({"step": "job",
                               "why": f"{type(exc).__name__}: {exc}"})
+            if verdicts is None:
+                # K2: a job was given and its answer is missing: not quiet
+                verdicts = [None]
         if wait is not None:
             wait(wait_seconds)
         else:
             time.sleep(wait_seconds)
-        readback, failures = _survey(host, settled, observed, verdicts,
-                                     lease_store._process_table())
-        if _quiet(readback, failures):
+        table = lease_store._process_table()
+        problems = lives(host, settled, watched, verdicts, table,
+                         creation_time=creation_time, running=running)
+        if not problems:
             break
         if time.monotonic() - started >= deadline_s:
             break
+    readback = {sid: dict(zip(("read", "activity", "active", "queued"),
+                              _read_state(host, sid)))
+                for sid in settled}
     report = {"settled": settled, "before": before, "aborted": aborted,
-              "notes": notes, "readback": readback, "failures": failures,
-              "killed": verdicts, "quiet": _quiet(readback, failures)}
+              "notes": notes, "readback": readback, "failures": problems,
+              "killed": verdicts, "quiet": not problems}
     if not report["quiet"]:
         raise StopRefused("readback", ifc.POLICY_REFUSED,
                           f"the stop is not quiet: {report_kept(report)}")
@@ -310,37 +344,27 @@ def report_kept(report):
     """What is still standing, so a page says it and not "not quiet"."""
     parts = []
     for what in report.get("failures") or ():
-        parts.append(f"{what.get('sid') or ''} {what['step']}: {what.get('why')}")
-    for sid, one in sorted((report.get("readback") or {}).items()):
-        if one["read"] != "ok":
-            parts.append(f"{sid}: its read failed")
-            continue
-        kept = []
-        if one.get("activity") != "idle":
-            kept.append(f"activity {one.get('activity')!r}")
-        if one.get("queued"):
-            kept.append("%d queued" % len(one["queued"]))
-        if one.get("processes"):
-            kept.append("%d process(es)" % len(one["processes"]))
-        if kept:
-            parts.append(f"{sid}: " + ", ".join(kept))
-    return "; ".join(parts) or "no observation"
+        if isinstance(what, str):
+            parts.append(what)
+        else:
+            parts.append(f"{what.get('sid') or ''} {what.get('step') or ''}: "
+                         f"{what.get('why')}".strip())
+    for what in report.get("notes") or ():
+        if isinstance(what, dict) and not what.get("sid"):
+            parts.append(f"note: {what.get('why')}")
+    return "; ".join(part for part in parts if part) or "no observation"
 
 
 # -- the process the governor started ---------------------------------------
 def start(argv, **kwargs):
     """Start a process **suspended**, join it to the kill-on-close job, verify
-    it is in it, and only then let it run.
-
-    A child created before the join would not be in the job; starting suspended
-    removes that window entirely. A join that cannot be proven refuses and ends
-    the process, so a governor never reports a started process it cannot stop.
-    """
+    it is in that job, and only then let it run."""
     if not argv:
         raise StopRefused("start", ifc.ARGUMENT_MISSING, "no process to start")
+    import subprocess
     kwargs.setdefault("creationflags", 0)
     kwargs["creationflags"] |= CREATE_SUSPENDED
-    process = __import__("subprocess").Popen(argv, **kwargs)
+    process = subprocess.Popen(argv, **kwargs)
     hooks_check._join_job(process)
     if not in_job(process):
         try:
@@ -355,13 +379,7 @@ def start(argv, **kwargs):
 
 
 def in_job(process, job=None):
-    """True only when Windows says the process is in **that** job.
-
-    `job` is the handle the join used (`process._bvh_job`, set by
-    `core/hooks_check.py`'s helper); asking with no handle answers "any job",
-    which proves nothing on a machine whose own shell is already in one (S3
-    line 20).
-    """
+    """True only when Windows says the process is in **that** job."""
     import ctypes
     from ctypes import wintypes
     handle = job if job is not None else getattr(process, "_bvh_job", None)
@@ -380,6 +398,7 @@ def in_job(process, job=None):
 
 def resume(process):
     """Resume every thread of a process started with CREATE_SUSPENDED."""
+    import ctypes
     ntdll = ctypes.WinDLL("ntdll", use_last_error=True)
     ntdll.NtResumeProcess.argtypes = (ctypes.c_void_p,)
     ntdll.NtResumeProcess.restype = ctypes.c_long

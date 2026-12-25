@@ -101,8 +101,13 @@ def stale(record, now, stale_after_s=STALE_AFTER_S):
         return None
     if epoch != epoch or epoch in (float("inf"), float("-inf")):
         return None
-    now = float(now)
-    stroke = now - float(epoch)
+    if isinstance(epoch, int) and epoch.bit_length() > 64:
+        return None
+    try:
+        now = float(now)
+        stroke = now - float(epoch)
+    except (OverflowError, ValueError, TypeError):
+        return None
     if stroke < 0:
         return None
     return stroke > float(stale_after_s)

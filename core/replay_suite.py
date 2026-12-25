@@ -49,6 +49,94 @@ SKIP_NAMES = frozenset(("expectations.json",))
 
 PASS, FAIL, NOT_MEASURED = "pass", "fail", "not_measured"
 
+#: The four output files a run writes beside its arm (`replay/r1.json` ...).
+OUTPUT_SCHEMA = "bvh.replay.output/1"
+OUTPUT_VERDICTS = ("PASS", "FAIL")
+GOOD, BAD, UNUSABLE = "PASS", "FAIL", "UNUSABLE"
+CASE_REQUIRED = ("case_id", "path", "family", "status", "rows", "sha256",
+                 "owner_step", "detail")
+
+
+def judge_output(data) -> str:
+    """What one output file's bytes are worth: GOOD, BAD or UNUSABLE.
+
+    One pure function, asked by everything that reads these files, so the gate,
+    the store and the Done can never disagree about one file:
+
+    * GOOD -- the exact schema, the verdict PASS, and every case of it whole;
+    * BAD -- the exact schema and the verdict FAIL;
+    * UNUSABLE -- anything else: empty, half-written, not an object, another
+      schema, a verdict that is not one of the two (INCOMPLETE, not_measured, a
+      word nobody knows), a case that is not an object or misses a field, counts
+      that are not an object.
+    """
+    if isinstance(data, (bytes, bytearray)):
+        if not bytes(data).strip():
+            return UNUSABLE
+        try:
+            data = json.loads(bytes(data).decode("utf-8-sig"))
+        except (UnicodeError, ValueError):
+            return UNUSABLE
+    if not isinstance(data, dict) or data.get("schema") != OUTPUT_SCHEMA:
+        return UNUSABLE
+    verdict = data.get("verdict")
+    if verdict not in OUTPUT_VERDICTS:
+        return UNUSABLE
+    if not isinstance(data.get("counts"), dict):
+        return UNUSABLE
+    cases = data.get("cases")
+    if not isinstance(cases, list) or not cases:
+        return UNUSABLE
+    for case in cases:
+        if not isinstance(case, dict):
+            return UNUSABLE
+        if any(name not in case for name in CASE_REQUIRED):
+            return UNUSABLE
+        if case["status"] not in (PASS, FAIL, NOT_MEASURED):
+            return UNUSABLE
+    if verdict == "FAIL":
+        return BAD
+    return GOOD
+
+
+#: The one directory the four replay outputs live in (the manifest's paths).
+REPLAY_DIR = "replay"
+
+
+def is_replay_output(path) -> bool:
+    """Is this manifest path one of the replay outputs, and not a plain output?
+
+    A sprint names outputs of its own -- a plot, a table -- beside the four replay
+    documents, and the compare judges those with its own rule. Only a path under
+    `replay/` is a replay output, and a spelling trick never makes one plain: the
+    separators are normalised (a backslash is a slash), `.` and empty parts are
+    dropped, `..` is resolved, and the first part is compared without case.
+    """
+    if not isinstance(path, str) or not path.strip():
+        return False
+    parts = []
+    for part in path.strip().replace("\\", "/").split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if parts:
+                parts.pop()
+            continue
+        parts.append(part)
+    return bool(parts) and parts[0].lower() == REPLAY_DIR
+
+
+def output_states(folder, outputs) -> dict:
+    """{path: GOOD|BAD|UNUSABLE} for the manifest's outputs under one folder."""
+    states = {}
+    for path in outputs or ():
+        target = Path(folder or "") / path
+        try:
+            states[path] = judge_output(target.read_bytes())
+        except OSError:
+            states[path] = UNUSABLE
+    return states
+
 
 class ReplaySuiteRefused(RuntimeError):
     """A run the runner refuses; `code` names the rule."""
@@ -298,14 +386,49 @@ def _check_detector_result(result) -> Dict[str, Any]:
     return result
 
 
-def _run_fixture(rows: List[Dict[str, Any]], decide: Callable) -> Tuple[bool, str]:
+def sidecars_for(path: Path) -> Dict[str, Dict[str, Any]]:
+    """The sidecars a fixture is judged with: {name: the document}.
+
+    A recording carries no ready list, no cap and no ledger; the rule that reads
+    one reads it from a sidecar beside the corpus, matched by the sidecar's own
+    `fixture` field and never by position. The bytes are read once and hashed, so
+    the document a detector is given is the document whose digest the output
+    names. A sidecar that is unreadable, or of another shape, refuses.
+    """
+    folder = Path(path).parent.parent / "sidecars"
+    out: Dict[str, Dict[str, Any]] = {}
+    if not folder.is_dir():
+        return out
+    for candidate in sorted(folder.glob("*.json")):
+        try:
+            raw = candidate.read_bytes()
+        except OSError as exc:
+            raise ReplaySuiteRefused("sidecar_unreadable",
+                                     "%s: %s" % (candidate, type(exc).__name__))
+        try:
+            document = json.loads(raw.decode("utf-8-sig"))
+        except (UnicodeError, ValueError):
+            raise ReplaySuiteRefused("sidecar_invalid",
+                                     "%s: not JSON" % candidate)
+        if not isinstance(document, dict):
+            raise ReplaySuiteRefused("sidecar_invalid",
+                                     "%s: not an object" % candidate)
+        if document.get("fixture") != Path(path).stem:
+            continue
+        out[candidate.name] = document
+    return out
+
+
+def _run_fixture(rows: List[Dict[str, Any]], decide: Callable,
+                 sidecars=None) -> Tuple[bool, str]:
     """Run the fixture's rows; the first named verdict must precede the stamp."""
     seen: List[Dict[str, Any]] = []
     first = None
     for event in rows:
         seen.append(event)
         window = {"dispatch": {}, "events": list(seen),
-                  "now_ms": event["t_ms"], "now_s": None}
+                  "now_ms": event["t_ms"], "now_s": None,
+                  "sidecars": dict(sidecars or {})}
         decision = _check_detector_result(decide(window))
         if first is None and decision.get("verdict"):
             first = (decision["verdict"], event["t_ms"], len(seen) - 1)
@@ -458,9 +581,16 @@ def _run_one(path: Path, family: str, decide: Callable, replay_driver,
                          detail=f"{exc.code}: {exc.detail}", sha256=sha,
                          owner_step=OWNER_STEPS.get(family))
         expectation = _fixture_expectation(path.stem, family, expectations)
+        try:
+            sidecars = sidecars_for(path)
+        except ReplaySuiteRefused as exc:
+            return Entry(case_id=path.stem, path=path,
+                         family=family or path.stem, status=FAIL,
+                         detail=f"{exc.code}: {exc.detail}", sha256=sha,
+                         owner_step=OWNER_STEPS.get(family))
         if expectation is not None and expectation.get("verdict") is None:
             try:
-                _, first = _run_fixture(rows, decide)
+                _, first = _run_fixture(rows, decide, sidecars)
             except ReplaySuiteRefused as exc:
                 return Entry(case_id=path.stem, path=path,
                              family=family or path.stem, status=FAIL,
@@ -501,7 +631,7 @@ def _run_one(path: Path, family: str, decide: Callable, replay_driver,
                          rows=count, sha256=sha,
                          owner_step=OWNER_STEPS.get(family))
         try:
-            _, first = _run_fixture(rows, decide)
+            _, first = _run_fixture(rows, decide, sidecars)
         except ReplaySuiteRefused as exc:
             return Entry(case_id=path.stem, path=path,
                          family=family or path.stem, status=FAIL,

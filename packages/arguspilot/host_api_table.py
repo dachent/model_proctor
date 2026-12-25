@@ -242,7 +242,8 @@ def _resolve(node, doc, depth=0, seen=()):
         name = str(node["$ref"]).rsplit("/", 1)[-1]
         if name in seen:
             return {"type": "object", "cycle": name}
-        target = (doc.get("schemas") or {}).get(name)
+        schemas = doc.get("schemas") or             (doc.get("components") or {}).get("schemas") or {}
+        target = schemas.get(name)
         if target is None:
             return {"type": None, "unresolved": node["$ref"]}
         return _resolve(target, doc, depth + 1, seen + (name,))
@@ -295,8 +296,15 @@ def _answer(node, doc):
     return {"ok": ok, "refusals": sorted(set(refusals))}
 
 
-def build(doc):
+def build(doc, others=()):
+    """The table from the primary description, with every other version kept.
+
+    Both the version the host published earlier and the one it publishes now are
+    named: a call whose answer differs between them carries `answer_by_version`,
+    so the adapter and the fake can play either.
+    """
     info = doc.get("info") or {}
+    others = [one for one in others]
     calls = {}
     for name, (route, method) in ROUTES.items():
         node = (doc.get("paths") or {}).get(route, {}).get(method)
@@ -315,6 +323,15 @@ def build(doc):
                                  .get("application/json") or {})
                                 .get("schema") or {}), doc)
         answer = _answer(_schema(node), doc)
+        by_version = {}
+        for other in others:
+            other_version = ((other.get("info") or {}).get("version") or "?")
+            node_other = (other.get("paths") or {}).get(route, {}).get(method)
+            if node_other is None:
+                continue
+            answer_other = _answer(_schema(node_other), other)
+            if answer_other != answer:
+                by_version[other_version] = answer_other["ok"]
         calls[name] = {
             "method": method.upper(),
             "path": PATHS[name],
@@ -325,18 +342,24 @@ def build(doc):
                        "ok": answer["ok"], "refusals": answer["refusals"]},
             "differences": DIFFERENCES.get(name, []),
         }
+        if by_version:
+            calls[name]["answer_by_version"] = by_version
+    versions = [info.get("version")] + [
+        (one.get("info") or {}).get("version") for one in others]
     return {
-        "schema": "bvh.host_api_table/2",
+        "schema": "bvh.host_api_table/3",
         "api": {"title": info.get("title"), "version": info.get("version"),
+                "versions": [one for one in versions if one],
                 "envelope": list(ENVELOPE), "ok_code": OK_CODE,
                 "description": (info.get("description") or "")[:200]},
         "calls": calls,
     }
 
 
-def write(source, target):
+def write(source, target, also=()):
     doc = json.loads(Path(source).read_text(encoding="utf-8"))
-    table = build(doc)
+    others = [json.loads(Path(one).read_text(encoding="utf-8")) for one in also]
+    table = build(doc, others)
     Path(target).write_text(json.dumps(table, indent=1, sort_keys=True) + "\n",
                             encoding="utf-8")
     return table
@@ -346,7 +369,7 @@ def load(path=None):
     """The committed table, checked for shape before anyone uses it."""
     path = Path(path) if path else TABLE
     table = json.loads(path.read_text(encoding="utf-8"))
-    if table.get("schema") != "bvh.host_api_table/2":
+    if table.get("schema") != "bvh.host_api_table/3":
         raise ValueError("not a host api table (v2)")
     api = table.get("api") or {}
     if not api.get("version") or api.get("ok_code") != 0:
@@ -361,11 +384,12 @@ def load(path=None):
 
 
 def main(argv):
-    if len(argv) != 2:
-        print("usage: host_api_table.py <host-api.json> <out.json>")
+    if len(argv) < 2:
+        print("usage: host_api_table.py <host-api.json> <out.json> "
+              "[<older-host-api.json> ...]")
         return 2
-    table = write(argv[0], argv[1])
-    print(json.dumps({"api": table["api"]["version"],
+    table = write(argv[0], argv[1], argv[2:])
+    print(json.dumps({"api": table["api"]["versions"],
                       "calls": sorted(table["calls"]),
                       "differences": {name: len(row["differences"])
                                       for name, row in table["calls"].items()

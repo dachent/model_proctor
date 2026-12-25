@@ -320,3 +320,32 @@ class Target(unittest.TestCase):
     def test_an_unreadable_creation_time_is_not_alive(self):
         identity = ifc.ProcessIdentity(os.getpid(), None)
         self.assertFalse(stop.alive(identity))
+
+
+class Faults(Base):
+    """K1 and K2: what a stop must not call quiet."""
+
+    def test_k1_a_process_whose_creation_time_is_unreadable_is_not_quiet(self):
+        helper = subprocess.Popen([PY, "-c", "import time; time.sleep(30)"])
+        self.addCleanup(lambda: (helper.kill(), helper.wait(10)))
+        host = LaneHost()
+        host.add("hs-lane", activity="idle")
+        observed = [{"sid": "hs-lane", "pid": helper.pid,
+                     "created_at": "1344"}]
+        real = ifc.process_creation_time
+        ifc.process_creation_time = lambda pid: None
+        try:
+            with self.assertRaises(stop.StopRefused) as caught:
+                stop.stop(host, [{"sid": "hs-lane"}], observed=observed,
+                          wait=lambda seconds: None, deadline_s=0.5)
+        finally:
+            ifc.process_creation_time = real
+        self.assertIn("creation time cannot be read", str(caught.exception))
+
+    def test_k2_a_job_that_answers_none_is_not_quiet(self):
+        host = LaneHost()
+        host.add("hs-lane", activity="idle")
+        with self.assertRaises(stop.StopRefused) as caught:
+            stop.stop(host, [{"sid": "hs-lane"}], wait=lambda seconds: None,
+                      deadline_s=0.5, kill_started=lambda: None)
+        self.assertIn("job kill was not confirmed", str(caught.exception))

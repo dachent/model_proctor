@@ -831,6 +831,28 @@
       "reason": "plan 4.3 S7a: the path that ships this control refuses import_store_unreadable through incidents_migrate.py; the module itself is a library or a check CLI that prints no code a seed could name"
     },
     {
+      "id": "ctl-incidents-text-invalid",
+      "requirement": "STO-4",
+      "module": "core/incidents.py",
+      "owner_step": "S7a",
+      "codes": [
+        "incident_text_invalid"
+      ],
+      "acceptance_test": "core/tests/test_incidents.py::TextTest::test_a_lone_surrogate_is_refused_before_anything_is_written",
+      "reason": "plan 4.3 S7a: a lane, a target or a session that holds a lone surrogate cannot be encoded as UTF-8 and an empty or missing lane or target names nothing, so the hit is refused as incident_text_invalid before anything is written, whichever marker is in force"
+    },
+    {
+      "id": "ctl-incidents-store-lock-held",
+      "module": "core/incidents_store.py",
+      "owner_step": "S7a",
+      "requirement": "STO-4",
+      "codes": [
+        "lock_held"
+      ],
+      "acceptance_test": "core/tests/test_incidents.py::MarkerTest::test_a_locked_store_refuses_the_writer_and_a_gate_reads_the_store",
+      "reason": "plan 4.3 S7a: the incident store's two writers refuse a store another writer holds past the busy timeout with the interface's own lock_held, and nothing is written to either store; the module is a library and its refusal is the code the row names"
+    },
+    {
       "id": "ctl-incidents-migrate-plumbing",
       "module": "core/incidents_migrate.py",
       "owner_step": "S7a",
@@ -3148,7 +3170,8 @@
         "run_differs",
         "schema_refused",
         "sprint_missing",
-        "verdict_differs"
+        "verdict_differs",
+        "invalid_waiver"
       ],
       "acceptance_test": "core/tests/test_ab_refusals.py::Store::test_verdict_differs_a_used_id_with_another_content",
       "reason": "no seed: it reads a repository and the host's runs; its codes are shown by tests",
@@ -3178,6 +3201,461 @@
         "waiver_invalid": "core/tests/test_ab_refusals.py::CommandLine::test_waiver_invalid_a_waiver_argument_without_a_source",
         "record_invalid": "core/tests/test_ab_refusals.py::CommandLine::test_waiver_invalid_a_waiver_argument_without_a_source"
       }
+    },
+    {
+      "id": "ctl-s10-a-launch-gate-run-1",
+      "requirement": "RUN-1",
+      "module": "packages/arguspilot/launch_gate.py",
+      "owner_step": "S10",
+      "codes": [
+        "launch_config_refused",
+        "observed_unreadable"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_launch_gate.py::Config::test_every_wrong_shape_is_one_named_refusal",
+      "reason": "The launch gate refuses a config that is empty, unreadable or wrongly shaped, and a readings file it cannot read; the module is a library with a CLI for the registry, so its two shape codes are not driven by a seed of their own."
+    },
+    {
+      "id": "ctl-s10-a-brief-aut-2",
+      "requirement": "AUT-2",
+      "module": "packages/arguspilot/brief.py",
+      "owner_step": "S10",
+      "codes": [
+        "brief_digest_mismatch",
+        "brief_empty",
+        "brief_incomplete",
+        "brief_shape",
+        "brief_unencodable",
+        "brief_unreadable",
+        "brief_unwritable"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_brief.py::Parts::test_a_header_that_cannot_be_written_is_refused_not_written_cut",
+      "reason": "A brief that cannot be written so that it reads back the same is refused, and a file that is not UTF-8 or has no header is refused; the module is a library with a CLI for the registry, so its shape codes are not driven by a seed of their own."
+    },
+    {
+      "id": "ctl-s10-a-brief-run-2",
+      "requirement": "RUN-2",
+      "module": "packages/arguspilot/brief.py",
+      "owner_step": "S10",
+      "codes": [
+        "argv_target_missing",
+        "argv_too_long",
+        "cmd_target_refused",
+        "shell_target_refused",
+        "brief_delivery_refused"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_brief.py::Wrapper::test_a_batch_file_and_a_shell_are_refused_as_the_target",
+      "reason": "An argv that cannot carry a brief safely is refused before a spawn: a batch file, a shell, a missing target and an element at the 8191-character window; the module is a library with a CLI for the registry."
+    },
+    {
+      "id": "ctl-s10-a-run-lease-sto-2",
+      "requirement": "STO-2",
+      "module": "packages/arguspilot/run_lease.py",
+      "owner_step": "S10",
+      "codes": [
+        "run_kind_refused",
+        "ttl_required",
+        "ttl_too_short",
+        "tree_not_a_directory",
+        "out_not_a_directory",
+        "store_refused",
+        "store_not_named",
+        "child_log_not_a_file",
+        "child_log_unwritable",
+        "spawn_failed",
+        "run_setup_failed",
+        "child_unrecorded",
+        "run_interrupted",
+        "child_failed",
+        "lease_not_released",
+        "lease_ended_elsewhere"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_run_lease.py::Refusals::test_every_bad_input_is_one_typed_refusal",
+      "reason": "The launcher refuses every bad input before a store or a process and names a run that started and did not end cleanly; the two registry rows cover the ttl and the child's exit, and the other codes are reached through the library, not a seed."
+    },
+    {
+      "id": "s10-ab-not-comparable",
+      "requirement": "AB-1",
+      "module": "packages/arguspilot/ab_spec.py",
+      "owner_step": "S10",
+      "codes": [
+        "ab_not_comparable"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_ab_spec.py::Comparability::test_a_dirty_tree_is_refused_as_non_comparable",
+      "reason": "the seed needs a repository with two commits and an evidence folder; core/seed_runner.py's build_tree cannot make one"
+    },
+    {
+      "id": "s10-ab-preregistration-missing",
+      "requirement": "AB-1",
+      "module": "packages/arguspilot/ab_spec.py",
+      "owner_step": "S10",
+      "codes": [
+        "ab_preregistration_missing"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_ab_spec.py::Preregistration::test_a_verdict_without_a_manifest_is_not_reportable",
+      "reason": "the seed needs a repository with two commits and an evidence folder; core/seed_runner.py's build_tree cannot make one"
+    },
+    {
+      "id": "s10-ab-restore-failed",
+      "requirement": "AB-1",
+      "module": "packages/arguspilot/ab_spec.py",
+      "owner_step": "S10",
+      "codes": [
+        "ab_restore_failed"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_ab_spec.py::SharedState::test_a_failed_restore_stops_b",
+      "reason": "the seed needs a repository with two commits and an evidence folder; core/seed_runner.py's build_tree cannot make one"
+    },
+    {
+      "id": "s10-ab-spec-invalid",
+      "requirement": "AB-1",
+      "module": "packages/arguspilot/ab_spec.py",
+      "owner_step": "S10",
+      "codes": [
+        "ab_spec_invalid"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_ab_spec.py::Shapes::test_a_spec_of_the_wrong_shape_is_refused_by_name",
+      "reason": "the seed needs a repository with two commits and an evidence folder; core/seed_runner.py's build_tree cannot make one"
+    },
+    {
+      "id": "s10-ab-stale-a",
+      "requirement": "AB-1",
+      "module": "packages/arguspilot/ab_spec.py",
+      "owner_step": "S10",
+      "codes": [
+        "ab_stale_a",
+        "ab_a_not_complete"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_ab_spec.py::Comparability::test_an_a_that_ran_on_another_tree_gives_no_verdict",
+      "reason": "the seed needs a repository with two commits and an evidence folder; core/seed_runner.py's build_tree cannot make one"
+    },
+    {
+      "id": "s10-count-script-missing",
+      "requirement": "PUB-1a",
+      "module": "packages/arguspilot/counts.py",
+      "owner_step": "S10",
+      "codes": [
+        "count_script_missing"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_counts.py::Contract::test_a_record_whose_total_disagrees_with_its_script_is_refused",
+      "reason": "the named script is not a file; a seed with a record naming a missing script is a row for a registration wave, and the refusal is tested through the shipped CLI"
+    },
+    {
+      "id": "s10-publish-claim-unproven",
+      "requirement": "COU-3",
+      "module": "packages/arguspilot/publish_gate.py",
+      "owner_step": "S10",
+      "codes": [
+        "publish_claim_unproven"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_publish_gate.py::PositiveControl::test_a_park_claim_without_a_positive_control_is_refused",
+      "reason": "the gate reads its config from a commit and opens the artifact, so its seed needs a repository with a commit; core/seed_runner.py's build_tree runs git_init only and cannot make one"
+    },
+    {
+      "id": "s10-publish-config-not-main",
+      "requirement": "RUN-3",
+      "module": "packages/arguspilot/publish_gate.py",
+      "owner_step": "S10",
+      "codes": [
+        "publish_config_not_main"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_publish_gate.py::Credential::test_a_doctored_pr_head_config_is_refused",
+      "reason": "the gate reads its config from a commit and opens the artifact, so its seed needs a repository with a commit; core/seed_runner.py's build_tree runs git_init only and cannot make one"
+    },
+    {
+      "id": "s10-publish-config-unreadable",
+      "requirement": "RUN-3",
+      "module": "packages/arguspilot/publish_gate.py",
+      "owner_step": "S10",
+      "codes": [
+        "publish_config_unreadable",
+        "publish_ref_invalid"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_publish_gate.py::Ref::test_only_a_full_remote_tracking_ref_of_the_named_branch_is_resolved",
+      "reason": "the gate reads its config from a commit and opens the artifact, so its seed needs a repository with a commit; core/seed_runner.py's build_tree runs git_init only and cannot make one"
+    },
+    {
+      "id": "s10-publish-credential-on-pr",
+      "requirement": "RUN-3",
+      "module": "packages/arguspilot/publish_gate.py",
+      "owner_step": "S10",
+      "codes": [
+        "publish_credential_on_pr"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_publish_gate.py::Credential::test_a_pr_branch_pipeline_gets_no_publish_credential",
+      "reason": "the gate reads its config from a commit and opens the artifact, so its seed needs a repository with a commit; core/seed_runner.py's build_tree runs git_init only and cannot make one"
+    },
+    {
+      "id": "s10-publish-gate-failed",
+      "requirement": "PUB-1a",
+      "module": "packages/arguspilot/publish_gate.py",
+      "owner_step": "S10",
+      "codes": [
+        "publish_gate_failed"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_publish_gate.py::Gate::test_a_seeded_failed_run_publishes_nothing",
+      "reason": "the gate reads its config from a commit and opens the artifact, so its seed needs a repository with a commit; core/seed_runner.py's build_tree runs git_init only and cannot make one"
+    },
+    {
+      "id": "s10-publish-gate-missing",
+      "requirement": "PUB-1a",
+      "module": "packages/arguspilot/publish_gate.py",
+      "owner_step": "S10",
+      "codes": [
+        "publish_gate_missing",
+        "publish_gate_elsewhere"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_publish_gate.py::Gates::test_a_gate_the_config_names_and_the_run_omits_is_refused",
+      "reason": "the gate reads its config from a commit and opens the artifact, so its seed needs a repository with a commit; core/seed_runner.py's build_tree runs git_init only and cannot make one"
+    },
+    {
+      "id": "s10-publish-invalid",
+      "requirement": "RUN-3",
+      "module": "packages/arguspilot/publish_gate.py",
+      "owner_step": "S10",
+      "codes": [
+        "publish_invalid",
+        "stale_permission_left"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_publish_gate.py::Shapes::test_a_permission_that_cannot_be_removed_has_its_own_exit",
+      "reason": "the gate reads its config from a commit and opens the artifact, so its seed needs a repository with a commit; core/seed_runner.py's build_tree runs git_init only and cannot make one"
+    },
+    {
+      "id": "s10-publish-output-corrupt",
+      "requirement": "RUN-3",
+      "module": "packages/arguspilot/publish_gate.py",
+      "owner_step": "S10",
+      "codes": [
+        "publish_output_corrupt"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_publish_gate.py::Warnings::test_a_warn_that_corrupts_the_output_fails",
+      "reason": "the gate reads its config from a commit and opens the artifact, so its seed needs a repository with a commit; core/seed_runner.py's build_tree runs git_init only and cannot make one"
+    },
+    {
+      "id": "s10-publish-scan-refused",
+      "requirement": "STO-6",
+      "module": "packages/arguspilot/publish_gate.py",
+      "owner_step": "S10",
+      "codes": [
+        "publish_scan_refused"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_publish_gate.py::Scan::test_an_unwired_scan_refuses_the_publish",
+      "reason": "the gate reads its config from a commit and opens the artifact, so its seed needs a repository with a commit; core/seed_runner.py's build_tree runs git_init only and cannot make one"
+    },
+    {
+      "id": "s10-publish-ticket-closed",
+      "requirement": "CLO-3",
+      "module": "packages/arguspilot/publish_gate.py",
+      "owner_step": "S10",
+      "codes": [
+        "publish_ticket_closed"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_publish_gate.py::Ticket::test_a_closed_ticket_publishes_nothing",
+      "reason": "the gate reads its config from a commit and opens the artifact, so its seed needs a repository with a commit; core/seed_runner.py's build_tree runs git_init only and cannot make one"
+    },
+    {
+      "id": "ctl-replay-suite-sidecar-invalid",
+      "requirement": "AB-1",
+      "module": "core/replay_suite.py",
+      "owner_step": "S10",
+      "codes": [
+        "sidecar_invalid"
+      ],
+      "acceptance_test": "core/tests/test_replay_suite.py::Sidecars::test_a_sidecar_of_another_shape_refuses_the_case",
+      "reason": "a sidecar beside the corpus is read once and hashed, so the document a detector is given is the one the output names; a broken one refuses the case by name (ruling G5)"
+    },
+    {
+      "id": "ctl-replay-suite-sidecar-unreadable",
+      "requirement": "AB-1",
+      "module": "core/replay_suite.py",
+      "owner_step": "S10",
+      "codes": [
+        "sidecar_unreadable"
+      ],
+      "acceptance_test": "core/tests/test_replay_suite.py::Sidecars::test_a_sidecar_of_another_shape_refuses_the_case",
+      "reason": "a sidecar beside the corpus is read once and hashed, so the document a detector is given is the one the output names; a broken one refuses the case by name (ruling G5)"
+    },
+    {
+      "id": "p10-ab-gate-codes",
+      "requirement": "AB-1",
+      "module": "packages/arguspilot/ab_verdict.py",
+      "owner_step": "S10",
+      "codes": [
+        "record_invalid",
+        "argument_invalid",
+        "waiver_invalid",
+        "store_missing",
+        "store_unreadable",
+        "outputs_unwritable",
+        "internal_error"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_ab_verdict.py::Shipped::test_every_shape_of_a_broken_record_is_one_typed_refusal",
+      "reason": "no seed: every answer rests on a collected record of a real repository and a control store, so no seed can build its twin; the codes are shown by tests"
+    },
+    {
+      "id": "p10-perf-claim-codes",
+      "requirement": "PERF-1",
+      "module": "packages/arguspilot/perf_claim.py",
+      "owner_step": "S10",
+      "codes": [
+        "claim_invalid",
+        "perf_unpaired",
+        "store_missing",
+        "store_unreadable"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_perf_claim.py::Claim::test_a_wrong_shape_is_one_typed_refusal",
+      "reason": "the answer rests on a stored measurement the runner wrote, and no seed can build a control.db with one; the codes are shown by tests"
+    },
+    {
+      "id": "p10-replay-output-codes",
+      "requirement": "AB-1",
+      "module": "packages/arguspilot/replay_outputs.py",
+      "owner_step": "S10",
+      "codes": [
+        "corpus_missing",
+        "corpus_unreadable",
+        "corpus_empty",
+        "family_unknown",
+        "family_missing",
+        "expectations_unreadable",
+        "detector_missing",
+        "detector_unknown",
+        "detector_failed",
+        "detector_ended",
+        "outputs_unwritable",
+        "outputs_incomplete",
+        "sidecar_unreadable",
+        "sidecar_invalid",
+        "argument_invalid"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_replay_outputs.py::Refusals::test_every_refusal_names_its_rule",
+      "reason": "two of the codes are seeded live (corpus_missing, outputs_unwritable); the rest need a corpus, a detector module or a folder the seed cannot build, and are shown by tests"
+    },
+    {
+      "id": "ctl-conformance-entry-point",
+      "requirement": "TRK-2",
+      "module": "core/conformance.py",
+      "owner_step": "S-PLN",
+      "codes": [
+        "adapter_refused"
+      ],
+      "acceptance_test": "core/tests/test_fake_adapters.py::Refusals::test_an_adapter_that_fails_the_suite_is_refused",
+      "reason": "the conformance entry point refuses an adapter that fails the frozen suite; the module ships a CLI and registry row of its own, and this row names the code a caller can meet"
+    },
+    {
+      "id": "ctl-conformance-adapter-unreadable",
+      "requirement": "TRK-2",
+      "module": "core/conformance.py",
+      "owner_step": "S-PLN",
+      "codes": [
+        "adapter_unknown"
+      ],
+      "acceptance_test": "core/tests/test_fake_adapters.py::Refusals::test_a_file_that_is_not_there_is_adapter_unknown",
+      "reason": "an adapter spec that cannot be imported or names no callable is one typed refusal, never a traceback"
+    },
+    {
+      "id": "ctl-conformance-spec-invalid",
+      "requirement": "TRK-2",
+      "module": "core/conformance.py",
+      "owner_step": "S-PLN",
+      "codes": [
+        "argument_missing"
+      ],
+      "acceptance_test": "core/tests/test_fake_adapters.py::Refusals::test_a_spec_with_no_attribute_is_argument_missing",
+      "reason": "a spec without a path or an attribute, and a name that is not a frozen interface, are argument_missing"
+    },
+    {
+      "id": "ctl-cfg-1-config-refusal",
+      "requirement": "CFG-1",
+      "module": "core/project_config.py",
+      "owner_step": "S-PLN",
+      "codes": [
+        "policy_refused",
+        "schema_refused"
+      ],
+      "acceptance_test": "core/tests/test_project_config.py::Cli::test_a_refused_config_exits_two_with_a_path",
+      "reason": "the config validator is live through its registry entry; the two codes it raises are a refused shape and a refused policy, both named by a field path"
+    },
+    {
+      "id": "ctl-trk-1-readiness-refusal",
+      "requirement": "TRK-1",
+      "module": "core/readiness.py",
+      "owner_step": "S-PLN",
+      "codes": [
+        "adapter_refused",
+        "adapter_unknown",
+        "argument_missing",
+        "request_invalid",
+        "schema_refused"
+      ],
+      "acceptance_test": "core/tests/test_readiness.py::Cli::test_a_blocked_board_exits_three",
+      "reason": "readiness is live through its registry entry; a page the adapter refused or could not answer, a bound outside its range, a scan with no project, and a read document of the wrong shape"
+    },
+    {
+      "id": "s6-a-closure-residual",
+      "requirement": "CLO-3",
+      "module": "packages/arguspilot/closure_residual.py",
+      "owner_step": "S6",
+      "acceptance_test": "packages/arguspilot/tests/test_closure_residual.py::Residual::test_an_unowned_residual_refuses_close",
+      "codes": [
+        "store_unreadable",
+        "ticket_unknown",
+        "sources_incomplete",
+        "sources_not_given",
+        "residual_unowned",
+        "intent_not_open"
+      ],
+      "reason": "the residual check reads seven stores and two network sources; its refusals are the words this row names and the test above drives them through the shipped entry point"
+    },
+    {
+      "id": "s6-a-closure-store-findings",
+      "requirement": "CLO-3",
+      "module": "packages/arguspilot/closure_store.py",
+      "owner_step": "S6",
+      "acceptance_test": "packages/arguspilot/tests/test_closure_store.py::Findings::test_a_finding_is_opened_and_closed_with_a_reason",
+      "codes": [
+        "finding_exists",
+        "finding_unknown",
+        "finding_closed",
+        "finding_reason_missing"
+      ],
+      "reason": "the finding record is the same store module; a closed finding carries its reason and a second close is refused, and the code is the one the row names"
+    },
+    {
+      "id": "s6-a-closure-store-record",
+      "requirement": "CLO-1",
+      "module": "packages/arguspilot/closure_store.py",
+      "owner_step": "S6",
+      "acceptance_test": "packages/arguspilot/tests/test_closure_store.py::Record::test_a_stale_revision_writes_nothing",
+      "codes": [
+        "closure_argument_missing",
+        "closure_store_unreadable",
+        "record_stale",
+        "record_unissued",
+        "record_undecodable",
+        "record_incomplete"
+      ],
+      "reason": "the closure record is the store's own module and its shipped CLI reads a control.db; a registry seed's file fixtures cannot build the store these refusals need"
+    },
+    {
+      "id": "s6-a-closure-verdict",
+      "requirement": "AB-1",
+      "module": "packages/arguspilot/closure_verdict.py",
+      "owner_step": "S6",
+      "acceptance_test": "packages/arguspilot/tests/test_closure_verdict.py::Incomplete::test_incomplete_cannot_be_waived",
+      "codes": [
+        "store_unreadable",
+        "verdict_missing",
+        "verdict_undecodable",
+        "manifest_missing",
+        "items_missing",
+        "item_not_compared",
+        "items_all_same",
+        "item_unwaived",
+        "item_undeclared_change",
+        "waiver_not_owner",
+        "incomplete_is_no_verdict"
+      ],
+      "reason": "the verdict reader answers over a control.db read through the ledger; no seed's files can build the store it refuses from, and the refusals are the words the row names"
     }
   ]
 }

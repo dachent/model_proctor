@@ -1,0 +1,34 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "core/readiness.py",
+  "controls": [
+    {
+      "id": "ctl-trk-1-readiness",
+      "requirement": "TRK-1",
+      "owner_step": "S-PLN",
+      "module": "core/readiness.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/readiness.py",
+        "--graph",
+        "{tree}/graph.json"
+      ],
+      "seed": {
+        "files": {
+          "graph.json": "{\n  \"schema\": \"bvh.readiness/v1\",\n  \"kind\": \"fixture\",\n  \"statuses\": {\n    \"workable\": [\n      \"CODING\"\n    ],\n    \"done\": [\n      \"DONE\"\n    ],\n    \"held\": []\n  },\n  \"selection\": {\n    \"epic\": \"E-1\"\n  },\n  \"tickets\": [\n    {\n      \"key\": \"DEMO-1\",\n      \"state\": \"BLOCKED\",\n      \"dependencies\": []\n    },\n    {\n      \"key\": \"DEMO-2\",\n      \"state\": \"CODING\",\n      \"dependencies\": [\n        \"DEMO-1\"\n      ]\n    }\n  ],\n  \"offboard\": {},\n  \"selected\": {},\n  \"faults\": [],\n  \"pages\": 1,\n  \"board_reads\": 2,\n  \"digest\": \"e31fdacb72672e2d32e8696a5e3ac1a50a6476e4d81fa5587fa4aa630a7b5eef\"\n}\n"
+        },
+        "expect_exit": 3,
+        "expect_code": "no_ready_work"
+      },
+      "twin": {
+        "files": {
+          "graph.json": "{\n  \"schema\": \"bvh.readiness/v1\",\n  \"kind\": \"fixture\",\n  \"statuses\": {\n    \"workable\": [\n      \"CODING\"\n    ],\n    \"done\": [\n      \"DONE\"\n    ],\n    \"held\": []\n  },\n  \"selection\": {\n    \"epic\": \"E-1\"\n  },\n  \"tickets\": [\n    {\n      \"key\": \"DEMO-1\",\n      \"state\": \"CODING\",\n      \"dependencies\": []\n    },\n    {\n      \"key\": \"DEMO-2\",\n      \"state\": \"CODING\",\n      \"dependencies\": [\n        \"DEMO-1\"\n      ]\n    }\n  ],\n  \"offboard\": {},\n  \"selected\": {},\n  \"faults\": [],\n  \"pages\": 1,\n  \"board_reads\": 2,\n  \"digest\": \"558437e76275ffbf6f2e18efc8e7ef0fb62939f3f45e1ec2d9dc3d9f38d64c5c\"\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_readiness.py::Cli::test_a_blocked_board_exits_three",
+      "note": "TRK-1: a board where nothing may start is BLOCKED and exits 3, with the reason named; the twin is the same board with the holding state removed, where DEMO-1 is ready and the CLI exits 0. Both are the shipped entry point over a read document."
+    }
+  ]
+}

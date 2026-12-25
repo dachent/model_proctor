@@ -87,3 +87,39 @@ line by itself, so `half_line.split` is belt and braces there.
   adapter sends what the host documents, and the seam note says so.
 - The dead-man's delivery: the rule is the tracker's and is switched on in W1.
 - The cap decision is P2's; the race tests use a one-slot gate as its stand-in.
+
+## Review 3: H1 to H7
+
+The request rule (H1) and the one validator (H2) are `session_host._call` and
+`host_api_table.check`; the lane view (H3) is `lane_view` by three keys. H4 is
+`gov/stop.py`'s `lives()` and the loop; H5 the transport's worker and the
+shutdown beside the caller. H6 is **the slot table**, `session_host.SLOT_TABLE`
+(it is also the code's data):
+
+| state | event | state | slot | record |
+|---|---|---|---|---|
+| fresh | start | slot_taken | held | creating |
+| fresh | lookup_found | adopted | own_or_new | created |
+| fresh | lookup_failed | unknown | none | unknown |
+| fresh | connection_refused | not_done | freed | not_created |
+| slot_taken | create_done_readback_lost | unknown | held | unknown |
+| slot_taken | create_refused | not_done | freed | not_created |
+| slot_taken | create_unknown | unknown | held | unknown |
+| unknown | lookup_found | adopted | own_or_new | created |
+| unknown | lookup_failed | unknown | held | unknown |
+| unknown | never_landed_after_settle | not_done | freed | record_closed |
+| adopted | row_written | done | own_or_new | created |
+| done | wake_unknown | unknown | held | unknown |
+| unknown | restart_lookup_found | adopted | own_or_new | created |
+
+The tests that carry the changed rules, by their names on this head: the
+`Versions` class (V1 to V4), `test_host_facts.Drips` (H5, three drips),
+`Review2::test_b3_a_process_with_no_readable_creation_time_is_never_quiet`
+(H4, `stop()` itself), `SlotTable` (H6, the table's rows, the wake's look-up
+first, the never-landed create, and the fixed-seed 1,000-step random walk) and
+`Notes` + `BigEpoch` (H7). `docs/baseline` and `docs/controls/pending.json` stay
+the merge turn's.
+
+**UNKNOWN, stated:** the 2.11.0 description does not say what `submitted:false`
+means beside a create that did land; the adapter reads it as UNKNOWN and settles
+it only by the look-up (H2/V2). Nothing here guesses further.

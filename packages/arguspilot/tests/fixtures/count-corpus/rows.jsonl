@@ -1,0 +1,8 @@
+{"id": "c1", "class": "unit", "result": "pass"}
+{"id": "c2", "class": "unit", "result": "pass"}
+{"id": "c3", "class": "integration", "result": "fail"}
+{"id": "c2", "class": "unit", "result": "pass", "mark": "duplicate"}
+{"id": "c4", "class": "integration", "result": "pass", "mark": "contrary"}
+{"id": "c4", "class": "integration", "result": "fail", "mark": "duplicate"}
+{"id": "c5", "class": "unknown-class", "result": "pass", "mark": "unclassifiable"}
+{"note": "no id, no class, no result", "mark": "unclassifiable"}

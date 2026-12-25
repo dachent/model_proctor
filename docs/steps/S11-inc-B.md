@@ -337,8 +337,10 @@ Refusal codes, each answered with exit 2 and `{"refused": code}`:
   `manifest_invalid`, `manifest_missing`, `pinned_summary_invalid`,
   `spec_invalid`.
 - `core/ab_store.py`: `alias_run_missing`, `lock_held`, `run_differs`,
-  `schema_refused`, `sprint_missing`, `verdict_differs`. The ledger's own
-  refusals pass through with their own codes.
+  `schema_refused`, `sprint_missing`, `verdict_differs`, `invalid_waiver` (the
+  waiver check the compare makes at its item table, made here before the compare
+  runs, so a verdict that stops earlier cannot carry a waiver nobody owns into the
+  store). The ledger's own refusals pass through with their own codes.
 - `core/ab_cli.py`: `record_invalid`, `store_missing`, `waiver_invalid`.
 
 Verdict reasons, in the result and the brief: `alias_mismatch`,

@@ -516,9 +516,11 @@ class StateCommands:
                     when = path.stat().st_mtime
                 except OSError:
                     continue
-                if when > now or now - when > RESERVE_SECONDS:
+                if abs(now - when) > RESERVE_SECONDS:
                     # a writer that crashed, or a clock in the future: the
-                    # number is free again, and the file is named once (Q3)
+                    # number is free again, and the file is named once (Q3).
+                    # `now` is older than this listing, so a stamp a moment
+                    # ahead is a writer that started meanwhile
                     try:
                         path.unlink()
                     except OSError:

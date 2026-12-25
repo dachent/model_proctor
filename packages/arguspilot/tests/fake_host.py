@@ -82,7 +82,7 @@ class _Drop(Exception):
 class FakeHost:
     """One host process: sessions, queues, turns, and a server on its own port."""
 
-    def __init__(self, server_id="srv-a", host_version="2.10.2",
+    def __init__(self, server_id="srv-a", host_version="2.11.0",
                  token="testbearer-yyyyyyyyyyyyyyyy"):
         self.server_id = server_id
         self.host_version = host_version
@@ -100,10 +100,13 @@ class FakeHost:
         self.outage = False
         self.swallow = {}
         self.drip = None
+        self.drip_headers = None
         self.error = None
         self.error_on = None
         self.lose_on = None
         self.drop_queue_on_cancel = False
+        self.prompt_answer = None      # fields to add to (or change in) a reply
+        self.prompt_not_landed = False # the reply says submitted false, nothing queued
         self._seq = 0
         self._lock = threading.Lock()
         self.server = None
@@ -280,6 +283,11 @@ class FakeHost:
             self.error = None
             self._answer(handler, 200, code, msg, None)
             return
+        if self.drip_headers is not None and name == "list":
+            seconds = self.drip_headers
+            self.drip_headers = None
+            self._drip(handler, seconds, 16, None, headers_first=False)
+            return
         if self.drip is not None and name == "list":
             seconds, chunk, length = self.drip
             self.drip = None
@@ -315,9 +323,12 @@ class FakeHost:
                     "data": data if code != OK else data,
                     "request_id": "req-%d" % len(self.requests)}
         if code == OK and name is not None:
+            by_version = CALLS[name].get("answer_by_version") or {}
+            schema = by_version.get(self.host_version,
+                                    CALLS[name]["answer"]["ok"])
             try:
-                problems = host_api_table.check(CALLS[name]["answer"]["ok"],
-                                                envelope, f"{name}.answer")
+                problems = host_api_table.check(schema, envelope,
+                                                f"{name}.answer")
             except host_api_table.UnknownWord as exc:
                 problems = [str(exc)]
             if problems:
@@ -338,8 +349,17 @@ class FakeHost:
         except OSError:
             pass
 
-    def _drip(self, handler, seconds, chunk, length):
-        """A body that arrives a chunk at a time: the deadline has to end it."""
+    def _drip(self, handler, seconds, chunk, length, headers_first=True):
+        """A body (or the headers) that arrives a chunk at a time."""
+        if not headers_first:
+            try:
+                for _ in range(int(seconds) * 5):
+                    handler.wfile.write(b" ")
+                    handler.wfile.flush()
+                    threading.Event().wait(0.2)
+            except OSError:
+                pass
+            return
         handler.send_response(200)
         handler.send_header("Content-Type", "application/json")
         if length:
@@ -363,7 +383,8 @@ class FakeHost:
                 "product": "kimi-code-desktop", "started_at": self.started_at,
                 "home_dir": "<home>", "open_in_apps": [],
                 "dangerous_bypass_auth": False,
-                "capabilities": {"websocket": True, "file_upload": True,
+                "capabilities": {"prompt_submit_ack": True,
+                                 "websocket": True, "file_upload": True,
                                  "fs_query": True, "mcp": True, "tasks": True,
                                  "interactions_list": True, "session_wait": True,
                                  "agent_close": True, "session_continue": True,
@@ -459,7 +480,25 @@ class FakeHost:
                 raise _Drop()
             if self.prompts_seen(prompt_id):
                 return 200, CONFLICT, "prompt id already in use", None
-            return 200, OK, "success", self._prompt(one, prompt_id, body)
+            if self.prompt_not_landed:
+                self.prompt_not_landed = False
+                return 200, OK, "success", {
+                    "prompt_id": prompt_id,
+                    "user_message_id": "msg-" + prompt_id,
+                    "content": body.get("content"),
+                    "created_at": self.started_at, "submitted": False}
+            answer = self._prompt(one, prompt_id, body)
+            if self.prompt_answer is not None:
+                merged = dict(answer)
+                for key, value in self.prompt_answer.items():
+                    if value is None:
+                        merged.pop(key, None)
+                    else:
+                        merged[key] = value
+                if self.prompt_answer.get("submitted", "keep") == "keep"                         and not self.host_version.startswith("2.10")                         and "submitted" not in merged:
+                    merged["submitted"] = True
+                return 200, OK, "success", merged
+            return 200, OK, "success", answer
         if name == "abort":
             prompt_id = path["prompt_id"]
             for index, item in enumerate(one["queued"]):
@@ -508,25 +547,38 @@ class FakeHost:
         one["queued"].append(item)
         if one.get("turn") is None:
             self._advance(one)
-            return {"prompt_id": prompt_id, "status": "running",
-                    "accepted_as": "turn",
-                    "user_message_id": "msg-" + prompt_id,
-                    "content": body.get("content"),
-                    "created_at": self.started_at}
+            answer = {"prompt_id": prompt_id,
+                      "user_message_id": "msg-" + prompt_id,
+                      "content": body.get("content"),
+                      "created_at": self.started_at}
+            if self.host_version.startswith("2.10"):
+                answer["status"] = "running"
+                answer["accepted_as"] = "turn"
+            else:
+                answer["submitted"] = True
+                answer["status"] = "queued"
+            return answer
         if delivery == "steer":
             one["queued"].pop()
             self._seq += 1
             one["turns"].append(self._turn(one, prompt_id, "steer",
                                            running=False))
-            return {"prompt_id": prompt_id, "status": "queued",
-                    "accepted_as": "steer",
-                    "user_message_id": "msg-" + prompt_id,
-                    "content": body.get("content"),
-                    "created_at": self.started_at}
-        return {"prompt_id": prompt_id, "status": "queued",
-                "accepted_as": "queue", "user_message_id": "msg-" + prompt_id,
-                "content": body.get("content"),
-                "created_at": self.started_at}
+            return self._prompt_taken(prompt_id, body, "steer")
+        return self._prompt_taken(prompt_id, body, "queue")
+
+    def _prompt_taken(self, prompt_id, body, accepted):
+        answer = {"prompt_id": prompt_id,
+                  "user_message_id": "msg-" + prompt_id,
+                  "content": body.get("content"),
+                  "created_at": self.started_at}
+        if self.host_version.startswith("2.10"):
+            answer["status"] = "queued"
+            answer["accepted_as"] = accepted
+        else:
+            answer["submitted"] = True
+            answer["status"] = "queued"
+            answer["accepted_as"] = accepted
+        return answer
 
     def _turn(self, one, prompt_id, text, running=True):
         """One turn as the description holds it (ordinal, kind, steps, items)."""

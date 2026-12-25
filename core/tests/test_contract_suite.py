@@ -646,32 +646,135 @@ class BenchLedger:
 
 class BenchTracker:
     def contract_seed(self):
-        """The one preload the suite may assume: a base branch and one ticket."""
-        return {"ticket_key": "PROJ-1"}
+        """The fixture the suite may assume: the board, the cycle, the states."""
+        return {"ticket_key": "PROJ-1",
+                "planless_key": "PROJ-8",
+                "board_keys": ("PROJ-1", "PROJ-2", "PROJ-3", "PROJ-9",
+                               "PROJ-7", "PROJ-4", "PROJ-8"),
+                "open_keys": ("PROJ-1", "PROJ-7", "PROJ-4", "PROJ-8"),
+                "cycle_keys": ("PROJ-4", "PROJ-5"),
+                "blocked_pairs": (("PROJ-7", "PROJ-1"),),
+                "unreadable_link_key": "PROJ-11",
+                "unwritable_field": "estimate",
+                "second_ticket_key": "PROJ-8",
+                "field_name": "assignment",
+                "tracker_settings": {"done_statuses": "present",
+                                     "owner_only:Done": "present",
+                                     "owner_only:Won't Do": "present",
+                                     "transition_automations_off": "present",
+                                     "smart_commits_off": "unknown"}}
 
     def __init__(self):
-        self.tickets = {"PROJ-1": ifc.TicketView("PROJ-1", "CODING", 2,
-                                                 title="a ticket",
-                                                 body="the body")}
+        self.tickets = {
+            "PROJ-1": ifc.TicketView("PROJ-1", "CODING", 2, title="a ticket",
+                                     body="the body"),
+            "PROJ-7": ifc.TicketView("PROJ-7", "CODING", 1,
+                                     dependencies=("PROJ-1",)),
+            "PROJ-8": ifc.TicketView("PROJ-8", "CODING", 1),
+            "PROJ-4": ifc.TicketView("PROJ-4", "CODING", 1,
+                                     dependencies=("PROJ-5",)),
+            "PROJ-5": ifc.TicketView("PROJ-5", "CODING", 1,
+                                     dependencies=("PROJ-4",)),
+            "PROJ-2": ifc.TicketView("PROJ-2", "DONE", 3),
+            "PROJ-3": ifc.TicketView("PROJ-3", "DONE", 3),
+            "PROJ-9": ifc.TicketView("PROJ-9", "DONE", 3),
+        }
+        self.settings = {"done_statuses": ("present", "Done\nWon't Do"),
+                         "owner_only:Done": ("present", "owner only"),
+                         "owner_only:Won't Do": ("present", "owner only"),
+                         "transition_automations_off": ("present", None),
+                         "smart_commits_off": ("unknown", None)}
         self.comments = {}
         self.plans = {"PROJ-1": ifc.PlanView("comment:1", "d", "v1")}
+        self.fields = {}
+        self.fields_by_key = {}
         self.keys = {}
+        self._plan_writes = 100
+        self._comment = 0
 
     def read_ticket(self, key):
         if not key:
             raise ifc.InterfaceRefused("TrackerAdapter", "read_ticket",
                                        ifc.ARGUMENT_MISSING)
+        if key == "PROJ-11":
+            raise ifc.InterfaceRefused("TrackerAdapter", "read_ticket",
+                                       ifc.ADAPTER_UNKNOWN,
+                                       "PROJ-11: its link cannot be read")
         if key not in self.tickets:
             raise ifc.InterfaceRefused("TrackerAdapter", "read_ticket",
                                        ifc.ADAPTER_UNKNOWN, key)
         return self.tickets[key]
 
     def list_ready(self, query):
+        """One page of the board: the selection's unfinished tickets, then a page."""
         if not query.get("keys"):
             raise ifc.InterfaceRefused("TrackerAdapter", "list_ready",
                                        ifc.ADAPTER_UNKNOWN,
                                        "no selection in the query")
-        return []
+        page = query.get("page") or 1
+        size = query.get("page_size") or 50
+        board = [self.tickets[key] for key in query["keys"]
+                 if key in self.tickets and self.tickets[key].state != "DONE"]
+        return board[(page - 1) * size:page * size]
+
+    def read_settings(self):
+        return [ifc.SettingView(name, state, value)
+                for name, (state, value) in sorted(self.settings.items())]
+
+    def set_field(self, key, field, value, expected_version, intent_key):
+        """One value per ticket and field, over the version that was read."""
+        if not key or not field or not value:
+            raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
+                                       ifc.ARGUMENT_MISSING)
+        if not intent_key:
+            raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
+                                       ifc.INTENT_KEY_REQUIRED)
+        self.read_ticket(key)
+        if field != "assignment":
+            raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
+                                       ifc.ADAPTER_REFUSED, field)
+        spent = self.fields_by_key.get(intent_key)
+        if spent is not None:
+            if spent != (key, field, value):
+                raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
+                                           ifc.DUPLICATE_EVENT,
+                                           f"{intent_key} already wrote another")
+            return self._field_delivery(key, field, value, intent_key)
+        current = self.fields.setdefault((key, field),
+                                         {"value": "", "version": "0"})
+        if current["version"] != expected_version:
+            raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
+                                       ifc.VERSION_CONFLICT,
+                                       f"the field is at version "
+                                       f"{current['version']!r}")
+        current["value"] = value
+        current["version"] = str(int(current["version"] or 0) + 1)
+        self.fields_by_key[intent_key] = (key, field, value)
+        self._comment += 1
+        self.comments.setdefault(key, []).append(
+            ifc.Comment("c-%d" % self._comment, "author-1", "t", body=value,
+                        key=intent_key))
+        return self._field_delivery(key, field, value, intent_key)
+
+    def _field_delivery(self, key, field, value, intent_key):
+        remote_id = "field:%s:%s" % (key, field)
+        self.keys[intent_key] = ifc.Found(
+            intent_key, remote_id, "field",
+            body_hash=suite._value_hash(self.fields[(key, field)]["value"]))
+        return ifc.Delivery("read_back", key=intent_key, remote_id=remote_id,
+                            read_back=value)
+
+    def read_field(self, key, field):
+        if not key or not field:
+            raise ifc.InterfaceRefused("TrackerAdapter", "read_field",
+                                       ifc.ARGUMENT_MISSING)
+        self.read_ticket(key)
+        if field != "assignment":
+            raise ifc.InterfaceRefused("TrackerAdapter", "read_field",
+                                       ifc.ADAPTER_REFUSED, field)
+        current = self.fields.setdefault((key, field),
+                                         {"value": "", "version": "0"})
+        return ifc.FieldView(current["value"], current["version"])
 
     def comment(self, key, body, intent_key):
         if not key or not body:
@@ -680,9 +783,18 @@ class BenchTracker:
         if not intent_key:
             raise ifc.InterfaceRefused("TrackerAdapter", "comment",
                                        ifc.INTENT_KEY_REQUIRED)
-        self.keys[intent_key] = ifc.Found(intent_key, "c-1", "comment")
-        return ifc.Delivery("written", key=intent_key, remote_id="c-1",
-                            read_back=body)
+        spent = self.keys.get(intent_key)
+        if spent is not None and spent.kind == "comment":
+            return ifc.Delivery("written", key=intent_key,
+                                remote_id=spent.remote_id, read_back=body)
+        self._comment += 1
+        comment = ifc.Comment("c-%d" % self._comment, "author-1", "t",
+                              body=body, key=intent_key)
+        self.comments.setdefault(key, []).append(comment)
+        self.keys[intent_key] = ifc.Found(intent_key, comment.comment_id,
+                                          "comment")
+        return ifc.Delivery("written", key=intent_key,
+                            remote_id=comment.comment_id, read_back=body)
 
     def transition(self, key, state, source_id, intent_key):
         if not key or not source_id:
@@ -720,22 +832,36 @@ class BenchTracker:
             raise ifc.InterfaceRefused("TrackerAdapter", "publish_plan",
                                        ifc.INTENT_KEY_REQUIRED)
         current = self.plans.get(key)
-        if current is not None and expected_version != current.version:
+        version = suite.FIRST_VERSION if current is None else current.version
+        if expected_version != version:
             raise ifc.InterfaceRefused("TrackerAdapter", "publish_plan",
                                        ifc.VERSION_CONFLICT,
-                                       f"the tracker is at {current.version}")
-        self.plans[key] = plan
+                                       f"the tracker is at {version!r}")
+        self.plans[key] = self._stored_plan(key, plan)
         self.keys[intent_key] = ifc.Found(intent_key, "p-1", "plan")
         return ifc.Delivery("read_back", key=intent_key, read_back=plan.digest)
+
+    def _stored_plan(self, key, plan):
+        """A published plan names a locator, as a platform ids what it created."""
+        # the platform gives the plan its own locator **and its own token**, so
+        # the token moves on every publish and an old token is a lost update
+        self._plan_writes += 1
+        locator = plan.locator or "comment:%s-%d" % (key.lower(),
+                                                     self._plan_writes)
+        return ifc.PlanView(locator, plan.digest,
+                            "v%d" % self._plan_writes, plan.body)
 
     def read_plan(self, key):
         if not key:
             raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
                                        ifc.ARGUMENT_MISSING)
-        if key not in self.plans:
-            raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
-                                       ifc.ADAPTER_UNKNOWN, key)
-        return self.plans[key]
+        plan = self.plans.get(key)
+        if plan is not None:
+            return plan
+        if key in self.tickets:
+            return ifc.PlanView("", "", suite.FIRST_VERSION, None)
+        raise ifc.InterfaceRefused("TrackerAdapter", "read_plan",
+                                   ifc.ADAPTER_UNKNOWN, key)
 
     def validate_delivery(self, key, expected):
         if not key or expected is None:
@@ -748,18 +874,81 @@ class BenchCodeHost:
     def contract_seed(self):
         return {"base_ref": "integration/s1", "base_sha": "1" * 40,
                 "head_sha": "2" * 40, "blob_path": "AGENTS.md",
-                "run_id": "run-1", "repo": "example/repo"}
+                "run_id": "run-1", "repo": "example/repo",
+                "run_ids": ("run-1", "run-2"), "run_commit": "0" * 40,
+                "host_settings": {
+                    "main": {"no_direct_push": "present",
+                             "owner_only_merge": "present",
+                             "required_approvals": "absent"},
+                    "integration/s1": {"pr_only": "present",
+                                       "required_checks": "present",
+                                       "no_force_push": "present",
+                                       "no_deletion": "present",
+                                       "governor_approval": "unknown"},
+                    "release/1.0": {"pr_only": "present",
+                                    "no_force_push": "present"}},
+                "count_settings": ("required_approvals",),
+                "host_patterns": {"release/*": {"pr_only": "present",
+                                               "no_force_push": "absent"}}}
 
     def __init__(self):
         self.refs = {"main": "0" * 40, "integration/s1": "1" * 40,
                      "bvh/second": "2" * 40}
+        self.settings = {
+            "main": {"no_direct_push": ("present", "owner only"),
+                     "owner_only_merge": ("present", "owner"),
+                     "required_approvals": ("absent", "0")},
+            "integration/s1": {"pr_only": ("present", None),
+                               "required_checks": ("present", "required: 2"),
+                               "no_force_push": ("present", None),
+                               "no_deletion": ("present", None),
+                               "governor_approval": ("unknown", None)},
+            "release/1.0": {"pr_only": ("present", None),
+                            "no_force_push": ("present", None)},
+        }
+        self.pattern_future = {"release/*": {"no_force_push": "absent"}}
         self.prs = {1: ifc.PrView("example/repo", 1, "HEAD", "HEAD",
                                   "integration/s1", "BASE", "author", "open",
                                   True)}
         self.comments = {1: []}
         self.keys = {}
-        self.runs = {"run-1": ifc.RunView("run-1", "0" * 40, "success",
-                                          jobs=("suites",))}
+        self.runs = {
+            "run-1": ifc.RunView("run-1", "0" * 40, "success",
+                                 jobs=("suites",),
+                                 started_at="2026-12-24T09:00:00Z"),
+            "run-2": ifc.RunView("run-2", "0" * 40, "failure",
+                                 jobs=("suites",),
+                                 started_at="2026-12-24T10:00:00Z"),
+        }
+
+    def read_settings(self, ref):
+        if not ref:
+            raise ifc.InterfaceRefused("CodeHost", "read_settings",
+                                       ifc.ARGUMENT_MISSING)
+        if ref.endswith("*") and "*" not in ref[:-1]:
+            prefix = ref[:-1]
+            matching = [stated for name, stated in self.settings.items()
+                        if name.startswith(prefix)]
+            future = self.pattern_future.get(ref, {})
+            names = {name for stated in matching for name in stated} | set(future)
+            rank = {"absent": 0, "unknown": 1, "present": 2}
+            out = []
+            for name in sorted(names):
+                states = [stated[name][0] for stated in matching
+                          if name in stated]
+                if name in future:
+                    states.append(future[name])
+                values = [stated[name][1] for stated in matching
+                          if name in stated and stated[name][1]]
+                out.append(ifc.SettingView(
+                    name, min(states, key=lambda state: rank.get(state, 1)),
+                    values[0] if values else None))
+            return out
+        if ref not in self.settings:
+            raise ifc.InterfaceRefused("CodeHost", "read_settings",
+                                       ifc.ADAPTER_UNKNOWN, ref)
+        return [ifc.SettingView(name, state, value)
+                for name, (state, value) in sorted(self.settings[ref].items())]
 
     def read_head(self, ref):
         if not ref:
@@ -1005,6 +1194,490 @@ class BenchPassesTest(unittest.TestCase):
                 discriminating=True))
         self.assertEqual(caught.exception.code,
                          ifc.MEASUREMENT_NOT_DISCRIMINATING)
+
+
+class ReadinessSettingsAndReplayTest(unittest.TestCase):
+    """The four scenarios TRK-1/CFG-2/PLN-4 need, each shown to have teeth.
+
+    A conformance run whose suite holds no scenario for the graph, the pages, a
+    setting or a replayed write is evidence of nothing for those rules; each
+    check below breaks one rule and the scenario names it.
+    """
+
+    def scenario(self, interface, name):
+        for scenario in suite.SCENARIOS:
+            if scenario.interface == interface and scenario.name == name:
+                return scenario
+        self.fail(f"the suite holds no {interface} scenario named {name!r}")
+
+    def fails(self, impl, interface, name, needle):
+        scenario = self.scenario(interface, name)
+        try:
+            scenario.run(impl)
+        except suite.ContractError as exc:
+            self.assertIn(needle, str(exc))
+        except suite.SkipCall as exc:
+            self.assertIn(needle, str(exc))
+        except Exception as exc:  # noqa: BLE001 - the point is that it failed
+            self.fail(f"{name} raised {type(exc).__name__}: {exc}")
+        else:
+            self.fail(f"{name} passed a broken implementation ({needle})")
+
+    def test_a_page_that_loses_its_tail_fails(self):
+        class FirstPage(BenchTracker):
+            def list_ready(self, query):
+                return super().list_ready(query)[:1]
+
+        self.fails(FirstPage(), "TrackerAdapter",
+                   "every page of the board is offered, nothing judged",
+                   "did not offer")
+
+    def test_a_short_page_is_not_the_end_of_the_read(self):
+        """A server that caps the size below what was asked loses nothing."""
+
+        class Capped(BenchTracker):
+            def list_ready(self, query):
+                return super().list_ready(dict(query, page_size=1))
+
+        self.scenario("TrackerAdapter",
+                      "every page of the board is offered, nothing judged"
+                      ).run(Capped())
+
+    def test_an_adapter_that_ignores_page_fails(self):
+        class SamePage(BenchTracker):
+            def list_ready(self, query):
+                return super().list_ready(dict(query, page=1))
+
+        self.fails(SamePage(), "TrackerAdapter",
+                   "every page of the board is offered, nothing judged",
+                   "repeats page")
+
+    def test_a_page_that_adds_nothing_new_fails(self):
+        class Stale(BenchTracker):
+            def list_ready(self, query):
+                if (query.get("page") or 1) == 2:
+                    return [self.tickets["PROJ-1"]]
+                return super().list_ready(dict(query, page=1, page_size=50))
+
+        self.fails(Stale(), "TrackerAdapter",
+                   "every page of the board is offered, nothing judged",
+                   "adds nothing new")
+
+    def test_a_read_that_never_ends_fails(self):
+        class Endless(BenchTracker):
+            def list_ready(self, query):
+                return [ifc.TicketView("PROJ-%d" % (query.get("page") or 1),
+                                       "CODING", 1)]
+
+        self.fails(Endless(), "TrackerAdapter",
+                   "every page of the board is offered, nothing judged",
+                   "still answering at page")
+
+    def test_a_board_that_judges_readiness_fails(self):
+        """Filtering by readiness in the adapter hides a blocked ticket."""
+
+        class JudgesOpen(BenchTracker):
+            def list_ready(self, query):
+                done = {key for key, view in self.tickets.items()
+                        if view.state == "DONE"}
+                return [ticket for ticket in super().list_ready(query)
+                        if all(blocker in done
+                               for blocker in ticket.dependencies)]
+
+        self.fails(JudgesOpen(), "TrackerAdapter",
+                   "every page of the board is offered, nothing judged",
+                   "did not offer")
+
+    def test_a_board_paged_before_it_is_filtered_fails(self):
+        """The filter runs before the paging: a finished ticket never comes back."""
+
+        class PagesFirst(BenchTracker):
+            def list_ready(self, query):
+                page = query.get("page") or 1
+                size = query.get("page_size") or 50
+                selected = [self.tickets[key] for key in query["keys"]
+                            if key in self.tickets]
+                return selected[(page - 1) * size:page * size]
+
+        self.fails(PagesFirst(), "TrackerAdapter",
+                   "every page of the board is offered, nothing judged",
+                   "are finished or not in the selection")
+
+    def test_a_board_that_loses_the_state_or_the_dependencies_fails(self):
+        class Bare(BenchTracker):
+            def list_ready(self, query):
+                return [ifc.TicketView(ticket.key, "CODING", ticket.revision)
+                        for ticket in super().list_ready(query)]
+
+        self.fails(Bare(), "TrackerAdapter",
+                   "every page of the board is offered, nothing judged",
+                   "the board carries the state")
+
+    def test_an_adapter_that_hides_a_cycle_member_fails(self):
+        class Hides(BenchTracker):
+            def list_ready(self, query):
+                return [ticket for ticket in super().list_ready(query)
+                        if ticket.key != "PROJ-5"]
+
+        self.fails(Hides(), "TrackerAdapter",
+                   "a cycle is offered as it is, not hidden", "did not offer")
+
+    def test_a_fixture_with_no_cycle_fails_instead_of_skipping(self):
+        class NoCycle(BenchTracker):
+            def contract_seed(self):
+                seeds = dict(super().contract_seed())
+                seeds.pop("cycle_keys")
+                return seeds
+
+        self.fails(NoCycle(), "TrackerAdapter",
+                   "a cycle is offered as it is, not hidden", "cycle_keys")
+
+    def test_a_first_publish_that_keeps_no_locator_fails(self):
+        class NoLocator(BenchTracker):
+            def _stored_plan(self, key, plan):
+                return plan          # stores the outbound locator, "" and all
+
+        self.fails(NoLocator(), "TrackerAdapter",
+                   "a planless home is answered, and a first publish uses its "
+                   "version", "gives the plan its own locator")
+
+    def test_a_second_publish_that_keeps_the_old_digest_fails(self):
+        class Stale(BenchTracker):
+            def _stored_plan(self, key, plan):
+                current = self.plans.get(key)
+                if current is not None:
+                    return current      # moves the version, not the content
+                return super()._stored_plan(key, plan)
+
+        self.fails(Stale(), "TrackerAdapter",
+                   "a planless home is answered, and a first publish uses its "
+                   "version", "not the digest it was sent")
+
+    def test_an_unknown_ticket_answered_as_an_empty_home_fails(self):
+        class EmptyHome(BenchTracker):
+            def read_plan(self, key):
+                if key not in self.tickets:
+                    return ifc.PlanView("", "", suite.FIRST_VERSION, None)
+                return super().read_plan(key)
+
+        case = [one for one in suite.CASES
+                if one.interface == "TrackerAdapter"
+                and one.method == "read_plan" and one.args == ("PROJ-404",)]
+        self.assertTrue(case, "the suite has no read_plan case for an unknown ticket")
+        class Bare(unittest.TestCase):
+            def runTest(self):
+                pass
+
+        with self.assertRaises(AssertionError):
+            suite.check_documented_refusals(Bare(), "TrackerAdapter", EmptyHome())
+
+    def test_a_host_that_states_zero_approvals_as_present_fails(self):
+        class ZeroPresent(BenchCodeHost):
+            def read_settings(self, ref):
+                stated = super().read_settings(ref)
+                if ref == "main":
+                    return [ifc.SettingView(one.name, "present",
+                                            "0" if one.name == "required_approvals"
+                                            else one.value)
+                            for one in stated]
+                return stated
+
+        self.fails(ZeroPresent(), "CodeHost",
+                   "the branch restrictions are read with their state",
+                   "no effect is `absent`")
+        self.assertIn("required_approvals", str(ZeroPresent().read_settings(
+            "main")))
+
+    def test_a_pattern_answered_as_the_strongest_fails(self):
+        class Strongest(BenchCodeHost):
+            def read_settings(self, ref):
+                if ref.endswith("*"):
+                    stated = [one for one in super().read_settings(ref)]
+                    return [ifc.SettingView(one.name, "present", one.value)
+                            for one in stated]
+                return super().read_settings(ref)
+
+        self.fails(Strongest(), "CodeHost",
+                   "the branch restrictions are read with their state",
+                   "no_force_push")
+
+    def test_a_link_the_wrong_way_round_fails(self):
+        class Reversed(BenchTracker):
+            """Puts the blocker in the blocked ticket's list the wrong way round."""
+
+            def read_ticket(self, key):
+                view = super().read_ticket(key)
+                if key == "PROJ-7":
+                    return dataclasses.replace(view, dependencies=())
+                if key == "PROJ-1":
+                    return dataclasses.replace(view, dependencies=("PROJ-7",))
+                return view
+
+        self.fails(Reversed(), "TrackerAdapter",
+                   "dependencies point one way, and an unreadable link is not "
+                   "free", "the link is normalised to the blockers")
+
+    def test_an_answer_for_another_key_fails(self):
+        class AnotherKey(BenchTracker):
+            def read_ticket(self, key):
+                view = super().read_ticket(key)
+                return dataclasses.replace(view, key="PROJ-1")
+
+        self.fails(AnotherKey(), "TrackerAdapter",
+                   "dependencies point one way, and an unreadable link is not "
+                   "free", "an answer for another key")
+
+    def test_an_unreadable_link_answered_as_free_fails(self):
+        class Free(BenchTracker):
+            def read_ticket(self, key):
+                if key == "PROJ-11":
+                    return ifc.TicketView("PROJ-11", "CODING", 1)
+                return super().read_ticket(key)
+
+        self.fails(Free(), "TrackerAdapter",
+                   "dependencies point one way, and an unreadable link is not "
+                   "free", "makes the ticket unreadable")
+
+    def test_a_fixture_with_no_gap_fails_instead_of_proving_nothing(self):
+        class NoGap(BenchTracker):
+            def contract_seed(self):
+                seeds = dict(super().contract_seed())
+                seeds["board_keys"] = ("PROJ-1", "PROJ-2", "PROJ-7", "PROJ-3")
+                return seeds
+
+        self.fails(NoGap(), "TrackerAdapter",
+                   "every page of the board is offered, nothing judged",
+                   "run of finished tickets")
+
+    def test_a_run_time_that_is_not_a_date_fails(self):
+        class Nonsense(BenchCodeHost):
+            def read_run(self, run_id):
+                run = super().read_run(run_id)
+                return dataclasses.replace(run,
+                                           started_at="2026-99-99T99:99:99Z")
+
+        self.fails(Nonsense(), "CodeHost",
+                   "a run states its time, and two runs keep their order",
+                   "UTC with Z")
+
+    def test_a_run_reported_twice_with_two_times_fails(self):
+        class TwoTimes(BenchCodeHost):
+            def read_run(self, run_id):
+                run = super().read_run(run_id)
+                return dataclasses.replace(run, started_at="2026-12-24T23:00:00Z")
+
+        self.fails(TwoTimes(), "CodeHost",
+                   "a run states its time, and two runs keep their order",
+                   "one start time")
+
+    def test_a_fractional_time_is_a_time(self):
+        class Fractions(BenchCodeHost):
+            def __init__(self):
+                super().__init__()
+                self.runs = {name: dataclasses.replace(
+                    run, started_at=run.started_at.replace("00Z", "00.123Z"))
+                    for name, run in self.runs.items()}
+
+        self.scenario("CodeHost",
+                      "a run states its time, and two runs keep their order"
+                      ).run(Fractions())
+
+    def test_a_missing_or_empty_seed_fails_and_names_it(self):
+        """A2: every seed is required, and a missing or empty one is named."""
+        class Bare(unittest.TestCase):
+            def runTest(self):
+                pass
+
+        seeds = {name: value for name, value in
+                 BenchTracker().contract_seed().items()
+                 if name not in suite.SEED_DEFAULTS}
+        for name, value in sorted(seeds.items()):
+            for form in ("missing", "empty"):
+                if form == "empty" and not isinstance(value, (str, dict, list,
+                                                              tuple)):
+                    continue
+                with self.subTest(seed=name, form=form):
+                    class Dropped(BenchTracker):
+                        def contract_seed(self):
+                            carried = dict(BenchTracker().contract_seed())
+                            if form == "missing":
+                                carried.pop(name, None)
+                            elif isinstance(value, dict):
+                                carried[name] = {}
+                            elif isinstance(value, (list, tuple)):
+                                carried[name] = type(value)()
+                            else:
+                                carried[name] = ""
+                            return carried
+
+                    with self.assertRaises(AssertionError) as caught:
+                        suite.check_scenarios(Bare(), "TrackerAdapter",
+                                              factory=Dropped)
+                    self.assertIn(name, str(caught.exception),
+                                  f"a {form} {name} did not name the seed")
+
+    def test_a_note_left_behind_by_a_refused_write_fails(self):
+        class NotesAnyway(BenchTracker):
+            """Writes the note before the version check: a refused write leaves it."""
+
+            def set_field(self, key, field, value, expected_version, intent_key):
+                self._comment += 1
+                self.comments.setdefault(key, []).append(
+                    ifc.Comment("c-%d" % self._comment, "author-1", "t",
+                                body=value, key=intent_key))
+                return super().set_field(key, field, value, expected_version,
+                                         intent_key)
+
+        self.fails(NotesAnyway(), "TrackerAdapter",
+                   "a replayed field write is refused",
+                   "a second note")
+
+    def test_a_settings_read_that_drops_a_name_fails(self):
+        class Short(BenchTracker):
+            def read_settings(self):
+                return super().read_settings()[:-1]
+
+        self.fails(Short(), "TrackerAdapter",
+                   "the tracker conditions are read with their state",
+                   "did not state")
+
+    def test_a_settings_read_that_invents_a_state_fails(self):
+        class Loose(BenchTracker):
+            def read_settings(self):
+                return [ifc.SettingView(one.name, "enforced", one.value)
+                        for one in super().read_settings()]
+
+        self.fails(Loose(), "TrackerAdapter",
+                   "the tracker conditions are read with their state",
+                   "not one of")
+
+    def test_a_host_settings_read_of_an_empty_list_fails(self):
+        class Silent(BenchCodeHost):
+            def read_settings(self, ref):
+                return []
+
+        self.fails(Silent(), "CodeHost",
+                   "the branch restrictions are read with their state",
+                   "empty read")
+
+    def test_a_field_write_that_lies_about_what_it_wrote_fails(self):
+        class Applies(BenchTracker):
+            """Forgets the key it spent, and takes any version: writes twice."""
+
+            def set_field(self, key, field, value, expected_version, intent_key):
+                self.fields_by_key.pop(intent_key, None)
+                current = self.fields.setdefault(
+                    (key, field), {"value": "", "version": "0"})
+                current["version"] = expected_version
+                return super().set_field(key, field, value, expected_version,
+                                         intent_key)
+
+        class NoReadBack(BenchTracker):
+            """Answers a delivery without the value it wrote."""
+
+            def _field_delivery(self, key, field, value, intent_key):
+                delivery = super()._field_delivery(key, field, value, intent_key)
+                return ifc.Delivery(delivery.state, key=delivery.key,
+                                    remote_id=delivery.remote_id)
+
+        class AnotherReadBack(BenchTracker):
+            """Answers a delivery carrying another value."""
+
+            def _field_delivery(self, key, field, value, intent_key):
+                delivery = super()._field_delivery(key, field, value, intent_key)
+                return ifc.Delivery(delivery.state, key=delivery.key,
+                                    remote_id=delivery.remote_id,
+                                    read_back="another value")
+
+        class NotWritten(BenchTracker):
+            """Says delivered about a field it will not write."""
+
+            def set_field(self, key, field, value, expected_version, intent_key):
+                if field != "assignment":
+                    return ifc.Delivery("written", key=intent_key,
+                                        read_back=value)
+                return super().set_field(key, field, value, expected_version,
+                                         intent_key)
+
+        class KeyHashed(BenchTracker):
+            """Hashes the value with the key line on it, as the note has it."""
+
+            def _field_delivery(self, key, field, value, intent_key):
+                delivery = super()._field_delivery(key, field, value, intent_key)
+                found = self.keys[intent_key]
+                self.keys[intent_key] = ifc.Found(
+                    found.key, found.remote_id, found.kind,
+                    body_hash=suite._value_hash(value + "\n" + intent_key))
+                return delivery
+
+        self.fails(Applies(), "TrackerAdapter", "a replayed field write is refused",
+                   "a second note")
+        self.fails(NoReadBack(), "TrackerAdapter",
+                   "a replayed field write is refused", "must carry the value")
+        self.fails(AnotherReadBack(), "TrackerAdapter",
+                   "a replayed field write is refused", "where it wrote")
+        self.fails(KeyHashed(), "TrackerAdapter", "a replayed field write is refused",
+                   "note line")
+        self.fails(NoReadBack(), "TrackerAdapter",
+                   "a replayed field write is refused", "must carry the value")
+        probe = BenchTracker()
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            probe.set_field("PROJ-1", "estimate", "3", "0", "bvh:x")
+        self.assertEqual(caught.exception.code, ifc.ADAPTER_REFUSED)
+        self.fails(NotWritten(), "TrackerAdapter",
+                   "a replayed field write is refused",
+                   "answered as delivered")
+
+    def test_the_suite_holds_a_case_and_a_scenario_for_each_new_method(self):
+        pairs = {(case.interface, case.method) for case in suite.CASES}
+        calls = {(call.interface, call.method) for call in suite.CALLS}
+        scenarios = {(scenario.interface, scenario.name)
+                     for scenario in suite.SCENARIOS}
+        self.assertIn(("TrackerAdapter", "set_field"), pairs)
+        self.assertIn(("CodeHost", "read_settings"), pairs)
+        self.assertIn(("TrackerAdapter", "set_field"), calls)
+        self.assertIn(("TrackerAdapter", "read_settings"), calls)
+        self.assertIn(("CodeHost", "read_settings"), calls)
+        for name in ("every page of the board is offered, nothing judged",
+                     "a cycle is offered as it is, not hidden",
+                     "the tracker conditions are read with their state",
+                     "a planless home is answered, and a first publish uses "
+                     "its version",
+                     "a replayed field write is refused"):
+            self.assertIn(("TrackerAdapter", name), scenarios)
+        self.assertIn(("CodeHost",
+                       "the branch restrictions are read with their state"),
+                      scenarios)
+
+
+class SentencesTest(unittest.TestCase):
+    """S1: every numbered sentence of the adapter text has one scenario, and back."""
+
+    def numbers_in_the_text(self):
+        import re
+        text = (ROOT / "core" / "interfaces.py").read_text(encoding="utf-8")
+        return {"T" + one for one in re.findall(r"\[T(\d+)\]", text)}
+
+    def test_every_number_in_the_text_has_a_scenario(self):
+        numbered = self.numbers_in_the_text()
+        self.assertTrue(numbered, "the adapter text carries no numbers")
+        self.assertEqual(numbered, set(suite.SENTENCES),
+                         "a number in the text has no scenario, or a scenario "
+                         "has no number in the text")
+
+    def test_every_number_names_a_scenario_that_exists(self):
+        names = {scenario.name for scenario in suite.SCENARIOS}
+        for number, name in sorted(suite.SENTENCES.items()):
+            with self.subTest(number=number):
+                self.assertIn(name, names, f"{number} names a scenario that is "
+                                           "not in the suite")
+
+    def test_every_number_names_a_wrong_adapter_in_the_step_document(self):
+        doc = (ROOT / "docs" / "steps" / "S-PLN-A.md").read_text(encoding="utf-8")
+        for number in sorted(suite.SENTENCES):
+            with self.subTest(number=number):
+                self.assertIn(number, doc, f"{number} has no wrong adapter in "
+                                           "the step document")
 
 
 class StubModeTest(unittest.TestCase):

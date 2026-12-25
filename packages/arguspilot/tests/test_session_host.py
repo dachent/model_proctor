@@ -436,11 +436,15 @@ class Race(Base):
 
 
 class Outage(Base):
-    def test_unreachable_is_unknown_and_the_return_needs_the_row(self):
+    def test_a_refused_connection_is_not_done_and_the_return_needs_the_row(
+            self):
+        """H6: a connection refused before the first byte is not_done."""
         bound = self.bind()
         self.fake.stop()
         sent = self.host.prompt(bound.session_id, "go", "p-1")
-        self.assertEqual(sent.state, "unknown")
+        self.assertEqual(sent.state, "not_done", sent.detail)
+        self.assertIn("refused before a byte", sent.detail)
+        self.assertFalse(sent.holds_slot)
         self.assertIn("host_unreachable", [kind for kind, _ in self.pages])
         other = fake_host.FakeHost(server_id="srv-b", token=TOKEN).start()
         self.addCleanup(other.stop)
@@ -603,10 +607,16 @@ class Review2(Base):
         self.assertEqual(report["notes"], [])
 
     def test_b3_a_process_with_no_readable_creation_time_is_never_quiet(self):
+        """H4: stop() itself, with a recorded process whose time cannot be read."""
         import stop as stop_module
         bound = self.bind()
         observed = [{"sid": bound.session_id, "pid": os.getpid(),
                      "created_at": None}]
+        with self.assertRaises(stop_module.StopRefused) as caught:
+            stop_module.stop(self.host, [{"sid": bound.session_id}],
+                             observed=observed, wait=lambda seconds: None,
+                             deadline_s=0.5)
+        self.assertIn("creation time cannot be read", str(caught.exception))
         self.assertFalse(stop_module.alive(ifc.ProcessIdentity(os.getpid(),
                                                               None)))
 
@@ -634,3 +644,308 @@ class PageOver(Base):
         items = self.host.list_sessions()
         self.assertEqual(len(items), 106, "the listing stopped at one page")
         self.assertIn(late, [one.session_id for one in items])
+
+
+class Versions(Base):
+    """V1 to V4: both host versions, the answer rule, and an unknown version."""
+
+    def _two(self, version):
+        self.fake.stop()
+        self.fake = fake_host.FakeHost(host_version=version,
+                                       token=TOKEN).start()
+        self.addCleanup(self.fake.stop)
+        self.publish(self.fake)
+        self.host.transport = session_host.HTTPTransport(limit=5.0)
+
+    def _accept(self, data):
+        return self.host._accept("prompt", "session_x", "p-1", data)
+
+    def test_the_table_names_both_versions(self):
+        self.assertEqual(sorted(session_host.API_VERSIONS),
+                         ["2.10.2", "2.11.0"])
+        self.assertIn("2.10.2",
+                      session_host.CALLS["prompt"].get("answer_by_version", {}))
+
+    def test_the_answer_rule_of_2110(self):
+        taken = {"prompt_id": "p-1", "user_message_id": "m",
+                 "content": [], "created_at": 1, "submitted": True,
+                 "status": "queued"}
+        self.assertEqual(self._accept(taken).state, "done")
+        only = {"prompt_id": "p-1", "user_message_id": "m", "content": [],
+                "created_at": 1, "submitted": True}
+        self.assertEqual(self._accept(only).state, "done",
+                         "submitted alone says taken")
+        false = dict(only, submitted=False)
+        self.assertEqual(self._accept(false).state, "unknown",
+                         "submitted:false is UNKNOWN, never a guess")
+        aborted = {"prompt_id": "p-1", "user_message_id": "m", "content": [],
+                   "created_at": 1, "submitted": True, "aborted": True}
+        self.assertEqual(self._accept(aborted).state, "unknown",
+                         "aborted:true goes to the look-up")
+        self.assertEqual(self._accept({"prompt_id": "p-1"}).state, "unknown")
+
+    def test_the_answer_rule_of_2102(self):
+        taken = {"prompt_id": "p-1", "user_message_id": "m", "content": [],
+                 "created_at": 1, "status": "running", "accepted_as": "turn"}
+        self.assertEqual(self._accept(taken).state, "done")
+        queued = dict(taken, status="queued", accepted_as="queue")
+        self.assertEqual(self._accept(queued).state, "done")
+        failed = dict(taken, status="failed")
+        self.assertEqual(self._accept(failed).state, "not_done",
+                         "a failed status is the one doubt-free not_done")
+
+    def test_both_versions_over_the_wire(self):
+        for index, version in enumerate(("2.10.2", "2.11.0")):
+            self.fake.host_version = version
+            bound = self.bind(lane="s1/lane%d" % index,
+                              scope="s1/lane%d" % index)
+            sent = self.host.prompt(bound.session_id, "go",
+                                    "p-%d" % (index + 1))
+            self.assertEqual(sent.state, "done", f"{version}: {sent.detail}")
+            self.fake.finish(bound.session_id)
+
+    def test_an_unknown_host_version_pages_once_and_refuses_writes(self):
+        bound = self.bind(lane="s1/lane")
+        self.fake.host_version = "2.99.0"
+        meta = self.host.meta()
+        self.assertEqual(meta.get("server_version"), "2.99.0")
+        self.host.meta()
+        pages = [kind for kind, _ in self.pages]
+        self.assertEqual(pages.count("host_version_unknown"), 1,
+                         "the version page came once per call")
+        self.assertEqual(self.host.lane_view("s1/lane")["state"], "found",
+                         "reads go on under an unknown version")
+        refused = self.host.prompt(bound.session_id, "go", "p-1")
+        self.assertEqual(refused.state, "not_done")
+        self.assertEqual(refused.code, ifc.CHECK_REFUSED)
+        made = self.bind(lane="s1/other", scope="s1/other")
+        self.assertEqual(made.state, "not_done")
+        self.assertEqual(self.host.cancel(bound.session_id).state, "not_done")
+
+
+class SlotTable(Base):
+    """H6: the slot table's rows, and a random walk over them."""
+
+    def test_the_table_has_a_row_for_every_ruled_transition(self):
+        rows = {(state, event) for state, event, _ in session_host.SLOT_TABLE}
+        for ruled in (("fresh", "start"),
+                      ("slot_taken", "create_done_readback_lost"),
+                      ("unknown", "never_landed_after_settle"),
+                      ("fresh", "lookup_found"),
+                      ("fresh", "lookup_failed"),
+                      ("fresh", "connection_refused"),
+                      ("done", "wake_unknown"),
+                      ("unknown", "restart_lookup_found")):
+            self.assertIn(ruled, rows)
+        for state, event, (state_to, slot, record) in \
+                session_host.SLOT_TABLE:
+            self.assertIn(state_to, ("slot_taken", "adopted", "unknown",
+                                     "not_done", "done"))
+            self.assertIn(slot, ("held", "freed", "own_or_new", "none"))
+            self.assertIn(record, ("creating", "created", "not_created",
+                                   "unknown", "record_closed"))
+
+    def test_a_wake_finds_the_prompt_and_takes_no_slot(self):
+        held = self.lease("s1/lane")
+        bound = self.host.bind("s1/lane", held.lease_id, "s1/lane")
+        self.assertEqual(self.host.prompt(bound.session_id, "go", "p-1").state,
+                         "done")
+        self.fake.swallow[bound.session_id] = 1
+        held_before = len(self.leases.held_slots("s1/lane"))
+        again = self.host.wake(bound.session_id, "go", "p-1",
+                               lane="s1/lane", slot_key="s1/lane",
+                               lease_id=held.lease_id)
+        self.assertEqual(again.state, "done")
+        self.assertIn("look-up", again.detail)
+        self.assertEqual(len(self.leases.held_slots("s1/lane")), held_before,
+                         "a landed wake took another slot")
+
+    def test_a_never_landed_create_closes_its_record_and_frees_the_slot(self):
+        self.host.settle_s = 0.0
+        self.fake.lose_on = ("create", "after")
+        self.fake.delay_listings = 99
+        held = self.lease("s1/lane")
+        first = self.host.bind("s1/lane", held.lease_id, "s1/lane")
+        self.assertEqual(first.state, "not_done", first.detail)
+        self.assertIn("did not land", first.detail)
+        self.assertEqual(self.leases.held_slots("s1/lane"), [],
+                         "a create that never landed kept its slot")
+        self.fake.delay_listings = 0
+        second = self.host.bind("s1/lane", held.lease_id, "s1/lane")
+        self.assertEqual(second.state, "done", second.detail)
+        self.assertEqual(self.fake.creates, 2, "the second send never happened")
+
+    def test_a_random_walk_keeps_one_session_and_one_slot_per_lane(self):
+        import random
+        rng = random.Random(20261224)
+        lanes = ["s1/a", "s1/b", "s1/c"]
+        self.host.settle_s = 0.0
+        for step in range(1000):
+            lane = lanes[rng.randrange(len(lanes))]
+            scope = lane
+            held = None
+            try:
+                held = self.leases.acquire("session", scope, "gov", (), 600)
+            except ifc.InterfaceRefused:
+                held = None
+            action = rng.choice(("bind", "bind", "wake", "restart", "rename",
+                                 "archive", "reconcile"))
+            try:
+                if action == "bind" and held is not None:
+                    fault = rng.choice(("clean", "clean", "lost-readback",
+                                        "never-lands", "refused"))
+                    self.fake.lose_on = (("create", "after")
+                                         if fault != "clean" else None)
+                    self.fake.delay_listings = (99 if fault == "never-lands"
+                                                else 0)
+                    if fault == "lost-readback":
+                        real = self.host.session
+                        self.host.session = lambda sid, instance=None: (
+                            _ for _ in ()).throw(
+                            session_host.SessionHostRefused(
+                                "session", ifc.ADAPTER_UNKNOWN, "lost",
+                                interface="session_host"))
+                        try:
+                            self.host.bind(lane, held.lease_id, scope)
+                        finally:
+                            self.host.session = real
+                    else:
+                        self.host.bind(lane, held.lease_id, scope)
+                elif action == "reconcile" and held is not None:
+                    self.host.reconcile(held.lease_id, lane=lane,
+                                        slot_key=scope)
+                elif action == "wake":
+                    view = self.host.lane_view(lane)
+                    if view["state"] == "found" and held is not None:
+                        self.host.wake(view["session_id"], "go",
+                                       "p-%d" % step, lane=lane,
+                                       slot_key=scope,
+                                       lease_id=held.lease_id)
+                elif action == "restart":
+                    self.fake.restart()
+                    self.publish(self.fake)
+                elif action == "rename" and held is not None:
+                    view = self.host.lane_view(lane)
+                    if view["state"] == "found":
+                        self.host.rename(view["session_id"],
+                                         session_host.title_for(lane))
+                elif action == "archive":
+                    self.fake.add("session_hidden", ">> s1/hidden",
+                                  archived=True)
+            except session_host.SessionHostRefused:
+                pass
+            finally:
+                self.fake.lose_on = None
+                self.fake.delay_listings = 0
+            view = self.host.lane_view(lane)
+            self.assertIn(view["state"], ("found", "absent", "unknown"))
+            live = [one for one in self.fake.sessions.values()
+                    if (one["metadata"] or {}).get("lane") == lane
+                    and not one["archived"]]
+            self.assertLessEqual(len(live), 1,
+                                 f"two live sessions on {lane} at {step}")
+            if live:
+                self.assertNotEqual(view["state"], "absent",
+                                    f"{lane} reads absent while one lives")
+            slots = self.leases.held_slots(lane)
+            self.assertLessEqual(len(slots), 1,
+                                 f"two slots on {lane} at {step}")
+            if slots and not live and view["state"] == "found":
+                pass
+
+
+class Notes(Base):
+    """H7: ensure moves the row, and a bearer that is not text is typed."""
+
+    def test_ensure_moves_the_row_to_the_new_instance(self):
+        bound = self.bind()
+        self.conn.execute("UPDATE sessions SET host_instance_id='srv-old' "
+                          "WHERE sid=?", (bound.session_id,))
+        self.conn.commit()
+        row = self.row(bound.session_id)
+        again = self.host.ensure(row, self.lease("s1/lane/2").lease_id,
+                                 slot_key="s1/lane/2")
+        self.assertEqual(again.state, "done")
+        self.assertEqual(self.row(bound.session_id)["host_instance_id"],
+                         "srv-a", "ensure left the old instance on the row")
+
+    def test_a_bearer_that_is_not_text_is_refused_typed(self):
+        bound = self.bind()
+        before = len(self.fake.requests)
+        sent = self.host.prompt(bound.session_id, "go", "p-1",
+                                bearer="tökén-that-is-not-ascii")
+        self.assertEqual(sent.state, "not_done")
+        self.assertEqual(sent.code, ifc.CHECK_REFUSED)
+        self.assertEqual(len(self.fake.requests), before)
+
+
+class SlotsByFault(Base):
+    """K4 and K5, on bind()/reconcile() with faults of the strict fake."""
+
+    def test_k4_a_read_back_lost_after_a_done_create_is_unknown_and_kept(self):
+        bound_lease = self.lease("s1/lane")
+        self.host.conn = self.conn
+        real = self.host.session
+
+        def lost(sid, instance=None):
+            raise session_host.SessionHostRefused(
+                "session", ifc.ADAPTER_UNKNOWN, "the read-back was lost",
+                interface="session_host")
+
+        self.host.session = lost
+        try:
+            made = self.host.bind("s1/lane", bound_lease.lease_id, "s1/lane")
+        finally:
+            self.host.session = real
+        self.assertEqual(made.state, "unknown", made.detail)
+        self.assertTrue(made.holds_slot, "a lost read-back freed the slot")
+        self.assertEqual(len(self.fake.sessions), 1)
+        self.assertEqual([one.slot_id for one in
+                          self.leases.held_slots("s1/lane")],
+                         [made.slot_id])
+        phases = self.intents(bound_lease.lease_id)
+        self.assertIn("unknown", phases)
+        self.assertNotIn("not_created", phases,
+                         "the record says the create failed while it lives")
+        adopted = self.host.reconcile(bound_lease.lease_id, lane="s1/lane",
+                                      slot_key="s1/lane", wait=False)
+        self.assertEqual(adopted.state, "done")
+        self.assertEqual(adopted.session_id, made.session_id)
+
+    def test_k5_a_never_landed_create_closes_the_record_and_frees_the_slot(
+            self):
+        self.host.settle_s = 0.0
+        self.fake.lose_on = ("create", "after")
+        self.fake.delay_listings = 99
+        held = self.lease("s1/lane")
+        try:
+            first = self.host.bind("s1/lane", held.lease_id, "s1/lane")
+        finally:
+            self.fake.lose_on = None
+        self.assertEqual(first.state, "not_done", first.detail)
+        self.assertIn("did not land", first.detail)
+        self.assertEqual(self.leases.held_slots("s1/lane"), [],
+                         "the never-landed create kept its slot")
+        self.fake.delay_listings = 0
+        second = self.host.bind("s1/lane", held.lease_id, "s1/lane")
+        self.assertEqual(second.state, "done", second.detail)
+        self.assertEqual(self.fake.creates, 2)
+
+
+class UntypedFourOhFour(Base):
+    def test_k3_a_404_that_is_not_the_envelope_is_a_failed_read(self):
+        import stop as stop_module
+        bound = self.bind()
+        self.host.prompt(bound.session_id, "go", "p-1")
+        real = self.host.transport
+
+        def html_404(instance, method, path, body, headers):
+            if "/sessions/" in path and ":cancel" not in path:
+                return session_host._Answer(404, {}, "<html>not found</html>")
+            return real(instance, method, path, body, headers)
+
+        self.host.transport = html_404
+        with self.assertRaises(stop_module.StopRefused) as caught:
+            stop_module.stop(self.host, [{"sid": bound.session_id}],
+                             wait=lambda seconds: None, deadline_s=0.5)
+        self.assertIn("read failed", str(caught.exception))

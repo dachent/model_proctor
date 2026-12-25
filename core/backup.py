@@ -864,8 +864,18 @@ def rebuild_table(conn, table):
                 elif kind == "index" and not name.startswith("sqlite_"):
                     conn.execute("DROP INDEX %s" % _quote(name))
             temporary_table = table + "_rebuild"
-            conn.execute(table_sql.replace("CREATE TABLE %s" % table,
-                                           "CREATE TABLE %s" % temporary_table, 1))
+            # SQLite stores the text a `ALTER ... RENAME` left as
+            # `CREATE TABLE "name"` (quoted), and a table a migration rebuilt
+            # that way is as rebuildable as any other: the name is matched in
+            # its plain and its quoted spelling, and a text that carries neither
+            # is refused rather than created twice under one name.
+            seed_ddl, matched = _renamed_ddl(table_sql, table, temporary_table)
+            if not matched:
+                raise schema.SchemaRefused(
+                    "rebuild_failed",
+                    detail=f"the stored CREATE of {table!r} does not name the "
+                           f"table; nothing is rebuilt from it")
+            conn.execute(seed_ddl)
             conn.execute("INSERT INTO %s(%s) SELECT %s FROM %s"
                          % (_quote(temporary_table), names, names, _quote(table)))
             conn.execute("DROP TABLE %s" % _quote(table))
@@ -895,3 +905,20 @@ def rebuild_table(conn, table):
 
 def _quote(name):
     return '"%s"' % name.replace('"', '""')
+
+
+def _renamed_ddl(table_sql, table, new_name):
+    """The stored CREATE with `table` renamed to `new_name`, and whether it matched.
+
+    SQLite keeps the CREATE text a rename produced, and that text quotes the name
+    (`CREATE TABLE "remote_write_intents"`), so a plain search for
+    `CREATE TABLE <name>` finds nothing and the seed table would be created under
+    the table's own name. Both spellings are matched, one replacement only.
+    """
+    import re
+    pattern = re.compile(
+        r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?"
+        r"(?:\"%s\"|`%s`|\[%s\]|%s)" % ((re.escape(table),) * 4), re.I)
+    replaced, count = pattern.subn("CREATE TABLE " + _quote(new_name),
+                                   table_sql, count=1)
+    return replaced, count == 1
