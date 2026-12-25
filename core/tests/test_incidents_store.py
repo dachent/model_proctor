@@ -379,7 +379,12 @@ class SourceFidelityTest(_Base):
         merged = self.conn.execute("SELECT imported, merged FROM "
                                    "incident_imports").fetchone()
         self.assertEqual(tuple(merged), (2, 1))
-        self.assertEqual(len(store.open_incidents(self.conn)), 1)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM incidents"
+                                           ).fetchone()[0], 1)
+        # the merged source row is still open in the JSON and unknown to the
+        # store, so it is an orphan: one open incident more, on that same lane
+        self.assertEqual(sorted(row["id"] for row in store.open_incidents(self.conn)),
+                         ["INC-1", "INC-2"])
 
     def test_a_subset_whose_skips_add_up_still_refuses_an_open_row(self):
         rows = [self.row("INC-1"), self.row("INC-2", target="g")]
@@ -401,6 +406,83 @@ class SchemaRefusalTest(unittest.TestCase):
         with self.assertRaises(schema.SchemaRefused) as caught:
             store.open_incidents(conn)
         self.assertEqual(caught.exception.code, "schema_incomplete")
+
+
+class WriterTest(_Base):
+    """P11-B: the two writers, inside the caller's transaction, and their event.
+
+    `open_incident` and `close_incident` never begin or commit: the caller's
+    `BEGIN IMMEDIATE` is the unit, so a rollback leaves neither the row nor the
+    event, and the marker is read inside that same unit.
+    """
+
+    def migrated(self):
+        store.mark_imported(self.conn, imported=0, path=self.source_file([]))
+
+    def events(self):
+        return self.conn.execute(
+            "SELECT id, payload FROM events WHERE entity_type='incident' "
+            "ORDER BY seq").fetchall()
+
+    def test_the_row_and_its_event_land_together_or_not_at_all(self):
+        self.migrated()
+        self.conn.execute("BEGIN IMMEDIATE")
+        row = store.open_incident(self.conn, "INC-1", "s1/a", "art.txt",
+                                  ["openai-style-key"])
+        self.assertEqual(row["id"], "INC-1")
+        self.assertEqual(row["rules"], '["openai-style-key"]')
+        self.assertEqual([one["id"] for one in self.events()],
+                         ["incident:INC-1:open:1"])
+        self.conn.execute("ROLLBACK")
+        self.assertEqual(store.open_incidents(self.conn), [])
+        self.assertEqual(self.events(), [])
+
+    def test_the_writer_refuses_an_unmigrated_store(self):
+        with self.assertRaises(schema.IncidentsUnmigrated):
+            store.open_incident(self.conn, "INC-1", "s1/a", "art.txt", ["k"])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM incidents"
+                                           ).fetchone()[0], 0)
+
+    def test_a_repeat_open_merges_the_rule_and_writes_one_event_per_call(self):
+        self.migrated()
+        self.conn.execute("BEGIN IMMEDIATE")
+        first = store.open_incident(self.conn, "INC-1", "s1/a", "art.txt",
+                                    ["openai-style-key"])
+        second = store.open_incident(self.conn, "INC-2", "s1/a", "art.txt",
+                                     ["github-token"])
+        self.conn.execute("COMMIT")
+        self.assertEqual(first["id"], "INC-1")
+        self.assertEqual(second["id"], "INC-1")
+        self.assertEqual(json.loads(second["rules"]),
+                         ["github-token", "openai-style-key"])
+        self.assertEqual(len(store.open_incidents(self.conn)), 1)
+        self.assertEqual(len(self.events()), 2)
+
+    def test_the_close_writer_sets_the_record_and_writes_its_event(self):
+        self.migrated()
+        self.conn.execute("BEGIN IMMEDIATE")
+        store.open_incident(self.conn, "INC-1", "s1/a", "art.txt", ["k"])
+        self.conn.execute("COMMIT")
+        self.conn.execute("BEGIN IMMEDIATE")
+        closed = store.close_incident(self.conn, "INC-1", "closed INC-1",
+                                      "owner-comment-1", at="2026-12-24T00:00:00")
+        self.conn.execute("COMMIT")
+        self.assertEqual(closed["status"], "closed")
+        self.assertEqual(closed["close_channel"], "possible")
+        self.assertEqual([one["id"] for one in self.events()],
+                         ["incident:INC-1:open:1", "incident:INC-1:close:2"])
+        with self.assertRaises(ValueError) as caught:
+            store.close_incident(self.conn, "INC-1", "again INC-1", "C-2")
+        self.assertIn("already closed", str(caught.exception))
+
+    def test_the_frozen_status_check_refuses_a_close_without_its_record(self):
+        self.migrated()
+        self.conn.execute("BEGIN IMMEDIATE")
+        store.open_incident(self.conn, "INC-1", "s1/a", "art.txt", ["k"])
+        self.conn.execute("COMMIT")
+        with self.assertRaises(Exception):
+            self.conn.execute("UPDATE incidents SET status='closed' "
+                              "WHERE id='INC-1'")
 
 
 if __name__ == "__main__":
