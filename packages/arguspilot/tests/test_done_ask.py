@@ -154,6 +154,29 @@ class World:
             self.ledger, self.adapter, self.register,
             receipts=self.receipts, store=self.store)
         self.residual_rows = []
+        # K2: the real P03 check, with the branch and run reads handed in as
+        # values — no stand-in residual source except the one failure test
+        import closure_residual
+        self.branch = closure_residual.BranchState(
+            head=COMMIT, remote=COMMIT, dirty=False, local_landed=True,
+            remote_landed=True)
+        self.runs = [ifc.RunView(run_id="run-1", sha=COMMIT, status="success",
+                                 jobs=("suites",),
+                                 started_at=closure_record.SCENE_NOW)]
+        for index, key in enumerate((TICKET, SECOND)):
+            self.conn.execute(
+                "INSERT OR IGNORE INTO tickets(key, title, state, opened_at, "
+                "updated_at) VALUES(?, ?, 'INTEGRATE', 't', 't')", (key, key))
+            self.ledger.open_run(self.conn, "RUN-S6C-%d" % index, key,
+                                 at=closure_record.SCENE_NOW)
+            self.ledger.bind_run(self.conn, "RUN-S6C-%d" % index,
+                                 "S-%d" % index, "step/scene", 1,
+                                 at=closure_record.SCENE_NOW)
+            self.conn.execute(
+                "INSERT INTO slot_leases(id, lane, session_id, taken_at, state) "
+                "VALUES(?, ?, ?, ?, 'held')",
+                ("SLOT-S6C-%d" % index, "s6/%s" % key, "S-%d" % index,
+                 closure_record.SCENE_NOW))
         self.merged_pr = ifc.PrView(
             repo=REPO_ID, number=1, head_ref="step/x", head_sha=COMMIT,
             base_ref="integration/s2", base_sha="0" * 40,
@@ -163,12 +186,17 @@ class World:
             self.ledger, self.adapter, self.register, self.writer,
             owner_account=OWNER, records=self.records)
 
-    def residual(self, conn, ticket, git=None):
-        """P03's shape: the rows the stores hold, with their owners."""
+    def residual(self, conn, ticket, git=None, **kwargs):
+        """Kept for the one failure test: the real source is P03's own check."""
         rows = [one for one in self.residual_rows
                 if one.get("ticket") in (None, ticket)]
         return {"ok": True, "rows": rows,
                 "counts": {"found": len(rows), "read": len(rows), "failed": 0}}
+
+    def options(self):
+        """The residual options: the real reads, handed in as values (K2)."""
+        return {"landed_commit": COMMIT, "read_runs": list(self.runs),
+                "git": self.branch}
 
     def add_grant(self, grant_id="G-1", ticket=None, record_hash=None):
         ticket = ticket or TICKET
@@ -220,13 +248,26 @@ class World:
         return issued
 
     def do_ask(self, tickets, **overrides):
-        values = dict(residual=self.residual, ruling_id=self.base["ruling_id"])
+        values = dict(ruling_id=self.base["ruling_id"],
+                      residual_options={"landed_commit": COMMIT,
+                                        "read_runs": self.read_runs},
+                      git=self.read_branch)
         values.update(overrides)
         return self.done.ask(tickets, **values)
 
+    def read_branch(self, *args, **kwargs):
+        """The branch read, handed in: P03 asks for a reader, not a value."""
+        return self.branch
+
+    def read_runs(self, *args, **kwargs):
+        """The runs read, handed in: the landed commit's runs."""
+        return list(self.runs)
+
     def do_close(self, ticket=TICKET, **overrides):
         values = dict(source_id=SOURCE, ruling_id=self.base["ruling_id"],
-                      residual=self.residual, at=closure_record.SCENE_NOW,
+                      residual_options={"landed_commit": COMMIT,
+                                        "read_runs": self.read_runs},
+                      git=self.read_branch, at=closure_record.SCENE_NOW,
                       merged_pr=self.merged_pr)
         values.update(overrides)
         return self.done.close(ticket, **values)
@@ -593,14 +634,20 @@ class Shapes(Base):
 
 
 class Residuals(Base):
-    """The closing ticket's own residuals refuse the close (B1, CLO-3)."""
+    """The closing ticket's own residuals refuse the close (B1, CLO-3).
+
+    The residual source is P03's own `check`, over the real store, with the
+    branch and run reads handed in (K2): the residuals are real findings with a
+    real owner, or none.
+    """
 
     def test_a_residual_with_no_open_owner_refuses_the_close(self):
         world = self.world()
         world.issue()
-        world.residual_rows = [{"ticket": TICKET, "what": "an unpushed commit"}]
+        world.store.record_finding(world.conn, "F-1", TICKET, "review",
+                                   "the suite is red", at=closure_record.SCENE_NOW)
         refused = self.assertRefused(done_ask.RESIDUAL_UNOWNED, world.do_close)
-        self.assertIn("an unpushed commit", refused.detail)
+        self.assertIn("F-1", refused.detail)
         self.assertEqual(world.tracker.keys, {})
         self.assertEqual(world.ledger.current_state(world.conn, "ticket",
                                                     TICKET), "INTEGRATE")
@@ -608,30 +655,30 @@ class Residuals(Base):
     def test_a_residual_owned_by_the_closing_ticket_is_unowned(self):
         world = self.world()
         world.issue()
-        world.residual_rows = [{"ticket": TICKET, "what": "a red check",
-                                "owner": TICKET}]
+        world.store.record_finding(world.conn, "F-1", TICKET, "review", "red",
+                                   owner_ticket=TICKET,
+                                   at=closure_record.SCENE_NOW)
         self.assertRefused(done_ask.RESIDUAL_UNOWNED, world.do_close)
         self.assertEqual(world.tracker.keys, {})
 
     def test_a_residual_owned_by_another_ticket_does_not_hold(self):
         world = self.world()
         world.issue()
-        world.residual_rows = [{"ticket": TICKET, "what": "an unpushed commit",
-                                "owner": "PROJ-9"}]
+        world.store.record_finding(world.conn, "F-1", TICKET, "review", "red",
+                                   owner_ticket=SECOND,
+                                   at=closure_record.SCENE_NOW)
         closed = world.do_close()
         self.assertTrue(closed.confirmed, closed.as_dict())
 
-    def test_the_default_residual_source_is_p03_and_a_source_it_lacks_refuses(self):
-        # P03 is here now: no callable is handed in, and its own refusal about a
-        # source it was not given (the branch read-back, no repo here) refuses
-        # the close with the counts — never "no residuals"
+    def test_a_source_that_fails_refuses_with_its_counts(self):
+        # the one stand-in this file keeps (K2): a source that cannot be read
         world = self.world()
         world.issue()
-        self.assertEqual(done_ask.DoneGate.residual_source().__module__,
-                         "closure_residual")
-        refused = self.assertRefused(done_ask.RESIDUAL_NOT_GIVEN,
-                                     world.do_close, residual=None)
-        self.assertIn("branch", refused.detail)
+        refused = self.assertRefused(
+            done_ask.RESIDUAL_UNREADABLE, world.do_close,
+            residual=lambda conn, ticket, **kwargs: {
+                "ok": False, "counts": {"found": 4, "read": 1, "failed": 3}})
+        self.assertEqual(refused.counts["failed"], 3)
         self.assertEqual(world.tracker.keys, {})
 
 
@@ -665,6 +712,114 @@ class OrdinarShapes(Base):
         with self.assertRaises(done_ask.DoneRefused) as caught:
             done_ask.run_scene(["not an object"])
         self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
+
+
+class Killing(adapter_doubles.StrictTracker):
+    """A tracker that records the write and then the process is gone (K3)."""
+
+    def transition(self, key, state, source_id, intent_key):
+        delivery = super().transition(key, state, source_id, intent_key)
+        raise SystemExit("killed after the tracker was called")
+
+
+class Ending(Base):
+    """A close that was interrupted ends when it is called again (C3, K3)."""
+
+    def world_with(self, tracker_class):
+        world = self.world()
+        world.tracker.__class__ = tracker_class
+        return world
+
+    def test_a_kill_at_the_tracker_call_ends_when_the_close_is_called_again(self):
+        world = self.world_with(Killing)
+        world.issue()
+        with self.assertRaises(SystemExit):
+            world.do_close()
+        # the caller comes back: one Done on the tracker, and the ledger follows
+        closed = world.do_close()
+        self.assertTrue(closed.confirmed, closed.as_dict())
+        self.assertEqual(world.ledger.current_state(world.conn, "ticket",
+                                                    TICKET), "DONE")
+        transitions = [one for one in world.tracker.keys.values()
+                       if one.kind == "transition"]
+        self.assertEqual(len(transitions), 1)
+        self.assertIsNotNone(world.register.grant("G-1").consumed_at)
+
+    def test_a_lost_reply_ends_when_the_close_is_called_again(self):
+        world = self.world()
+        world.issue()
+        world.tracker.lookup_by_key = _lost_once(world.tracker.lookup_by_key)
+        first = world.do_close()
+        self.assertFalse(first.confirmed)
+        second = world.do_close()
+        self.assertTrue(second.confirmed, second.as_dict())
+        self.assertEqual(world.ledger.current_state(world.conn, "ticket",
+                                                    TICKET), "DONE")
+        self.assertEqual(second.state, done_ask.CONFIRMED)
+
+    def test_two_closes_interleaved_with_one_grant_each_both_end_done(self):
+        world = self.world(tickets={TICKET: {"state": "INTEGRATE"},
+                                    SECOND: {"state": "INTEGRATE"}},
+                           receipts=[{"id": "R-1", "acceptance_item": RULE,
+                                      "ticket": TICKET},
+                                     {"id": "R-2", "acceptance_item": GREEN,
+                                      "ticket": TICKET},
+                                     {"id": "R-3", "acceptance_item": RULE,
+                                      "ticket": SECOND},
+                                     {"id": "R-4", "acceptance_item": GREEN,
+                                      "ticket": SECOND}])
+        world.issue(TICKET)
+        world.issue(SECOND)
+        world.set_answer(done_ask.done_line(
+            SECOND, world.record(SECOND).record_hash),
+            ticket=SECOND, comment_id="1002")
+        self.assertTrue(world.do_close(TICKET).confirmed)
+        closed = world.do_close(SECOND, source_id="jira:comment:1002")
+        self.assertTrue(closed.confirmed, closed.as_dict())
+        for key in (TICKET, SECOND):
+            self.assertEqual(world.ledger.current_state(world.conn, "ticket",
+                                                        key), "DONE")
+        self.assertIsNotNone(world.register.grant("G-1").consumed_at)
+        self.assertIsNotNone(world.register.grant("G-2").consumed_at)
+
+
+class Superseded(Base):
+    def test_an_ask_a_new_record_replaced_holds_nothing(self):
+        world = self.world()
+        first = world.issue()
+        ask = world.do_ask(TICKET)
+        self.assertTrue(ask.delivered, ask.as_dict())
+        # a new record replaces it: the old ask's intent is not a residual of
+        # this ticket's, and the close stands on the new record only
+        second = world.issue(landed_commit="4" * 40)
+        self.assertNotEqual(second.record.record_hash,
+                            first.record.record_hash)
+        world.set_answer(done_ask.done_line(
+            TICKET, world.record(TICKET).record_hash))
+        world.merged_pr = ifc.PrView(
+            repo=REPO_ID, number=2, head_ref="step/x", head_sha="4" * 40,
+            base_ref="integration/s2", base_sha="0" * 40,
+            author_id="agent-account-1", state="merged", mergeable=True,
+            merge_sha="4" * 40)
+        world.runs = [ifc.RunView(run_id="run-2", sha="4" * 40,
+                                  status="success", jobs=("suites",),
+                                  started_at=closure_record.SCENE_NOW)]
+        closed = world.do_close()
+        self.assertTrue(closed.confirmed, closed.as_dict())
+        self.assertEqual(closed.record_hash,
+                         world.record(TICKET).record_hash)
+
+
+def _lost_once(function):
+    state = {"used": False}
+
+    def lost(intent_key):
+        if not state["used"]:
+            state["used"] = True
+            raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
+                                       ifc.ADAPTER_UNKNOWN, intent_key)
+        return function(intent_key)
+    return lost
 
 
 class Ordinary(Base):

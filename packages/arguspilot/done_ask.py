@@ -96,6 +96,7 @@ ANSWER_WRONG_TICKET = "answer_wrong_ticket"
 ANSWER_OLD_RECORD = "answer_old_record"
 OWNER_SPOKE_AGAIN = "owner_spoke_again"
 LANDED_NOT_MERGED = "landed_not_merged"
+INTENT_NOT_OPEN = "intent_not_open"
 ALREADY_CLOSED = "ALREADY_CLOSED"
 
 CODES = (BATCH_REFUSED, RECORD_UNISSUED, RECORD_STALE, VERDICT_NOT_USABLE,
@@ -103,7 +104,7 @@ CODES = (BATCH_REFUSED, RECORD_UNISSUED, RECORD_STALE, VERDICT_NOT_USABLE,
          RESIDUAL_UNOWNED, CLOSE_AT_OWN_MERGE, DONE_WITHOUT_PR,
          ASK_NOT_DELIVERED, TICKET_NOT_READY, ANSWER_NOT_GIVEN,
          ANSWER_WRONG_TICKET, ANSWER_OLD_RECORD, OWNER_SPOKE_AGAIN,
-         LANDED_NOT_MERGED)
+         LANDED_NOT_MERGED, INTENT_NOT_OPEN)
 REFUSALS = set(ifc.CODES) | set(CODES) | set(transition_wrapper.REFUSALS)
 #: Codes the stores and the register raise, which travel unchanged.
 STORE_CODES = set(closure_store.CODES) | set(closure_verdict.CODES)
@@ -217,6 +218,10 @@ def _source_refusal(call, error):
     code = getattr(error, "code", None)
     counts = getattr(error, "counts", None)
     detail = getattr(error, "detail", None) or str(error)
+    if code == "intent_not_open":
+        # never swallowed: an id I named is not an open intent of this ticket,
+        # which is my fault and must be seen (K1)
+        return DoneRefused(call, INTENT_NOT_OPEN, detail, counts=counts)
     if code == "sources_not_given":
         return DoneRefused(call, RESIDUAL_NOT_GIVEN, detail, counts=counts)
     return DoneRefused(call, RESIDUAL_UNREADABLE,
@@ -809,13 +814,17 @@ class DoneGate:
                 "commit %r (AR1-17)"
                 % (getattr(merged_pr, "merge_sha", None), record.landed_commit))
         self._findings(ticket, "close")
-        # this close's own intents are named to the residual source, not counted
-        # as residuals of somebody else's (S6-A's `own_intents`, C3)
-        own = self._own_intents(ticket, record.record_hash, key)
-        options = dict(residual_options or {},
-                       landed_commit=record.landed_commit)
-        self._residuals(ticket, residual, git, "close", options,
-                        own_intents=own)
+        # first settle, then judge (C3): this close's own attempt is settled by
+        # what stands on the ticket, so it is never a residual of its own
+        settled = self._settle_own(key)
+        if settled is not None and settled.intent.state == "CONFIRMED":
+            return self._record_done(ticket, record, ruling_id, residual, git,
+                                     residual_options, source, key, settled,
+                                     at=at)
+        self._residuals(ticket, residual, git, "close",
+                        dict(residual_options or {},
+                             landed_commit=record.landed_commit),
+                        own_intents=())
         state = self._ledger.current_state(self._conn, "ticket", ticket)
         if state != "INTEGRATE":
             raise DoneRefused(
@@ -844,8 +853,10 @@ class DoneGate:
             # C6: the facts the write rested on are read again where the state
             # is recorded; one that moved is a finding, opened in this unit
             moved = self._recheck(ticket, record, ruling_id)
-            self._residuals(ticket, residual, git, "close", options,
-                            own_intents=own)
+            self._residuals(ticket, residual, git, "close",
+                            dict(residual_options or {},
+                                 landed_commit=record.landed_commit),
+                            own_intents=())
             expected = self._ledger.current_revision(self._conn, "ticket",
                                                      ticket)
             made = self._ledger.advance_ticket(self._conn, ticket, "DONE",
@@ -864,17 +875,48 @@ class DoneGate:
                       evidence=outcome.evidence,
                       revision=getattr(made, "revision_after", None))
 
-    def _own_intents(self, ticket, record_hash, close_key):
-        """This close's key and the asks of this ticket that a record replaced."""
-        own = [close_key[len(remote_writes.KEY_PREFIX):]]
-        for one in self._writer.pending():
-            if one.ticket_key != ticket or one.kind != "comment":
-                continue
-            name = (one.key[len(remote_writes.KEY_PREFIX):]
-                    if one.key.startswith(remote_writes.KEY_PREFIX) else one.key)
-            if name not in own:
-                own.append(name)
-        return tuple(own)
+    def _settle_own(self, close_key):
+        """Settle this close's own stored attempt, if one is open (C3).
+
+        The intent's key is the ticket and the record's hash, so it names this
+        Done and nothing else. A confirmed settle is the write that landed; a
+        NOT_FOUND is a write that never did; doubt stays doubt.
+        """
+        intent_id = (close_key[len(remote_writes.KEY_PREFIX):]
+                     if close_key.startswith(remote_writes.KEY_PREFIX)
+                     else close_key)
+        stored = self._writer.intent(intent_id)
+        if stored is None or stored.state not in remote_writes.OPEN_STATES:
+            return None
+        with self._writer.holding(60) as lease:
+            out = self._writer.settle(self._adapter, stored, lease)
+        return out
+
+    def _record_done(self, ticket, record, ruling_id, residual, git,
+                     residual_options, source, key, settled, at=""):
+        """Record the Done the tracker already holds, in one unit (C3, C6)."""
+        with self._ledger.unit(self._conn):
+            moved = self._recheck(ticket, record, ruling_id)
+            self._residuals(ticket, residual, git, "close",
+                            dict(residual_options or {},
+                                 landed_commit=record.landed_commit),
+                            own_intents=())
+            if self._ledger.current_state(self._conn, "ticket", ticket) \
+                    != "DONE":
+                expected = self._ledger.current_revision(self._conn, "ticket",
+                                                         ticket)
+                made = self._ledger.advance_ticket(self._conn, ticket, "DONE",
+                                                  expected, at=at or "")
+                if moved:
+                    self._records._store.record_finding(
+                        self._conn, "close-moved:%s:%s"
+                        % (ticket, record.record_hash[:12]), ticket,
+                        "governor", "closed after the write with a fact that "
+                                    "moved: %s" % "; ".join(moved))
+        return Closed(ticket=ticket, state=CONFIRMED,
+                      observed="DONE", why="settled by the stored attempt",
+                      record_hash=record.record_hash, source_id=source,
+                      intent_key=key)
 
     def _spend_grant(self, ticket, record_hash, close_key):
         """The grant for this ticket and this record, spent before the write (C4).
@@ -884,15 +926,18 @@ class DoneGate:
         and refuses without being used up.
         """
         scope = grant_scope(ticket, record_hash)
+        action = "done:%s:%s" % (ticket, record_hash[:12])
         try:
             grant = self._register.require_grant(scope)
         except ifc.InterfaceRefused as exc:
-            spent = [one for one in self._register.grants(scope)
-                     if one.action_id == close_key]
-            if spent and exc.code == ifc.GRANT_CONSUMED:
-                return spent[0]
+            # this close's own spent grant may go on; another's may not (C4)
+            row = self._register.connection().execute(
+                "SELECT id, action_id FROM grants WHERE scope=? AND "
+                "consumed_at IS NOT NULL", (scope,)).fetchone()
+            if exc.code == ifc.GRANT_CONSUMED and row is not None \
+                    and row["action_id"] == action:
+                return self._register.grant(row["id"])
             raise DoneRefused("close", exc.code, exc.detail) from None
-        action = "done:%s:%s" % (ticket, record_hash[:12])
         try:
             grant = self._register.consume_grant(
                 grant.grant_id, action_id=action,
