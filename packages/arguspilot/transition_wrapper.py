@@ -208,14 +208,63 @@ class TransitionWrapper:
         self._one_use(key, source, intent_key)
         note = jira_adapter.transition_note(key, state, source)
 
+        made = {}
+
         def call(gated, intent):
-            return gated.transition(key, state, source, intent)
+            # the Delivery is kept: a tracker that says its read-back did not
+            # land has told us the write is not done, and that is a refusal to
+            # report, not a doubt to wait out (the writer alone decides whether
+            # a repeat may be sent: settle window, two lookups)
+            delivery = gated.transition(key, state, source, intent)
+            made["delivery"] = delivery
+            return delivery
 
         out = self._writer.send(
             self._adapter, call, kind="status_write", target=key, body=note,
             key=intent_key, ticket_key=ticket_key or key,
             call_checks_history=True)
         intent = out.intent
+        delivery = made.get("delivery")
+        if intent.state != "CONFIRMED" and delivery is not None \
+                and getattr(delivery, "state", None) == "mismatch":
+            # the adapter read the ticket back and named another state: one
+            # returned call is not a transition, and it is not doubt either
+            return Outcome(
+                key=key, requested=state, state=NOT_CONFIRMED,
+                observed=getattr(delivery, "read_back", None),
+                code=READ_BACK_MISMATCH, sent=out.sent, intent_key=intent.key,
+                remote_id=(out.result.remote_id if out.result else None),
+                source_id=source, author_id=comment.author_id,
+                evidence=capture,
+                why="the adapter read back %r: %s; %s"
+                    % (getattr(delivery, "read_back", None),
+                       getattr(delivery, "mismatch", "") or "not landed",
+                       out.why))
+        if intent.state in ("WRITTEN", "NOT_FOUND"):
+            # a settle that ended NOT_FOUND leaves the attempt where it stands
+            # and the writer's own rule says the key may be written again: the
+            # same attempt is sent once more, under the same key, and the store
+            # makes a retry of it one object (P06's close does this too; here
+            # it is the wrapper's own, so a caller gets one answer)
+            out = self._writer.send(
+                self._adapter, call, kind="status_write", target=key, body=note,
+                key=intent_key, ticket_key=ticket_key or key)
+            intent = out.intent
+            delivery = made.get("delivery")
+            if intent.state != "CONFIRMED" and delivery is not None \
+                    and getattr(delivery, "state", None) == "mismatch":
+                return Outcome(
+                    key=key, requested=state, state=NOT_CONFIRMED,
+                    observed=getattr(delivery, "read_back", None),
+                    code=READ_BACK_MISMATCH, sent=out.sent,
+                    intent_key=intent.key,
+                    remote_id=(out.result.remote_id if out.result else None),
+                    source_id=source, author_id=comment.author_id,
+                    evidence=capture,
+                    why="the adapter read back %r: %s; %s"
+                        % (getattr(delivery, "read_back", None),
+                           getattr(delivery, "mismatch", "") or "not landed",
+                           out.why))
         if intent.state != "CONFIRMED":
             return Outcome(key=key, requested=state, state=IN_DOUBT,
                            sent=out.sent, intent_key=intent.key,
