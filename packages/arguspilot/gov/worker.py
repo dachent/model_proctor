@@ -196,8 +196,11 @@ def launch(brief, *, agent, workspace, run_dir, delegate=None, python=None,
                                 % (label, type(names).__name__))
     env = child_environment(os.environ if environ is None else environ,
                             allowlist, injected, credentials)
-    present = {name.lower() for name in env}
-    missing = [name for name in required or () if name.lower() not in present]
+    # a required name must come from THIS launch's injection: an inherited value
+    # never satisfies it, whoever forgot to declare it a credential (P6)
+    injected_names = {str(name).lower() for name in (injected or {})}
+    missing = [name for name in required or ()
+               if name.lower() not in injected_names]
     if missing:
         raise WorkerRefused(
             "launch", ifc.CHECK_REFUSED,

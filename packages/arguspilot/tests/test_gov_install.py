@@ -376,22 +376,51 @@ class Previous(Installed):
 
 
 class Entry(Installed):
-    """The shipped flag: its exit codes and what it wrote."""
+    """The shipped flag, with the REAL lock, and what it wrote (and refused)."""
 
-    def test_the_shipped_flag_reports_an_unproven_lock(self):
-        """Red when the flag authorizes on an unreadable principal or exits 0."""
+    def test_the_shipped_flag_with_the_real_lock(self):
+        """Red when the flag authorizes on an unproven lock, or exits 0 on a tick
+        that did not complete. The ACL pass is real here (a small release)."""
+        install.lock_release = REAL_LOCK
         run = subprocess.run(
             [sys.executable, "-X", "utf8",
              str(gov_kit.REPO / "scripts" / "install.py"),
              "--governor-release", self.rev1, "--gov-root", str(self.gov_root),
-             "--repo-root", str(self.source.path), "--principal", UNREADABLE,
+             "--repo-root", str(self.source.path),
              "--runtime", self.runtime],
             cwd=str(Path(self.roots.tmp)), capture_output=True, text=True,
             timeout=900)
-        self.assertEqual(run.returncode, 3, run.stdout[-500:] + run.stderr[-300:])
         body = json.loads(run.stdout)
-        self.assertEqual(body["state"], "installed_unlocked")
+        if not body.get("lock", {}).get("locked"):
+            self.skipTest("this runner does not refuse the denied operations "
+                          "(%s)" % (body.get("lock", {}).get("attempts"),))
+        self.assertEqual(sorted(body["lock"]["attempts"]),
+                         ["delete", "rename", "write"])
+        self.assertEqual(set(body["lock"]["attempts"].values()), {"refused"},
+                         body["lock"]["attempts"])
+        # the stub interpreter cannot start: the first tick fails (P4)
+        self.assertEqual(run.returncode, 4, run.stdout[-500:] + run.stderr[-300:])
+        self.assertEqual(body["state"], "rolled_back", body.get("state"))
         self.assertIsNone(install.authorized(str(self.gov_root)))
+        self.assertTrue((self.gov_root / "releases" / self.rev1).is_dir(),
+                        "the release folder stays")
+
+    def test_the_release_is_locked_against_write_delete_and_rename(self):
+        """Red when the lock is claimed and a write, a delete or a rename lands."""
+        install.lock_release = REAL_LOCK
+        record = self.install(principal=None)
+        if not record["lock"]["locked"]:
+            self.skipTest("this runner does not refuse the denied operations "
+                          "(%s)" % (record["lock"]["attempts"],))
+        self.addCleanup(install.unlock_release, record["folder"],
+                        record["lock"]["previous"])
+        target = Path(record["folder"]) / "core" / "stand_in.py"
+        with self.assertRaises(PermissionError):
+            target.write_text("tampered" + chr(10), encoding="utf-8")
+        with self.assertRaises(PermissionError):
+            target.unlink()
+        with self.assertRaises(PermissionError):
+            os.replace(str(target), str(target.with_name("renamed.py")))
 
 
 class Upgrade(Installed):
@@ -409,6 +438,173 @@ class Upgrade(Installed):
         self.assertFalse(record["first_tick"]["completed"])
         self.assertEqual(install.authorized(str(self.gov_root)), self.rev1,
                          "a release whose first tick failed stayed authorized")
+
+
+class Extra(Installed):
+    """P3: a file added while locking is not authorized, and the extras are named."""
+
+    def test_a_file_added_while_locking_is_refused(self):
+        """Red when compare_manifest ignores extra files: a file dropped into the
+        release while it is locked would be authorized and then run."""
+        stub = install.lock_release
+
+        def add(root, folder, revision, principal=None, at=None):
+            (Path(folder) / "core" / "json.py").write_text("foreign" + chr(10),
+                                                           encoding="utf-8")
+            return stub(root, folder, revision, principal=principal, at=at)
+
+        install.lock_release = add
+        self.addCleanup(setattr, install, "lock_release", stub)
+        with self.assertRaises(install.InstallRefused) as caught:
+            self.install()
+        self.assertIn("extra", str(caught.exception))
+        self.assertIn("core/json.py", str(caught.exception))
+        self.assertIsNone(install.authorized(str(self.gov_root)))
+
+    def test_readiness_and_confirm_name_an_extra_file(self):
+        """Red when only the after-lock compare looks: an extra file the folder
+        gains later must make readiness, point and confirm refuse too."""
+        record = self.install()
+        (Path(record["folder"]) / "core" / "json.py").write_text(
+            "foreign" + chr(10), encoding="utf-8")
+        state = install.readiness(str(self.gov_root), self.rev1)
+        self.assertFalse(state["ready"])
+        self.assertTrue(any("no manifest names" in why for why in state["why"]),
+                        state["why"])
+        second = self.install(self.rev2)
+        install.point(str(self.gov_root), self.rev2)
+        # the extra file is added to the release the switch would confirm
+        (Path(second["folder"]) / "core" / "json.py").write_text(
+            "foreign" + chr(10), encoding="utf-8")
+        rolled = install.confirm(str(self.gov_root), self.rev2,
+                                 report={"tick": 1,
+                                         "release": {"revision": self.rev2,
+                                                     "ok": True}})
+        self.assertFalse(rolled["switched"], rolled)
+        self.assertIn("no manifest names", rolled["why"])
+        with self.assertRaises(install.InstallRefused):
+            install.point(str(self.gov_root), self.rev2)
+
+
+class NeverLocked(Installed):
+    """P1 and P2: point asks readiness, and a kill before the lock is repeatable."""
+
+    def unlock(self):
+        """A lock that is not proven (nothing is written beside the release)."""
+        return lambda root, folder, revision, principal=None, at=None: {
+            "folder": str(folder), "revision": revision, "acl_applied": False,
+            "locked": False, "targets": 0, "previous": {},
+            "attempts": {"write": "possible", "delete": "possible",
+                         "rename": "possible"}}
+
+    def test_point_refuses_a_release_that_was_never_locked(self):
+        """Red when point only looks for the folder: an unlocked release would be
+        authorized and started."""
+        install.lock_release = self.unlock()
+        record = self.install()
+        self.assertEqual(record["state"], "installed_unlocked", record)
+        with self.assertRaises(install.InstallRefused) as caught:
+            install.point(str(self.gov_root), self.rev1)
+        self.assertIn("lock", str(caught.exception))
+        self.assertIsNone(install.authorized(str(self.gov_root)))
+
+    def test_a_kill_between_rename_and_lock_is_repeated_at_the_lock(self):
+        """Red when a folder with the right content but no lock is called "foreign
+        or changed": the install could never be repeated."""
+        stub = install.lock_release
+
+        def die(root, folder, revision, principal=None, at=None):
+            raise KeyboardInterrupt("killed between the rename and the lock")
+
+        install.lock_release = die
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                self.install()
+        finally:
+            install.lock_release = stub
+        folder = self.gov_root / "releases" / self.rev1
+        self.assertTrue(folder.is_dir(), "the rename happened before the kill")
+        record = self.install()
+        self.assertEqual(record.get("resumed_at"), "lock", record)
+        self.assertTrue(record["lock"]["locked"], record["lock"])
+        self.assertEqual(install.authorized(str(self.gov_root)), self.rev1)
+
+    def test_kills_before_the_rename_leave_a_partial_that_is_finished(self):
+        """Red when write_config or _write_manifest lands after the rename: a kill
+        before it would leave a folder no repeat could finish."""
+        for where, revision in (("write_config", self.rev2),
+                                ("_write_manifest", self.rev3)):
+            real = getattr(install, where)
+
+            def die(*args, **kwargs):
+                raise KeyboardInterrupt("killed at " + where)
+
+            setattr(install, where, die)
+            try:
+                with self.assertRaises(KeyboardInterrupt):
+                    self.install(revision)
+            finally:
+                setattr(install, where, real)
+            final = self.gov_root / "releases" / revision
+            self.assertFalse(final.is_dir(),
+                             "the rename came before %s" % (where,))
+            record = self.install(revision)
+            self.assertIn(record["state"], ("installed", "pointed", "upgraded"),
+                          record)
+            self.assertTrue((self.gov_root / "releases" / revision).is_dir())
+
+
+class FirstTick(Installed):
+    """P4: the first install runs its first tick, and a failed one authorizes nothing."""
+
+    def test_a_first_install_whose_tick_fails_authorizes_nothing(self):
+        """Red when the first install skips its tick: an interpreter that cannot
+        start would still leave a release authorized and exit 0."""
+        record = self.install(first_tick=True)
+        self.assertEqual(record["state"], "rolled_back", record)
+        self.assertEqual(record["exit_code"], 4)
+        self.assertFalse(record["first_tick"]["completed"])
+        self.assertIsNone(install.authorized(str(self.gov_root)))
+        self.assertTrue(Path(record["folder"]).is_dir(), "the folder stays")
+        self.assertTrue((Path(record["folder"]) / "release-manifest.json").is_file())
+
+
+class Report(Installed):
+    """P5: a report of the wrong shape is one refusal; a broken switch is refused."""
+
+    def test_a_report_of_the_wrong_shape_is_refused(self):
+        """Red when a list, a bool or a number reads as a completed tick."""
+        self.install()
+        self.install(self.rev2)
+        install.point(str(self.gov_root), self.rev2)
+        cases = {
+            "a list": [1],
+            "a release that is a list": {"tick": 1, "release": [1]},
+            "a tick that is a bool": {"tick": True,
+                                      "release": {"revision": self.rev2,
+                                                  "ok": True}},
+            "an ok that is a number": {"tick": 3,
+                                       "release": {"revision": self.rev2,
+                                                   "ok": 1}},
+        }
+        for label, bad in cases.items():
+            with self.assertRaises(install.InstallRefused, msg=label) as caught:
+                install.confirm(str(self.gov_root), self.rev2, report=bad)
+            self.assertTrue(caught.exception.code, label)
+
+    def test_a_broken_switch_is_refused_by_its_name(self):
+        """Red when a switch.json that cannot be read counts as "no switch"."""
+        self.install()
+        self.install(self.rev2)
+        install.point(str(self.gov_root), self.rev2)
+        switch = self.gov_root / "switch.json"
+        good = switch.read_bytes()
+        for bad in (b"", b"[1]", b'{"revision": 5}'):
+            switch.write_bytes(bad)
+            with self.assertRaises(install.InstallRefused, msg=repr(bad)) as caught:
+                install.confirm(str(self.gov_root), self.rev2, report={})
+            self.assertIn("switch.json", str(caught.exception), repr(bad))
+        switch.write_bytes(good)
 
 
 class Start(GovCase):

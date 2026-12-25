@@ -270,6 +270,28 @@ class Shipped(_Case):
                          "the fake's marker appeared: the fake delegate ran")
 
 
+class Required(_Case):
+    """P6: a required name is one this launch must inject, never one inherited."""
+
+    def test_a_required_name_is_only_satisfied_by_the_injection(self):
+        """Red when an inherited value satisfies `required`: whoever forgets
+        `credentials=` would hand the child a stale token (review b.py)."""
+        environ = dict(self.environ)
+        environ[TOKEN] = "a-stale-inherited-value"
+        with self.assertRaises(worker.WorkerRefused) as caught:
+            self.launch(environ=environ, allowlist=[TOKEN], required=(TOKEN,),
+                        injected={}, credentials=())
+        self.assertEqual(caught.exception.code, ifc.CHECK_REFUSED)
+        self.assertIn(TOKEN, str(caught.exception))
+        self.assertFalse((self.workspace / "probe.json").exists(),
+                         "the delegate was started for a required credential "
+                         "nobody injected")
+        run = self.launch(environ=environ, allowlist=[TOKEN], required=(TOKEN,),
+                          injected={TOKEN: SECRET}, credentials=())
+        self.assertEqual(run["state"], "completed", run)
+        self.assertEqual(self.probe()["credential_length"], len(SECRET))
+
+
 class Allowlist(GovCase):
     """The worker's base name list, against the delegate's own."""
 
