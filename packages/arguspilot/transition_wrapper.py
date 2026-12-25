@@ -69,9 +69,12 @@ CONTROLS = ("ctl-s6-owner-source", "ctl-s6-source-author",
 SOURCE_NOT_FOUND = "source_not_found"
 SOURCE_NOT_OWNER = "source_not_owner"
 NOT_AN_OWNER_ACT = "not_an_owner_act"
+ACT_ALREADY_USED = "act_already_used"
+OWNER_SPOKE_AGAIN = "owner_spoke_again"
 READ_BACK_MISMATCH = "read_back_mismatch"
 REFUSALS = set(ifc.CODES) | {SOURCE_NOT_FOUND, SOURCE_NOT_OWNER, NOT_AN_OWNER_ACT,
-                             READ_BACK_MISMATCH}
+                             READ_BACK_MISMATCH, ACT_ALREADY_USED,
+                             OWNER_SPOKE_AGAIN}
 CONFIRMED = "CONFIRMED"
 IN_DOUBT = "IN_DOUBT"
 NOT_CONFIRMED = "NOT_CONFIRMED"
@@ -127,6 +130,23 @@ def _text(call, name, value, required=False):
         raise WrapperRefused(call, ifc.ARGUMENT_MISSING,
                              "no %s given" % name)
     return value
+
+
+def _intent_in(body):
+    """The intent key a posted body carries on its last line, or "another write"."""
+    for line in reversed((body or "").splitlines()):
+        line = line.strip()
+        if line.startswith("bvh:"):
+            return line
+    return "another write"
+
+
+def _later(one, other):
+    """Is comment id `one` later than `other`? Numbers when both are numbers."""
+    try:
+        return int(one) > int(other)
+    except (TypeError, ValueError):
+        return str(one) > str(other)
 
 
 def _capture(value):
@@ -185,6 +205,7 @@ class TransitionWrapper:
                                  "%r is not a ticket state %s; nothing is written"
                                  % (state, list(schema.TICKET_STATES)))
         source, comment = self._approval(key, source_id, record_hash)
+        self._one_use(key, source, intent_key)
         note = jira_adapter.transition_note(key, state, source)
 
         def call(gated, intent):
@@ -192,7 +213,8 @@ class TransitionWrapper:
 
         out = self._writer.send(
             self._adapter, call, kind="status_write", target=key, body=note,
-            key=intent_key, ticket_key=ticket_key or key)
+            key=intent_key, ticket_key=ticket_key or key,
+            call_checks_history=True)
         intent = out.intent
         if intent.state != "CONFIRMED":
             return Outcome(key=key, requested=state, state=IN_DOUBT,
@@ -225,6 +247,19 @@ class TransitionWrapper:
                        source_id=source, author_id=comment.author_id,
                        evidence=capture, why=out.why)
 
+    def _one_use(self, key, source, intent_key):
+        """One owner act, one intent: the source on the ticket names its own write."""
+        for other in self._adapter.read_comments(key):
+            body = other.body or ""
+            if source not in body or intent_key in body:
+                continue
+            if other.comment_id == source.rsplit(":", 1)[-1]:
+                continue
+            raise WrapperRefused(
+                "transition", ACT_ALREADY_USED,
+                "%s was already used by the write %s on %s: one act is one use"
+                % (source, _intent_in(body), key))
+
     def _approval(self, key, source_id, record_hash=None):
         """The owner's DONE line for this ticket and this record, or a refusal."""
         try:
@@ -254,6 +289,16 @@ class TransitionWrapper:
                 "%s was written by %r, not by the owner account"
                 % (source, comment.author_id))
         acts = owner_lines.acts_in(comment, author_id=self._owner_account)
+        later = [one for one in comments
+                 if one.author_id == self._owner_account
+                 and _later(one.comment_id, comment.comment_id)
+                 and one.comment_id != comment.comment_id]
+        if later:
+            raise WrapperRefused(
+                "transition", OWNER_SPOKE_AGAIN,
+                "the owner wrote again on %s after %s (%s): the newest word is read, "
+                "and this one is not the act"
+                % (key, source, later[-1].comment_id))
         if owner_lines.done_for(acts, key, record_hash) is None:
             raise WrapperRefused(
                 "transition", NOT_AN_OWNER_ACT,

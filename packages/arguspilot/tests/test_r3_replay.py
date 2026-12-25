@@ -198,8 +198,33 @@ class R3(unittest.TestCase):
         self.assertEqual(entry["rows"], 41)
         self.assertIn("INCOMPLETE", result["runner_verdict"], result)
 
+    def test_the_list_and_a_waiver_come_from_the_owner_only(self):
+        base = {"schema": closure_scope.MEMBERSHIP_SCHEMA, "family": "R3",
+                "fixture": "R3-x", "members": [{"id": "1", "state": "open"}]}
+        for wrong in (dict(base, confirmed_by="lead"), dict(base, confirmed_by=""),
+                      dict(base, confirmed_by="owner", members=[
+                          {"id": "1", "state": "waived", "waived_by": "lead"}]),
+                      dict(base, confirmed_by="owner", members=[
+                          {"id": "1", "state": "waived"}])):
+            with self.assertRaises(closure_scope.ScopeRefused) as ctx:
+                closure_scope.membership_document(wrong)
+            self.assertEqual(ctx.exception.code,
+                             closure_scope.MEMBERSHIP_UNREADABLE, wrong)
+
+    def test_the_live_leg_takes_the_owners_list_not_the_ready_list(self):
+        members = [{"id": "101"}, {"id": "102"}, {"id": "103"}]
+        state = {"101": {"state": "merged"}, "102": {"state": "assigned"},
+                 "103": {"state": "open"}}
+        document = closure_scope.membership_document(
+            closure_scope.membership_from(members, state, "owner"))
+        self.assertEqual(closure_scope.scope_reduction(document), ["103"])
+        again = closure_scope.membership_from(members, {"103": {"state": "merged"}},
+                                              "owner")
+        document = closure_scope.membership_document(again)
+        self.assertEqual(closure_scope.scope_reduction(document), ["101", "102"])
+
     def test_the_live_leg_reads_the_ready_list_and_the_assignments(self):
-        ready = ["101", "102", "103"]
+        ready = [{"id": "101"}, {"id": "102"}, {"id": "103"}]
         state = {"101": {"merged_at_ms": 10, "state": "merged"},
                  "102": {"assigned_at_ms": 11, "state": "assigned"},
                  "103": {"state": "open"}}

@@ -535,7 +535,8 @@ class RemoteWriter:
     # -- the key and the attempt -------------------------------------------
     def begin(self, adapter, kind, target, body="", key=None, ticket_key=None,
               run_id=None, key_placement="comment:last-line", created_by=None,
-              expected_version=None, intended=None, state_before=None):
+              expected_version=None, intended=None, state_before=None,
+              store_intended=True):
         self._require_gated(adapter, "begin")
         if kind not in KINDS:
             raise RemoteWriteRefused("begin", ifc.ARGUMENT_MISSING,
@@ -571,6 +572,10 @@ class RemoteWriter:
         stand_value = (intended if intended is not None
                        else (body_hash(body) if kind == "field_write"
                              else (body if kind == "status_write" else None)))
+        if not store_intended:
+            # D1: a caller whose call checks the platform's own history declares
+            # it, and the intent stores no intended state — no state rule applies
+            stand_value = None
         candidate = Intent(
             intent_id=intent_id, key=key, kind=kind, state="INTENDED",
             target=target, key_placement=key_placement, ticket_key=ticket_key,
@@ -1318,7 +1323,8 @@ class RemoteWriter:
 
     def send(self, adapter, call, *, kind, target, body="", key=None,
              ticket_key=None, run_id=None, key_placement="comment:last-line",
-             ttl_seconds=60, expected_version=None):
+             ttl_seconds=60, expected_version=None,
+             call_checks_history=False):
         """One write. Withdraw only on the gate's own refusal before entry;
         every other failure is doubt, and after entry this never raises.
 
@@ -1336,19 +1342,35 @@ class RemoteWriter:
                 "send", ifc.ARGUMENT_MISSING,
                 "a field write stands on the version it read: pass "
                 "expected_version, or nothing is begun and nothing is sent")
-        # a status write's body is the state it sets: its settle reads the
-        # ticket back, so a transition that landed while the search lags is
-        # never called absent and never sent twice
-        intended = (body if kind == "status_write"
-                    and isinstance(adapter, outbound_gate.GatedTrackerAdapter)
-                    else None)
-        stand_version = (expected_version if kind == "field_write" else None)
+        # A status write's body is the state it sets, and its settle reads the
+        # ticket back, so a transition that landed while the search lags is never
+        # called absent and never sent twice. A caller that sets
+        # `call_checks_history=True` declares that its own call reads the
+        # platform's history first and never makes a transition that is already
+        # there: then no intended state is stored and no state rule applies, in
+        # send, settle and reconcile alike, so a platform whose proof is a note
+        # (not the state text) is not kept in doubt for ever. The default,
+        # False, is the state rule. Either way, another value for one stored key
+        # is refused.
+        status = (kind == "status_write"
+                  and isinstance(adapter, outbound_gate.GatedTrackerAdapter))
         before = None
-        if intended is not None:
+        intended = (body if status and not call_checks_history else None)
+        if status and not call_checks_history:
             try:
                 before = getattr(adapter.read_ticket(target), "state", None)
             except Exception:
                 before = None
+            if before is None:
+                # D2: with the state rule on, a state that cannot be read means
+                # nothing is begun and nothing is sent; the call may be tried
+                # again (it changed nothing)
+                raise RemoteWriteRefused(
+                    "send", ifc.ADAPTER_UNKNOWN,
+                    f"the state of {target!r} before the write could not be "
+                    f"read, so its settle could not tell a landing from another "
+                    f"transition: nothing is begun and nothing is sent")
+        stand_version = (expected_version if kind == "field_write" else None)
         if isinstance(ttl_seconds, bool) or not isinstance(
                 ttl_seconds, (int, float)) or not math.isfinite(
                     float(ttl_seconds)) or ttl_seconds <= 0:
@@ -1369,7 +1391,7 @@ class RemoteWriter:
                     ticket_key=ticket_key, run_id=run_id,
                     key_placement=key_placement,
                     expected_version=stand_version, intended=intended,
-                    state_before=before)
+                    state_before=before, store_intended=not call_checks_history)
                 if mode == "confirmed":
                     return WriteOutcome(intent, result, False,
                                         "already confirmed; the stored result")

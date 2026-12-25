@@ -658,6 +658,7 @@ class BenchTracker:
                 "unwritable_field": "estimate",
                 "second_ticket_key": "PROJ-8",
                 "field_name": "assignment",
+                "raw_states": {"PROJ-1": "In Progress"},
                 "tracker_settings": {"done_statuses": "present",
                                      "owner_only:Done": "present",
                                      "owner_only:Won't Do": "present",
@@ -666,8 +667,8 @@ class BenchTracker:
 
     def __init__(self):
         self.tickets = {
-            "PROJ-1": ifc.TicketView("PROJ-1", "CODING", 2, title="a ticket",
-                                     body="the body"),
+            "PROJ-1": ifc.TicketView("PROJ-1", "In Progress", 2,
+                                     title="a ticket", body="the body"),
             "PROJ-7": ifc.TicketView("PROJ-7", "CODING", 1,
                                      dependencies=("PROJ-1",)),
             "PROJ-8": ifc.TicketView("PROJ-8", "CODING", 1),
@@ -714,7 +715,8 @@ class BenchTracker:
         page = query.get("page") or 1
         size = query.get("page_size") or 50
         board = [self.tickets[key] for key in query["keys"]
-                 if key in self.tickets and self.tickets[key].state != "DONE"]
+                 if key in self.tickets
+                 and key not in ("PROJ-2", "PROJ-3", "PROJ-9")]
         return board[(page - 1) * size:page * size]
 
     def read_settings(self):
@@ -806,6 +808,12 @@ class BenchTracker:
         if not intent_key:
             raise ifc.InterfaceRefused("TrackerAdapter", "transition",
                                        ifc.INTENT_KEY_REQUIRED)
+        current = self.tickets[key].state
+        if current == "In Progress":
+            current = "CODING"
+        if not suite._moves(current, state):
+            raise ifc.InterfaceRefused("TrackerAdapter", "transition",
+                                       ifc.ILLEGAL_TRANSITION, state)
         self.keys[intent_key] = ifc.Found(intent_key, "t-1", "transition")
         return ifc.Delivery("written", key=intent_key)
 
@@ -1257,7 +1265,7 @@ class ReadinessSettingsAndReplayTest(unittest.TestCase):
             def list_ready(self, query):
                 if (query.get("page") or 1) == 2:
                     return [self.tickets["PROJ-1"]]
-                return super().list_ready(dict(query, page=1, page_size=50))
+                return super().list_ready(dict(query, page=1, page_size=2))
 
         self.fails(Stale(), "TrackerAdapter",
                    "every page of the board is offered, nothing judged",
@@ -1302,6 +1310,23 @@ class ReadinessSettingsAndReplayTest(unittest.TestCase):
         self.fails(PagesFirst(), "TrackerAdapter",
                    "every page of the board is offered, nothing judged",
                    "are finished or not in the selection")
+
+    def test_a_board_that_rewrites_the_status_text_fails(self):
+        class Lowered(BenchTracker):
+            """Answers the board in lower case: the platform's text, rewritten."""
+
+            def list_ready(self, query):
+                return [dataclasses.replace(ticket,
+                                            state=ticket.state.lower())
+                        for ticket in super().list_ready(query)]
+
+            def read_ticket(self, key):
+                view = super().read_ticket(key)
+                return dataclasses.replace(view, state=view.state.lower())
+
+        self.fails(Lowered(), "TrackerAdapter",
+                   "every page of the board is offered, nothing judged",
+                   "the tracker's own text, unchanged")
 
     def test_a_board_that_loses_the_state_or_the_dependencies_fails(self):
         class Bare(BenchTracker):

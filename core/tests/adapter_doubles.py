@@ -382,7 +382,7 @@ class StrictTracker:
 
     def __init__(self):
         self.tickets = {
-            TICKET: ifc.TicketView(TICKET, "CODING", 0,
+            TICKET: ifc.TicketView(TICKET, "In Progress", 0,
                                    title="the seeded ticket", body="the body"),
             "PROJ-2": ifc.TicketView("PROJ-2", "CODING", 0),
             "PROJ-3": ifc.TicketView("PROJ-3", "CODING", 0,
@@ -415,6 +415,7 @@ class StrictTracker:
                 "unwritable_field": "estimate",
                 "second_ticket_key": "PROJ-3",
                 "field_name": "assignment",
+                "raw_states": {TICKET: "In Progress"},
                 "tracker_settings": {"done_statuses": "present",
                                      "owner_only:Done": "present",
                                      "owner_only:Won't Do": "present",
@@ -446,7 +447,8 @@ class StrictTracker:
         page = query.get("page") or 1
         size = query.get("page_size") or 50
         board = [self.tickets[key] for key in query["keys"]
-                 if key in self.tickets and self.tickets[key].state != "DONE"]
+                 if key in self.tickets
+                 and key not in ("PROJ-6", "PROJ-8", "PROJ-9")]
         return board[(page - 1) * size:page * size]
 
     def read_settings(self):
@@ -542,7 +544,8 @@ class StrictTracker:
             raise ifc.InterfaceRefused("TrackerAdapter", "transition",
                                        ifc.INTENT_KEY_REQUIRED)
         ticket = self._ticket(key)
-        if not _transition_allowed(ticket.state, state):
+        current = "CODING" if ticket.state == "In Progress" else ticket.state
+        if not _transition_allowed(current, state):
             raise ifc.InterfaceRefused("TrackerAdapter", "transition",
                                        ifc.ILLEGAL_TRANSITION, state)
         self.tickets[key] = ifc.TicketView(
