@@ -113,6 +113,62 @@ never does:
     writes `versions.lock.json`; a new version arrives only as a reviewed commit,
     and until it does the governor is down and says why.
 
+### It moved again: 2.10.2 to 2.11.0
+
+On 2026-12-25 the app updated itself from 2.10.2 to 2.11.0 and the preflight
+refused again. The measurement (lane S-LOCK) found no used call with a changed
+route, method or body schema. The table had already been made from the 2.11.0
+description (S7a-A), so regenerating it from the running host plus the 2.10.2
+description reproduced the committed file; the answer changes it carries are
+`meta`'s new `prompt_submit_ack` capability, `prompt`'s answer (the status enum
+is now only `queued`, `submitted` is required, `aborted` is added, `turn_id` is
+dropped), and `turns`' typed `prompt_ids`.
+
+One request rule changed and broke the stop: 2.11.0 refuses a POST with an
+empty body under a JSON content-type (`50001`), so the adapter's `abort`, which
+sent no body, never reached the host and every queued prompt survived. `abort`
+now sends `{}`; the fake refuses an empty JSON body the same way and answers an
+abort of the running prompt as 2.11.0 does (`{"aborted": true}`, turn
+`interrupted`), and the test is red before the repair and green after. S3's
+`abort` difference sentence stays as the 2.10.1 fact: a started prompt answered
+`aborted: false` there; on 2.11.0 it answers `{"aborted": true}` and its turn
+reads `interrupted`, and an id that already ended answers 40402.
+
+The stop line still has the shape S3 found: a bare `:cancel` stops the blocked
+turn and its process tree but leaves the prompt queue to start a new turn, and
+on 2.11.0 that queued turn ran to completion. `:abort` each queued prompt, then
+`:cancel`, still ends quiet (measured), and the shipped adapter's cancel of a
+running blocked turn reads `interrupted` with no helper left.
+
+What a later self-update costs — this is the whole procedure, and it writes no
+lock by itself:
+
+1. Fetch the running host's `/openapi.json` and regenerate the table with the
+   shipped script, passing the previous description so both versions are named:
+   `python packages/arguspilot/host_api_table.py <new-host-api.json>
+   packages/arguspilot/host_api_table.json <previous-host-api.json>`. Read the
+   diff: only what the new version serves may change, and every S3 difference
+   line stays unless a live measurement drops it.
+2. Re-run the session spike against the running host — one parent, two
+   children, one grandchild, one bystander, the model named at create — and
+   compare each S3 acceptance line with the receipt. A line that is not
+   measured is not a pass.
+3. Drive `session_host` against the running host with a session of your own:
+   `meta`, `create`, `bind`, `prompt`, `session`, `cancel`, `release`; a cancel
+   of a running blocked turn must read `interrupted` and leave no helper; and
+   aborting the running prompt must read `done`. Then drive the shipped
+   `gov.stop.stop` with two queued marker prompts: every queued prompt gone,
+   activity quiet and no marker at +305 s; a third prompt sent between its
+   listing and its cancel must be seen by the read-back (not quiet is not
+   done).
+4. Only then move `versions.lock.json` and the `core__preflight` control seed
+   (the old version locked, the new one observed, the twin on the new version)
+   in one reviewed commit. Nothing here writes the lock.
+
+The regeneration is one command and seconds; the spike is the cost — a blocked
+turn, the queue/cancel observations and the five-minute marker wait put a full
+run at roughly half an hour.
+
 ## Red proofs
 
 `lanes/s1/S7a-C-red-p5.log` (ten mutations) and `lanes/s1/S7a-C-red-p6.log`

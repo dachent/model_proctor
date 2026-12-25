@@ -2,13 +2,14 @@
 """host_api_table — the one table of the host calls this adapter makes.
 
 The table is **made by a script** from the host's own API description
-(`host-api.json`, served as `/openapi.json`, version 2.10.2 on this machine) and
+(`host-api.json`, served as `/openapi.json`, version 2.11.0 on this machine) and
 reduced to the calls used here; it is committed beside this module as
 `host_api_table.json`. The adapter and the fake host both read it: the fake
 checks every request and every answer against the schemas in it.
 
-**`$ref`s are resolved** under the description's top-level `schemas` key (97 of
-them), inlined to a bounded depth, so the table carries the answer and body
+**`$ref`s are resolved** under the description's schemas — the top-level
+`schemas` key 2.10.2 served, or `components.schemas` as 2.11.0 serves it (178
+there) — inlined to a bounded depth, so the table carries the answer and body
 schemas themselves and not only a list of keys.
 
 **Where S3 measured something else, S3 wins and the difference stands in the
@@ -99,8 +100,10 @@ DIFFERENCES = {
     ],
     "abort": [
         "S3 line 11: a queued prompt aborts with {\"aborted\": true} at "
-        "POST .../prompts/{prompt_id}:abort; a prompt that has started answers "
-        "aborted: false",
+        "POST .../prompts/{prompt_id}:abort. 2.10.1: a prompt that has started "
+        "answers aborted: false (S3). 2.11.0: the same case answers "
+        "{\"aborted\": true} and its turn reads interrupted within 3 s, and an "
+        "id that already ended answers 40402 (S-LOCK)",
     ],
     "cancel": [
         "S3 line 24: an idle session answers {\"cancelled\": false}, and cancel "

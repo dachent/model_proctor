@@ -2,7 +2,7 @@
   "schema": "bvh.versions/v1",
   "components": {
     "kimi_code": {
-      "version": "2.10.2",
+      "version": "2.11.0",
       "licence": "proprietary",
       "sha256": null,
       "source": "Kimi Code desktop host; the version is read from the host's instance file",

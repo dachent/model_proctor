@@ -97,12 +97,12 @@ def _fake(*, conn=None, leases=None, config=None, wait=None):
 
     token = "tok-fake-0123456789"
     fake = fake_host.FakeHost(server_id=config.get("instance_id") or "srv-fake",
-                              host_version="2.10.2", token=token)
+                              host_version="2.11.0", token=token)
     fake.start()
     instance = host_instances.Instance(
         server_id=fake.server_id if hasattr(fake, "server_id") else "srv-fake",
         host="127.0.0.1", port=fake.port, pid=os.getpid(),
-        token=token, host_version="2.10.2", started_at=0.0,
+        token=token, host_version="2.11.0", started_at=0.0,
         path="<memory>")
 
     class Fixed:

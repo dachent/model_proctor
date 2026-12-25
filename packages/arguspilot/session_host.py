@@ -2,7 +2,7 @@
 """session_host — the one adapter to the Kimi Code host's session API (SES-1).
 
 The calls are the host's own, from `host_api_table.json` (made by
-`host_api_table.py` from the description the host serves, version 2.10.2) and
+`host_api_table.py` from the description the host serves, version 2.11.0) and
 confirmed against the S3 receipt: `GET /api/v1/meta`, `GET /api/v1/sessions`,
 `POST /api/v1/sessions`, `GET /api/v1/sessions/{id}`,
 `POST /api/v1/sessions/{id}/profile`, `PUT /api/v1/sessions/{id}/prompts/{pid}`
@@ -990,8 +990,10 @@ class SessionHost:
         inst = self._instance(instance)
         self._guard_row(inst, sid)
         try:
-            data = self._call("abort", inst, sid=sid, prompt_id=prompt_id,
-                              bearer=bearer)
+            # 2.11.0 refuses an empty body under a JSON content-type (50001),
+            # so the abort carries the empty object the table describes.
+            data = self._call("abort", inst, body={}, sid=sid,
+                              prompt_id=prompt_id, bearer=bearer)
         except SessionHostRefused as exc:
             if exc.code == ifc.ADAPTER_UNKNOWN:
                 return _outcome("abort", "unknown", detail=str(exc.detail),
