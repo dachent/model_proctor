@@ -503,9 +503,11 @@ class Failure(NamedTuple):
     call: str
     code: str
     detail: str
+    origin: str = None          # the call the exception named, when it names one
 
     def as_dict(self):
-        return {"call": self.call, "code": self.code, "detail": self.detail}
+        return {"call": self.call, "code": self.code, "detail": self.detail,
+                "origin": self.origin}
 
 
 def _guarded(call, function, *args, **kwargs):
@@ -522,7 +524,8 @@ def _guarded(call, function, *args, **kwargs):
     except Exception as exc:                   # noqa: BLE001 - one named failure
         return False, Failure(str(call),
                               getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN,
-                              "%s: %s" % (type(exc).__name__, str(exc)[:400]))
+                              "%s: %s" % (type(exc).__name__, str(exc)[:400]),
+                              getattr(exc, "call", None))
 
 
 def _key_of(document):
@@ -644,7 +647,30 @@ def tick(governor, report, comparison, at=None):
                 body["no_start"].append(one)
     if body["refused"] and not (body["started"] or body["woken"]):
         body["state"] = "refused"
+    elif not (body["started"] or body["woken"]) and _said_something(body):
+        # a tick that met a failure names it, even when nothing refused: a bare
+        # "ok" beside a leaked lease is the fault the lead's run found once
+        body["state"] = "named"
     return body
+
+
+def _said_something(body):
+    """Did this tick meet a failure it had to name? (a state that is not "ok")"""
+    if body.get("named"):
+        return True
+    for key in ("no_start", "settled"):
+        for one in body.get(key) or ():
+            if isinstance(one, dict) and (one.get("code")
+                                          or one.get("state") in
+                                          ("unresolved", "gone")):
+                return True
+    orphans = body.get("orphans")
+    if isinstance(orphans, dict) and orphans.get("named"):
+        return True
+    idle = body.get("idle")
+    if isinstance(idle, dict) and idle.get("named"):
+        return True
+    return False
 
 
 def _views(governor):
@@ -832,6 +858,15 @@ def _start_new(governor, target, stamp, model=None, plan=None):
                           "back: %r" % (_intent_body.detail, dropped)}
     ok, binding = _guarded("bind %s" % target.key, governor.host.bind,
                            target.lane, lease.lease_id, slot_key, model=model)
+    if not ok and binding.origin in ("release", "release_slot"):
+        # the create was answered plainly and only its clean-up failed: the
+        # start did not happen, so the intent closes and everything goes back
+        _record_intent(governor, target.lane, lease.lease_id, slot_key,
+                       "not_landed", stamp)
+        dropped = _drop_lease(governor, lease, slot_key, target.lane)
+        return {"target": target.key, "state": "refused", "code": binding.code,
+                "detail": "the start did not land and its clean-up was refused: "
+                          "%s" % binding.detail, "dropped": dropped}
     if not ok:
         # a create whose reply never came back is unknown, never "not done"
         # (S7a-A's outcome rule): the intent, the slot and the lease all stay and
@@ -1124,6 +1159,18 @@ def _settle_start(governor, lane, view, stamp):
         _record_intent(governor, lane, "", slot_key or "", "closed", stamp)
         return {"lane": lane, "state": "closed", "detail": "an intent with no "
                                                           "lease id"}
+    lease = governor.store().connection().execute(
+        "SELECT state FROM leases WHERE id=?", (intent_id,)).fetchone()
+    if lease is None or lease["state"] != "held":
+        # the lease that would have made this start is gone: the start did not
+        # happen, so the intent closes here and the lane may start afresh. To
+        # ask the host about a lease the store no longer holds is to wait 600 s
+        # for an answer that cannot come.
+        _record_intent(governor, lane, intent_id, slot_key, "not_landed", stamp)
+        dropped = _drop_lease(governor, _Lease(intent_id), slot_key, lane)
+        return {"lane": lane, "state": "closed", "code": ifc.LEASE_NOT_HELD,
+                "detail": "its lease is not held, so the start never happened",
+                "dropped": dropped}
     ok, binding = _guarded("settle %s" % lane, governor.host.reconcile,
                            intent_id, lane=lane, slot_key=slot_key,
                            slot_id=view.slot_id)

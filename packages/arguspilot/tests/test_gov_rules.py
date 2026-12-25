@@ -721,3 +721,73 @@ class NewerStore(GovCase):
         self.assertEqual(events, 1, "one page event in the ledger, not six")
         self.assertEqual(len(tracker.comments.get(adapter_doubles.TICKET, [])),
                          1, "and no second comment when the store is back")
+
+
+class LeakOnce(GovCase):
+    """One refused store call at a start: named, and healed in two honest ticks."""
+
+    def _flaky(self, governor, name, code=ifc.LOCK_HELD):
+        """The first call of `name` on the lease store refuses with `code`."""
+        store = governor.leases()
+        real = getattr(store, name)
+        seen = {"n": 0}
+
+        def flaky(*args, **kwargs):
+            seen["n"] += 1
+            if seen["n"] == 1:
+                raise ifc.InterfaceRefused("LeaseStore", name, code, "busy")
+            return real(*args, **kwargs)
+
+        setattr(store, name, flaky)
+        self.addCleanup(lambda: setattr(store, name, real))
+        return seen
+
+    def _healed(self, governor):
+        """One session lease, one slot, one session — and the tick says so."""
+        for _ in range(2):
+            self.tick(governor)
+        held = [one for one in governor.leases().held()
+                if one.kind == "session"]
+        slots = governor.leases().held_slots()
+        self.assertEqual(len(held), 1, [(one.lease_id, one.scope) for one in held])
+        self.assertEqual(len(slots), 1, [one.slot_id for one in slots])
+        self.assertEqual(len(self.host(governor).sessions), 1,
+                         list(self.host(governor).sessions))
+
+    def test_a_refused_lease_release_is_named_and_heals(self):
+        governor = self.governor()
+        host = self.host(governor)
+        self._flaky(governor, "release")
+        host.error = (40001, "no")                 # the create does not land
+        host.error_on = "create"
+        report = self.tick(governor)
+        named = [one for one in report.dispatch["refused"]]
+        self.assertTrue(named, report.dispatch)
+        self.assertNotEqual(report.dispatch["state"], "ok", report.dispatch)
+        self.assertIn(ifc.LOCK_HELD, json.dumps(named),
+                      "the refused release is named with its own code: %r"
+                      % (named,))
+        self._healed(governor)
+
+    def test_a_refused_slot_release_is_named_and_heals(self):
+        governor = self.governor()
+        host = self.host(governor)
+        self._flaky(governor, "release_slot")
+        host.error = (40001, "no")
+        host.error_on = "create"
+        report = self.tick(governor)
+        said = json.dumps(report.dispatch["refused"] + report.dispatch["named"]
+                          + report.dispatch["no_start"])
+        self.assertIn(ifc.LOCK_HELD, said, said)
+        self.assertNotEqual(report.dispatch["state"], "ok", report.dispatch)
+        self._healed(governor)
+
+    def test_a_refused_slot_take_is_named_and_heals(self):
+        governor = self.governor()
+        self._flaky(governor, "acquire_slot")
+        report = self.tick(governor)
+        said = json.dumps(report.dispatch["refused"] + report.dispatch["named"]
+                          + report.dispatch["no_start"])
+        self.assertIn(ifc.LOCK_HELD, said, said)
+        self.assertNotEqual(report.dispatch["state"], "ok", report.dispatch)
+        self._healed(governor)
