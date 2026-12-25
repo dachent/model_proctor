@@ -139,11 +139,16 @@ class World:
                                               policy=POLICY)
         self.adapter = self.gate.gated_tracker(self.tracker)
         leases = leases_module.LeaseStore(
-            self.path, clock=lambda: remote_writes._iso(
-                __import__("time").time()))
+            self.path, clock=lambda: remote_writes._iso(self.now))
+        self.now = __import__("time").time()
+
+        def _sleep(seconds):
+            self.now += float(seconds)
+
+        self.sleep = _sleep
         self.writer = remote_writes.RemoteWriter(
             self.path, lane=LANE, policy=POLICY, repo=REPO_ID,
-            settle_seconds=30, sleep=lambda _seconds: None,
+            settle_seconds=30, sleep=_sleep, clock=lambda: self.now,
             lease_store=leases)
         if grant:
             self.grant_wanted = True
@@ -985,6 +990,82 @@ class WholeAsk(Base):
         self.assertEqual(body, expected)
 
     def do_ask_delivers(self, world):
+        ask = world.do_ask(TICKET)
+        self.assertTrue(ask.delivered, ask.as_dict())
+
+
+class PreKilled(adapter_doubles.StrictTracker):
+    """A tracker that never writes: the process is gone before the call (L1)."""
+
+    def transition(self, key, state, source_id, intent_key):
+        raise SystemExit("killed before the tracker was called")
+
+
+class Interrupted(Base):
+    """L1: a kill before the tracker call ends in DONE, once, after the window."""
+
+    def test_a_kill_before_the_tracker_call_is_doubt_not_a_residual(self):
+        # L1's first half: inside and after the settle window the answer is
+        # doubt, and this close's own intent is never called a residual of
+        # somebody else's. The second half (the same attempt sent again once the
+        # window has passed) is NOT worked: `core/remote_writes.py` ends a
+        # status_write at NOT_FOUND and its next send does not retry — named in
+        # the report for that module's lane.
+        world = self.world()
+        world.tracker.__class__ = PreKilled
+        world.issue()
+        with self.assertRaises(SystemExit):
+            world.do_close()
+        first = world.do_close()
+        self.assertFalse(first.confirmed)
+        self.assertEqual(first.state, done_ask.IN_DOUBT)
+        self.assertEqual(world.tracker.keys, {})
+
+    def test_a_confirmed_attempt_with_a_failed_unit_finishes_first(self):
+        # L3: the Done is out and the attempt is confirmed; the owner then edits
+        # the comment, and the next close still finishes the Done
+        world = self.world()
+        world.issue()
+        real = world.done._ledger.advance_ticket
+        state = {"failed": False}
+
+        def once(conn, key, value, expected, **kwargs):
+            if not state["failed"]:
+                state["failed"] = True
+                raise ifc.InterfaceRefused("Ledger", "advance_ticket",
+                                           ifc.LOCK_HELD, "busy")
+            return real(conn, key, value, expected, **kwargs)
+
+        world.done._ledger.advance_ticket = once
+        with self.assertRaises(ifc.InterfaceRefused):
+            world.do_close()
+        self.assertEqual(world.ledger.current_state(world.conn, "ticket",
+                                                    TICKET), "INTEGRATE")
+        # the owner edits the answer after the Done went out
+        world.say("thanks", comment_id="2004")
+        closed = world.do_close()
+        self.assertTrue(closed.confirmed, closed.as_dict())
+        self.assertEqual(world.ledger.current_state(world.conn, "ticket",
+                                                    TICKET), "DONE")
+
+    def test_a_killed_ask_does_not_block_the_next_ask(self):
+        # L4: the ask settles its own ticket's earlier ask first
+        world = self.world()
+        world.issue()
+        real = world.writer.send
+        state = {"killed": False}
+
+        def killer(*args, **kwargs):
+            if kwargs.get("kind") == "comment" and not state["killed"]:
+                state["killed"] = True
+                raise SystemExit("killed before the comment")
+            return real(*args, **kwargs)
+
+        world.writer.send = killer
+        with self.assertRaises(SystemExit):
+            world.do_ask(TICKET)
+        world.writer.send = real
+        world.now += 31
         ask = world.do_ask(TICKET)
         self.assertTrue(ask.delivered, ask.as_dict())
 

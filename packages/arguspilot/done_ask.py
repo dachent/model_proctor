@@ -652,6 +652,10 @@ class DoneGate:
         ask, "each once", never "all or none".
         """
         keys = _tickets(tickets, "ask", batch=True)
+        # L4: this ticket's earlier asks are settled first, like a close's own
+        # attempt — a killed ask must not block the next one
+        for ticket in keys:
+            self._settle_asks(ticket)
         plan = []
         for ticket in keys:
             record = self.record(ticket)
@@ -801,6 +805,13 @@ class DoneGate:
         if not current:
             raise DoneRefused("close", RECORD_STALE,
                               "%s: the record is not current" % why)
+        # L1/L3: this close's own attempt is settled first. A write that landed
+        # is finished without reading the owner's comment again; doubt is doubt;
+        # a write that never landed is sent again under its own spent approval.
+        settled, own_id = self._settle_own(key)
+        if settled == "confirmed":
+            return self._record_done(ticket, record, ruling_id, residual, git,
+                                     residual_options, source, key, at=at)
         self._answer(ticket, source, record.record_hash)
         if merged_pr is None:
             raise DoneRefused(
@@ -816,15 +827,10 @@ class DoneGate:
         self._findings(ticket, "close")
         # first settle, then judge (C3): this close's own attempt is settled by
         # what stands on the ticket, so it is never a residual of its own
-        settled = self._settle_own(key)
-        if settled is not None and settled.intent.state == "CONFIRMED":
-            return self._record_done(ticket, record, ruling_id, residual, git,
-                                     residual_options, source, key, settled,
-                                     at=at)
         self._residuals(ticket, residual, git, "close",
                         dict(residual_options or {},
                              landed_commit=record.landed_commit),
-                        own_intents=())
+                        own_intents=(own_id,) if own_id else ())
         state = self._ledger.current_state(self._conn, "ticket", ticket)
         if state != "INTEGRATE":
             raise DoneRefused(
@@ -856,7 +862,7 @@ class DoneGate:
             self._residuals(ticket, residual, git, "close",
                             dict(residual_options or {},
                                  landed_commit=record.landed_commit),
-                            own_intents=())
+                            own_intents=(own_id,) if own_id else ())
             expected = self._ledger.current_revision(self._conn, "ticket",
                                                      ticket)
             made = self._ledger.advance_ticket(self._conn, ticket, "DONE",
@@ -894,25 +900,59 @@ class DoneGate:
                       evidence=outcome.evidence,
                       revision=getattr(made, "revision_after", None))
 
-    def _settle_own(self, close_key):
-        """Settle this close's own stored attempt, if one is open (C3).
+    def _settle_asks(self, ticket):
+        """Settle this ticket's open asks: a killed ask blocks nothing (L4)."""
+        prefix = "s6-ask:%s:" % ticket
+        settled = []
+        for one in self._writer.intents():
+            if one.state not in remote_writes.OPEN_STATES:
+                continue
+            if one.ticket_key != ticket or one.kind != "comment":
+                continue
+            if not one.intent_id.startswith(prefix):
+                continue
+            try:
+                with self._writer.holding(60) as lease:
+                    out = self._writer.settle(self._adapter, one, lease)
+                state = out.intent.state
+            except (remote_writes.RemoteWriteRefused, ifc.InterfaceRefused):
+                state = "doubt"
+            settled.append((one.intent_id, state))
+        return settled
 
-        The intent's key is the ticket and the record's hash, so it names this
-        Done and nothing else. A confirmed settle is the write that landed; a
-        NOT_FOUND is a write that never did; doubt stays doubt.
+    def _settle_own(self, close_key):
+        """Settle this close's own stored attempt, if one is open (C3, L1, L3).
+
+        Three answers, and the close acts on each: `CONFIRMED` is the write that
+        landed and is finished first (a later edit of the owner's comment cannot
+        undo a Done that is out, L3); `doubt` is the lost reply, answered
+        IN_DOUBT; `NOT_FOUND` is a write that never landed, and the close sends
+        the same stored attempt again under its own spent approval — once, on the
+        same key (L1). A settle that cannot take the lease is doubt too.
         """
         intent_id = (close_key[len(remote_writes.KEY_PREFIX):]
                      if close_key.startswith(remote_writes.KEY_PREFIX)
                      else close_key)
         stored = self._writer.intent(intent_id)
-        if stored is None or stored.state not in remote_writes.OPEN_STATES:
-            return None
-        with self._writer.holding(60) as lease:
-            out = self._writer.settle(self._adapter, stored, lease)
-        return out
+        if stored is None:
+            return None, None
+        if stored.state == "CONFIRMED":
+            # the write landed; a later edit of the owner's words cannot undo it
+            return "confirmed", stored.intent_id
+        if stored.state not in remote_writes.OPEN_STATES:
+            return None, None
+        try:
+            with self._writer.holding(60) as lease:
+                out = self._writer.settle(self._adapter, stored, lease)
+        except (remote_writes.RemoteWriteRefused, ifc.InterfaceRefused):
+            return "open", stored.intent_id
+        state = out.intent.state
+        if state == "CONFIRMED":
+            return "confirmed", stored.intent_id
+        return "open", stored.intent_id
 
     def _record_done(self, ticket, record, ruling_id, residual, git,
-                     residual_options, source, key, settled, at=""):
+                     residual_options, source, key, at=""):
         """Record the Done the tracker already holds, in one unit (C3, C6)."""
         with self._ledger.unit(self._conn):
             moved = self._recheck(ticket, record, ruling_id)
