@@ -550,6 +550,77 @@ class Ask(Base):
         self.assertEqual(world.tracker.keys, {})
 
 
+class ItemText(Base):
+    """At the ask, each item's text is compared with the ticket read then."""
+
+    def ticket_body(self, world, body):
+        world.tracker.tickets[TICKET] = replace(
+            world.tracker.read_ticket(TICKET), body=body)
+
+    def assertNothingPosted(self, world):
+        asks = [one for one in world.tracker.comments[TICKET]
+                if (one.body or "").startswith("comment: %s" % TICKET)]
+        self.assertEqual(asks, [], "an ask was posted")
+        rows = world.conn.execute(
+            "SELECT COUNT(*) FROM remote_write_intents WHERE kind='comment'"
+        ).fetchone()[0]
+        self.assertEqual(rows, 0, "a comment write was intended")
+
+    def test_one_item_s_other_text_refuses_the_ask(self):
+        world = self.world()
+        world.issue()
+        self.ticket_body(world, BODY.replace(GREEN, "the suite is greener"))
+        refused = self.assertRefused(done_ask.RECORD_STALE, world.do_ask,
+                                     TICKET)
+        self.assertIn("item", refused.detail)
+        self.assertNothingPosted(world)
+
+    def test_the_items_are_compared_even_without_the_ruling(self):
+        # the item check is the record's own, not the ruling's: an ask that names
+        # no ruling is still never posted on a text the record was not issued for
+        world = self.world()
+        world.issue()
+        self.ticket_body(world, BODY.replace(GREEN, "the suite is greener"))
+        refused = self.assertRefused(
+            done_ask.RECORD_STALE, world.done.ask, TICKET,
+            residual_options={"landed_commit": COMMIT,
+                              "read_runs": world.read_runs},
+            git=world.read_branch)
+        self.assertIn("item", refused.detail)
+        self.assertNothingPosted(world)
+
+    def test_a_missing_item_refuses_the_ask(self):
+        world = self.world()
+        world.issue()
+        self.ticket_body(world, "## Acceptance\n- " + RULE)
+        refused = self.assertRefused(done_ask.RECORD_STALE, world.do_ask,
+                                     TICKET)
+        self.assertIn("missing", refused.detail)
+        self.assertNothingPosted(world)
+
+    def test_an_added_item_refuses_the_ask(self):
+        world = self.world()
+        world.issue()
+        self.ticket_body(world, BODY + "\n- another item")
+        refused = self.assertRefused(done_ask.RECORD_STALE, world.do_ask,
+                                     TICKET)
+        self.assertIn("added", refused.detail)
+        self.assertNothingPosted(world)
+
+    def test_the_untouched_ticket_posts_every_item(self):
+        # the twin: the same ask on the text the record was issued from posts,
+        # and every item's own text is in it
+        world = self.world()
+        world.issue()
+        ask = world.do_ask(TICKET)
+        self.assertTrue(ask.delivered, ask.as_dict())
+        posted = [one.body for one in world.tracker.comments[TICKET]
+                  if (one.body or "").startswith("comment: %s" % TICKET)]
+        self.assertEqual(len(posted), 1)
+        self.assertIn("- %s — receipt R-1" % RULE, posted[0])
+        self.assertIn("- %s — receipt R-2" % GREEN, posted[0])
+
+
 class Doubt(Base):
     def test_a_done_whose_reply_was_lost_is_in_doubt_and_not_recorded(self):
         world = self.world(keep_state=True)
