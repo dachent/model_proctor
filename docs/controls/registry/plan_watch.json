@@ -1,0 +1,62 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "core/plan_watch.py",
+  "controls": [
+    {
+      "id": "ctl-pln-5-plan-watch",
+      "requirement": "PLN-5",
+      "owner_step": "S-PLN",
+      "module": "core/plan_watch.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/plan_watch.py",
+        "--watch",
+        "{tree}/watch.json"
+      ],
+      "seed": {
+        "files": {
+          "watch.json": "{\n  \"ticket\": {\"key\": \"PROJ-1\"},\n  \"run\": {\"id\": \"RUN-1\"},\n  \"current\": {\"locator\": \"tracker:PROJ-1/comment/9\", \"digest\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"version\": \"v1\"}\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "plan_watch_refused"
+      },
+      "twin": {
+        "files": {
+          "watch.json": "{\n  \"ticket\": {\"key\": \"PROJ-1\"},\n  \"run\": {\"id\": \"RUN-1\", \"plan_digest\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\n  \"current\": {\"locator\": \"tracker:PROJ-1/comment/9\", \"digest\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"version\": \"v1\"}\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_plan_watch.py::Pause::test_a_new_digest_pauses_and_a_label_edit_does_not",
+      "note": "PLN-5/R5: watch() refuses a run that records no start digest (a run a dispatch did not bind to a plan), and the twin is the same run with the digest it started on and a home that still holds it, which the same entry point answers unchanged."
+    },
+    {
+      "id": "ctl-pln-5-plan-resume",
+      "requirement": "PLN-5",
+      "owner_step": "S-PLN",
+      "module": "core/plan_watch.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/plan_watch.py",
+        "--resume",
+        "{tree}/resume.json"
+      ],
+      "seed": {
+        "files": {
+          "resume.json": "{\n  \"ticket\": {\"key\": \"PROJ-1\"},\n  \"run\": {\"id\": \"RUN-1\", \"plan_digest\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"paused_for_plan_digest\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"},\n  \"current\": {\"locator\": \"comment:proj-1-v2\", \"digest\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"version\": \"v2\"},\n  \"owner_source_id\": \"\"\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "plan_pause_owner_only"
+      },
+      "twin": {
+        "files": {
+          "resume.json": "{\n  \"ticket\": {\"key\": \"PROJ-1\"},\n  \"run\": {\"id\": \"RUN-1\", \"plan_digest\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"paused_for_plan_digest\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"},\n  \"current\": {\"locator\": \"comment:proj-1-v2\", \"digest\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"version\": \"v2\"},\n  \"owner_source_id\": \"github:comment:7\",\n  \"rulings\": [{\"id\": \"RU-1\", \"source_id\": \"github:comment:7\", \"text\": \"PLAN PROJ-1 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}]\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_plan_watch.py::Resume::test_a_pause_ends_only_by_the_owners_act",
+      "note": "PLN-5/R5: resume() ends a plan pause only for a source the authority register knows as the owner's word; the seed has none and is refused, the twin has the owner's ruling and ends the pause with the run's digest set to the accepted one."
+    }
+  ]
+}

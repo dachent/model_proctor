@@ -1,0 +1,259 @@
+{
+  "schema": "bvh.council.case/1",
+  "case_id": "round-cap-t3-plan",
+  "synthesized": true,
+  "note": "SYNTHESIZED with invented text: the S-FX corpus has no round-cap recording (docs/steps/S-FX.md:85). No provider was called.",
+  "seed": 0,
+  "artifact": {
+    "kind": "plan",
+    "tier": "T3",
+    "sha256": "8ed9dcd9837bb387701fa0d66ab6c7ba5871de885314709cb5143d9c818c9387"
+  },
+  "author": {
+    "id": "author-7",
+    "family": "family-a"
+  },
+  "reviewers": [
+    {
+      "id": "r1",
+      "model": "model-m1",
+      "route": "primary",
+      "chain": [
+        {
+          "model": "model-m1",
+          "family": "family-a"
+        },
+        {
+          "model": "model-shared",
+          "family": "family-a"
+        }
+      ]
+    },
+    {
+      "id": "r2",
+      "model": "model-m2",
+      "route": "primary",
+      "chain": [
+        {
+          "model": "model-m2",
+          "family": "family-b"
+        }
+      ]
+    },
+    {
+      "id": "r3",
+      "model": "model-m3",
+      "route": "primary",
+      "chain": [
+        {
+          "model": "model-m3",
+          "family": "family-c"
+        }
+      ]
+    }
+  ],
+  "chair": {
+    "id": "chair-1",
+    "model": "model-chair",
+    "route": "primary",
+    "chain": [
+      {
+        "model": "model-chair",
+        "family": "family-z"
+      }
+    ]
+  },
+  "text_lines": [
+    "Invented line one: the list is empty.",
+    "Invented line two: the list has three rows.",
+    "Invented line three: nothing else is claimed."
+  ],
+  "contradiction": {
+    "id": "cx-7",
+    "line": 2,
+    "statement": "Invented planted line: the list is empty and has three rows."
+  },
+  "rounds": [
+    {
+      "text_lines": [
+        "Invented line one: the list is empty.",
+        "Invented line two: the list has three rows.",
+        "Invented line three: nothing else is claimed."
+      ],
+      "artifact_sha256": "8ed9dcd9837bb387701fa0d66ab6c7ba5871de885314709cb5143d9c818c9387",
+      "replies": {
+        "r1": {
+          "type": "review",
+          "review": {
+            "reviewer_id": "r1",
+            "artifact_sha256": "8ed9dcd9837bb387701fa0d66ab6c7ba5871de885314709cb5143d9c818c9387",
+            "verdict": "FAIL",
+            "findings": [
+              {
+                "id": "f-1",
+                "class": "tests",
+                "severity": "blocker",
+                "claim": {
+                  "kind": "root_cause",
+                  "text": "the seed is inert",
+                  "falsifier": "remove the guard and watch the seed go red"
+                }
+              }
+            ],
+            "contradiction_lines": [
+              2,
+              4
+            ],
+            "model": "model-m1",
+            "route": "primary"
+          }
+        },
+        "r2": {
+          "type": "review",
+          "review": {
+            "reviewer_id": "r2",
+            "artifact_sha256": "8ed9dcd9837bb387701fa0d66ab6c7ba5871de885314709cb5143d9c818c9387",
+            "verdict": "PASS",
+            "findings": [],
+            "contradiction_lines": [
+              2,
+              4
+            ],
+            "model": "model-m2",
+            "route": "primary"
+          }
+        },
+        "r3": {
+          "type": "review",
+          "review": {
+            "reviewer_id": "r3",
+            "artifact_sha256": "8ed9dcd9837bb387701fa0d66ab6c7ba5871de885314709cb5143d9c818c9387",
+            "verdict": "PASS",
+            "findings": [],
+            "contradiction_lines": [
+              2,
+              4
+            ],
+            "model": "model-m3",
+            "route": "primary"
+          }
+        }
+      }
+    },
+    {
+      "text_lines": [
+        "Invented line one: the list is empty.",
+        "Invented line two: the list has three rows.",
+        "Invented line three: nothing else is claimed."
+      ],
+      "artifact_sha256": "8ed9dcd9837bb387701fa0d66ab6c7ba5871de885314709cb5143d9c818c9387",
+      "replies": {
+        "r1": {
+          "type": "review",
+          "review": {
+            "reviewer_id": "r1",
+            "artifact_sha256": "8ed9dcd9837bb387701fa0d66ab6c7ba5871de885314709cb5143d9c818c9387",
+            "verdict": "FAIL",
+            "findings": [
+              {
+                "id": "f-2",
+                "class": "tests",
+                "severity": "blocker",
+                "claim": {
+                  "kind": "root_cause",
+                  "text": "the seed is inert",
+                  "falsifier": "remove the guard and watch the seed go red"
+                }
+              }
+            ],
+            "contradiction_lines": [
+              2,
+              4
+            ],
+            "model": "model-m1",
+            "route": "primary"
+          }
+        },
+        "r2": {
+          "type": "review",
+          "review": {
+            "reviewer_id": "r2",
+            "artifact_sha256": "8ed9dcd9837bb387701fa0d66ab6c7ba5871de885314709cb5143d9c818c9387",
+            "verdict": "PASS",
+            "findings": [],
+            "contradiction_lines": [
+              2,
+              4
+            ],
+            "model": "model-m2",
+            "route": "primary"
+          }
+        },
+        "r3": {
+          "type": "review",
+          "review": {
+            "reviewer_id": "r3",
+            "artifact_sha256": "8ed9dcd9837bb387701fa0d66ab6c7ba5871de885314709cb5143d9c818c9387",
+            "verdict": "PASS",
+            "findings": [],
+            "contradiction_lines": [
+              2,
+              4
+            ],
+            "model": "model-m3",
+            "route": "primary"
+          }
+        }
+      }
+    }
+  ],
+  "final_text_lines": [
+    "Invented line one: the list is empty.",
+    "Invented line two, revised: the list has one row.",
+    "Invented line three: nothing else is claimed."
+  ],
+  "final_artifact_sha256": "9b6e6d7330018dfc5ecde7d73219b0dd339fb5749cc8e7e619ab8290f5e79916",
+  "extra_reply": {
+    "type": "review",
+    "review": {
+      "reviewer_id": "r1",
+      "artifact_sha256": "9b6e6d7330018dfc5ecde7d73219b0dd339fb5749cc8e7e619ab8290f5e79916",
+      "verdict": "FAIL",
+      "findings": [
+        {
+          "id": "f-3",
+          "class": "tests",
+          "severity": "blocker",
+          "claim": {
+            "kind": "root_cause",
+            "text": "the seed is inert",
+            "falsifier": "remove the guard and watch the seed go red"
+          }
+        }
+      ],
+      "contradiction_lines": [
+        2,
+        4
+      ],
+      "model": "model-m1",
+      "route": "primary"
+    }
+  },
+  "chair_reply": {
+    "summary": "Invented chair summary: two rounds found the same inert-seed blocker; the change after round two was read once and still failed.",
+    "dissent": [
+      {
+        "finding_id": "f-1"
+      }
+    ],
+    "model": "model-chair",
+    "route": "primary"
+  },
+  "expected": {
+    "rounds": 2,
+    "calls": 8,
+    "verdict": "NOT CONVERGED",
+    "action": "REDESIGN",
+    "extra_read": true
+  }
+}

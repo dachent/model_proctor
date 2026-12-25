@@ -1,0 +1,40 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "core/settings_preflight.py",
+  "controls": [
+    {
+      "id": "ctl-cfg-2-settings-preflight",
+      "requirement": "CFG-2",
+      "owner_step": "S-PLN",
+      "module": "core/settings_preflight.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/settings_preflight.py"
+      ],
+      "seed": {
+        "files": {
+          "read.json": "{\n  \"schema\": \"bvh.settings-preflight/v1\",\n  \"project_id\": \"proj-fixture\",\n  \"refs\": {\n    \"main\": \"main\",\n    \"integration\": [\n      \"integration/s1\"\n    ],\n    \"release\": [\n      \"release/1.0\"\n    ]\n  },\n  \"read\": {\n    \"main\": [\n      {\n        \"name\": \"governor_approval\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"no_deletion\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"no_direct_push\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"no_force_push\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"owner_only_merge\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"pr_only\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"required_checks\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      }\n    ],\n    \"integration/s1\": [\n      {\n        \"name\": \"governor_approval\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"no_deletion\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"no_direct_push\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"no_force_push\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"owner_only_merge\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"pr_only\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"required_checks\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      }\n    ],\n    \"release/1.0\": [\n      {\n        \"name\": \"governor_approval\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"no_direct_push\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"no_force_push\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"owner_only_merge\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"pr_only\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"required_checks\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      }\n    ]\n  },\n  \"tracker\": [\n    {\n      \"name\": \"done_statuses\",\n      \"state\": \"present\",\n      \"value\": \"DONE\\nCLOSED\"\n    },\n    {\n      \"name\": \"owner_only:DONE\",\n      \"state\": \"present\",\n      \"value\": \"owner only\"\n    },\n    {\n      \"name\": \"owner_only:CLOSED\",\n      \"state\": \"present\",\n      \"value\": \"owner only\"\n    },\n    {\n      \"name\": \"transition_automations_off\",\n      \"state\": \"present\",\n      \"value\": null\n    },\n    {\n      \"name\": \"smart_commits_off\",\n      \"state\": \"present\",\n      \"value\": null\n    }\n  ],\n  \"not_wanted\": []\n}\n"
+        },
+        "args": [
+          "--input",
+          "{tree}/read.json"
+        ],
+        "expect_exit": 1,
+        "expect_code": "policy_refused"
+      },
+      "twin": {
+        "files": {
+          "read.json": "{\n  \"schema\": \"bvh.settings-preflight/v1\",\n  \"project_id\": \"proj-fixture\",\n  \"refs\": {\n    \"main\": \"main\",\n    \"integration\": [\n      \"integration/s1\"\n    ],\n    \"release\": [\n      \"release/1.0\"\n    ]\n  },\n  \"read\": {\n    \"main\": [\n      {\n        \"name\": \"governor_approval\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"no_deletion\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"no_direct_push\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"no_force_push\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"owner_only_merge\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"pr_only\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"required_checks\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      }\n    ],\n    \"integration/s1\": [\n      {\n        \"name\": \"governor_approval\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"no_deletion\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"no_direct_push\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"no_force_push\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"owner_only_merge\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"pr_only\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"required_checks\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      }\n    ],\n    \"release/1.0\": [\n      {\n        \"name\": \"governor_approval\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"no_deletion\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"no_direct_push\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"no_force_push\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"owner_only_merge\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"pr_only\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      },\n      {\n        \"name\": \"required_checks\",\n        \"state\": \"present\",\n        \"value\": \"stated\"\n      }\n    ]\n  },\n  \"tracker\": [\n    {\n      \"name\": \"done_statuses\",\n      \"state\": \"present\",\n      \"value\": \"DONE\\nCLOSED\"\n    },\n    {\n      \"name\": \"owner_only:DONE\",\n      \"state\": \"present\",\n      \"value\": \"owner only\"\n    },\n    {\n      \"name\": \"owner_only:CLOSED\",\n      \"state\": \"present\",\n      \"value\": \"owner only\"\n    },\n    {\n      \"name\": \"transition_automations_off\",\n      \"state\": \"present\",\n      \"value\": null\n    },\n    {\n      \"name\": \"smart_commits_off\",\n      \"state\": \"present\",\n      \"value\": null\n    }\n  ],\n  \"not_wanted\": []\n}\n"
+        },
+        "args": [
+          "--input",
+          "{tree}/read.json"
+        ],
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_settings_preflight.py::Cli::test_a_missing_setting_exits_one_with_its_code",
+      "note": "CFG-2: a mandatory setting missing on a configured release ref refuses with the setting and the ref named; the same read with every setting stated passes the same entry point"
+    }
+  ]
+}

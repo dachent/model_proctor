@@ -1173,7 +1173,8 @@ class Ci(unittest.TestCase):
         self.assertIn("test-reports/", ignore)
         lines = [line.rstrip() for line in text.splitlines()]
         upload = [index for index, line in enumerate(lines)
-                  if "actions/upload-artifact@" in line]
+                  if "actions/upload-artifact@" in line
+                  and "test-reports-" in "".join(lines[index:index + 3])]
         self.assertEqual(len(upload), 1, upload)
         step = lines[:upload[0] + 1]
         start = max(index for index, line in enumerate(step) if line.lstrip().startswith("- "))

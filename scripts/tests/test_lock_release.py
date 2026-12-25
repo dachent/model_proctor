@@ -216,6 +216,32 @@ class ReleaseLockTest(unittest.TestCase):
                       f"a pre-existing deny ACE was removed by remove_lock:\n{acl}")
         self.mod._icacls(str(pre), "/remove:d", self.mod.current_principal())
 
+    # ── the CLI's remove reads the state `set` wrote (CARRY:18) ─────────
+    def test_the_cli_remove_reads_the_record_set_wrote(self):
+        """Red without the fix: the CLI passed the whole record as the `previous`
+        map, matched no path, and removed the merged ACE without putting a
+        pre-existing deny back."""
+        pre = self.release / "preexisting.txt"
+        pre.write_text("keep" + chr(10), encoding="utf-8")
+        self._deny_only(pre, "Delete")
+        result = self._lock()
+        self.assertTrue(result["acl_applied"])
+        state = self.tmp / "set-record.json"
+        state.write_text(json.dumps(result), encoding="utf-8")
+        run = subprocess.run([sys.executable, str(SCRIPT), "remove",
+                              "--release", str(self.release),
+                              "--state", str(state)],
+                             capture_output=True, text=True, timeout=1200)
+        self.locked = False
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        acl = subprocess.run(["icacls", str(pre)], capture_output=True,
+                             text=True).stdout
+        self.assertIn("(DENY)", acl.upper(),
+                      "the CLI removed a pre-existing deny ACE" + chr(10) + acl)
+        # and the rest of the release is writable again
+        (self.release / "after-cli-unlock.txt").write_text("ok", encoding="utf-8")
+        self.mod._icacls(str(pre), "/remove:d", self.mod.current_principal())
+
     def _deny_only(self, path, rights):
         """Add one deny ACE with exactly `rights` (a test fixture)."""
         script = r"""

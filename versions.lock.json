@@ -2,11 +2,11 @@
   "schema": "bvh.versions/v1",
   "components": {
     "kimi_code": {
-      "version": "2.10.1",
+      "version": "2.11.0",
       "licence": "proprietary",
       "sha256": null,
       "source": "Kimi Code desktop host; the version is read from the host's instance file",
-      "note": "the host-capability gate (RUN-1): the session adapter's receipt is void when this changes. No sha256: the host is a signed app bundle and the licence files shipped with it are Electron/Chromium only."
+      "note": "the host-capability gate (RUN-1): a host that moved on by itself is refused at start and paged once, naming both versions; nothing accepts a new version by itself, and S3's receipt is void when this changes. No sha256: the host is a signed app bundle and the licence files shipped with it are Electron/Chromium only."
     },
     "superpowers": {
       "version": "7.0.1",
