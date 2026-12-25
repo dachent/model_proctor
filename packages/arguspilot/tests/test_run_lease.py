@@ -771,8 +771,11 @@ class Paths(unittest.TestCase):
             self.assertEqual(marker["brief"], str(path),
                              "the child was not given the resolved brief")
             self.assertEqual(Path(marker["cwd"]).resolve(), work.tree.resolve())
-            self.assertEqual(payload["child_log"],
-                             str((work.root / "out" / "child.log")))
+            # The launcher resolves its paths; a CI temp root can hand us the 8.3
+            # spelling (RUNNER~1), so both sides are resolved before comparing.
+            self.assertEqual(os.path.normcase(payload["child_log"]),
+                             os.path.normcase(str(
+                                 (work.root / "out" / "child.log").resolve())))
 
     def test_a_long_output_path_is_not_a_token(self):
         """S5: the one-line rule stays; the 120-character limit is for ids."""
