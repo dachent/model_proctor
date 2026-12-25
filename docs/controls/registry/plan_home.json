@@ -27,7 +27,7 @@
         },
         "expect_exit": 0
       },
-      "acceptance_test": "core/tests/test_plan_home.py::Usable::test_an_unusable_plan_is_refused_not_dispatched",
+      "acceptance_test": "core/tests/test_plan_home.py::Read::test_a_body_without_the_marker_is_refused",
       "note": "PLN-2: a plan body without the port's approved marker is refused with plan_not_actionable and is not used; the twin is the same plan with its line-anchored approved status, which the same entry point consumes as-is."
     }
   ]

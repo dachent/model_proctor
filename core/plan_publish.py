@@ -144,6 +144,10 @@ class Dispatch(object):
 
 def _config(config, call):
     """The configuration, through `project_config` only (R6)."""
+    if isinstance(config, project_config.Validated):
+        # already validated, and read-only by its own guard: a deep copy of it is
+        # refused, and there is nothing left to check
+        return config
     try:
         return project_config.validate(copy.deepcopy(config))
     except ifc.InterfaceRefused as exc:
