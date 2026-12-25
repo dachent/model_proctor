@@ -776,3 +776,8 @@ def main(argv=None):
     if args.json:
         print(json.dumps(summary, sort_keys=True, default=str))
     return 1 if summary["failing"] else 0
+
+
+if __name__ == "__main__":
+    import sys as _sys
+    _sys.exit(main())
