@@ -834,8 +834,7 @@ class RemoteWriter:
         return [comment for comment in comments
                 if getattr(comment, "key", None) == intent.key]
 
-    def look_at(self, adapter, intent, demand_target=False, state=None,
-                listing_decides=False):
+    def look_at(self, adapter, intent, demand_target=False, state=None):
         """What the tracker says about this intent's key: one reading, one rule.
 
         `settle` (after a write) and `send` (before one, in a restored store) ask
@@ -876,16 +875,6 @@ class RemoteWriter:
         except ifc.InterfaceRefused as exc:
             if exc.code == ifc.KEY_LOOKUP_MISSING:
                 if listing:
-                    if listing_decides:
-                        # the caller's call checked the history itself and the
-                        # key's note is on the ticket: that is the landing (D1)
-                        return Reading(
-                            "found",
-                            ifc.Found(intent.key,
-                                      getattr(listing[0], "comment_id", None),
-                                      expected[0],
-                                      body_hash=intent.body_hash),
-                            True, "")
                     return Reading("doubt", None, False,
                                    "the listing shows it, the lookup does not "
                                    "yet")
@@ -992,9 +981,7 @@ class RemoteWriter:
         reading = self.look_at(
             adapter, stored,
             demand_target=not attempted or self._holds_restore("settle"),
-            state=intended,
-            listing_decides=(stored.kind == "status_write"
-                             and stored.intended_value is None))
+            state=intended)
         if stored.kind == "field_write" and reading.verdict == "doubt" \
                 and reading.why == "the content differs":
             # The field holds another value. If the note comment is there, ours

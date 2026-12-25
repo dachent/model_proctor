@@ -1320,8 +1320,14 @@ class Round4Test(_Base):
         self.assertEqual(remote.posts, 0,
                          "a settle posted a note that was already there")
 
-    def test_a_caller_that_checks_the_history_itself_settles_by_its_note(self):
-        """D1: with call_checks_history the state rule is off and the note decides."""
+    def test_a_caller_that_checks_the_history_itself_is_in_doubt_until_the_key(self):
+        """D1: with the state rule off, a listing-only key stays in doubt, then confirms.
+
+        The listing shows the key and the search does not yet: that is doubt, the
+        same rule as with the switch on. No content check is claimed for a row
+        whose content was never read; when the search answers, the write
+        confirms, and the transition was made once.
+        """
         class Notes(adapter_doubles.StrictTracker):
             def __init__(self):
                 super().__init__()
@@ -1336,8 +1342,11 @@ class Round4Test(_Base):
                 return ifc.Delivery("read_back", key=intent_key)
 
             def lookup_by_key(self, intent_key):
-                raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
-                                           ifc.KEY_LOOKUP_MISSING)
+                found = [one for one in self.notes if one.key == intent_key]
+                if not getattr(self, "searched", False) or not found:
+                    raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
+                                               ifc.KEY_LOOKUP_MISSING)
+                return ifc.Found(intent_key, found[0].comment_id, "transition")
 
             def read_comments(self, key):
                 return list(self.notes)
@@ -1354,11 +1363,21 @@ class Round4Test(_Base):
             ttl_seconds=60, call_checks_history=True)
         self.assertEqual(len(remote.transitions), 1,
                          "the transition was made twice")
-        self.assertEqual(outcome.intent.state, "CONFIRMED", outcome.why)
-        self.assertEqual(outcome.result.outcome, "LANDED", outcome.why)
+        self.assertEqual(outcome.intent.state, "OUTCOME_UNKNOWN", outcome.why)
+        self.assertIn("the listing shows it, the lookup does not yet",
+                      outcome.why)
+        self.assertEqual(outcome.result.outcome, "OUTCOME_UNKNOWN",
+                         "a listing-only find is no landing")
         self.assertIsNone(outcome.intent.intended_value,
                           "no state rule is stored when the caller checks "
                           "the history itself")
+        # the search catches up: the next settle confirms, and nothing is sent
+        remote.searched = True
+        self.project.clock.now += 400
+        settled = self.project.writer.reconcile(adapter)
+        self.assertEqual([one.intent.state for one in settled], ["CONFIRMED"])
+        self.assertEqual(len(remote.transitions), 1,
+                         "the transition was made again after the find")
 
     def test_the_same_write_without_the_flag_keeps_the_state_rule(self):
         class Notes(adapter_doubles.StrictTracker):
