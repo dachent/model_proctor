@@ -140,6 +140,9 @@ def reached_tier(paths):
     return tier_of(paths)
 
 
+#: The kinds that can allow a change. A hold that names a file forbids it, and a
+#: standing rule about a file is not a permission to change it.
+RULING_KINDS = ("directive", "scope")
 PATH_TOKEN = re.compile(r"[A-Za-z0-9_./*-]+")
 
 
@@ -163,6 +166,8 @@ def _owner_ruling(ruling, digest):
     if not isinstance(ruling, dict):
         return False
     if str(ruling.get("author_kind")) != "owner":
+        return False
+    if ruling.get("kind") not in RULING_KINDS:
         return False
     if not ruling.get("verbatim"):
         return False

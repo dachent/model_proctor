@@ -135,6 +135,36 @@ def reply(status, payload=b"", extra=()):
     return hosts_module.Reply(status, payload, tuple(extra))
 
 
+class Unreadable(unittest.TestCase):
+    """A protection that was not read is never "no protection"."""
+
+    def host(self, protection, rules):
+        import hosts
+        root = "https://api.github.com/repos/example/repo"
+        table = {("GET", root + "/branches/main/protection"): protection,
+                 ("GET", root + "/rules/branches/main?per_page=100"): rules}
+        return hosts.GitHubHost(Tape(table, lambda *_a: None), "example/repo",
+                                credential=lambda: "tok-gh")
+
+    def test_a_server_error_is_not_an_empty_list_of_required_checks(self):
+        for bad in ((500, {}), (403, {}), (429, {})):
+            with self.subTest(status=bad[0]):
+                with self.assertRaises(Exception):
+                    self.host(bad, (200, [])).required_checks("main")
+                with self.assertRaises(Exception):
+                    self.host((404, {}), bad).required_checks("main")
+        self.assertEqual(self.host((404, {}), (404, {})).required_checks("main"),
+                         ())
+
+    def test_an_unread_protection_is_unknown_and_a_404_is_absent(self):
+        def states(host):
+            return {one.name: one.state for one in host.read_settings("main")}
+        self.assertEqual(set(states(self.host((500, {}), (200, []))).values()),
+                         {"unknown"})
+        self.assertEqual(set(states(self.host((404, {}), (404, {}))).values()),
+                         {"absent"})
+
+
 class GreenTicks(GovCase):
     """C1: one green PR through `build()` on each real adapter, one approval."""
 
@@ -376,13 +406,13 @@ class Rulings(GovCase):
         return bed
 
     def ruling(self, bed, text, author_kind="owner", verbatim=1, stored=None,
-               ruling_id="R-1"):
+               ruling_id="R-1", kind="directive"):
         import ledger
         digest = stored if stored is not None else ledger.text_hash(text)
         bed.conn.execute(
             "INSERT INTO rulings(id, kind, text, text_hash, source_id, "
             "author_kind, verbatim, created_at) VALUES(?,?,?,?,?,?,?,?)",
-            (ruling_id, "owner_rule", text, digest, "OS-1", author_kind,
+            (ruling_id, kind, text, digest, "OS-1", author_kind,
              verbatim, "2026-12-24T10:00:00Z"))
         bed.conn.commit()
 
@@ -405,6 +435,15 @@ class Rulings(GovCase):
         host.trees[HEAD] = "tree-head"
         host.changed = tuple(paths)
         return host
+
+    def test_a_hold_or_a_standing_rule_naming_the_path_allows_nothing(self):
+        for kind in ("hold", "owner_rule"):
+            with self.subTest(kind=kind):
+                bed = self.bed()
+                bed.receipt("tree-head")
+                self.ruling(bed, "Nobody touches scripts/install.py", kind=kind)
+                report = self.tick(bed, self.host())
+                self.assertIn("paths_unruled", report["prs"][0]["codes"])
 
     def test_a_ruling_naming_the_path_approves(self):
         bed = self.bed()

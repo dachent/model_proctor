@@ -274,7 +274,7 @@ class Tier(unittest.TestCase):
         one = evaluator.evaluate(*green(
             diff_paths=("core/paths.py",),
             rulings=({"id": "R-1", "text": text, "text_hash":
-                      ledger.text_hash(text), "author_kind": "owner",
+                      ledger.text_hash(text), "kind": "directive", "author_kind": "owner",
                       "verbatim": True},)))
         self.assertTrue(one.approved, one.text())
 
@@ -285,7 +285,7 @@ class Tier(unittest.TestCase):
             diff_paths=(".github/workflows/ci.yml",), declared_tier="T1",
             rulings=({"id": "R-2", "text": text,
                       "text_hash": ledger.text_hash(text),
-                      "author_kind": "owner", "verbatim": True},)))
+                      "kind": "directive", "author_kind": "owner", "verbatim": True},)))
         self.assertIn("tier_unruled", one.codes)
 
     def test_a_pipeline_edit_is_named(self):

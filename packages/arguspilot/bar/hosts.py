@@ -98,6 +98,14 @@ class NotAllShown(ifc.InterfaceRefused):
                          detail or "the listing was not read to its end")
 
 
+class NotThere(ifc.InterfaceRefused):
+    """A 404: the platform says there is no such thing. Every other answer that
+    did not come is unreadable, never an absence."""
+
+    def __init__(self, call, detail=""):
+        super().__init__(INTERFACE, call, ifc.ADAPTER_UNKNOWN, detail)
+
+
 class NotImplementedRefusal(ifc.InterfaceRefused):
     """A transport that cannot answer this question says so, by name."""
 
@@ -235,7 +243,7 @@ class RestHost:
             _refuse(call, ifc.ADAPTER_REFUSED,
                     "%s refused the call with %d" % (self.FAMILY, status))
         if status == 404:
-            _refuse(call, ifc.ADAPTER_UNKNOWN, "%s has no %s" % (self.FAMILY, url))
+            raise NotThere(call, "%s has no %s" % (self.FAMILY, url))
         if status == 409:
             _refuse(call, ifc.HEAD_MOVED, "%s states a conflict" % self.FAMILY)
         if status == 422:
@@ -651,15 +659,11 @@ class GitHubHost(RestHost):
             body = self.json("GET", self._path("/branches/%s/protection"
                                                % _branch(ref)),
                              call="required_checks")
-        except ifc.InterfaceRefused as exc:
-            if exc.code != ifc.ADAPTER_UNKNOWN:
-                raise
-            body = {}
-        except Exception:                          # noqa: BLE001 - unreadable
+        except NotThere:
             body = {}
         checks = (body.get("required_status_checks") or {}).get("contexts") or ()
         out.extend(str(one) for one in checks)
-        for rule in self._rules(ref):
+        for rule in self._rules(ref) or ():
             if str(rule.get("type")) == "required_status_checks":
                 for one in ((rule.get("parameters") or {})
                             .get("required_status_checks") or ()):
@@ -679,9 +683,9 @@ class GitHubHost(RestHost):
         try:
             body = self.json("GET", self._path("/rules/branches/%s?per_page=100"
                                                % _branch(ref)), call="read_settings")
-        except ifc.InterfaceRefused as exc:
-            if exc.code == ifc.ADAPTER_UNKNOWN:
-                return None                  # "no rule at all", not "unreadable"
+        except NotThere:
+            return None                      # "no rule at all", not "unreadable"
+        except ifc.InterfaceRefused:
             raise
         except Exception as exc:               # noqa: BLE001 - unreadable
             _refuse("read_settings", ifc.ADAPTER_UNKNOWN,
@@ -701,12 +705,11 @@ class GitHubHost(RestHost):
             body = self.json("GET", self._path("/branches/%s/protection"
                                                % _branch(ref)),
                              call="read_settings")
-        except ifc.InterfaceRefused as exc:
-            if exc.code != ifc.ADAPTER_UNKNOWN:
-                raise
+        except NotThere:
             body = {}
         except Exception:                          # noqa: BLE001 - unreadable
-            body = {}
+            body, unreadable = {}, True
+        classic = "unknown" if unreadable else "absent"
         rules = None
         try:
             rules = self._rules(ref)
@@ -722,14 +725,14 @@ class GitHubHost(RestHost):
         out = []
         reviews = body.get("required_pull_request_reviews")
         if not reviews:
-            out.append(ifc.SettingView("required_approvals", "absent", "0"))
+            out.append(ifc.SettingView("required_approvals", classic, "0"))
         else:
             out.append(ifc.SettingView(
                 "required_approvals", "present",
                 "required: %s" % reviews.get("required_approving_review_count")))
         checks = body.get("required_status_checks")
         if not checks:
-            out.append(ifc.SettingView("required_checks", "absent", "none"))
+            out.append(ifc.SettingView("required_checks", classic, "none"))
         else:
             contexts = checks.get("contexts") or ()
             out.append(ifc.SettingView(

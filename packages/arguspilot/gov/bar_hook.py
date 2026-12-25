@@ -300,6 +300,9 @@ def build(config, *, host=None, writer=None, page=None, posted=None,
     if not isinstance(body, dict):
         raise HookRefused("build", ifc.REQUEST_INVALID,
                           "the bar block is not an object")
+    # the governor's own store; a second copy of the path in the bar block is
+    # not needed for the A/B verdict to be read
+    body = dict(body, db=body.get("db") or config.get("db"))
     host = body.get("host") or host
     if host is None:
         raise HookRefused("build", ifc.ARGUMENT_MISSING,
