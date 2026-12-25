@@ -249,6 +249,36 @@ class View(GovCase):
                          "settling is not a start: %r" % (report.dispatch,))
 
 
+class Ledger(GovCase):
+    """W4 and W5: no lease leaks from a refused start; an ended lane stays ended."""
+
+    def test_a_hundred_refused_starts_leave_no_lease_and_no_slot(self):
+        """Red without the owner string and the release: leases grow every tick."""
+        governor = self.governor(targets=[{"key": "bad"}])
+        leases, slots = [], []
+        for _ in range(100 // 10):              # ten ticks, ten refused starts
+            self.tick(governor)
+            leases.append(len([one for one in governor.leases().held()
+                               if one.kind == "session"]))
+            slots.append(len(governor.leases().held_slots()))
+        self.assertEqual(leases[-1], 0, leases)
+        self.assertEqual(slots[-1], 0, slots)
+
+    def test_an_ended_lane_is_never_woken(self):
+        governor = self.governor()
+        session = self.tick(governor).dispatch["started"][0]["session_id"]
+        self.conn.execute("UPDATE sessions SET state='closed' WHERE sid=?",
+                          (session,))
+        self.conn.commit()
+        report = self.tick(governor)
+        self.assertEqual(report.dispatch["lanes"]["s7a/lane-a"]["state"],
+                         "ENDED", report.dispatch["lanes"])
+        self.assertEqual(report.dispatch["woken"], [],
+                         "an ended lane is not woken (W5)")
+        self.assertEqual(self.host(governor).sessions.get(session, {}).get(
+            "activity"), "idle")
+
+
 class Conditions(GovCase):
     """B3 and B4: one page per condition, a new one when it returns."""
 

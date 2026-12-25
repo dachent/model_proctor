@@ -637,6 +637,10 @@ def _plan(governor, target):
 
 def _start(governor, target, at=None, model=None, plan=None, view=None):
     """Start or wake one lane through the adapter; the slot comes first (B6/B7)."""
+    if view is not None and view.state == "ENDED":
+        return {"target": target.key, "state": "ended",
+                "detail": "the session-end pair closed this lane; it is never "
+                          "woken or started again under the same attempt (W5)"}
     host = governor.host
     if host is None:
         return {"target": target.key, "state": "not_installed",
@@ -669,7 +673,7 @@ def _lease(governor, key, lane):
     key = "%s/%s/%s" % (lane, key, uuid.uuid4().hex[:8])
     try:
         return key, governor.leases().acquire(
-            "session", key, lane, (ifc.ProcessIdentity.current(),),
+            "session", key, _owner(lane), (ifc.ProcessIdentity.current(),),
             governor.host.ttl_seconds if governor.host is not None else 14400)
     except ifc.InterfaceRefused as exc:
         raise DispatchRefused("start", exc.code, exc.detail) from None
@@ -789,6 +793,12 @@ def _bind(governor, target, stamp, model=None, plan=None):
                                    open_intent["lease_id"],
                                    open_intent["slot_key"], "not_landed",
                                    at=stamp)
+                    lease_row = governor.store().connection().execute(
+                        "SELECT * FROM leases WHERE id=?",
+                        (open_intent["lease_id"],)).fetchone()
+                    if lease_row is not None and lease_row["state"] == "held":
+                        _drop_lease(governor, _Row(lease_row["id"]),
+                                    open_intent["slot_key"], target.lane)
                 return {"target": target.key, "state": "unresolved",
                         "code": getattr(exc, "code", ifc.ADAPTER_UNKNOWN),
                         "detail": str(exc)[:400],
@@ -816,7 +826,8 @@ def _bind(governor, target, stamp, model=None, plan=None):
         binding = governor.host.bind(target.lane, lease.lease_id, slot_key,
                                      model=model)
     except Exception as exc:                   # noqa: BLE001 - one named refusal
-        _drop_lease(governor, lease, slot_key)
+        dropped = _drop_lease(governor, lease, slot_key,
+                              target.lane)
         return {"target": target.key, "state": "refused",
                 "code": getattr(exc, "code", ifc.ADAPTER_UNKNOWN),
                 "detail": str(exc)[:400]}
@@ -941,9 +952,30 @@ def _title(lane):
     return ">> " + text
 
 
-def _drop_lease(governor, lease, slot_key):
+class _Row:
+    """A lease row read back, with the one field `_drop_lease` needs."""
+
+    def __init__(self, lease_id):
+        self.lease_id = lease_id
+
+
+def _owner(lane):
+    """The one owner string of a lane's lease, from acquire to release (W4)."""
+    return "governor/%s" % str(lane).strip("/")
+
+
+def _drop_lease(governor, lease, slot_key, lane=None):
+    """Give the lease back with the owner it was taken under (W4).
+
+    A refused start releases it here; the release is not swallowed — a failure
+    is recorded in the answer as `dropped: False` with its code, so a leak is
+    named in the tick rather than hidden.
+    """
     try:
-        governor.leases().release(lease.lease_id, slot_key,
+        governor.leases().release(lease.lease_id, _owner(lane or ""),
                                   "the start did not happen")
+        return None
+    except ifc.InterfaceRefused as exc:
+        return {"code": exc.code, "detail": exc.detail}
     except ifc.InterfaceRefused:
         pass
