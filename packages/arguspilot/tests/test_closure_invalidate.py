@@ -297,6 +297,7 @@ class Amend(Base):
     def test_an_amended_item_clears_the_record_and_refuses_done(self):
         world = self.world()
         world.issue()
+        world.ask(TICKET, findings_request=[])
         world.edit_text()
         start = world.check()
         self.assertEqual(start.state, closure_invalidate.CHANGED, start.as_dict())
@@ -312,6 +313,36 @@ class Amend(Base):
         self.assertIn("no current closure record", refused.detail)
         self.assertEqual(world.ledger.current_state(world.conn, "ticket",
                                                     TICKET), "INTEGRATE")
+
+    def test_the_ask_s_item_check_and_the_start_check_agree_on_one_changed_item(self):
+        # S6-C's ask compares each item's text; this module compares the whole
+        # acceptance text through is_current. One amended item: both see it, and
+        # neither clears or posts anything before the other has read it.
+        world = self.world()
+        world.issue()
+        view = world.tracker.read_ticket(TICKET)
+        world.tracker.tickets[TICKET] = replace(
+            view, body=view.body.replace(GREEN, GREEN + " (amended)", 1))
+        before = len(world.tracker.comments.get(TICKET, []))
+        refused = self.assertRefused(done_ask.RECORD_STALE, world.ask, TICKET,
+                                     findings_request=[])
+        self.assertIn("is not the text the record was issued for",
+                      refused.detail)
+        self.assertEqual(len(world.tracker.comments.get(TICKET, [])), before)
+        self.assertIsNotNone(world.record())
+        # the start check sees the same item, and no withdrawal claims an ask
+        # that was never sent
+        start = world.check()
+        self.assertEqual(start.state, closure_invalidate.CHANGED, start.as_dict())
+        self.assertIn("the acceptance text changed", start.why)
+        self.assertEqual(start.legs, ("no_ask", "paged", "cleared"))
+        self.assertEqual(world.bodies(needle=WITHDRAW_TEXT), [])
+        self.assertEqual(len(world.bodies(needle=PAGE_TEXT)), 1)
+        # the twin: the same ticket, nothing changed, both routes agree again
+        twin = self.world()
+        twin.issue()
+        self.assertTrue(twin.ask(TICKET, findings_request=[]).delivered)
+        self.assertEqual(twin.check().state, closure_invalidate.CURRENT)
 
     def test_the_current_record_twin_closes(self):
         world = self.world()
@@ -418,6 +449,7 @@ class Repeat(Base):
     def test_a_kill_between_the_page_and_the_clear_writes_one_page_on_the_retry(self):
         world = self.world()
         world.issue()
+        world.ask(TICKET, findings_request=[])
         world.edit_text()
         real = world.store.clear_record
         state = {"killed": False}
@@ -449,6 +481,7 @@ class Repeat(Base):
         # lives in the clear event, not in the tracker's text
         world = self.world()
         world.issue()
+        world.ask(TICKET, findings_request=[])
         world.edit_text(extra="\n- the first amendment")
         real = world.store.clear_record
 
@@ -473,6 +506,7 @@ class Repeat(Base):
         # sends the same words, settles the attempt and finishes with one page
         world = self.world()
         world.issue()
+        world.ask(TICKET, findings_request=[])
         world.edit_text(extra="\n- the first amendment")
         real = world.tracker.lookup_by_key
         state = {"used": False}

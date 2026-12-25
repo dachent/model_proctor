@@ -384,7 +384,7 @@ class Model(unittest.TestCase):
                     "a change was cleared without a fact that moved: %r"
                     % (start.as_dict(),))
                 self.assertEqual(start.record_hash, record.record_hash)
-                self.assertEqual(start.legs, ("withdrawn", "paged", "cleared"))
+                self.assertEqual(start.legs[-2:], ("paged", "cleared"))
             return "check:%s" % start.state
         if step == "ask":
             return "ask:%s" % world.ask().state

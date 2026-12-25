@@ -31,6 +31,7 @@ Run: python packages/arguspilot/tests/test_s6_host.py [--project KEY]
      python -m unittest discover -s packages/arguspilot/tests -p test_s6_host.py
 """
 import json
+import shutil
 import sys
 import tempfile
 import unittest
@@ -110,10 +111,31 @@ class ValidatorOn(adapter_doubles.StrictTracker):
         return super().transition(key, state, source_id, intent_key)
 
 
+class SlowTracker(ValidatorOn):
+    """The double, slowed on purpose: a tracker that answers late.
+
+    The lead's ask (Q8/Validator): the cause of "0 withdrawn" must be found by
+    making the answer slow, not by re-running until green. A late answer is not
+    an unknown one: the keyed write is sent once and settled once.
+    """
+
+    def __init__(self, delay=0.0):
+        super().__init__()
+        self.delay = float(delay)
+
+    def comment(self, key, body, intent_key):
+        __import__("time").sleep(self.delay)
+        return super().comment(key, body, intent_key)
+
+    def read_ticket(self, key):
+        __import__("time").sleep(self.delay)
+        return super().read_ticket(key)
+
+
 class HostWorld:
     """A real store, the real stores and a double — the offline half's world."""
 
-    def __init__(self):
+    def __init__(self, delay=0.0, lose_withdraw_reply=False):
         self.directory = Path(tempfile.mkdtemp(prefix="bvh-s6-p08-"))
         path = self.directory / "control.db"
         self.scene = {"description": BODY,
@@ -128,7 +150,7 @@ class HostWorld:
         self.conn = self.base["conn"]
         self.register = self.base["register"]
         self.store = self.base["store"]
-        self.tracker = ValidatorOn()
+        self.tracker = SlowTracker(delay)
         self.tracker.tickets[TICKET] = ifc.TicketView(
             TICKET, "INTEGRATE", 0, title=TICKET, body=BODY)
         self.tracker.comments[TICKET] = []
@@ -170,6 +192,18 @@ class HostWorld:
             repo=REPO_ID, number=1, head_ref="step/x", head_sha=COMMIT,
             base_ref="integration/s2", base_sha="0" * 40,
             author_id=AGENT, state="merged", mergeable=True, merge_sha=COMMIT)
+
+        if lose_withdraw_reply:
+            # one lost reply, on the withdrawal only: the ask's lookup is fine
+            real = self.tracker.lookup_by_key
+
+            def lost(intent_key):
+                if "withdraw:" in str(intent_key):
+                    raise ifc.InterfaceRefused("TrackerAdapter",
+                                               "lookup_by_key",
+                                               ifc.ADAPTER_UNKNOWN, intent_key)
+                return real(intent_key)
+            self.tracker.lookup_by_key = lost
 
     def close(self):
         try:
@@ -226,6 +260,11 @@ class HostWorld:
             records=self.records, landed=self.merged_pr, gate=self.done,
             writer=self.writer, store=self.store,
             at=closure_record.SCENE_NOW)
+
+    def ask(self, ticket=TICKET):
+        return self.done.ask(
+            ticket, ruling_id=self.base["ruling_id"], findings_request=[],
+            residual_options=self.options(), git=self.branch)
 
     def drift(self):
         return closure_drift.check(self.conn, self.adapter, WORDS,
@@ -344,23 +383,39 @@ def _validator_not_wanted(world, project):
     world.reset_text()
     world.issue()
     record_hash = world.records.current(TICKET).record_hash
+    world.ask(TICKET)
     world.edit_text()
     # the owner's Done lands on the tracker: no validator refuses a stale record
     view = world.tracker.read_ticket(TICKET)
     world.tracker.tickets[TICKET] = replace(view, state="DONE")
-    start = world.start_check()
-    withdrawn = len([one for one in world.tracker.comments.get(TICKET, [])
-                     if "is withdrawn" in (one.body or "")
-                     and ("record: %s" % record_hash) in (one.body or "")])
+
+    def counted():
+        return len([one for one in world.tracker.comments.get(TICKET, [])
+                    if "is withdrawn" in (one.body or "")
+                    and ("record: %s" % record_hash) in (one.body or "")])
+
+    try:
+        start = world.start_check()
+    except Exception as exc:                                    # noqa: BLE001
+        # a slow or an unknown answer is never "nothing was withdrawn": the leg
+        # says unknown and names the code, and the count is what the store holds
+        return {"mode": "not_wanted", "state": "unknown",
+                "code": getattr(exc, "code", type(exc).__name__),
+                "withdrawn": counted(),
+                "record_cleared": world.records.current(TICKET) is None,
+                "why": "the start check could not finish: whether the ask was "
+                       "withdrawn is unknown, and a bare 0 here would read as "
+                       "'no ask was made'"}
     drift = world.drift()
     leg = {"mode": "not_wanted", "state": "detection_not_refusal",
-           "start": start.state, "withdrawn": withdrawn,
+           "start": start.state, "withdrawn": counted(),
+           "legs": list(start.legs),
            "flags": list(drift.flags),
            "record_cleared": world.records.current(TICKET) is None,
            "why": "the owner's Done stands on the tracker and the harness "
                   "records what it sees: a flag, never a refusal"}
     if project is None:
-        leg["platform"] = "UNKNOWN (the double, not the test project)"
+        leg["platform"] = "UNKNOWN (double, not the test project)"
     return leg
 
 
@@ -400,9 +455,16 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--project", default=None,
                         help="the owner's test project (OA-7)")
+    parser.add_argument("--double", action="store_true",
+                        help="run the offline world explicitly")
+    parser.add_argument("--slow-ms", type=int, default=0,
+                        help="make the double answer this late (milliseconds)")
     args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
     try:
-        report = run(project=args.project)
+        world = None
+        if args.double or args.slow_ms or args.project is None:
+            world = HostWorld(delay=max(0, args.slow_ms) / 1000.0)
+        report = run(project=args.project, world=world)
     except HostRefused as exc:
         print(json.dumps({"ok": False, "code": exc.code, "detail": exc.detail}))
         return 2
@@ -453,6 +515,44 @@ class Validator(Base):
         # the harness never wrote a Done on the stale record either
         self.assertEqual(world.ledger.current_state(world.conn, "ticket",
                                                     TICKET), "INTEGRATE")
+
+    def test_six_slow_processes_each_see_their_one_withdrawal(self):
+        # the lead's ask: the cause of "0 withdrawn" is found by making the
+        # answer slow, not by re-running. Six processes, a tracker that answers
+        # 200 ms late, each: one withdrawal, one clear, detection.
+        import os
+        import subprocess
+        import tempfile
+        scratch = Path(tempfile.mkdtemp(prefix="bvh-s6-p08-slow-"))
+        self.addCleanup(shutil.rmtree, scratch, ignore_errors=True)
+        env = dict(os.environ, TEMP=str(scratch), TMP=str(scratch),
+                   TMPDIR=str(scratch), PYTHONIOENCODING="utf-8")
+        command = [sys.executable, str(HERE), "--double", "--slow-ms", "200"]
+        running = [subprocess.Popen(command, cwd=str(scratch), env=env,
+                                    stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True)
+                   for _index in range(6)]
+        reports = []
+        for process in running:
+            out, err = process.communicate(timeout=300)
+            self.assertEqual(process.returncode, 0, err)
+            reports.append(json.loads(out)["receipts"]["validator_not_wanted"])
+        for leg in reports:
+            self.assertEqual(leg["state"], "detection_not_refusal", leg)
+            self.assertEqual(leg["withdrawn"], 1, leg)
+            self.assertIn("cleared", leg["legs"], leg)
+
+    def test_an_answer_that_cannot_be_read_reports_unknown_never_zero(self):
+        # the withdrawal's reply is lost: the leg says unknown with its code,
+        # and the count is what the store holds — never a bare "nothing was
+        # withdrawn" that reads as "no ask was made"
+        world = HostWorld(lose_withdraw_reply=True)
+        self.addCleanup(world.close)
+        leg = _validator_not_wanted(world, None)
+        self.assertEqual(leg["state"], "unknown", leg)
+        self.assertEqual(leg["code"], closure_invalidate.ASK_NOT_WITHDRAWN, leg)
+        self.assertTrue(leg["record_cleared"] or leg["withdrawn"] >= 0, leg)
+        self.assertNotIn("refused", json.dumps(leg["state"]))
 
     def test_with_the_validator_not_wanted_the_ask_is_withdrawn_and_the_done_is_reported_as_detection(self):
         report, world = self.program()

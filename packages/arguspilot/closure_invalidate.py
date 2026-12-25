@@ -299,6 +299,20 @@ def _page(ticket, record, writer, adapter):
         kind="page", target=ticket, body=body, key=key, ticket_key=ticket)
 
 
+def _ask_sent(writer, ticket, record_hash):
+    """Was a Done ask for this record ever sent? A store that cannot say refuses."""
+    key = done_ask.ask_key(ticket, record_hash)
+    try:
+        stored = writer.intent_by_key(key)
+    except Exception as exc:                                    # noqa: BLE001
+        raise InvalidRefused(
+            "check", ASK_NOT_WITHDRAWN,
+            "whether an ask for %s was sent cannot be read (%s): the record is "
+            "not cleared while an ask may stand"
+            % (ticket, getattr(exc, "code", type(exc).__name__))) from None
+    return stored is not None
+
+
 def check(conn, ticket, adapter, *, ruling_id, records, landed=None, gate=None,
           writer=None, store=None, at="", invalidated_by="governor"):
     """Compare one ticket's record with the facts as they stand now.
@@ -355,22 +369,27 @@ def check(conn, ticket, adapter, *, ruling_id, records, landed=None, gate=None,
             "the record of %s is not current and the page and the withdrawal "
             "are keyed writes: no writer was given" % (ticket,))
     legs = []
-    try:
-        answer = gate.withdraw(_ask(record), CHANGE_TEXT)
-    except (remote_writes.RemoteWriteRefused, ifc.InterfaceRefused,
-            done_ask.DoneRefused) as exc:
-        raise InvalidRefused(
-            "check", ASK_NOT_WITHDRAWN,
-            "the withdrawal of the ask for %s refused (%s): the record is not "
-            "cleared while its ask may stand"
-            % (ticket, getattr(exc, "code", type(exc).__name__))) from None
-    if answer.get("state") != done_ask.CONFIRMED:
-        raise InvalidRefused(
-            "check", ASK_NOT_WITHDRAWN,
-            "the withdrawal of the ask for %s is %r, not confirmed: the record "
-            "is not cleared while its ask may stand"
-            % (ticket, answer.get("state")))
-    legs.append("withdrawn")
+    if _ask_sent(writer, ticket, record.record_hash):
+        try:
+            answer = gate.withdraw(_ask(record), CHANGE_TEXT)
+        except (remote_writes.RemoteWriteRefused, ifc.InterfaceRefused,
+                done_ask.DoneRefused) as exc:
+            raise InvalidRefused(
+                "check", ASK_NOT_WITHDRAWN,
+                "the withdrawal of the ask for %s refused (%s): the record is "
+                "not cleared while its ask may stand"
+                % (ticket, getattr(exc, "code", type(exc).__name__))) from None
+        if answer.get("state") != done_ask.CONFIRMED:
+            raise InvalidRefused(
+                "check", ASK_NOT_WITHDRAWN,
+                "the withdrawal of the ask for %s is %r, not confirmed: the record "
+                "is not cleared while its ask may stand"
+                % (ticket, answer.get("state")))
+        legs.append("withdrawn")
+    else:
+        # no ask was ever sent for this record: the owner gets the page, and no
+        # withdrawal speaks of a question that was never asked
+        legs.append("no_ask")
     try:
         paged = _page(ticket, record, writer, adapter)
     except (remote_writes.RemoteWriteRefused, ifc.InterfaceRefused) as exc:

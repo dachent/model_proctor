@@ -57,6 +57,7 @@ for _path in (str(REPO / "core"), str(REPO / "packages" / "arguspilot"),
 
 import closure_drift  # noqa: E402
 import interfaces as ifc  # noqa: E402
+import project_config  # noqa: E402
 import state_schema as schema  # noqa: E402
 
 DONE_WORDS = ["DONE", "Closed"]
@@ -65,24 +66,32 @@ HELD_WORDS = ["On Hold"]
 
 
 def config_document(done=None, workable=None, held=None):
-    return {"schema": "bvh.project-config/v1", "project_id": "example",
-            "tracker": {"kind": "jira", "statuses": {
-                "workable": list(workable or WORKABLE_WORDS),
-                "done": list(done or DONE_WORDS),
-                "held": list(held or HELD_WORDS)}}}
+    """One complete CFG-1 config: a fixture target, invented, no real host.
 
-
-def stand_in_reader(path):
-    """The config file's three lists — the shape S-PLN-B's reader answers with.
-
-    A stand-in for `core/project_config.py`, which is not in this base (it is
-    S-PLN-B's): the file is real, the reader is the protocol the real module
-    fills.
+    The same shape `core/tests/test_project_config.py::valid()` validates, so
+    the real `project_config.validate` accepts it and the real `project_config.
+    statuses` answers the lists this module reads (Q2: the stand-in is gone).
     """
-    document = json.loads(Path(path).read_text(encoding="utf-8"))
-    statuses = document["tracker"]["statuses"]
-    return tuple(tuple(statuses[name])
-                 for name in ("workable", "done", "held"))
+    return {
+        "schema": "bvh.project-config/v1",
+        "project_id": "proj-fixture",
+        "tracker": {"kind": "fixture", "url": "https://tracker.invalid",
+                    "project": "DEMO",
+                    "statuses": {"workable": list(workable or WORKABLE_WORDS),
+                                 "done": list(done or DONE_WORDS),
+                                 "held": list(held or HELD_WORDS)}},
+        "code": {"host": "fixture-host", "repo": "org/name"},
+        "selection": {"keys": ["A-1", "A-2"]},
+        "plan_home": {"kind": "comment", "allowed_authors": ["owner"]},
+        "verification": {"trusted_commands": [["make"]],
+                         "verify_timeout_s": 600,
+                         "stagnation_threshold": 3,
+                         "max_dispatches": 3},
+        "settings": {"release_refs": ["refs/heads/release/*"]},
+        "policy": {},
+        "data_policy": {"scan": "secret-engine/v1", "fail_closed": True,
+                        "publish": {"surfaces": ["plan"]}},
+    }
 
 
 class World:
@@ -103,8 +112,7 @@ class World:
         self.config.write_text(json.dumps(config_document(done, workable, held)),
                                encoding="utf-8")
         self.tracker = closure_drift.SceneTracker(tracker or {})
-        self.words = closure_drift.done_words(str(self.config),
-                                             read=stand_in_reader)
+        self.words = closure_drift.done_words(str(self.config))
 
     def close(self):
         try:
@@ -183,6 +191,30 @@ class Drift(Base):
         self.assertIn("PROJ-7", [one["ticket"] for one in report.rows])
         self.assertNotIn("PROJ-7", report.fine)
 
+    def test_a_done_word_outside_the_config_is_named_and_counted_never_fine(self):
+        # Q3: the harness writes DONE; a project whose done list is another word
+        # (here only "Closed") does not contain it, so the ticket at DONE is
+        # `unclassified` — named in the report and counted, never fine, and the
+        # config's own word is what decides (P01 owns the mapping of the word)
+        world = self.world(ledger={"PROJ-7": "DONE"}, tracker={"PROJ-7": "DONE"},
+                           done=["Closed"])
+        report = world.check()
+        self.assertEqual(self.kinds(report), ["unclassified"])
+        self.assertEqual(report.named, ("unclassified",))
+        self.assertEqual(report.flags, ())
+        self.assertEqual(report.fine, ())
+        self.assertEqual(report.counts, {"found": 1, "read": 1, "failed": 0})
+        self.assertEqual(report.rows[0]["word"], "DONE")
+        # the config decides: the same tracker word, a done list that holds it,
+        # and the ticket is fine — the word's mapping to a project's own
+        # terminal word is P01's (Q3), and until it exists the project word
+        # above is named rather than guessed at
+        twin = self.world(ledger={"PROJ-7": "DONE"}, tracker={"PROJ-7": "DONE"},
+                          done=["DONE"])
+        clean = twin.check()
+        self.assertEqual(clean.rows, ())
+        self.assertEqual(clean.fine, ("PROJ-7",))
+
     def test_the_done_list_comes_from_the_project_config(self):
         # "Closed" is the project's done word here; the same tracker word is
         # workable under another config, and the flag follows the config
@@ -198,43 +230,42 @@ class Drift(Base):
 
 
 class Config(unittest.TestCase):
+    """Q2: the real CFG-1 module over a real config file — no stand-in."""
+
     def setUp(self):
         self.directory = Path(tempfile.mkdtemp(prefix="bvh-s6-p09-config-"))
         self.addCleanup(shutil.rmtree, self.directory, ignore_errors=True)
         self.path = self.directory / "project.json"
         self.path.write_text(json.dumps(config_document()), encoding="utf-8")
-        self.module_dir = self.directory / "standin"
-        self.module_dir.mkdir()
-        (self.module_dir / "project_config.py").write_text(
-            "import json\n"
-            "def load(path):\n"
-            "    with open(path, encoding='utf-8') as handle:\n"
-            "        return json.loads(handle.read())\n"
-            "def statuses(config):\n"
-            "    s = config['tracker']['statuses']\n"
-            "    return (tuple(s['workable']), tuple(s['done']),\n"
-            "            tuple(s['held']))\n", encoding="utf-8")
         self.saved_modules = dict(sys.modules)
-        self.saved_path = list(sys.path)
         self.addCleanup(self._restore)
 
     def _restore(self):
-        sys.path[:] = self.saved_path
         if "project_config" in self.saved_modules:
             sys.modules["project_config"] = self.saved_modules["project_config"]
         else:
             sys.modules.pop("project_config", None)
 
     def test_the_default_reader_is_the_project_config_module(self):
-        sys.path.insert(0, str(self.module_dir))
-        sys.modules.pop("project_config", None)
         words = closure_drift.done_words(str(self.path))
         self.assertEqual(words.done, tuple(DONE_WORDS))
         self.assertEqual(words.workable, tuple(WORKABLE_WORDS))
+        self.assertEqual(words.held, tuple(HELD_WORDS))
         self.assertEqual(words.path, str(self.path))
-        # the module that was imported is the stand-in, read from the file
-        stand_in = sys.modules["project_config"]
-        self.assertEqual(Path(stand_in.__file__).parent, self.module_dir)
+        # and it is the real module, not a stand-in: it is the one the runtime
+        # imports, and its own validator ran (a config it rejects is refused)
+        self.assertIs(closure_drift._project_config(), project_config)
+
+    def test_the_real_validator_s_refusal_travels_as_a_config_refusal(self):
+        # a config the real validator rejects (no held list) is refused here by
+        # its own reason: my wrapper never invents a list for it
+        document = config_document()
+        del document["tracker"]["statuses"]["held"]
+        self.path.write_text(json.dumps(document), encoding="utf-8")
+        with self.assertRaises(closure_drift.DriftRefused) as caught:
+            closure_drift.done_words(str(self.path))
+        self.assertEqual(caught.exception.code, closure_drift.CONFIG_UNREADABLE)
+        self.assertIn("schema_refused", caught.exception.detail)
 
     def test_a_missing_config_module_is_refused_naming_it(self):
         sys.modules["project_config"] = None      # an import of it now fails
