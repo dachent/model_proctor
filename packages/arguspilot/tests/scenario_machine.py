@@ -19,6 +19,7 @@ Stdlib only, Python 3.10.
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
@@ -588,3 +589,72 @@ def _run(world_factory, sequence, actions_map):
         return run_sequence(world, sequence, actions_map)
     finally:
         world.close()
+
+
+#: The drawn steps: honest ticks and every hostile scene the review ran.
+STEPS = (
+    (("tick", {}),) * 5
+    + tuple(("kill", {"point": point}) for point in KILL_POINTS)
+    + (("lost", {"when": "after"}), ("lost", {"when": "before"}),
+       ("late", {}), ("gone", {}), ("down", {}), ("up", {}),
+       ("restart", {}), ("finish", {}), ("finish", {}),
+       ("marker", {"kind": "good"}), ("marker", {"kind": "good"}),
+       ("marker", {"kind": "half"}),
+       ("marker", {"kind": "locked"}), ("done", {}), ("cap", {}),
+       ("watch", {})))
+
+
+def sequences(count=40, seed=20261224, length=5):
+    """`count` sequences of 2 to `length` steps, one fixed seed."""
+    import random
+    drawn = random.Random(seed)
+    for _ in range(count):
+        yield [drawn.choice(STEPS) for _ in range(drawn.randint(2, length))]
+
+
+def run(count=40, seed=20261224, length=5, world_factory=None, quiet=False):
+    """Run the sequences; print the shortest failing sequence; return a summary."""
+    actions_map = actions()
+    factory = world_factory or World
+    failures, started = [], time.perf_counter()
+    index = -1
+    for index, sequence in enumerate(sequences(count, seed, length)):
+        fault = _run(factory, sequence, actions_map)
+        if fault is not None:
+            failures.append((index, sequence, fault))
+            if not quiet:
+                print("sequence %d fails at %r: %s (%r)"
+                      % (index, fault["step"], fault["invariant"],
+                         fault["detail"]), flush=True)
+            if len(failures) >= 3:
+                break
+    spent = time.perf_counter() - started
+    summary = {"sequences": index + 1, "failing": len(failures),
+               "seconds": round(spent, 1), "seed": seed, "length": length}
+    if failures:
+        index, sequence, fault = failures[0]
+        short = shrink(factory, sequence, actions_map, fault)
+        summary.update(invariant=fault["invariant"], detail=str(fault["detail"]),
+                       shortest=short)
+        if not quiet:
+            print("shortest sequence that shows it: %r" % (short,))
+    if not quiet:
+        print("%(sequences)d sequences in %(seconds).1fs (seed %(seed)d, length "
+              "%(length)d); %(failing)d with a fault" % summary, flush=True)
+    return summary
+
+
+def main(argv=None):
+    """`python scenario_machine.py --seed S --count N --length L` (W15, X6)."""
+    import argparse
+    import json
+    parser = argparse.ArgumentParser(prog="scenario_machine")
+    parser.add_argument("--seed", type=int, default=20261224)
+    parser.add_argument("--count", type=int, default=40)
+    parser.add_argument("--length", type=int, default=5)
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    summary = run(args.count, args.seed, args.length, quiet=args.json)
+    if args.json:
+        print(json.dumps(summary, sort_keys=True, default=str))
+    return 1 if summary["failing"] else 0
