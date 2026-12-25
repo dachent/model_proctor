@@ -42,7 +42,6 @@ import datetime
 import hashlib
 import json
 import os
-import re
 import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -76,7 +75,6 @@ KIND = "plan_publish"
 PLAN_PUBLISH_REFUSED = "plan_publish_refused"
 
 ENTITY = "plan_publish"
-VERSION = re.compile(r"v(\d+)\Z")
 _MISSING = object()
 
 
@@ -193,6 +191,7 @@ def settle_open(adapter, store, ticket, body, config, *, lane, run_id=None,
         repo=config["code"]["repo"])
     view = ifc.PlanView(locator="", digest=plan_home.digest_of(body),
                         version="", body=body)
+    written = plan_home.written_body(adapter, ticket, view)
     out = []
 
     def call(watched, key):
@@ -201,8 +200,8 @@ def settle_open(adapter, store, ticket, body, config, *, lane, run_id=None,
     try:
         for one in open_ones:
             outcome = writer.send(gated, call, kind=KIND, target=ticket,
-                                  body=body, key=one["key"], ticket_key=ticket,
-                                  run_id=run_id)
+                                  body=written, key=one["key"],
+                                  ticket_key=ticket, run_id=run_id)
             out.append(outcome.result.outcome if outcome.result is not None
                        else "no_result")
     finally:
@@ -274,18 +273,6 @@ def publishable(config, body, *, ticket=None, generated=False, owner_go=None,
     return True
 
 
-def next_version(current):
-    """The version a plan publishes as, from the one it is at."""
-    if not current:
-        return "v1"
-    match = VERSION.match(str(current))
-    if match is None:
-        raise PlanRefused("plan_publish_refused", "the tracker's version %r is "
-                          "not one this module advances; name the next one "
-                          "(version=)" % (current,), call="next_version")
-    return "v%d" % (int(match.group(1)) + 1)
-
-
 def _utc(at):
     if at:
         return str(at)
@@ -311,7 +298,7 @@ def _db_path(conn):
 
 
 def publish(adapter, store, ticket, body, config, *, lane, base_version,
-            generated=False, owner_go=None, version=None, run_id=None,
+            generated=False, owner_go=None, run_id=None,
             writer=None, home=None, gate=None, at=""):
     """Publish one plan text over the version it was made on, and read it back.
 
@@ -363,13 +350,13 @@ def publish(adapter, store, ticket, body, config, *, lane, base_version,
                    "nothing was written"
                    % (side, home.locator if home is not None else None,
                       home.version if home is not None else None))
-    new_version = version or next_version(base_version)
     intent_key = _attempt_key(conn, _intent_key(ticket, digest, base_version))
-    # The tracker gives the published plan its own locator (the interface's
-    # words, and finding 13 of the review): an outbound view carries none, and
-    # the read-back below is where the locator comes from.
+    # The tracker gives the published plan its own locator and its own version
+    # token (the interface's words, and finding 13 of the review): an outbound
+    # view carries neither, and the read-back below is where both come from.
     outbound = ifc.PlanView(locator="", digest=digest,
-                            version=new_version, body=body)
+                            version="", body=body)
+    written = plan_home.written_body(adapter, ticket, outbound)
     gate = gate or gate_module.OutboundGate(conn=store.connection(), lane=lane,
                                            policy=config["data_policy"])
     # The gate's policy must be the project's `data_policy` (R6): a caller may
@@ -398,16 +385,16 @@ def publish(adapter, store, ticket, body, config, *, lane, base_version,
     # the publish was made on and that is exactly the case to repair.
     if home is not None and side == plan_home.OURS \
             and plan_home.same_text(home.body, body):
-        open_ones = plan_home.open_publish_intents(conn, ticket, body)
+        open_ones = plan_home.open_publish_intents(conn, ticket, written)
         outcome = None
         for one in open_ones:
             outcome = writer.send(gated, call, kind=KIND, target=ticket,
-                                  body=body, key=one["key"], ticket_key=ticket,
-                                  run_id=run_id)
+                                  body=written, key=one["key"],
+                                  ticket_key=ticket, run_id=run_id)
         if outcome is not None:
             intent_key = outcome.intent.key
-        return _record_it(store, conn, ticket, home, body, new_version,
-                          intent_key, at, sent=bool(open_ones))
+        return _record_it(store, conn, ticket, home, body, intent_key, at,
+                          sent=bool(open_ones))
 
     if home is not None and home.version != base_version:
         return Publication(CONFLICT, ticket_key=ticket, body=body,
@@ -417,13 +404,13 @@ def publish(adapter, store, ticket, body, config, *, lane, base_version,
                                   "was written" % (home.version, base_version))
 
     based_on = plan_home.current(conn, ticket)
-    outcome = writer.send(gated, call, kind=KIND, target=ticket, body=body,
+    outcome = writer.send(gated, call, kind=KIND, target=ticket, body=written,
                           key=intent_key, ticket_key=ticket, run_id=run_id)
     result = outcome.result
     landed = result is not None and result.outcome == "LANDED"
     if not landed:
         return Publication(
-            UNVERIFIED, ticket_key=ticket, digest=digest, version=new_version,
+            UNVERIFIED, ticket_key=ticket, digest=digest, version=base_version,
             body=body, intent_key=intent_key, sent=outcome.sent,
             detail="the write is not confirmed (%s: %s); the intent %s is "
                    "settled by the next reconcile, and nothing is recorded as "
@@ -434,7 +421,7 @@ def publish(adapter, store, ticket, body, config, *, lane, base_version,
         read_back = plan_home.view(adapter.read_plan(ticket), call="read_back")
     except (ifc.InterfaceRefused, plan_home.PlanRefused) as exc:
         return Publication(
-            UNVERIFIED, ticket_key=ticket, digest=digest, version=new_version,
+            UNVERIFIED, ticket_key=ticket, digest=digest, version=base_version,
             body=body, intent_key=intent_key, sent=True,
             detail="the written plan could not be read back (%s); nothing is "
                    "recorded as published; the next publish settles the intent"
@@ -445,31 +432,22 @@ def publish(adapter, store, ticket, body, config, *, lane, base_version,
             remote_id=getattr(outcome.result, "remote_id", None)))
     except ifc.InterfaceRefused as exc:
         return Publication(UNVERIFIED, ticket_key=ticket, digest=digest,
-                           version=new_version, body=body,
+                           version=base_version, body=body,
                            intent_key=intent_key, sent=True,
                            detail="the delivery does not name the object the "
                                   "tracker holds (%s)" % exc.code)
     if read_back is None or read_back.body is None:
         return Publication(UNVERIFIED, ticket_key=ticket, digest=digest,
-                           version=new_version, body=body,
+                           version=base_version, body=body,
                            intent_key=intent_key, sent=True,
                            detail="the tracker returned no plan body to read "
                                   "back; nothing is recorded as published")
     if not plan_home.same_text(read_back.body, body):
         return Publication(UNVERIFIED, ticket_key=ticket, digest=digest,
-                           version=new_version, body=body,
+                           version=read_back.version, body=body,
                            intent_key=intent_key, sent=True,
                            detail="the tracker kept another text than the one "
                                   "written; nothing is recorded as published")
-    if read_back.version != new_version:
-        return Publication(CONFLICT, ticket_key=ticket, digest=digest,
-                           version=new_version, body=body,
-                           intent_key=intent_key, sent=True,
-                           detail="another writer moved the plan while this one "
-                                  "was read back (this publish made %r, the "
-                                  "home is at %r); nothing is recorded as "
-                                  "current" % (new_version, read_back.version))
-
     # P6: the record's unit first checks that no newer "plan current" event
     # exists than the one the write was based on; if one does, the home is read
     # again and what is there now is recorded, never this publish.
@@ -489,7 +467,7 @@ def publish(adapter, store, ticket, body, config, *, lane, base_version,
                     author_source="unknown", cause="observed", at=at)
             return Publication(
                 CONFLICT, ticket_key=ticket, digest=digest,
-                version=new_version, body=body, intent_key=intent_key, sent=True,
+                version=read_back.version, body=body, intent_key=intent_key, sent=True,
                 detail="another writer recorded a newer current plan in the gap "
                        "between this write and its record; what the home holds "
                        "now is recorded and this publish is not")
@@ -502,7 +480,7 @@ def publish(adapter, store, ticket, body, config, *, lane, base_version,
     still = plan_home.view(adapter.read_plan(ticket), call="published")
     if still is None or not plan_home.same_text(still.body, body):
         return Publication(CONFLICT, ticket_key=ticket, digest=digest,
-                           version=new_version, body=body,
+                           version=read_back.version, body=body,
                            intent_key=intent_key, sent=True,
                            detail="the home moved again before this publish "
                                   "could be answered; the record follows the "
@@ -540,8 +518,7 @@ def _record_rows(store, conn, ticket, view, at):
     return plan_id
 
 
-def _record_it(store, conn, ticket, view, body, version, intent_key, at,
-               sent):
+def _record_it(store, conn, ticket, view, body, intent_key, at, sent):
     """P4's repair: our text is already the home's — record it, write nothing."""
     with store.unit(conn):
         plan_id = _record_rows(store, conn, ticket, view, at)
@@ -638,7 +615,8 @@ class _DocumentHome(object):
                                        ifc.VERSION_CONFLICT, current)
         self.written += 1
         locator = plan.locator or "comment:%s-%d" % (key.lower(), self.written)
-        self.plan = ifc.PlanView(locator, plan.digest, plan.version, plan.body)
+        self.plan = ifc.PlanView(locator, plan.digest,
+                                 "seed-%d" % self.written, plan.body)
         self.keys[intent_key] = ifc.Found(intent_key, "plan-" + key, "plan")
         return ifc.Delivery("read_back", key=intent_key, read_back=plan.digest)
 
@@ -678,7 +656,7 @@ def classify(document):
         raise ifc.InterfaceRefused(INTERFACE, "classify", ifc.SCHEMA_REFUSED,
                                    "the document is an object")
     unknown = sorted(set(document) - {"schema", "config", "ticket", "plan",
-                                      "generated", "owner_go", "version",
+                                      "generated", "owner_go",
                                       "base_version", "lane", "store"})
     if unknown:
         raise ifc.InterfaceRefused(INTERFACE, "classify", ifc.SCHEMA_REFUSED,
@@ -703,9 +681,8 @@ def classify(document):
                 ticket=ticket_row["key"],
                 generated=bool(document.get("generated")),
                 owner_go=document.get("owner_go"), conn=None)
-    version = next_version(row.get("version") or "")
     return {"schema": SCHEMA, "publishable": True, "surface": SURFACE,
-            "ticket_key": ticket_row["key"], "version": version,
+            "ticket_key": ticket_row["key"],
             "digest": plan_home.digest_of(row.get("body"))}
 
 
@@ -742,7 +719,6 @@ def _run_scene(document, path):
                 base_version=document.get("base_version") or "",
                 generated=bool(document.get("generated")),
                 owner_go=document.get("owner_go"),
-                version=document.get("version"),
                 home=plan_home.view(home.read_plan(ticket), call="seed"))
             return answer.as_dict()
         return dispatchable(store.connection(), home, ticket).as_dict()

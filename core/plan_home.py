@@ -54,6 +54,7 @@ import json
 import os
 import re
 import sys
+from collections.abc import Mapping
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
@@ -67,6 +68,7 @@ import interfaces as ifc  # noqa: E402
 import jira_plan  # noqa: E402
 import ledger as ledger_module  # noqa: E402
 import project_config  # noqa: E402
+import remote_writes  # noqa: E402
 
 INTERFACE = "PlanHome"
 SCHEMA = "bvh.plan_home/v1"
@@ -122,7 +124,7 @@ def same_text(one, other):
 
 def check_home(home):
     """The project's plan home, or a refusal: the ticket is the only one."""
-    if not isinstance(home, dict):
+    if not isinstance(home, Mapping):   # a validated config is read-only
         raise PlanRefused("plan_home_refused", "plan_home is an object with a "
                           "kind (CFG-1)", call="check_home")
     kind = home.get("kind")
@@ -326,6 +328,17 @@ def facts_for(conn, ticket, home, view, author, harness_account=None,
             "author": author, "harness_account": harness_account}
 
 
+def written_body(adapter, ticket, plan):
+    """The bytes the write is known by: what this adapter posts for this plan.
+
+    An adapter that puts its own note above the text says so (`plan_body`);
+    the writer compares the hash of these bytes with what the tracker holds, so
+    the bare text there would leave every landed publish in doubt.
+    """
+    own = getattr(adapter, "plan_body", None)
+    return own(ticket, plan) if own is not None else plan.body
+
+
 def open_publish_intents(conn, ticket, body=None):
     """Our publish intents for the ticket that are still open, with their keys."""
     out = []
@@ -333,8 +346,9 @@ def open_publish_intents(conn, ticket, body=None):
             "SELECT key, state, body_hash FROM remote_write_intents WHERE "
             "kind='plan_publish' AND ticket_key=? AND state IN "
             "('INTENDED', 'WRITTEN', 'OUTCOME_UNKNOWN')", (ticket,)).fetchall():
-        if body is None or row["body_hash"] == hashlib.sha256(
-                body.encode("utf-8")).hexdigest():
+        # the writer's own hash: of the text with its key line, not of the text
+        if body is None or row["body_hash"] == remote_writes.body_hash(
+                remote_writes.body_with_key(body, row["key"])):
             out.append({"key": row["key"], "state": row["state"]})
     return out
 
@@ -636,8 +650,8 @@ def existing_or_draft(adapter, store, conn, ticket, home, *, config=None,
         digest_source = "read_back"
         cause = "harness_plan_consumed"
         author_source = "harness"
-        if config is not None and open_publish_intents(conn, ticket,
-                                                       plan.body):
+        if config is not None and open_publish_intents(
+                conn, ticket, written_body(adapter, ticket, plan)):
             # P4 by the tick too: settle our own intent and record it, never a
             # second write
             import plan_publish                      # noqa: PLC0415 - a cycle

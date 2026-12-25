@@ -24,6 +24,7 @@ the environment and the working directory are left as the module found them.
 Run: python -m unittest discover -s core/tests -v
 """
 import copy
+import dataclasses
 import json
 import os
 import shutil
@@ -66,8 +67,10 @@ def valid(surfaces=("plan", "comment"), fail_closed=False, targets=(),
     return {
         "schema": "bvh.project-config/v1",
         "project_id": "proj-fixture",
-        "tracker": {"kind": "fixture-tracker", "url": "https://tracker.invalid",
-                    "project": "DEMO"},
+        "tracker": {"kind": "fixture", "url": "https://tracker.invalid",
+                    "project": "DEMO",
+                    "statuses": {"workable": ["CODING"], "done": ["DONE"],
+                                 "held": []}},
         "code": {"host": "fixture-host", "repo": "org/name"},
         "selection": {"keys": [TICKET]},
         "plan_home": {"kind": "comment"},
@@ -75,7 +78,7 @@ def valid(surfaces=("plan", "comment"), fail_closed=False, targets=(),
                          "verify_timeout_s": 600,
                          "stagnation_threshold": 3,
                          "max_dispatches": 3},
-        "policy": {"merge": "owner"},
+        "policy": {},
         "settings": {"release_refs": []},
         "data_policy": {"scan": "secret-engine/v1",
                         "fail_closed": bool(fail_closed),
@@ -124,14 +127,18 @@ class _Base(unittest.TestCase):
         self.config = project_config.validate(valid())
 
     def publish(self, body=APPROVED, *, base_version="", config=None,
-                generated=False, owner_go=None, version=None, writer=None,
+                generated=False, owner_go=None, writer=None,
                 home=None):
         return plan_publish.publish(
             self.fake, self.store, TICKET, body,
             config if config is not None else self.config, lane=LANE,
             base_version=base_version, generated=generated, owner_go=owner_go,
-            version=version, writer=writer, home=home,
+            writer=writer, home=home,
             at="2026-12-24T02:00:00")
+
+    def at_home(self):
+        """The version the tracker gave the plan it holds: its own token."""
+        return self.fake.plans[TICKET].version
 
     def rows(self):
         return [dict(row) for row in self.conn.execute(
@@ -177,15 +184,15 @@ class Publish(_Base):
     def test_a_second_publish_makes_the_new_plan_current(self):
         self.publish()
         moved = APPROVED + "2. And a new step.\n"
-        answer = self.publish(moved, base_version="v1")
+        answer = self.publish(moved, base_version=self.at_home())
         self.assertEqual(answer.status, plan_publish.PUBLISHED, answer.detail)
         self.assertEqual(self.current()["digest"], plan_home.digest_of(moved))
         self.assertEqual(len(self.rows()), 2)
 
     def test_a_b_a_makes_a_current_again(self):
         self.publish()
-        self.publish(APPROVED + "2. B\n", base_version="v1")
-        third = self.publish(APPROVED, base_version="v2")
+        self.publish(APPROVED + "2. B\n", base_version=self.at_home())
+        third = self.publish(APPROVED, base_version=self.at_home())
         self.assertEqual(third.status, plan_publish.PUBLISHED, third.detail)
         self.assertEqual(self.current()["digest"],
                          plan_home.digest_of(APPROVED))
@@ -210,11 +217,12 @@ class Publish(_Base):
             "SELECT COUNT(*) FROM remote_write_intents").fetchone()[0], 0)
 
     def test_a_base_version_that_is_no_longer_the_home_is_conflict(self):
-        self.publish()                       # the home is at v1, harness-written
+        self.publish()                       # the home is harness-written
+        before = self.at_home()
         answer = self.publish(APPROVED + "2. B\n", base_version="")
         self.assertEqual(answer.status, plan_publish.CONFLICT)
         self.assertIn("moved", answer.detail)
-        self.assertEqual(self.fake.plans[TICKET].version, "v1",
+        self.assertEqual(self.at_home(), before,
                          "nothing was written over the home")
 
     def test_an_approved_plan_is_never_published_over(self):
@@ -269,6 +277,53 @@ class Publish(_Base):
         self.assertEqual(len(self.rows()), 1)
         self.assertEqual(self.conn.execute(
             "SELECT outcome FROM remote_write_results").fetchone()[0], "LANDED")
+
+    def test_an_adapter_that_adds_its_own_note_is_known_by_the_bytes_it_posts(
+            self):
+        class Notes(FakeTracker):
+            @staticmethod
+            def plan_body(key, plan):
+                return "plan: %s %s\n%s" % (key, plan.digest, plan.body)
+
+            def lookup_by_key(self, intent_key):
+                found = FakeTracker.lookup_by_key(self, intent_key)
+                posted = remote_writes.body_with_key(
+                    self.plan_body(TICKET, self.plans[TICKET]), intent_key)
+                return dataclasses.replace(
+                    found, body_hash=remote_writes.body_hash(posted))
+
+        fake = Notes()
+        fake.plans.clear()
+        self.fake = fake
+        answer = self.publish()
+        self.assertEqual(answer.status, plan_publish.PUBLISHED, answer.detail)
+        self.assertEqual(self.conn.execute(
+            "SELECT outcome FROM remote_write_results").fetchone()[0], "LANDED")
+
+    def test_an_intent_left_open_is_found_by_its_text_and_settled(self):
+        class Dark(FakeTracker):
+            dark = True
+
+            def lookup_by_key(self, intent_key):
+                if self.dark:
+                    raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
+                                               ifc.ADAPTER_UNKNOWN, intent_key)
+                return FakeTracker.lookup_by_key(self, intent_key)
+
+        self.fake = Dark()
+        self.fake.plans.clear()
+        first = self.publish()
+        self.assertEqual(first.status, plan_publish.UNVERIFIED)
+        self.assertEqual(
+            len(plan_home.open_publish_intents(self.conn, TICKET, APPROVED)), 1)
+        self.assertEqual(
+            plan_home.open_publish_intents(self.conn, TICKET, "other\n"), [])
+        self.fake.dark = False
+        again = self.publish()
+        self.assertEqual(again.status, plan_publish.PUBLISHED, again.detail)
+        self.assertEqual(plan_home.open_publish_intents(self.conn, TICKET), [])
+        self.assertEqual(self.conn.execute(
+            "SELECT COUNT(*) FROM remote_write_intents").fetchone()[0], 1)
 
     def test_a_tracker_that_keeps_the_old_text_is_not_published(self):
         class Keeps(FakeTracker):

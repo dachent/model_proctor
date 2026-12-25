@@ -855,6 +855,9 @@ class JiraTrackerAdapter:
                 "the change history of %s is not a listing" % key)
         return [dict(row) for row in rows if isinstance(row, dict)]
 
+    #: what `publish_plan` posts for a plan, for the caller that stores it
+    plan_body = staticmethod(plan_body)
+
     def publish_plan(self, key, plan, expected_version, intent_key):
         """Publish the whole plan text, then one line with its key and digest.
 
