@@ -286,10 +286,10 @@ def _owner_shell(config):
     return None
 
 
-def stores_context(state_root, config_path=None, repo=None, at=None):
+def stores_context(state_root, config_path=None, repo=None, at=None, db_path=None):
     """Read the ask's facts from the stores; an unreadable store is no ask."""
     root = Path(state_root)
-    db = root / "control.db"
+    db = Path(db_path) if db_path else root / "control.db"
     if not db.is_file():
         raise AskRefused("context", "store_unreadable",
                          "%s: the store is not there; no ask is rendered"
@@ -832,6 +832,7 @@ def main(argv=None):
     filt.add_argument("--ask", required=True)
     filt.add_argument("--config")
     filt.add_argument("--repo")
+    filt.add_argument("--db")
     check = sub.add_parser("check")
     check.add_argument("--ask", required=True)
     args = parser.parse_args(argv)
@@ -844,7 +845,7 @@ def main(argv=None):
             answer = {"ok": True, "shape": "valid"}
             print(json.dumps(answer, sort_keys=True))
             return 0
-        stores = stores_context(args.state, args.config, args.repo)
+        stores = stores_context(args.state, args.config, args.repo, db_path=args.db)
         answer = filter_ask(ask, stores)
         answer.pop("ask", None)
         answer["ok"] = True

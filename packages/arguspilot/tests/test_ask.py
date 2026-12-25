@@ -350,3 +350,31 @@ class Done(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RealGovernor(Base):
+    def test_the_filter_reads_a_store_a_real_governor_tick_made(self):
+        import gov_kit
+        import tick
+
+        saved_prefix = sys.pycache_prefix
+        saved_env = __import__("os").environ.pop("PYTHONPYCACHEPREFIX", None)
+        sys.pycache_prefix = None
+        roots = gov_kit.Roots()
+        self.addCleanup(roots.close)
+        roots.migrated_store().close()
+        governor = tick.Governor(roots.config())
+        self.addCleanup(governor.close)
+        report = governor.run_tick()
+        sys.pycache_prefix = saved_prefix
+        if saved_env:
+            __import__("os").environ["PYTHONPYCACHEPREFIX"] = saved_env
+        self.assertFalse(report.refused)
+        stores = ask.stores_context(roots.state, self.config_path, self.rules,
+                                    db_path=roots.db)
+        self.addCleanup(stores["ledger"].close)
+        out = ask.filter_ask(self.ask(), stores)
+        self.assertIn("QUESTION q-1", out["rendered"])
+        rows = stores["connection"].execute(
+            "SELECT COUNT(*) FROM events WHERE entity_type='ask'").fetchone()[0]
+        self.assertEqual(rows, 1)
