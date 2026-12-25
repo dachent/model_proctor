@@ -56,12 +56,14 @@ class RuleRead(NamedTuple):
 
         `None` when no setting states one: the bar then decides on
         `approval_missing` against the approvals present and no count at all,
-        rather than inventing one (MRG-1: the count is the project's).
+        rather than inventing one (MRG-1: the count is the project's). A rule
+        with no effect is stated `absent` **with its value** (CFG-2), so
+        `absent, "0"` is a count of zero and not an unread rule.
         """
         for one in self.settings:
             if one.name not in ("required_approvals", "required_approvals_count"):
                 continue
-            if one.state != "present" or not one.value:
+            if not one.value:
                 continue
             digits = "".join(ch for ch in one.value if ch.isdigit())
             if digits:

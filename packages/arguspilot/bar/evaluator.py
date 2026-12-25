@@ -195,8 +195,8 @@ def evaluate(read, cfg=None):
         without = len([one for one in counted
                        if one not in set(cfg.get("governor_accounts") or ())])
         if without >= count:
-            necessity = "owner_override" if len(owner_votes) >= count \
-                else "met_without"
+            necessity = "owner_override" if count >= 1 and \
+                len(owner_votes) >= count else "met_without"
         elif governor_is_one or (without + 1 >= count):
             necessity = "governor_required"
         else:

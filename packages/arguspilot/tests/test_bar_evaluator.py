@@ -120,10 +120,17 @@ class Jobs(unittest.TestCase):
 class Rule(unittest.TestCase):
     def test_the_rule_is_read_not_assumed(self):
         rule = evidence.RuleRead("integration/s1", (), (
-            ifc.SettingView("required_approvals", "absent", "0"),), "read")
+            ifc.SettingView("required_approvals", "absent", None),), "read")
         one = evaluator.evaluate(*green(rule=rule))
         self.assertEqual(one.codes, ["rule_unread"])
         self.assertEqual(one.necessity, "unknown")
+
+    def test_a_rule_of_no_effect_is_a_count_of_zero(self):
+        rule = evidence.RuleRead("integration/s1", (), (
+            ifc.SettingView("required_approvals", "absent", "0"),), "read")
+        one = evaluator.evaluate(*green(rule=rule, approvals=()))
+        self.assertTrue(one.approved, one.text())
+        self.assertEqual(one.necessity, "met_without")
 
     def test_an_unreadable_rule_is_named(self):
         rule = evidence.RuleRead("integration/s1", (), (), "unknown")

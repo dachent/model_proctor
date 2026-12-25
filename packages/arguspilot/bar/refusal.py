@@ -72,6 +72,8 @@ MEANINGS = {
     "forged_status": ("rule", "a check with the governor's name was posted by "
                               "another app or account"),
     "verdict_missing": ("rule", "an admission PR carries no sprint A/B verdict"),
+    "verdict_failed": ("rule", "the sprint A/B verdict on this tree is not a "
+                               "pass"),
     "verdict_stale": ("rule", "the head moved after the verdict was read"),
     "source_not_registered": ("rule", "the source is not the registered sprint "
                                       "branch"),
