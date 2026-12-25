@@ -122,6 +122,17 @@ def same_text(one, other):
     return digest_of(one) == digest_of(other)
 
 
+def document_text(text):
+    """The one form of a plan's text: no trailing line breaks, exactly one.
+
+    J2: the home gives the text back without its last line break, so both sides
+    use this form — `plan_publish` normalises what it sends and digests, and the
+    Jira adapter's `document_text` is the same one line. A digest approved before
+    this form existed (a text already ending in one line break) keeps its meaning.
+    """
+    return (text or "").rstrip("\n") + "\n"
+
+
 def check_home(home):
     """The project's plan home, or a refusal: the ticket is the only one."""
     if not isinstance(home, Mapping):   # a validated config is read-only
@@ -304,18 +315,18 @@ def our_prefixes(conn, ticket):
 
 
 def our_digests(conn, ticket, body=None):
-    """The digests this ledger holds as a draft of ours or a publish of ours."""
+    """The digests this ledger holds as a draft or a read-back of ours.
+
+    J5: the body-hash leg is gone. The writer hashes the text *plus its key
+    line*, so a body's own hash never matched an intent's `body_hash`; the
+    intent key's digest prefix (`our_prefixes`) covers that case and is what
+    `whose()` reads.
+    """
     out = set()
     for row in conn.execute(
             "SELECT digest FROM plans WHERE ticket_key=? AND digest_source IN "
             "('drafted', 'read_back', 'harness')", (ticket,)).fetchall():
         out.add(row[0])
-    keys = [row[0] for row in conn.execute(
-        "SELECT body_hash FROM remote_write_intents WHERE kind='plan_publish' "
-        "AND ticket_key=?", (ticket,)).fetchall()]
-    if body is not None and isinstance(body, str):
-        if hashlib.sha256(body.encode("utf-8")).hexdigest() in set(keys):
-            out.add(digest_of(body))
     return out
 
 

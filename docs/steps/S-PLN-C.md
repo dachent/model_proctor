@@ -90,3 +90,25 @@ the control-code walk's own output for the three modules.
   `publish()`, `watch()` and `resume()` themselves over a store the seed
   builds with the shipped calls; a seed document names the home it reads
   (`_DocumentHome` in the two CLIs), which is the one seam a seed has.
+
+## J1-J5: the Jira home (n4)
+
+- **J1** `JiraTrackerAdapter.read_plan` computes the digest from the text that
+  stands there; a note that states another digest — a comment edited after its
+  approval — is `ADAPTER_UNKNOWN` with the two digests named, so no dispatch
+  ever runs an edited text.
+- **J2** one documented form of the plan's text (`plan_home.document_text`, the
+  adapter's same one line): no trailing line breaks and exactly one. `publish`
+  normalises what it digests and sends, the adapter's payload returns the same
+  form, so a round trip gives the same digest and an approval stored under the
+  old form (a text already ending in one break) keeps its meaning.
+- **J3** the home's plan is the newest plan comment: a plan note of ours, or a
+  comment whose text is an approved plan (an owner's hand-written one). The
+  version is the count of plan candidates.
+- **J4** `core/tests/test_plan_jira.py` drives the real adapter over
+  `SceneTransport`: publish, second publish, A-B-A, a lost reply, a kill after
+  the write, an edited comment, an owner's comment — each with its positive
+  path, and the tick path over the same home.
+- **J5** `our_digests`' body-hash leg is gone (the writer hashes the text with
+  its key line, so a body's own hash never matched); the intent key's digest
+  prefix is what `whose()` reads.

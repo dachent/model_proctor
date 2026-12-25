@@ -596,28 +596,54 @@ class JiraTrackerAdapter:
                            body=text, key=intent_key_in(text))
 
     def read_plan(self, key):
-        """The plan the newest plan note carries, with the home's own version.
+        """The plan the home holds, with the home's own version and its real digest.
 
-        The version is the count of the home's publishes, not the content: a
-        publish moves it, so the token a publish read is spent by that publish and
-        a second write over it is a version conflict, whatever it carries.
+        The digest is computed from the text that stands there, never the one a
+        note states (J1): a plan comment edited after its approval keeps its note,
+        and a stated digest would let the changed text run. A note that states
+        another digest is a refusal — the comment was edited after the write.
+
+        A plan in the home is a plan note of ours, or a comment whose text is an
+        approved plan (an owner's hand-written plan, J3): the newest of them wins,
+        so an owner's plan is seen before one of ours and after it.
         """
         if not _text(key).strip():
             raise ifc.InterfaceRefused(INTERFACE, "read_plan",
                                        ifc.ARGUMENT_MISSING, "no ticket key")
-        notes = [one for one in self._notes(key) if one["kind"] == "plan"]
-        if not notes:
+        candidates = self._plan_candidates(key)
+        if not candidates:
             return ifc.PlanView(locator="", digest="", version="0")
-        newest = notes[-1]
-        raw = ""
-        for row in self._listing_of(key):
-            if _comment_id(row.get("id")) == newest["id"]:
-                raw = _body_of(row)
-                break
+        newest = candidates[-1]
         return ifc.PlanView(locator="jira:%s/comment/%s" % (key, newest["id"]),
-                            digest=_plan_digest(raw),
-                            version=str(len(notes)),
-                            body=_payload_after_key(raw))
+                            digest=newest["digest"],
+                            version=str(len(candidates)),
+                            body=newest["text"])
+
+    def _plan_candidates(self, key):
+        """Every comment of the home that is a plan, oldest first (J3)."""
+        out = []
+        for row in self._listing_of(key):
+            raw = _body_of(row)
+            name = _comment_id(row.get("id"))
+            kind = kind_of_body(_note_of(raw, intent_key_in(raw) or ""))
+            if kind == "plan":
+                text = _payload_after_key(raw)
+                stated = _plan_digest(raw)
+                computed = plan_text_digest(text)
+                if stated and stated != computed:
+                    raise ifc.InterfaceRefused(
+                        INTERFACE, "read_plan", ifc.ADAPTER_UNKNOWN,
+                        "the plan comment %s states digest %s and the text that "
+                        "stands there is %s: it was edited after its approval, and "
+                        "no digest of it is approved" % (name, stated, computed))
+                out.append({"id": name, "text": text, "digest": computed})
+            elif kind is None:
+                text = _body_of(row)
+                if jira_plan.is_approved_plan(text):
+                    out.append({"id": name, "text": document_text(text),
+                                "digest": plan_text_digest(
+                                    document_text(text))})
+        return out
 
     def read_field(self, key, field):
         if not _text(key).strip() or not _text(field).strip():
@@ -1015,11 +1041,29 @@ def _note_of(body, intent_key):
 
 
 def _payload_after_key(body):
-    """The plan's own text: what stands after its note line and before its key line."""
+    """The plan's own text: what stands after its note line and before its key line.
+
+    One form for the text on both sides (J2): no trailing blank lines and exactly
+    one line break at the end. The key line follows the text, so the break before
+    it belongs to the text — a round trip gives back the bytes that were sent, and
+    a digest approved before this form existed (a text already ending in one line
+    break) keeps its meaning.
+    """
     lines = (body or "").splitlines()
     if lines and lines[-1].strip().split(" ", 1)[0].startswith(INTENT_PREFIX):
         lines = lines[:-1]
-    return "\n".join(lines[1:])
+    return document_text("\n".join(lines[1:]))
+
+
+def document_text(text):
+    """The one form of a plan's text: no trailing line breaks, exactly one."""
+    return (text or "").rstrip("\n") + "\n"
+
+
+def plan_text_digest(text):
+    """The digest of the text that stands there — computed, never stated (J1)."""
+    normalised = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    return hashlib.sha256(normalised.encode("utf-8")).hexdigest()
 
 
 def _plan_digest(body):

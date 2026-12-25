@@ -313,6 +313,10 @@ def publish(adapter, store, ticket, body, config, *, lane, base_version,
         raise ifc.InterfaceRefused(INTERFACE, "publish", ifc.ARGUMENT_MISSING,
                                    "the version the plan was made on")
     config = _config(config, "publish")
+    # J2: one documented form of the plan's text on both sides — the home gives
+    # it back without its last line break, so what is digested and sent here is
+    # the form the read-back returns.
+    body = plan_home.document_text(body)
     publishable(config, body, ticket=ticket, generated=generated,
                 owner_go=owner_go, conn=store.connection())
     at = _utc(at)
