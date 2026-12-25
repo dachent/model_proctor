@@ -1,0 +1,283 @@
+"""owner_lines: the owner's word is a line, not a mood.
+
+One reader for the five acts an owner writes into a tracker comment, and nothing
+else is an act:
+
+    DONE <KEY> <record hash>
+    SCOPE <KEY>: <path>[, <path>]
+    GO <KEY>
+    WAIVE <KEY> <member>
+    LAND <KEY>: <condition>
+
+A line is read only when it is a whole line of the closed form, outside quotes,
+fenced code and list items: `> SCOPE: ...`, `- [x] GO ...` and a line inside a
+fence are text, however they read. A comment's author is an **account id** -- a
+display name is never compared, because a person chooses their own.
+`record_grant`'s source rules in `core/grant_register.py` decide what an approval
+source is; this module decides what an approval *says*.
+
+A `DONE` line carries the closure record's hash, so one line serves one close: the
+caller passes the hash it issued, and a line with another hash (or none) is not
+that close's act. `SCOPE` acts are per ticket and the **newest** one rules whole;
+older ones are history, never an addition. A scope line's paths may be globs; the
+glob engine is still `core/decisions.py`.
+
+Stdlib only, Python 3.10.
+"""
+import re
+
+import tracker_text
+
+ACT_KINDS = ("DONE", "SCOPE", "GO", "WAIVE", "LAND", "WITHDRAW")
+#: A ticket key as the tracker writes it; the ledger's row is the authority for
+#: whether the key exists, and this is the shape a line may name.
+KEY_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9_]*-\d+")
+HASH_PATTERN = re.compile(r"[0-9a-f]{8,64}")
+
+_FENCE = re.compile(r"^[ \t]*(```|~~~)")
+_QUOTED = re.compile(r"^[ \t>]+")
+_LIST_OR_CODE = re.compile(r"^[ \t]*(?:[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d+[.)][ \t]+|`|#)")
+_STRUCK = re.compile(r"~~")
+_ESCAPED = re.compile(r"^\\")
+_ACT = {
+    "DONE": re.compile(r"^DONE[ \t]+(?<![A-Za-z0-9_-])(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)(?![A-Za-z0-9_-])"
+                       r"[ \t]+(?P<value>[0-9a-f]{8,64})$"),
+    "SCOPE": re.compile(r"^SCOPE(?:[ \t]+(?<![A-Za-z0-9_-])(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)(?![A-Za-z0-9_-]))?"
+                        r"[ \t]*:[ \t]*(?P<value>\S.*)$"),
+    "GO": re.compile(r"^GO[ \t]+(?<![A-Za-z0-9_-])(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)(?![A-Za-z0-9_-])$"),
+    "WAIVE": re.compile(r"^WAIVE[ \t]+(?<![A-Za-z0-9_-])(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)(?![A-Za-z0-9_-])"
+                        r"[ \t]+(?P<value>\S+)$"),
+    "LAND": re.compile(r"^LAND[ \t]+(?<![A-Za-z0-9_-])(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)(?![A-Za-z0-9_-])"
+                       r"[ \t]*:[ \t]*(?P<value>\S.*)$"),
+    "WITHDRAW": re.compile(r"^WITHDRAW[ \t]+SCOPE[ \t]+"
+                           r"(?<![A-Za-z0-9_-])(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)(?![A-Za-z0-9_-])$"),
+}
+
+
+class Line:
+    """One owner act: its kind, the ticket it names, its value and where it came from."""
+
+    __slots__ = ("kind", "ticket", "value", "comment_id", "at")
+
+    def __init__(self, kind, ticket, value, comment_id, at):
+        self.kind = kind
+        self.ticket = ticket
+        self.value = value
+        self.comment_id = comment_id
+        self.at = at
+
+    def as_dict(self):
+        return {"kind": self.kind, "ticket": self.ticket, "value": self.value,
+                "comment_id": self.comment_id, "at": self.at}
+
+    def __eq__(self, other):
+        return isinstance(other, Line) and self.as_dict() == other.as_dict()
+
+    def __repr__(self):
+        return "Line(%r, %r, %r)" % (self.kind, self.ticket, self.value)
+
+
+def _outside(body):
+    """The lines that may carry an act: none of them is quoted, fenced, struck or marked.
+
+    A line the author wrote with a mark himself arrives escaped from
+    `tracker_text.flatten` (`\\> SCOPE: ...`), so it is text here as well.
+    """
+    out = []
+    in_fence = False
+    for line in (body or "").splitlines():
+        if _FENCE.match(line):
+            in_fence = not in_fence
+            return []
+        if in_fence:
+            return []
+        if _QUOTED.match(line) or _LIST_OR_CODE.match(line) or _ESCAPED.match(line) \
+                or _STRUCK.search(line):
+            return []
+        out.append(line.rstrip())
+    return out
+
+
+def acts_in(comment, *, author_id=None):
+    """The acts one comment carries, and only if **every** line of it is an act.
+
+    `comment` is an `interfaces.Comment` whose body is already flattened by
+    `tracker_text.flatten`. `author_id` is the owner's account id when the caller
+    has one: a comment of another author carries no act, a comment with no author
+    id carries none, and a comment holding one line that is not an act carries
+    none either -- the owner's word is not a mood to be found among prose.
+    """
+    if author_id is not None:
+        if not isinstance(comment.author_id, str) or \
+                comment.author_id != author_id:
+            return []
+    elif not isinstance(comment.author_id, str) or not comment.author_id.strip():
+        return []
+    body = getattr(comment, "body", None)
+    try:
+        body = tracker_text.flatten(body)
+    except tracker_text.UnreadableText:
+        return []
+    lines = [line for line in _outside(body) if line.strip()]
+    if not lines:
+        return []
+    found = []
+    for line in lines:
+        for kind in ACT_KINDS:
+            match = _ACT[kind].match(line.strip())
+            if not match:
+                continue
+            value = match.groupdict().get("value")
+            key = match.group("key") or getattr(comment, "key", None)
+            if kind in ("SCOPE", "WITHDRAW") and not key:
+                return []
+            found.append(Line(kind, key, value, comment.comment_id,
+                              getattr(comment, "at", "")))
+            break
+        else:
+            return []
+    return found
+
+
+def _act_lines(text):
+    """The lines an act reader may read: quoted, fenced, listed and struck ones go."""
+    out = []
+    in_fence = False
+    for line in (text or "").splitlines():
+        if re.match(r"^[ 	]*(```|~~~)", line):
+            in_fence = not in_fence
+            continue
+        if in_fence or re.match(r"^[ 	>]+", line)                 or re.match(r"^[ 	]*(?:[-*+][ 	]+|\d+[.)][ 	]+|`|#)", line)                 or "~~" in line:
+            continue
+        out.append(line)
+    return out
+
+
+def acts_in_text(text, *, whole=True):
+    """The acts of a bare text, as if the owner had written it (a ticket's own body).
+
+     reads the act lines a prose text carries (a ticket's plan, where a
+    GO line stands among its sentences);  is the owner-comment rule, where
+    one prose line means no act at all.
+    """
+    bare = type("Bare", (), {"author_id": "text", "body": text,
+                             "comment_id": "text", "at": "",
+                             "key": None})()
+    if whole:
+        return acts_in(bare, author_id="text")
+    found = []
+    for line in _act_lines(text):
+        for kind in ACT_KINDS:
+            match = _ACT[kind].match(line.strip())
+            if not match:
+                continue
+            found.append(Line(kind, match.group("key"),
+                              match.groupdict().get("value"),
+                              "text", ""))
+            break
+    return found
+
+
+def go_keys_in_text(text):
+    """The keys a whole `GO <KEY>` act line names."""
+    return [act.ticket for act in acts_in_text(text, whole=False) if act.kind == "GO"]
+
+
+_GO_WORD = re.compile(r"\bgo\b[^\n]{0,12}(?<![A-Za-z0-9_-])(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)(?![A-Za-z0-9_-])"
+                      r"|(?<![A-Za-z0-9_-])(?P<key2>[A-Za-z][A-Za-z0-9_]*-\d+)(?![A-Za-z0-9_-])[^\n]{0,12}\bgo\b",
+                      re.IGNORECASE)
+#: The honest forms of the word, in the same sentence as a key: no go at all.
+_GO_HONEST = re.compile(r"\bgo(?:ing|[- ]?(?:live|on|through|to))\b", re.IGNORECASE)
+_DO_NOT_START = re.compile(r"\b(?:do not|don't|must not|never)\s+start\s+"
+                           r"([A-Za-z][A-Za-z0-9_]*-\d+)", re.IGNORECASE)
+
+
+def go_mentions_in_text(text):
+    """Every step id a line calls a go in some other shape, and never a whole act."""
+    whole = {act.ticket for act in acts_in_text(text, whole=False) if act.kind == "GO"}
+    found = []
+    for line in (text or "").splitlines():
+        if _GO_HONEST.search(line):
+            line = _GO_HONEST.sub("", line)
+        for match in _GO_WORD.finditer(line):
+            token = match.group("key") or match.group("key2")
+            if token and token not in whole and token not in found:
+                found.append(token)
+    return found
+
+
+def holds_in_text(text):
+    """The step ids the owner holds with "do not start"."""
+    return sorted({match.group(1) for match in
+                   _DO_NOT_START.finditer(text or "")})
+
+
+_SCOPE_WORD = re.compile(r"\b(?:withdraw|scope)\b", re.IGNORECASE)
+
+
+def scope_noise_in_text(text):
+    """Lines that talk about withdraw or scope and are no act of the closed form."""
+    acts = {(act.kind, line.strip()) for line, act in _line_acts(text)}
+    count = 0
+    for line in _outside(text):
+        if not _SCOPE_WORD.search(line):
+            continue
+        if any(kind in ("SCOPE", "WITHDRAW") and text_line == line.strip()
+               for (kind, text_line) in acts):
+            continue
+        count += 1
+    return count
+
+
+def _line_acts(text):
+    """(line, act) for every line of `text` that is an act, in order."""
+    out = []
+    acts = acts_in_text(text)
+    lines = [line.strip() for line in _outside(text) if line.strip()]
+    for line, act in zip(lines, acts):
+        out.append((line, act))
+    return out
+
+
+def acts_of(comments, *, author_id):
+    """Every act of a ticket's comments by that one account, oldest comment first."""
+    found = []
+    for comment in comments or ():
+        found.extend(acts_in(comment, author_id=author_id))
+    return found
+
+
+def newest(acts, kind, ticket):
+    """The newest act of one kind for one ticket, or None; the ticket matches whole."""
+    if kind not in ACT_KINDS:
+        raise ValueError("%r is not an owner act" % (kind,))
+    matches = [act for act in acts if act.kind == kind and act.ticket == ticket]
+    if not matches:
+        return None
+    return max(matches, key=lambda act: (str(act.at or ""), str(act.comment_id)))
+
+
+def scope_paths(value):
+    """The paths a SCOPE act names: commas or newlines, each trimmed, none empty."""
+    if not isinstance(value, str):
+        return []
+    out = []
+    for part in re.split(r"[,]", value):
+        part = part.strip().strip("`").strip()
+        if part:
+            out.append(part)
+    return out
+
+
+def done_for(acts, ticket, record_hash):
+    """The DONE act that closes this ticket with this record hash, or None."""
+    want = (record_hash or "").strip().lower()
+    for act in acts:
+        if act.kind != "DONE" or act.ticket != ticket:
+            continue
+        if want and (act.value or "").lower() != want:
+            continue
+        if not want:
+            return None
+        return act
+    return None
