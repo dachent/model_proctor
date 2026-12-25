@@ -284,6 +284,14 @@ def page(store, conn, writer, adapter, *, ticket, key, code, text, at=None,
 
 def page_unreadable(state_root, adapter, *, ticket, key, code, at=None,
                     policy=None, scanner=None):
+    """The page for a store that cannot be read, remembered in the spill.
+
+    The condition is claimed in the spill **before** the comment goes out, so a
+    kill between the two, or a restart, finds the claim. A claim without a
+    comment id is settled by the key on the ticket itself; only a key the
+    tracker does not know is posted again. One condition is one comment for all
+    ticks and restarts (X3).
+    """
     """The page for a store that cannot be read: the raw tracker and the scan.
 
     This is the one call that touches the raw tracker (B2). The text is the
@@ -305,6 +313,28 @@ def page_unreadable(state_root, adapter, *, ticket, key, code, at=None,
     if policy is None:
         raise PageRefused("page_unreadable", ifc.POLICY_REFUSED,
                           "no data_policy: the page still passes the scan (STO-6)")
+    known = spilled_key(state_root, key)
+    if known is not None and known.get("comment_id"):
+        return Page(key, ticket, "delivered", known["comment_id"],
+                    known.get("remote_id", ""), known.get("at", ""), False)
+    if known is not None and known.get("pending"):
+        found = None
+        try:
+            found = adapter.lookup_by_key(key)
+        except ifc.InterfaceRefused as exc:
+            if exc.code != ifc.KEY_LOOKUP_MISSING:
+                raise PageRefused("page_unreadable", exc.code,
+                                  "the key cannot be looked up: %s"
+                                  % (exc.detail or exc.code)) from None
+        if found is not None:
+            entry = dict(known, comment_id=getattr(found, "remote_id", ""),
+                         remote_id=str(getattr(found, "remote_id", "")))
+            entry.pop("pending", None)
+            spill(state_root, entry)
+            return Page(key, ticket, "delivered", entry["comment_id"],
+                        entry["remote_id"], entry.get("at", ""), False)
+    spill(state_root, {"key": key, "ticket": ticket, "code": code,
+                       "at": clock.now(at), "pending": True})
     body = "%s (%s)" % (UNREADABLE_TEXT, code)
     outbound_scan.require_allowed("write", ticket, body=body, policy=policy,
                                   scanner=scanner)
@@ -415,9 +445,14 @@ def spilled(state_root):
             unusable.append({"line": number, "raw": line, "why": "not JSON"})
             continue
         if not isinstance(entry, dict) or not entry.get("key") \
-                or not entry.get("ticket") or not entry.get("comment_id"):
+                or not entry.get("ticket"):
             unusable.append({"line": number, "raw": line,
-                             "why": "no key, ticket or comment id"})
+                             "why": "no key or ticket"})
+            continue
+        if not entry.get("comment_id"):
+            # a line written before the comment: the condition is claimed, the
+            # delivery is not known yet (X3, a store that cannot be read)
+            entries.append(dict(entry, pending=True))
             continue
         entries.append(entry)
     return entries, unusable
@@ -442,6 +477,8 @@ def drain(state_root, conn, store, *, at=None):
     path = spill_path(state_root)
     entries, unusable = spilled(state_root)
     recorded, kept, moved = [], [], []
+    pending = [one for one in entries if one.get("pending")]
+    entries = [one for one in entries if not one.get("pending")]
     for line in unusable:
         moved.append(dict(aside(state_root, line["raw"], line["why"]),
                           line=line["line"]))
@@ -474,7 +511,7 @@ def drain(state_root, conn, store, *, at=None):
         temporary = path.with_name(".%s.tmp" % path.name)
         try:
             with open(str(temporary), "w", encoding="utf-8") as stream:
-                for entry in kept:
+                for entry in list(kept) + list(pending):
                     stream.write(json.dumps(entry, sort_keys=True,
                                             ensure_ascii=True) + "\n")
                 stream.flush()
@@ -488,5 +525,8 @@ def drain(state_root, conn, store, *, at=None):
             raise PageRefused("drain", ifc.SPOOL_UNREADABLE,
                               "%s cannot be rewritten (%s)"
                               % (path, type(exc).__name__)) from None
-    return {"recorded": recorded, "kept": [one["key"] for one in kept],
+    return {"recorded": recorded,
+            "kept": [one["key"] for one in kept]
+            + [one["key"] for one in pending],
+            "pending": len(pending),
             "moved_aside": moved, "unusable": len(unusable)}
