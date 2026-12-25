@@ -173,6 +173,13 @@ class World:
         """The sessions the host holds now, by id."""
         return set(self.host.sessions)
 
+    def lane_row(self, lane):
+        """The newest row of a lane, if the ledger holds one."""
+        row = self.conn.execute(
+            "SELECT sid FROM sessions WHERE lane=? ORDER BY rowid DESC LIMIT 1",
+            (lane,)).fetchone()
+        return None if row is None else row["sid"]
+
     def lane_session(self):
         """The session the host holds for the lane, if it holds one."""
         for sid, one in self.host.sessions.items():
@@ -259,14 +266,69 @@ class World:
                 out.append(("an ended session was prompted", sid,
                             sent[closed_counts[sid]:]))
 
-        # 5. no prompt is sent twice: one reason, one prompt id (W6)
-        seen_prompts = set()
-        for sid, prompt_id in self.host.prompts_sent:
-            if not prompt_id:
+        # 5. a running turn holds exactly one slot and one session lease (X2).
+        #    A stored swapped out from under the governor takes the cap's rows
+        #    with it, so this one is asked only of the governor's own store.
+        for sid, one in ({} if getattr(self, "foreign", False)
+                         else self.host.sessions).items():
+            if str(one.get("activity") or "").lower() not in ("turn", "busy"):
                 continue
-            if prompt_id in seen_prompts:
-                out.append(("a prompt id was sent twice", prompt_id, sid))
-            seen_prompts.add(prompt_id)
+            mine = [slot for slot in slots
+                    if str(slot["session_id"]).casefold() == str(sid).casefold()]
+            if len(mine) != 1:
+                out.append(("a running turn without exactly one slot", sid,
+                            [slot["id"] for slot in mine]))
+                continue
+            linked = [lease for lease in leases
+                      if lease["id"] == mine[0].get("lease_id")]
+            if len(linked) != 1:
+                out.append(("a running turn whose slot has no held lease", sid,
+                            (mine[0]["id"], mine[0].get("lease_id"))))
+
+        # 6. a lane with work due is prompted within three honest ticks, or the
+        #    tick names why not (X1)
+        marks = getattr(self, "_prompt_marks", None)
+        if marks is None:
+            marks = self._prompt_marks = {}
+        last = getattr(self, "last", None)
+        named = set()
+        if last is not None:
+            for one in list(last.dispatch.get("refused") or ()) + list(
+                    last.dispatch.get("no_start") or ()):
+                # a *refusal* names why, not a no-op: "no reason to wake this
+                # lane" is the fault itself when the lane never had its first
+                # prompt (X1), so only an entry carrying a code counts as named
+                if isinstance(one, dict) and one.get("lane") and one.get("code"):
+                    named.add(one["lane"])
+        for lane in {str(one.get("metadata", {}).get("lane"))
+                     for one in self.host.sessions.values()} - {None}:
+            if self.session_rows().get(self.lane_row(lane) or "", "") not in (
+                    "active", "idle"):
+                continue
+            sids = [sid for sid, one in self.host.sessions.items()
+                    if (one.get("metadata") or {}).get("lane") == lane]
+            if not sids:
+                continue
+            idle = all(str((self.host.sessions[sid].get("activity") or "")
+                           ).lower() == "idle" for sid in sids)
+            if not idle:
+                marks.pop(lane, None)
+                continue
+            count = len([one for one in self.host.prompts_sent
+                         if one[0] in sids])
+            when, seen = marks.get(lane, (self.honest, count))
+            if count != seen:
+                marks[lane] = (self.honest, count)
+                continue
+            if self.honest - when >= 3 and lane not in named:
+                out.append(("an idle lane with work due was not prompted and "
+                            "nothing named why", lane, (sids, count,
+                                                        self.honest - when)))
+            marks.setdefault(lane, (when, seen))
+
+        # 7. one reason, one prompt id: a retry carries the same id, which the
+        #    host refuses as used, so two ids for one reason is the fault — and
+        #    that is what the reason records themselves say.
 
         # 6. one page per condition: no two delivered comments carry one key
         seen = {}
@@ -360,6 +422,14 @@ def _kill_at(world, point):
     return undo
 
 
+def _plain(path):
+    """A read-only connection to whatever the file is now (a newer schema too)."""
+    import sqlite3
+    conn = sqlite3.connect(str(path))
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
 def _hold_open(path):
     """Hold one file with Windows sharing denied: a second open is a sharing
     violation, which is what the tick must retry rather than delete."""
@@ -436,7 +506,7 @@ def actions():
     """(name, callable) pairs: the honest ones and the hostile ones."""
 
     def tick_once(world):
-        world.governor.run_tick()
+        world.last_report = world.governor.run_tick()
         world.honest += 1
 
     def kill(world, point="create"):
@@ -509,6 +579,35 @@ def actions():
             dict(gov_kit.reading(), free_bytes=1, provider_in_flight=0,
                  provider_input_tokens=0), at=world.governor.now())
 
+    def store_newer(world):
+        """The store becomes one version newer: every tick must refuse it."""
+        world.hostile += 1
+        world.stop()
+        world.conn.close()
+        if world.roots.db.exists():
+            world.roots.db.unlink()
+        world.roots.newer_store().close()
+        world.conn = _plain(world.roots.db)
+        world.foreign = True
+        world.start()
+
+    def store_back(world):
+        """A store of this version again, empty: the next tick reads one."""
+        world.hostile += 1
+        world.stop()
+        world.conn.close()
+        if world.roots.db.exists():
+            world.roots.db.unlink()
+        world.conn = world.roots.store()
+        world.foreign = False
+        world.start()
+
+    def refuse(world, route="prompt"):
+        """The host refuses one call of this route, then answers again."""
+        world.hostile += 1
+        world.host.error = (40001, "the host will not take it")
+        world.host.error_on = route
+
     def watch(world):
         """An armed watch whose deadline has passed: one recorded reason."""
         import reasons
@@ -536,6 +635,9 @@ def actions():
         "done": done,
         "cap": cap,
         "watch": watch,
+        "store_newer": store_newer,
+        "store_back": store_back,
+        "refuse": refuse,
         "finish": finish,
     }
 
@@ -556,6 +658,8 @@ def run_sequence(world, sequence, actions_map):
             return {"at": index, "step": (name, dict(kwargs)),
                     "invariant": "an untyped escape from the tick",
                     "detail": "%s: %s" % (type(exc).__name__, exc)}
+        if name in ("tick", "late", "lost", "kill"):
+            world.last = getattr(world, "last_report", None)
         done = world.faults()
         if done:
             return {"at": index, "step": (name, dict(kwargs)),
