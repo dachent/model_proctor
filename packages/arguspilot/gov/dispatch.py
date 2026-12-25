@@ -728,6 +728,15 @@ def _intent(governor, lane):
     return body if body.get("state") == "open" else None
 
 
+def _held_slot(governor, intent):
+    """The held slot of an intent, by its key or by the session it was renamed to."""
+    conn = governor.store().connection()
+    row = conn.execute(
+        "SELECT id FROM slot_leases WHERE state='held' AND (session_id=? OR "
+        "lease_id=?)", (intent["slot_key"], intent["lease_id"])).fetchone()
+    return row
+
+
 def _record_intent(governor, lane, lease_id, slot_key, state, at=None,
                    session_id=None):
     entity = "start_intent"
@@ -763,6 +772,16 @@ def _bind(governor, target, stamp, model=None, plan=None):
                     slot_key=open_intent["slot_key"],
                     slot_id=slot_row["id"] if slot_row is not None else None)
             except Exception as exc:           # noqa: BLE001 - one refusal
+                # the outcome word decides (S7a-A's seam): a plain no that has
+                # already given the slot back closes the intent, everything else
+                # keeps it, the slot and the lease and starts nothing
+                # only the host's own no closes an intent (S7a-A's outcome
+                # word); the slot's absence is not a no
+                if getattr(exc, "not_done", False):
+                    _record_intent(governor, target.lane,
+                                   open_intent["lease_id"],
+                                   open_intent["slot_key"], "not_landed",
+                                   at=stamp)
                 return {"target": target.key, "state": "unresolved",
                         "code": getattr(exc, "code", ifc.ADAPTER_UNKNOWN),
                         "detail": str(exc)[:400],
@@ -774,10 +793,7 @@ def _bind(governor, target, stamp, model=None, plan=None):
             else:
                 # a look-up the host answered with a plain no closes the intent;
                 # if the adapter already gave the slot back, the intent follows
-                held = governor.store().connection().execute(
-                    "SELECT 1 FROM slot_leases WHERE session_id=? AND "
-                    "state='held'", (open_intent["slot_key"],)).fetchone()
-                if held is None:
+                if getattr(binding, "state", "") == "not_done":
                     _record_intent(governor, target.lane,
                                    open_intent["lease_id"],
                                    open_intent["slot_key"], "not_landed",
