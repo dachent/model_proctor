@@ -1204,5 +1204,53 @@ class LeadRound(unittest.TestCase):
                     case.check_board(self, rng, number=number)
 
 
+class RegistrySeed(unittest.TestCase):
+    """The control the registry ships, through the module's own CLI.
+
+    The registry's seed and twin are the documents a change of the read form
+    breaks first; this runs them as the seed runner does, so that break is this
+    module's red test and not the runner's.
+    """
+
+    ROW = ROOT / "docs" / "controls" / "registry" / "readiness.json"
+    CONTROL = "ctl-trk-1-readiness"
+
+    def control(self):
+        document = json.loads(self.ROW.read_text(encoding="utf-8"))
+        for one in document["controls"]:
+            if one["id"] == self.CONTROL:
+                return one
+        self.fail("%s is not in %s" % (self.CONTROL, self.ROW))
+
+    def run_side(self, spec):
+        folder = Path(tempfile.mkdtemp(prefix="readiness-seed-"))
+        self.addCleanup(shutil.rmtree, folder, True)
+        for name, content in (spec.get("files") or {}).items():
+            target = folder / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+        return subprocess.run(
+            [sys.executable, str(ROOT / "core" / "readiness.py"),
+             "--graph", str(folder / "graph.json")],
+            capture_output=True, text=True, encoding="utf-8", errors="replace")
+
+    def test_the_registrys_seed_and_twin_through_the_cli(self):
+        control = self.control()
+        seed, twin = control["seed"], control["twin"]
+        ran = self.run_side(seed)
+        self.assertEqual(ran.returncode, seed["expect_exit"],
+                         ran.stdout + ran.stderr)
+        self.assertIn('"code": "%s"' % seed["expect_code"], ran.stdout)
+        clean = self.run_side(twin)
+        self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+        for name, spec in (("seed", seed), ("twin", twin)):
+            for file_name, content in (spec.get("files") or {}).items():
+                graph = json.loads(content)
+                for row in graph.get("tickets") or []:
+                    self.assertIn(row.get("source"), readiness.SOURCES,
+                                  "%s/%s: a ticket row without a source"
+                                  % (name, file_name))
+
+
 if __name__ == "__main__":
     unittest.main()

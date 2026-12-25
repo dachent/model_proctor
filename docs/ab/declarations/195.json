@@ -1144,6 +1144,10 @@
     "kind": "added"
   },
   {
+    "test": "core/tests/test_readiness.py::RegistrySeed.test_the_registrys_seed_and_twin_through_the_cli",
+    "kind": "added"
+  },
+  {
     "test": "core/tests/test_readiness.py::Scan.test_a_board_that_will_not_settle_is_a_fault",
     "kind": "added"
   },
