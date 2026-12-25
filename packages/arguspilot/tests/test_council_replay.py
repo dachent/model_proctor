@@ -95,7 +95,7 @@ class Clean(unittest.TestCase):
         transport = opener(CLEAN)
         record = council.run_case(document, transport)
         self.assertEqual(record["rounds_run"], 1)
-        self.assertEqual(record["calls"], 3)
+        self.assertEqual(record["calls"], 4)
         self.assertEqual(record["calls"], len(transport.calls))
         self.assertEqual(record["verdict"], "PASS")
         self.assertTrue(record["converged"])

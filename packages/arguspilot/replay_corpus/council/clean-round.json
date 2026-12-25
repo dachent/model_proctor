@@ -1,11 +1,11 @@
 {
   "schema": "bvh.council.case/1",
-  "case_id": "clean-round-t2-plan",
+  "case_id": "clean-round-t3-plan",
   "synthesized": true,
-  "note": "SYNTHESIZED with invented text: the S-FX corpus has no round-cap recording (docs/steps/S-FX.md:85). No provider was called.",
+  "note": "SYNTHESIZED with invented text: the S-FX corpus has no round-cap recording (docs/steps/S-FX.md:85). No provider was called. A second round is recorded so that a runner which failed to stop after a clean round would run it and be caught.",
   "artifact": {
     "kind": "plan",
-    "tier": "T2",
+    "tier": "T3",
     "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   },
   "author": {
@@ -14,9 +14,10 @@
   },
   "reviewers": [
     {"id": "r1", "family": "family-a", "model": "model-m1", "route": "primary", "chain": ["model-m1"]},
-    {"id": "r2", "family": "family-b", "model": "model-m2", "route": "primary", "chain": ["model-m2"]}
+    {"id": "r2", "family": "family-b", "model": "model-m2", "route": "primary", "chain": ["model-m2"]},
+    {"id": "r3", "family": "family-c", "model": "model-m3", "route": "primary", "chain": ["model-m3"]}
   ],
-  "chair": {"id": "chair-1", "family": "family-c", "model": "model-chair", "route": "primary", "chain": ["model-chair"]},
+  "chair": {"id": "chair-1", "family": "family-d", "model": "model-chair", "route": "primary", "chain": ["model-chair"]},
   "contradiction": {
     "id": "cx-2",
     "statement": "The packet says one row in one place and two rows in another."
@@ -27,7 +28,16 @@
       "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "replies": {
         "r1": {"type": "review", "review": {"reviewer_id": "r1", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction": "cx-2", "model": "model-m1", "route": "primary"}},
-        "r2": {"type": "review", "review": {"reviewer_id": "r2", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction": "cx-2", "model": "model-m2", "route": "primary"}}
+        "r2": {"type": "review", "review": {"reviewer_id": "r2", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction": "cx-2", "model": "model-m2", "route": "primary"}},
+        "r3": {"type": "review", "review": {"reviewer_id": "r3", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction": "cx-2", "model": "model-m3", "route": "primary"}}
+      }
+    },
+    {
+      "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "replies": {
+        "r1": {"type": "review", "review": {"reviewer_id": "r1", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction": "cx-2", "model": "model-m1", "route": "primary"}},
+        "r2": {"type": "review", "review": {"reviewer_id": "r2", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction": "cx-2", "model": "model-m2", "route": "primary"}},
+        "r3": {"type": "review", "review": {"reviewer_id": "r3", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction": "cx-2", "model": "model-m3", "route": "primary"}}
       }
     }
   ],
@@ -39,7 +49,7 @@
   },
   "expected": {
     "rounds": 1,
-    "calls": 3,
+    "calls": 4,
     "verdict": "PASS",
     "action": "NONE",
     "extra_read": false
