@@ -65,6 +65,7 @@ class PathTable(unittest.TestCase):
         with self.assertRaises(tier.TierRefused) as caught:
             tier.path_classes({"replace": []})
         self.assertEqual(caught.exception.code, "tier_declaration_refused")
+        self.assertIn("never replaces", caught.exception.detail)
 
 
 class Merge(unittest.TestCase):
@@ -99,10 +100,13 @@ class Merge(unittest.TestCase):
             self.assertEqual(caught.exception.code, "tier_declaration_refused")
 
     def test_a_diff_outside_the_repository_is_unknown_and_t3(self):
-        result = tier.merge("T0", {"paths": ["/outside/the/repo.py"],
+        result = tier.merge("T3", {"paths": ["/outside/the/repo.py"],
                                    "data": "none", "undo_hours": "<=0.25"})
         self.assertEqual(result["tier"], "T3")
-        self.assertTrue(result["reasons"])
+        self.assertEqual(result["rows"]["blast_radius"], "T3")
+        self.assertFalse(result["retiered"])
+        self.assertTrue(any("outside the repository" in reason
+                            for reason in result["reasons"]), result)
 
 
 class Entry(unittest.TestCase):
