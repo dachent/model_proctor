@@ -123,41 +123,40 @@ omission.
 ## P3 — TRK-1: the board, judged by the project's config
 
 The adapter offers the **board**; `core/readiness.py` judges it, and every rule it
-judges by comes from the project's validated config (second review, R1-R4):
+judges by comes from the project's validated config (second review R1-R4, third
+recheck Q1-Q3, Q7):
 
-- **Your own statuses** (R1): `tracker.statuses` names `workable`, `done` and
-  `held`, each a closed list, workable and done never empty, no text in two lists,
-  compared exactly. Ready means the state is a `workable` word and every blocker
-  is a `done` word that our ledger has landed; any other word, or none, is blocked
-  with `state_unknown` and the text named.
-- **One link meaning** (R2): the view's dependencies are always "must be complete
-  first"; readiness never reverses them, and both directions of one pair are a
-  cycle. The adapter gets its direction from `project_config.adapter_link`.
-- **A validated config, or nothing** (R3): `scan(adapter, config)` takes the value
-  `project_config.validate` makes and no loose parameters; the selection, the
-  statuses, the link and the off-board bound (`tracker.blocker_wait`) all come
-  from it.
+- **One door** (Q1): `normalise(raw, kind, asked)` is the only ticket form there
+  is — a board ticket, a selected key read singly, an off-board blocker — and
+  `judge` takes nothing else. A single read keeps its dependencies and goes
+  through the same blocker and ledger rules. Read documents (the handler, the CLI)
+  go through `read_from`, which runs the same checks as the scan's end: key
+  shapes, duplicates (a differing copy is an unstable read), known reasons, board
+  reads, and a digest that is **required** and recomputed.
+- **Your own statuses** (R1, Q3): only a `workable` word starts work; any other
+  word, or none, is `state_unknown` with the text named. The state is kept whole
+  up to 255 characters — `printable()` is for printing only — and one longer, or
+  carrying a control, zero-width or surrogate character, is `unreadable`.
+- **One link meaning** (R2): dependencies are always "must be complete first"; the
+  adapter gets its direction from `project_config.adapter_link`; both directions
+  of a pair are a cycle, and a far hanger names the cycle it hangs on.
+- **EMPTY** (Q2) is the tracker answering nothing at all, twice. An unreadable
+  ticket is blocked and named, and the CLI exits 3.
 - **The selection is part of the read** (R4): every selected key is on the board,
-  read singly, or named `selected_key_missing`; the selection is in the read, the
-  digest and the event. An empty board is EMPTY only for an epic or milestone
-  selection that answered nothing twice.
-- **Nothing is guessed** (R5, R6, R11): one normaliser turns each raw ticket into
-  a well-shaped row or an `unreadable` one with its cause; the duplicate check runs
-  first, unreadable rows included; two differing copies make the read unstable; a
-  `read_ticket` answer with another key is unreadable; keys have the provider's
-  shape and are compared exactly.
-- **The record cannot be fooled** (R7, R8): the command carries the finished read,
-  the handler re-derives the digest from the document itself, requires two
-  agreeing board reads or a named fault, and refuses the record when the ledger
-  read fails. Whatever `scan` can answer, the handler records.
-- Faults — a 403, a timeout, a page that is not a page, paging that cannot be shown
-  complete, a board that will not settle — are BLOCKED with their page and reason.
-  The CLI exits 0 (READY or an honest empty board), 3 (BLOCKED) and 2 (refused).
+  read singly, or named — `selected_key_missing` for one the tracker does not
+  have, `read_fault` for one it could not answer (a timeout is not "missing"), and
+  a ticket nobody selected is `not_selected`.
+- **The record cannot be fooled** (R7, R8): the handler re-derives the digest from
+  the document, requires two agreeing board reads or a named fault, and refuses
+  the record when the ledger read fails.
 
-The one property test (R12) builds 1,000 random boards from a fixed seed and
-compares the answer with a plain second calculation in the test: every selected key
-accounted for once, no open ticket called ready, the same answer for any page size,
-and every answer round-trips into the handler's document.
+The property test (Q7) runs `scan`, `judge`, `read_from` and the handler over
+1,000 random boards from a fixed seed — unreadable tickets, link faults, timeouts,
+moving and repeated pages, page sizes 1-100, shuffled order, ledger states,
+selected keys on and off the board, off-board blockers, foreign answers — against
+an independent plain calculation in the test: the same answer for any order and
+page size, every selected key accounted for once, nothing open called ready, and
+every answer recorded. The reviewer's ten faults each turn it or a named test red.
 
 ## Files
 
