@@ -1,0 +1,11 @@
+{
+  "schema": "bvh.tier.path_classes/1",
+  "note": "The path classes only this repository needs. The shipped tier.py table carries the generic classes; a project config may append to both and may never replace or lower them. A test walks docs/controls/registry/*.json and shows every registry module is T3 with this file.",
+  "classes": [
+    {"tier": "T3", "pattern": "(^|/)packages/arguspilot/"},
+    {"tier": "T3", "pattern": "(^|/)core/(conformance|contract_suite|control_registry|gate_base|gate_calibration|grant_register|hooks_check|interface_freeze|interfaces|ledger|merge_train|paths|placement|preflight|project_config|quarantine|readiness|rule_register|seed_runner|state_commands|state_schema|state_service)\\.py$"},
+    {"tier": "T3", "pattern": "(^|/)scripts/(count_tests|run_report)\\.py$"},
+    {"tier": "T3", "pattern": "(^|/)evals/"},
+    {"tier": "T3", "pattern": "(^|/)\\.gitattributes$"}
+  ]
+}
