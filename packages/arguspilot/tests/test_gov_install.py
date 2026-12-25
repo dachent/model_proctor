@@ -642,10 +642,12 @@ class Start(GovCase):
         body = json.loads(run.stdout.strip().splitlines()[-1])
         self.assertGreater(body["tick"], 0)
         self.assertEqual(body["release"]["revision"], head)
-        # every file the manifest names was read and none differs; `ok` stays
-        # false only because P1's compare asks whether the entry's own folder IS
-        # the release root, and a release is nested here (reported to the lead)
+        # every file the manifest names was read and none differs, and the
+        # entry's own folder lies inside the release root: the release reads
+        # `ok` and `inside` true (S7a-B2 R1 and R2, `lanes/s1/S7a-B2-seam.md`)
         self.assertEqual(body["release"]["counts"]["failed"], 0, body["release"])
+        self.assertTrue(body["release"]["inside"], body["release"])
+        self.assertTrue(body["release"]["ok"], body["release"])
         self.assertEqual(body["release"]["counts"]["read"],
                          body["release"]["counts"]["found"], body["release"])
         self.assertEqual(body["release"]["changed"], [], body["release"])

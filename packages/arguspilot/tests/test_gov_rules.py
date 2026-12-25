@@ -791,3 +791,36 @@ class LeakOnce(GovCase):
         self.assertIn(ifc.LOCK_HELD, said, said)
         self.assertNotEqual(report.dispatch["state"], "ok", report.dispatch)
         self._healed(governor)
+
+
+class SeatsWire(GovCase):
+    """S7a-C's seat table is wired into the tick when a config names it."""
+
+    TABLE = {"seats": {"orchestrator": {"model_scoped": True,
+                                        "routes": [{"model": "fake/one"}]}}}
+
+    def test_a_configured_table_registers_the_real_seat_and_its_refusal_is_named(self):
+        import gov
+        self.addCleanup(gov.register, "seats", None)
+        governor = self.governor(seats=False, seats_table=self.TABLE)
+        self.assertIsNotNone(gov.hook("seats"), "the table was installed")
+        report = self.tick(governor)
+        # no host-capability lock is configured here, and S7a-C's preflight
+        # refuses rather than run against a host nobody checked: the refusal is
+        # the tick's, with its own code, and nothing starts
+        self.assertEqual(report.dispatch["started"], [], report.dispatch)
+        refused = report.dispatch["refused"]
+        self.assertEqual([one["code"] for one in refused], [ifc.CHECK_REFUSED],
+                         refused)
+        self.assertEqual(self.host(governor).sessions, {})
+
+    def test_a_table_nobody_can_read_refuses_the_start(self):
+        governor = None
+        with self.assertRaises(tick.GovRefused) as caught:
+            governor = tick.Governor(self.roots.config(
+                seats={"seats": {"nobody": {}}}))
+        self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED,
+                         str(caught.exception))
+        self.assertIn("route chain", str(caught.exception.detail))
+        if governor is not None:
+            governor.close()

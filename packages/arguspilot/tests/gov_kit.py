@@ -217,7 +217,10 @@ class GovCase(unittest.TestCase):
             gov.register("seats", lambda target, models=None: {
                 "ok": True, "model": (models or ["fake/one"])[0],
                 "state": "passed", "reason": "the kit's stand-in for S7a-C"})
+        seats_table = over.pop("seats_table", None)
         body = self.roots.config(**over)
+        if seats_table is not None:
+            body["seats"] = seats_table
         governor = tick.Governor(body)
         self.addCleanup(governor.close)
         return governor

@@ -72,7 +72,7 @@ CONFIG_REQUIRED = ("db", "spool", "state", "custody", "gov", "manifest",
                    "authorized", "adapters")
 CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
                    "instance_id", "host_pages", "installed", "roster",
-                   "profile")
+                   "profile", "seats")
 ERROR_ALREADY_EXISTS = 183
 MARKER_KEYS = ("sid", "log", "trace")
 #: A marker that cannot be read is paged after this many ticks (Z1).
@@ -210,6 +210,7 @@ class Governor:
         self.targets = config.get("targets") or ()
         self.cap_config = config.get("cap")
         self.policy = config.get("policy")
+        self.seat_table = config.get("seats")
         self.installed = bool(config.get("installed"))
         self._clock = clock.Clock(at)
         self._wait = wait
@@ -237,6 +238,31 @@ class Governor:
         self._raw_tracker = self.adapters.tracker
         self._raw_code_host = self.adapters.code_host
         self.host = self.adapters.session_host
+        self._wire_seats()
+
+    def _wire_seats(self):
+        """S7a-C's seat table, when this config carries one (P5 into P2).
+
+        The tick asks `gov.hook("seats")` for every start; without this the hook
+        is whatever a stand-in registered. A config that names a table gets the
+        real verdict, and a table that does not read refuses the start with its
+        own code — a seat nobody can read is not a seat.
+        """
+        if self.seat_table is None:
+            return None
+        import gov
+        try:
+            import seats as seats_module
+            table = seats_module.Table.from_config(self.seat_table)
+            return seats_module.install(table, governor=self)
+        except Exception as exc:               # noqa: BLE001 - one typed refusal
+            # a config that names a table means it: a table nobody can read is
+            # not replaced by a stand-in somebody registered earlier
+            self.lock.release()
+            raise GovRefused("start", getattr(exc, "code", None)
+                             or ifc.SCHEMA_REFUSED,
+                             "the seat table cannot be read: %s: %s"
+                             % (type(exc).__name__, str(exc)[:400])) from None
 
     # -- the pieces --------------------------------------------------------
     def now(self, at=None):
