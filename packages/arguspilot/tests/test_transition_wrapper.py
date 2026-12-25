@@ -565,7 +565,7 @@ class Through(unittest.TestCase):
     def test_a_plan_publish_is_confirmed_and_reported_as_a_plan(self):
         plan = ifc.PlanView(locator="jira:PROJ-7/comment", digest="d" * 64,
                             version="3", body="## Implementation Plan\n")
-        note = jira_adapter.plan_note("PROJ-7", plan.digest)
+        note = jira_adapter.plan_note("PROJ-7", plan.digest) + "\n" + plan.body
         out = self.send(
             "plan_publish", note,
             lambda gated, intent: gated.publish_plan("PROJ-7", plan, "0", intent),

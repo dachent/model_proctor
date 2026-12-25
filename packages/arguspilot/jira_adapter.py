@@ -103,11 +103,17 @@ def kind_of_body(text):
 
 
 def intent_key_in(text):
+    """The first token of the object's key line -- the key, never its payload."""
     for line in reversed((text or "").splitlines()):
         line = line.strip()
         if line.startswith(INTENT_PREFIX) and len(line) > len(INTENT_PREFIX):
-            return line
+            return line.split(" ", 1)[0].split("\t", 1)[0]
     return None
+
+
+def key_line(intent_key, digest=None):
+    """The one line a write ends with: its key, and a plan's digest beside it."""
+    return intent_key if not digest else "%s %s" % (intent_key, digest)
 
 
 def _text(value):
@@ -396,7 +402,7 @@ class JiraTrackerAdapter:
     """`TrackerAdapter` over one transport; the reads bind, the writes carry a key."""
 
     def __init__(self, transport=None, *, blocks_link_config=None,
-                 done_statuses=None):
+                 done_statuses=None, plan_max_chars=32767):
         if transport is None:
             transport = AccliTransport()
         elif not _selftest_mode():
@@ -408,6 +414,11 @@ class JiraTrackerAdapter:
         self._bot = (getattr(transport, "scene", {}) or {}).get("bot", "agent")
         self._blocks = blocks_link(blocks_link_config)
         self._done = _statuses(done_statuses)
+        if isinstance(plan_max_chars, bool) or not isinstance(plan_max_chars, int) \
+                or plan_max_chars < 1:
+            raise ifc.InterfaceRefused(INTERFACE, "start", ifc.ARGUMENT_MISSING,
+                                       "plan_max_chars is a positive count")
+        self._plan_limit = plan_max_chars
 
     def contract_seed(self):
         seed = getattr(self._transport, "seed", None)
@@ -557,9 +568,15 @@ class JiraTrackerAdapter:
         if not notes:
             return ifc.PlanView(locator="", digest="", version="0")
         newest = notes[-1]
+        raw = ""
+        for row in self._listing_of(key):
+            if _comment_id(row.get("id")) == newest["id"]:
+                raw = _body_of(row)
+                break
         return ifc.PlanView(locator="jira:%s/comment/%s" % (key, newest["id"]),
-                            digest=_plan_digest(newest["note"]),
-                            version=str(len(notes)), body=newest["text"])
+                            digest=_plan_digest(raw),
+                            version=str(len(notes)),
+                            body=_payload_after_key(raw))
 
     def read_field(self, key, field):
         if not _text(key).strip() or not _text(field).strip():
@@ -760,33 +777,45 @@ class JiraTrackerAdapter:
         return [dict(row) for row in rows if isinstance(row, dict)]
 
     def publish_plan(self, key, plan, expected_version, intent_key):
-        """Publish the plan into its home over the version that was read."""
+        """Publish the whole plan text, then one line with its key and digest.
+
+        A text longer than the home takes is refused before anything is written,
+        never cut, and the read-back compares the digest of what stands there.
+        """
         self._require_write_args(key, intent_key)
-        if not _text(key).strip():
-            raise ifc.InterfaceRefused(INTERFACE, "publish_plan",
-                                       ifc.ARGUMENT_MISSING, "no ticket key")
         if not _text(key).strip():
             raise ifc.InterfaceRefused(INTERFACE, "publish_plan",
                                        ifc.ARGUMENT_MISSING, "no ticket key")
         if not isinstance(plan, ifc.PlanView):
             raise ifc.InterfaceRefused(INTERFACE, "publish_plan",
                                        ifc.ARGUMENT_MISSING, "a PlanView is required")
+        text = plan.body or ""
+        if len(text) > self._plan_limit:
+            raise ifc.InterfaceRefused(
+                INTERFACE, "publish_plan", ifc.ARGUMENT_MISSING,
+                "the plan is %d characters and the home of %s takes %d: nothing is "
+                "written, and a plan is never cut"
+                % (len(text), key, self._plan_limit))
         current = self.read_plan(key)
         if expected_version is None or str(expected_version) != current.version:
             raise ifc.InterfaceRefused(INTERFACE, "publish_plan",
                                        ifc.VERSION_CONFLICT,
                                        "the home of %s is at version %s, not %s"
                                        % (key, current.version, expected_version))
-        posted = self._post(key, plan_note(key, plan.digest or ""), intent_key,
-                            "publish_plan")
+        note = plan_note(key, plan.digest or "")
+        body = _body_with_key(note + ("\n" + text if text else ""), intent_key)
+        try:
+            answer = self._transport.comment(key, body)
+        except Exception as exc:
+            raise _refused("publish_plan", ifc.ADAPTER_REFUSED, exc, key) from None
         written = self.read_plan(key)
-        if not written.digest and plan.digest:
-            raise ifc.InterfaceRefused(INTERFACE, "publish_plan", ifc.ADAPTER_UNKNOWN,
-                                       "the plan does not read back on %s" % key)
-        return ifc.Delivery("read_back", key=intent_key, remote_id=posted.remote_id,
-                            read_back=written.digest,
-                            mismatch=None if written.digest == plan.digest else
-                            "the plan reads back digest %r" % written.digest)
+        return ifc.Delivery(
+            "read_back", key=intent_key,
+            remote_id=_comment_id((answer or {}).get("id")
+                                  if isinstance(answer, dict) else None),
+            read_back=written.digest,
+            mismatch=None if written.digest == plan.digest else
+            "the plan reads back digest %r, not %r" % (written.digest, plan.digest))
 
     def set_field(self, key, field, value, expected_version, intent_key):
         """Write one field over the version read; the key is a note after it."""
@@ -887,20 +916,28 @@ def _body_of(row):
 
 def _note_of(body, intent_key):
     lines = (body or "").splitlines()
-    if lines and intent_key and lines[-1].strip() == intent_key:
+    if lines and intent_key and lines[-1].strip().split(" ", 1)[0] == intent_key:
         lines = lines[:-1]
     return "\n".join(lines)
 
 
 def _payload_after_key(body):
+    """The plan's own text: what stands after its note line and before its key line."""
     lines = (body or "").splitlines()
-    if lines and lines[-1].strip().startswith(INTENT_PREFIX):
+    if lines and lines[-1].strip().split(" ", 1)[0].startswith(INTENT_PREFIX):
         lines = lines[:-1]
     return "\n".join(lines[1:])
 
 
-def _plan_digest(note):
-    head = (note or "").splitlines()[0] if (note or "").strip() else ""
+def _plan_digest(body):
+    """The digest on the write's own key line, or "" when the line carries none."""
+    lines = [line.strip() for line in (body or "").splitlines() if line.strip()]
+    if not lines:
+        return ""
+    parts = lines[-1].split()
+    if len(parts) > 1 and parts[0].startswith(INTENT_PREFIX):
+        return parts[1]
+    head = lines[0]
     rest = head.split(":", 1)[1].strip() if ":" in head else ""
     return rest.split(" ", 1)[1].strip() if " " in rest else ""
 

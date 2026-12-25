@@ -30,6 +30,7 @@ import interfaces as ifc  # noqa: E402
 import jira_adapter as ja  # noqa: E402
 import remote_writes as rw  # noqa: E402
 import test_transition_wrapper as tw  # noqa: E402
+import tracker_text  # noqa: E402
 
 R = "ab" * 32
 OWN = {"accountId": "owner-account-1"}
@@ -299,6 +300,103 @@ class Listing(Base):
                 call()
             for leak in ("FAKE", "Bearer", "jira.example", "bot:"):
                 self.assertNotIn(leak, str(ctx.exception), call)
+
+
+class Plan(Base):
+    """M1: the whole plan text, one key-and-digest line, and a read-back digest."""
+
+    def publish(self, adapter, text, digest="d" * 64, version="0", key="bvh:p1"):
+        plan = ifc.PlanView(locator="", digest=digest, version=version, body=text)
+        return adapter.publish_plan("PROJ-7", plan, version, key)
+
+    def test_the_whole_text_stands_there_and_reads_back(self):
+        scene, stand, adapter, project = mk()
+        self.addCleanup(project.close)
+        text = "## Plan\nstep one\nstep two"
+        out = self.publish(adapter, text)
+        self.assertIsNone(out.mismatch, out.mismatch)
+        stored = adapter.read_plan("PROJ-7")
+        self.assertEqual(stored.digest, "d" * 64)
+        self.assertEqual(stored.body, text)
+        note = [one for one in scene["comments"]
+                if "bvh:p1" in (one.get("body") or "")][0]["body"]
+        lines = note.splitlines()
+        self.assertEqual(lines[0], "plan: PROJ-7 " + "d" * 64, lines[0])
+        self.assertEqual(lines[-1], "bvh:p1", lines[-1])
+
+    def test_a_plan_longer_than_the_home_takes_is_refused_before_the_write(self):
+        scene, stand, adapter, project = mk()
+        self.addCleanup(project.close)
+        small = ja.JiraTrackerAdapter(transport=stand, plan_max_chars=10)
+        before = len(scene["comments"])
+        with self.assertRaises(ifc.InterfaceRefused) as ctx:
+            self.publish(small, "0123456789ABC")
+        self.assertEqual(ctx.exception.code, ifc.ARGUMENT_MISSING)
+        self.assertEqual(len(scene["comments"]), before)
+
+    def test_publish_then_read_back_is_stable(self):
+        scene, stand, adapter, project = mk()
+        self.addCleanup(project.close)
+        text = "## Plan\n- one\n- two"
+        self.publish(adapter, text)
+        first = adapter.read_plan("PROJ-7")
+        second = adapter.read_plan("PROJ-7")
+        self.assertEqual((first.body, first.digest, first.version),
+                         (second.body, second.digest, second.version))
+
+
+class Description(Base):
+    """S6-C's B1: a ticket written in Jira's document form keeps its structure."""
+
+    def document(self):
+        return {"type": "doc", "content": [
+            {"type": "heading", "attrs": {"level": 2},
+             "content": [{"type": "text", "text": "Acceptance criteria"}]},
+            {"type": "bulletList", "content": [
+                {"type": "listItem", "content": [{"type": "paragraph",
+                                                  "content": [{"type": "text", "text": "one"}]}]},
+                {"type": "listItem", "content": [{"type": "paragraph",
+                                                  "content": [{"type": "text", "text": "two"}]}]}]},
+            {"type": "paragraph", "content": [{"type": "text", "text": "after"}]}]}
+
+    def acceptance(self, text):
+        """The items a reader takes from a flattened text: a heading, then its bullets."""
+        import re
+        items = []
+        in_section = False
+        for line in (text or "").splitlines():
+            if re.match(r"^#{1,6}\s+Acceptance criteria\s*$", line, re.IGNORECASE):
+                in_section = True
+                continue
+            if in_section and re.match(r"^#{1,6}\s", line):
+                break
+            if in_section and re.match(r"^\s*[-*]\s+\S", line):
+                items.append(re.sub(r"^\s*[-*]\s+", "", line).strip())
+            elif in_section and line.strip() and not line.startswith((" ", "\t")):
+                break
+        return items
+
+    def test_a_document_and_its_text_give_the_same_acceptance_items(self):
+        documented = tracker_text.flatten(self.document())
+        self.assertEqual(documented, "## Acceptance criteria\n- one\n- two\nafter")
+        self.assertEqual(self.acceptance(documented), ["one", "two"])
+        self.assertEqual(self.acceptance(documented),
+                         self.acceptance("## Acceptance criteria\n- one\n- two\nafter"))
+
+    def test_the_adapter_reads_the_document_as_that_text(self):
+        scene, stand, adapter, project = mk({"description": self.document()})
+        self.addCleanup(project.close)
+        self.assertEqual(adapter.read_ticket("PROJ-7").body,
+                         "## Acceptance criteria\n- one\n- two\nafter")
+
+    def test_publish_then_read_back_is_stable_for_that_text(self):
+        scene, stand, adapter, project = mk({"description": self.document()})
+        self.addCleanup(project.close)
+        text = "## Acceptance criteria\n- one\n- two"
+        plan = ifc.PlanView(locator="", digest="e" * 64, version="0", body=text)
+        out = adapter.publish_plan("PROJ-7", plan, "0", "bvh:p2")
+        self.assertIsNone(out.mismatch, out.mismatch)
+        self.assertEqual(adapter.read_plan("PROJ-7").body, text)
 
 
 class Random(Base):
