@@ -28,6 +28,9 @@ MEANINGS = {
                               "to pick between them"),
     "run_earlier_red": ("rule", "an earlier run of this same head is red: a "
                                 "later green one does not erase it (CTL-5)"),
+    "run_not_success": ("rule", "the run of this head did not succeed"),
+    "pr_not_open": ("read", "the pull request is not open, so there is nothing "
+                            "to approve"),
     "job_missing": ("rule", "the run does not name a job the required-job "
                             "inventory demands"),
     "job_not_success": ("rule", "a job the inventory demands is skipped, "
@@ -58,8 +61,12 @@ MEANINGS = {
     "receipt_missing": ("rule", "an acceptance receipt the bar requires is "
                                 "absent or does not validate"),
     "grant_expired": ("rule", "the approval relied on a grant that has expired"),
-    "smart_commit": ("rule", "the head or its message carries smart-commit or "
-                             "skip syntax"),
+    "skip_ci": ("rule", "the head asks CI to skip, and a skipped run is not a "
+                        "green one"),
+    "done_marker": ("rule", "the head carries `#done`: a transition marker is "
+                            "not a merge decision"),
+    "smart_commit": ("rule", "the head carries smart-commit syntax that would "
+                             "close or skip something"),
     "pipeline_edit": ("rule", "the diff edits the required pipeline or a script "
                               "a required job calls"),
     "forged_status": ("rule", "a check with the governor's name was posted by "

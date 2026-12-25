@@ -22,6 +22,7 @@ sys.path.insert(0, str(PKG / "bar"))
 import importlib.util  # noqa: E402
 
 import interfaces as ifc  # noqa: E402
+import evaluator  # noqa: E402
 import evidence  # noqa: E402
 import hosts  # noqa: E402
 import inventory  # noqa: E402
@@ -35,15 +36,24 @@ fake_code_host = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(fake_code_host)
 
 
-def manifest(**over):
-    body = {"schema": inventory.SCHEMA, "python": "3.10",
-            "jobs": [{"name": "suites", "cost_s": 1800, "prepush": False},
-                     {"name": "registry", "cost_s": 8, "prepush": True,
-                      "command": ["python", "core/control_registry.py", "--check"]},
-                     {"name": "scope", "cost_s": 2, "prepush": True,
-                      "command": ["bash", "scripts/scope_gate.sh"]}]}
-    body.update(over)
-    return json.dumps(body)
+def manifest(jobs=("suites", "registry", "scope")):
+    return json.dumps({"schema": inventory.MANIFEST_SCHEMA,
+                       "workflows": list(jobs)})
+
+
+def prepush(jobs=("suites", "registry", "scope"), python="3.10"):
+    costs = {"suites": (1800, False, []),
+             "registry": (8, True, ["python", "core/control_registry.py", "--check"]),
+             "scope": (2, True, ["bash", "scripts/scope_gate.sh"])}
+    listed = []
+    for name in jobs:
+        cost, runs, command = costs[name]
+        entry = {"name": name, "cost_s": cost, "prepush": runs}
+        if command:
+            entry["command"] = command
+        listed.append(entry)
+    return json.dumps({"schema": inventory.SCHEMA, "python": python,
+                       "jobs": listed})
 
 
 class Seeded:
@@ -53,6 +63,8 @@ class Seeded:
         self.host = fake_code_host.FakeCodeHost()
         self.host.blobs[(fake_code_host.BASE_SHA,
                          inventory.PATH)] = manifest().encode("utf-8")
+        self.host.blobs[(fake_code_host.BASE_SHA,
+                         inventory.PREPUSH_PATH)] = prepush().encode("utf-8")
         self.host.runs = {
             "run-b": ifc.RunView("run-b", fake_code_host.HEAD_SHA, "success",
                                  jobs=("suites:success", "registry:success"),
@@ -68,18 +80,54 @@ class Seeded:
 
 class InventoryRead(unittest.TestCase):
     def test_a_manifest_is_read_with_its_jobs_and_python(self):
-        one = inventory.parse(manifest(), source="base")
+        one = inventory.parse(manifest(), prepush(), source="base")
         self.assertEqual(one.problems, ())
         self.assertEqual(one.python, "3.10")
         self.assertEqual(one.names(), ("suites", "registry", "scope"))
         self.assertEqual([job.name for job in one.cheap()], ["scope", "registry"])
         self.assertEqual(one.job("registry").cost_s, 8)
 
+    def test_the_jobs_are_the_repo_s_manifest_and_the_prepush_adds_facts(self):
+        one = inventory.parse(json.dumps(
+            {"schema": inventory.MANIFEST_SCHEMA, "workflows": ["CI"]}),
+            json.dumps({"schema": inventory.SCHEMA, "python": "3.10",
+                        "jobs": [{"name": "CI", "cost_s": 4, "prepush": True,
+                                  "command": ["python", "-c", "pass"]}]}))
+        self.assertEqual(one.problems, ())
+        self.assertEqual(one.names(), ("CI",))
+        self.assertTrue(one.job("CI").prepush)
+
+    def test_a_prepush_entry_cannot_add_a_job(self):
+        one = inventory.parse(json.dumps(
+            {"schema": inventory.MANIFEST_SCHEMA, "workflows": ["CI"]}),
+            json.dumps({"schema": inventory.SCHEMA, "python": "3.10",
+                        "jobs": [{"name": "A job of its own", "cost_s": 1}]}))
+        self.assertEqual(one.names(), ("CI",))
+        self.assertTrue(any("never a job" in reason.detail
+                            for reason in one.problems))
+
     def test_a_manifest_is_read_through_the_host_at_the_base(self):
         seeded = Seeded()
         one = inventory.read(seeded.host, fake_code_host.BASE_REF)
         self.assertIn("suites", one.names())
         self.assertIn("integration/s1", one.source)
+
+    def test_the_pr_s_own_tree_cannot_drop_a_job_the_base_requires(self):
+        # The lead's ruling: the list comes from the base as read. The PR's own
+        # copy of the manifest drops `registry`; the base still requires it, so
+        # a run that skipped it is not green.
+        seeded = Seeded()
+        seeded.host.blobs[(fake_code_host.HEAD_SHA, inventory.PATH)] =             manifest(("suites",)).encode("utf-8")
+        seeded.host.runs = {"run-b": ifc.RunView(
+            "run-b", fake_code_host.HEAD_SHA, "success",
+            jobs=("suites:success",), started_at="2026-12-24T11:00:00Z")}
+        one = inventory.read(seeded.host, fake_code_host.BASE_REF)
+        self.assertIn("registry", one.names())
+        read = evidence.read(seeded.host, 1)
+        verdict = evaluator.evaluate(
+            read, {"inventory": one, "agent_accounts": (),
+                   "approvals_present": ("gov-bot",)})
+        self.assertIn("job_missing", verdict.codes)
 
     def test_an_absent_manifest_is_missing_not_none_required(self):
         seeded = Seeded()
@@ -91,33 +139,34 @@ class InventoryRead(unittest.TestCase):
         self.assertEqual([reason.code for reason in one], ["inventory_missing"])
 
     def test_an_empty_manifest_refuses(self):
-        one = inventory.parse(json.dumps({"schema": inventory.SCHEMA,
-                                          "python": "3.10", "jobs": []}))
+        one = inventory.parse(json.dumps(
+            {"schema": inventory.MANIFEST_SCHEMA, "workflows": []}))
         self.assertEqual([reason.code for reason in inventory.reasons(one)],
                          ["inventory_empty"])
 
     def test_a_bad_item_is_named_and_the_others_read(self):
-        body = json.loads(manifest())
-        body["jobs"].append({"name": "", "cost_s": 1})
-        body["jobs"].append({"name": "registry", "cost_s": 1})
-        body["jobs"].append({"name": "odd", "cost_s": True, "prepush": "yes"})
-        body["surprise"] = 1
-        one = inventory.parse(json.dumps(body))
-        self.assertEqual(sorted(one.names()), ["odd", "registry", "scope", "suites"])
+        one = inventory.parse(
+            json.dumps({"schema": inventory.MANIFEST_SCHEMA,
+                        "workflows": ["suites", "registry", "", "suites"]}),
+            json.dumps({"schema": inventory.SCHEMA, "python": "3.10",
+                        "jobs": [{"name": "registry", "cost_s": True,
+                                  "prepush": "yes"}], "surprise": 1}))
+        self.assertEqual(one.names(), ("suites", "registry"))
         codes = [reason.code for reason in one.problems]
         self.assertEqual(codes.count("inventory_item"), 4)
         self.assertEqual(codes.count("inventory_unreadable"), 1)
         self.assertTrue(all(reason.subject for reason in one.problems))
 
     def test_a_prepush_job_without_a_command_is_named(self):
-        one = inventory.parse(json.dumps(
-            {"schema": inventory.SCHEMA, "python": "3.10",
-             "jobs": [{"name": "x", "cost_s": 1, "prepush": True}]}))
-        self.assertIn("a pre-push job states no command",
-                      [reason.detail for reason in one.problems])
+        one = inventory.parse(
+            json.dumps({"schema": inventory.MANIFEST_SCHEMA, "workflows": ["x"]}),
+            json.dumps({"schema": inventory.SCHEMA, "python": "3.10",
+                        "jobs": [{"name": "x", "cost_s": 1, "prepush": True}]}))
+        self.assertTrue(any("states no command" in reason.detail
+                            for reason in one.problems))
 
     def test_a_non_json_body_is_one_typed_refusal(self):
-        one = inventory.parse(b"\xff\xfe not text")
+        one = inventory.parse(bytes([0xff, 0xfe]) + b" not text")
         self.assertEqual([reason.code for reason in one.problems],
                          ["inventory_unreadable"])
 
