@@ -30,7 +30,7 @@ import remote_writes  # noqa: E402
 import state_schema as schema  # noqa: E402
 import lease_store as leases_module  # noqa: E402
 import approval  # noqa: E402
-import evaluator  # noqa: E402
+import bar_evaluator as evaluator  # noqa: E402
 import evidence  # noqa: E402
 import inventory  # noqa: E402
 import suite  # noqa: E402

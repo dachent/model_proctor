@@ -36,7 +36,7 @@ import interfaces as ifc  # noqa: E402
 import approval  # noqa: E402
 import decision  # noqa: E402
 import drift  # noqa: E402
-import evaluator  # noqa: E402
+import bar_evaluator as evaluator  # noqa: E402
 import evidence  # noqa: E402
 import inventory  # noqa: E402
 import refusal  # noqa: E402
