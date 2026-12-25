@@ -53,6 +53,7 @@ if _PKG not in sys.path:
 
 import gate_base  # noqa: E402
 import interfaces as ifc  # noqa: E402
+import jira_plan  # noqa: E402
 import ledger as ledger_module  # noqa: E402
 import outbound_gate as gate_module  # noqa: E402
 import outbound_shape  # noqa: E402
@@ -316,7 +317,7 @@ def publish(adapter, store, ticket, body, config, *, lane, base_version,
     # J2: one documented form of the plan's text on both sides — the home gives
     # it back without its last line break, so what is digested and sent here is
     # the form the read-back returns.
-    body = plan_home.document_text(body)
+    body = jira_plan.document_text(body)
     publishable(config, body, ticket=ticket, generated=generated,
                 owner_go=owner_go, conn=store.connection())
     at = _utc(at)
@@ -571,6 +572,11 @@ def dispatchable(conn, adapter, ticket, *, store=None):
                           "tick must record it and a fresh approval is needed"
                           % (home.digest, home.locator, known.get("digest"),
                              known.get("locator")), call="dispatchable")
+    if home.body is not None and plan_home.digest_of(home.body) != home.digest:
+        raise PlanRefused("plan_publish_refused",
+                          "the text on the ticket is not the text of the digest "
+                          "the home states (%r); an edited or emptied plan is "
+                          "not dispatched" % (home.digest,), call="dispatchable")
     approved = store.plan_approved(conn, ticket, home.digest)
     if not approved:
         raise PlanRefused("plan_publish_refused",

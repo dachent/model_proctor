@@ -564,16 +564,7 @@ class JiraTrackerAdapter:
         if not _text(key).strip():
             raise ifc.InterfaceRefused(INTERFACE, "read_comments",
                                        ifc.ARGUMENT_MISSING, "no ticket key")
-        try:
-            rows = _listing(self._transport.comments(key))
-        except Exception as exc:
-            raise _refused("read_comments", ifc.ADAPTER_UNKNOWN, exc, key) from None
-        if rows is None:
-            raise ifc.InterfaceRefused(INTERFACE, "read_comments",
-                                       ifc.ADAPTER_UNKNOWN,
-                                       "the comments answer for %s is not a "
-                                       "listing" % key)
-        return [self._comment(row, key) for row in rows]
+        return [self._comment(row, key) for row in self._listing_of(key)]
 
     @staticmethod
     def _comment(row, key):
@@ -600,8 +591,9 @@ class JiraTrackerAdapter:
 
         The digest is computed from the text that stands there, never the one a
         note states (J1): a plan comment edited after its approval keeps its note,
-        and a stated digest would let the changed text run. A note that states
-        another digest is a refusal — the comment was edited after the write.
+        and a stated digest would let the changed text run. An edited comment is a
+        text nobody approved: its digest is not ours, so nothing runs or publishes
+        over it until the owner endorses it or comments a plan.
 
         A plan in the home is a plan note of ours, or a comment whose text is an
         approved plan (an owner's hand-written plan, J3): the newest of them wins,
@@ -622,27 +614,21 @@ class JiraTrackerAdapter:
     def _plan_candidates(self, key):
         """Every comment of the home that is a plan, oldest first (J3)."""
         out = []
-        for row in self._listing_of(key):
+        # the stored text, not `read_comments`' view: that one escapes markdown
+        for row in self._listing_of(key, "read_plan"):
             raw = _body_of(row)
-            name = _comment_id(row.get("id"))
             kind = kind_of_body(_note_of(raw, intent_key_in(raw) or ""))
-            if kind == "plan":
-                text = _payload_after_key(raw)
-                stated = _plan_digest(raw)
-                computed = plan_text_digest(text)
-                if stated and stated != computed:
-                    raise ifc.InterfaceRefused(
-                        INTERFACE, "read_plan", ifc.ADAPTER_UNKNOWN,
-                        "the plan comment %s states digest %s and the text that "
-                        "stands there is %s: it was edited after its approval, and "
-                        "no digest of it is approved" % (name, stated, computed))
-                out.append({"id": name, "text": text, "digest": computed})
-            elif kind is None:
-                text = _body_of(row)
-                if jira_plan.is_approved_plan(text):
-                    out.append({"id": name, "text": document_text(text),
-                                "digest": plan_text_digest(
-                                    document_text(text))})
+            text, digest = _payload_after_key(raw), None
+            if kind == "plan" and not text.strip():
+                # a plan sent without its text is named by its note alone;
+                # `dispatchable` lets no such plan run
+                text, digest = "", _plan_digest(raw)
+            elif kind is None and jira_plan.is_approved_plan(raw):
+                text = jira_plan.document_text(raw)
+            elif kind != "plan":
+                continue
+            out.append({"id": _comment_id(row.get("id")), "text": text,
+                        "digest": digest or plan_text_digest(text)})
         return out
 
     def read_field(self, key, field):
@@ -854,10 +840,13 @@ class JiraTrackerAdapter:
                 return _comment_id(row.get("id"))
         return None
 
-    def _listing_of(self, key):
-        rows = _listing(self._transport.comments(key))
+    def _listing_of(self, key, call="read_comments"):
+        try:
+            rows = _listing(self._transport.comments(key))
+        except Exception as exc:
+            raise _refused(call, ifc.ADAPTER_UNKNOWN, exc, key) from None
         if rows is None:
-            raise ifc.InterfaceRefused(INTERFACE, "read_comments",
+            raise ifc.InterfaceRefused(INTERFACE, call,
                                        ifc.ADAPTER_UNKNOWN,
                                        "the comments answer for %s is not a listing"
                                        % key)
@@ -1049,15 +1038,12 @@ def _payload_after_key(body):
     a digest approved before this form existed (a text already ending in one line
     break) keeps its meaning.
     """
-    lines = (body or "").splitlines()
-    if lines and lines[-1].strip().split(" ", 1)[0].startswith(INTENT_PREFIX):
+    # split at "\n" only: splitlines() also cuts at a form feed or U+2028, and
+    # the text put together again would be another text
+    lines = jira_plan.document_text(body).rstrip("\n").split("\n")
+    if lines[-1].strip().split(" ", 1)[0].startswith(INTENT_PREFIX):
         lines = lines[:-1]
-    return document_text("\n".join(lines[1:]))
-
-
-def document_text(text):
-    """The one form of a plan's text: no trailing line breaks, exactly one."""
-    return (text or "").rstrip("\n") + "\n"
+    return jira_plan.document_text("\n".join(lines[1:]))
 
 
 def plan_text_digest(text):
@@ -1067,16 +1053,9 @@ def plan_text_digest(text):
 
 
 def _plan_digest(body):
-    """The digest on the write's own key line, or "" when the line carries none."""
-    lines = [line.strip() for line in (body or "").splitlines() if line.strip()]
-    if not lines:
-        return ""
-    parts = lines[-1].split()
-    if len(parts) > 1 and parts[0].startswith(INTENT_PREFIX):
-        return parts[1]
-    head = lines[0]
-    rest = head.split(":", 1)[1].strip() if ":" in head else ""
-    return rest.split(" ", 1)[1].strip() if " " in rest else ""
+    """The digest the plan's note states, or ""."""
+    head = (body or "").strip().split("\n", 1)[0].split()
+    return head[2] if len(head) > 2 else ""
 
 
 def _transition_of(note):

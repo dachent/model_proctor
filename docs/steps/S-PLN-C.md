@@ -94,11 +94,11 @@ the control-code walk's own output for the three modules.
 ## J1-J5: the Jira home (n4)
 
 - **J1** `JiraTrackerAdapter.read_plan` computes the digest from the text that
-  stands there; a note that states another digest — a comment edited after its
-  approval — is `ADAPTER_UNKNOWN` with the two digests named, so no dispatch
-  ever runs an edited text.
-- **J2** one documented form of the plan's text (`plan_home.document_text`, the
-  adapter's same one line): no trailing line breaks and exactly one. `publish`
+  stands there, never the one a note states. A comment edited after its approval
+  is a text nobody approved: it is not dispatched and nothing is published over
+  it. An edited older comment changes nothing for the newest plan.
+- **J2** one documented form of the plan's text (`jira_plan.document_text`):
+  `\n` breaks only, exactly one at the end; a form feed or U+2028 is text. `publish`
   normalises what it digests and sends, the adapter's payload returns the same
   form, so a round trip gives the same digest and an approval stored under the
   old form (a text already ending in one break) keeps its meaning.

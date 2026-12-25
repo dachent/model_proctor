@@ -155,16 +155,17 @@ class _Base(unittest.TestCase):
 
 
 class Digest(_Base):
-    def test_j1_an_edited_comment_is_refused_not_matched(self):
+    def test_j1_an_edited_comment_is_a_text_nobody_approved(self):
         answer = self.publish(APPROVED)
         self.assertEqual(answer.status, plan_publish.PUBLISHED, answer.detail)
         was = self.adapter.read_plan(TICKET).digest
         self.edit_last_comment("Add the setting", "DELETE EVERYTHING")
-        with self.assertRaises(ifc.InterfaceRefused) as caught:
-            self.adapter.read_plan(TICKET)
-        self.assertEqual(caught.exception.code, ifc.ADAPTER_UNKNOWN)
-        self.assertIn("edited after its approval", caught.exception.detail)
-        self.assertNotEqual(was, plan_home.digest_of(SECOND))
+        view = self.adapter.read_plan(TICKET)
+        self.assertIn("DELETE EVERYTHING", view.body)
+        self.assertEqual(view.digest, plan_home.digest_of(view.body))
+        self.assertNotEqual(view.digest, was)
+        # nothing of ours is written over it
+        self.assertEqual(self.publish(SECOND).status, plan_publish.CONFLICT)
         # and the dispatch gate does not let the edited text run
         self.store.record_plan_round(self.conn, "RND-1", answer.plan_id, 1,
                                      was, "PASS", 2,
@@ -183,6 +184,39 @@ class Digest(_Base):
         self.assertEqual(second.status, plan_publish.PUBLISHED, second.detail)
         self.assertEqual(self.adapter.read_plan(TICKET).digest,
                          plan_home.digest_of(SECOND))
+
+    def test_an_emptied_plan_comment_is_not_dispatched(self):
+        answer = self.publish(APPROVED)
+        self.store.record_plan_round(self.conn, "RND-1", answer.plan_id, 1,
+                                     answer.digest, "PASS", 2,
+                                     at="2026-12-25T01:20:00")
+        plan_publish.dispatchable(self.conn, self.adapter, TICKET,
+                                  store=self.store)     # the honest twin
+        row = self.scene["comments"][0]
+        lines = row["body"].splitlines(True)
+        row["body"] = lines[0] + lines[-1]
+        self.assertEqual(self.adapter.read_plan(TICKET).body, "")
+        with self.assertRaises(plan_publish.PlanRefused):
+            plan_publish.dispatchable(self.conn, self.adapter, TICKET,
+                                      store=self.store)
+
+    def test_an_edited_older_plan_does_not_block_the_newest(self):
+        self.publish(APPROVED)
+        self.publish(SECOND)
+        row = self.scene["comments"][0]
+        row["body"] = row["body"].replace("Add the setting", "a typo")
+        self.assertEqual(self.adapter.read_plan(TICKET).digest,
+                         plan_home.digest_of(SECOND))
+        self.assertEqual(self.publish(APPROVED).status, plan_publish.PUBLISHED)
+
+    def test_every_kind_of_line_break_round_trips(self):
+        for tail in ("\n\n", "2. a\x0cb\n", "2. a\u2028b\n", "2. a\x85b\n"):
+            for text in (APPROVED + tail,
+                         (APPROVED + tail).replace("\n", "\r\n")):
+                with self.subTest(text=text):
+                    answer = self.publish(text)
+                    self.assertEqual(answer.status, plan_publish.PUBLISHED,
+                                     answer.detail)
 
     def test_j2_a_form_that_lacks_the_last_line_break_keeps_its_digest(self):
         # a caller's text without the final line break is the same plan

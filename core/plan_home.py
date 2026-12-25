@@ -122,17 +122,6 @@ def same_text(one, other):
     return digest_of(one) == digest_of(other)
 
 
-def document_text(text):
-    """The one form of a plan's text: no trailing line breaks, exactly one.
-
-    J2: the home gives the text back without its last line break, so both sides
-    use this form — `plan_publish` normalises what it sends and digests, and the
-    Jira adapter's `document_text` is the same one line. A digest approved before
-    this form existed (a text already ending in one line break) keeps its meaning.
-    """
-    return (text or "").rstrip("\n") + "\n"
-
-
 def check_home(home):
     """The project's plan home, or a refusal: the ticket is the only one."""
     if not isinstance(home, Mapping):   # a validated config is read-only
