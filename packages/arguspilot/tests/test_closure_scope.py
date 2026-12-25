@@ -273,6 +273,72 @@ class Shape(Base):
                              closure_scope.MEMBERSHIP_UNREADABLE, wrong)
 
 
+class Review(unittest.TestCase):
+    """The reviewer's scenes for B11, B13 and B15, as tests."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="bvh-s6-p02-review-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        origin = template_root()
+        for name in ("control.db", "control.db-wal", "control.db-shm"):
+            if (origin / name).exists():
+                shutil.copyfile(str(origin / name), str(self.tmp / name))
+        self.conn = schema.open_control(self.tmp / "control.db", create=False)
+        self.addCleanup(self.conn.close)
+        self.register = grant_register.AuthorityRegister(
+            ledger_module.Ledger(conn=self.conn))
+
+    def ruling(self, text):
+        self.register.record_ruling(ruled("S", text))
+        return "S"
+
+    def test_a_quoted_scope_line_does_not_widen_the_scope(self):
+        scope = self.ruling("> SCOPE: core/**\nNo. Only this:\nSCOPE: docs/**\n")
+        with self.assertRaises(closure_scope.ScopeRefused) as ctx:
+            closure_scope.dispatch_verdict(self.register, TICKET,
+                                           scope_ruling=scope,
+                                           changed=["core/ledger.py"])
+        self.assertEqual(ctx.exception.code, closure_scope.SCOPE_OUTSIDE)
+
+    def test_verification_files_outside_the_scope_refuse(self):
+        scope = self.ruling("SCOPE: packages/arguspilot/**\n")
+        with self.assertRaises(closure_scope.ScopeRefused) as ctx:
+            closure_scope.dispatch_verdict(
+                self.register, TICKET, scope_ruling=scope,
+                changed=["core/tests/conftest.py", "pyproject.toml",
+                         "x/evil.pth"])
+        self.assertEqual(ctx.exception.code, closure_scope.SCOPE_OUTSIDE)
+        self.assertIn("conftest.py", ctx.exception.detail)
+
+    def test_a_ticket_key_is_exact_on_both_gates(self):
+        scope = self.ruling("SCOPE: packages/arguspilot/**\n")
+        self.register.place_hold(TICKET, "wait", "jira:comment:2002",
+                                 [ifc.HoldPredicate("pr_merged",
+                                                    repo="example/repo",
+                                                    pr_number=12)])
+        for wrong in ("proj-7", " PROJ-7", "", 5, "PROJ-07"):
+            with self.assertRaises(closure_scope.ScopeRefused) as ctx:
+                closure_scope.dispatch_verdict(self.register, wrong,
+                                               scope_ruling=scope,
+                                               changed=["packages/arguspilot/a.py"])
+            self.assertEqual(ctx.exception.code, closure_scope.CHANGE_UNKNOWN, wrong)
+            with self.assertRaises(closure_scope.ScopeRefused) as ctx:
+                closure_scope.land_verdict(self.register, wrong, facts={})
+            self.assertEqual(ctx.exception.code, closure_scope.CHANGE_UNKNOWN, wrong)
+
+    def test_a_directive_with_no_ticket_blocks_every_lane(self):
+        scope = self.ruling("SCOPE: packages/arguspilot/**\n")
+        self.register.record_ruling(
+            ruled("S6-DIR-9", "S6-DIR-9\n", kind="directive"))
+        self.register.record_directive("S6-DIR-9", "S6-DIR-9\n",
+                                      ticket_key=None)
+        with self.assertRaises(closure_scope.ScopeRefused) as ctx:
+            closure_scope.dispatch_verdict(self.register, TICKET,
+                                           scope_ruling=scope,
+                                           changed=["packages/arguspilot/a.py"])
+        self.assertEqual(ctx.exception.code, closure_scope.DIRECTIVE_UNWRITTEN)
+
+
 class Shipped(unittest.TestCase):
     """The module as it ships: its CLI, a relative path, no stand-in in the env."""
 

@@ -125,9 +125,25 @@ def _clean(value):
     return text
 
 
+def _plain_lines(text):
+    """The lines of a ruling that may rule: no quote, fence, list item or strike."""
+    out = []
+    in_fence = False
+    for line in (text or "").splitlines():
+        if re.match(r"^[ \t]*(```|~~~)", line):
+            in_fence = not in_fence
+            continue
+        if in_fence or re.match(r"^[ \t>]+", line) \
+                or re.match(r"^[ \t]*(?:[-*+][ \t]+|\d+[.)][ \t]+|`|#)", line) \
+                or "~~" in line:
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
 def _labels(pattern, text):
     out = []
-    for match in pattern.finditer(text or ""):
+    for match in pattern.finditer(_plain_lines(text)):
         value = _clean(match.group("value"))
         if value:
             out.append(value)
@@ -243,10 +259,29 @@ def _claims(claimed):
     return out
 
 
+def _ticket_key(ticket):
+    """The ledger's key shape, exactly: a spelling it does not have is no ticket."""
+    if not isinstance(ticket, str) or not re.fullmatch(
+            r"[A-Z][A-Za-z0-9_]*-[1-9][0-9]*", ticket):
+        raise ScopeRefused("dispatch", CHANGE_UNKNOWN,
+                           "%r is not a ticket key as the ledger writes it" % (ticket,))
+    return ticket
+
+
+def _unwritten(register, ticket):
+    """Unwritten directives of this ticket, and every one that names no ticket."""
+    rows = list(register.unwritten_directives(ticket))
+    for row in register.unwritten_directives():
+        if row.get("ticket_key") in (None, "") and row not in rows:
+            rows.append(row)
+    return rows
+
+
 def dispatch_verdict(register, ticket, *, scope_ruling, changed, ticket_text=""):
     """May this ticket's item be dispatched? Refuse by the first rule it breaks."""
+    ticket = _ticket_key(ticket)
     paths, ruling = ruled_scope(register, scope_ruling)
-    unwritten = register.unwritten_directives(ticket)
+    unwritten = _unwritten(register, ticket)
     if unwritten:
         raise ScopeRefused(
             "dispatch", DIRECTIVE_UNWRITTEN,
@@ -258,6 +293,14 @@ def dispatch_verdict(register, ticket, *, scope_ruling, changed, ticket_text="")
         raise ScopeRefused("dispatch", ifc.ARGUMENT_MISSING,
                            "the ticket's text is text, not %s"
                            % type(ticket_text).__name__)
+    sensitive = [one for one in changed
+                 if decisions.is_verification_affecting(one)
+                 and not decisions.in_scope(one, paths)]
+    if sensitive:
+        raise ScopeRefused(
+            "dispatch", SCOPE_OUTSIDE,
+            "%s change(s) what verification means and the scope does not name "
+            "them: %s" % (len(sensitive), sensitive))
     violations = decisions.scope_violations(paths, changed, (), ())
     if violations:
         raise ScopeRefused(
@@ -295,6 +338,7 @@ def _predicate_name(predicate):
 
 def land_verdict(register, ticket, *, facts, claimed=()):
     """Is the owner's land condition met? Read it from the hold, never from words."""
+    ticket = _ticket_key(ticket)
     holds = register.holds(scope=ticket)
     ruled = sorted({_predicate_name(one) for hold in holds
                     for one in hold.predicates})
