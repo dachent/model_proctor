@@ -1113,8 +1113,16 @@ ASK_ASKED = "asked"
 
 
 def note_close_ask(governor, sid, at=None):
-    """A closed session owes one Done ask; the item is open until it is made."""
+    """A closed session owes one Done ask; the item is open until it is made.
+
+    A close that is read twice (the pair's own `already_closed` answer, a
+    restarted tick) owes nothing new: an item already asked is not reopened, so
+    one session carries one ask.
+    """
     conn = governor.store().connection()
+    latest = [one for one in _ask_items(conn, sid)]
+    if latest and latest[-1].get("state") == ASK_ASKED:
+        return dict(latest[-1], state=ASK_ASKED, repeated=True)
     row = conn.execute("SELECT * FROM sessions WHERE sid=?", (sid,)).fetchone()
     lane = row["lane"] if row is not None else None
     body = {"sid": sid, "lane": lane, "state": ASK_PENDING,
@@ -1131,15 +1139,30 @@ def note_close_ask(governor, sid, at=None):
     return body
 
 
-def pending_asks(conn):
-    """Every closed session whose Done ask is still open, oldest first."""
-    latest = {}
-    for row in conn.execute("SELECT payload FROM events WHERE entity_type=? "
-                            "ORDER BY seq", (ENTITY_ASK_ITEM,)):
+def _ask_items(conn, sid=None):
+    """The ask items' payloads in order, for one session or for all."""
+    if sid is None:
+        rows = conn.execute("SELECT payload FROM events WHERE entity_type=? "
+                            "ORDER BY seq", (ENTITY_ASK_ITEM,))
+    else:
+        rows = conn.execute("SELECT payload FROM events WHERE entity_type=? "
+                            "AND entity_id=? ORDER BY seq", (ENTITY_ASK_ITEM,
+                                                             sid))
+    out = []
+    for row in rows:
         try:
             body = json.loads(row["payload"] or "{}")
         except ValueError:
             continue
+        if isinstance(body, dict):
+            out.append(body)
+    return out
+
+
+def pending_asks(conn):
+    """Every closed session whose Done ask is still open, oldest first."""
+    latest = {}
+    for body in _ask_items(conn):
         latest[body.get("sid")] = body
     return [body for body in latest.values()
             if body.get("state") == ASK_PENDING and body.get("sid")]

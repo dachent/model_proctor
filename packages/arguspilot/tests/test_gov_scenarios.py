@@ -39,7 +39,7 @@ LENGTH = 5
 #: The lead's item asks for 500 sequences in under a minute. One tick of the
 #: shipped governor costs about 0.15 s on this machine, in `core`'s own store
 #: work (`state_commands.take` ~50 ms, `publish` ~42 ms, `sweep_trash` ~33 ms,
-#: measured in `lanes/s1/S7a-B2-tick-cost.txt`), so a minute is not reachable
+#: measured by the lane and recorded in its evidence), so a minute is not met
 #: from here; this ceiling is what the run is held to instead, as a regression
 #: gate on the machine's own cost, and the report states the miss with numbers.
 BUDGET_S = 600.0
@@ -72,6 +72,8 @@ class Machine(unittest.TestCase):
                 if len(failures) >= 3:
                     break
         spent = time.perf_counter() - started
+        print("%d sequences in %.1fs (%.2fs each)"
+              % (index + 1, spent, spent / max(index + 1, 1)), flush=True)
         self.assertLess(spent, BUDGET_S,
                         "%d sequences took %.1fs" % (index + 1, spent))
         if failures:
