@@ -35,6 +35,8 @@ MEANINGS = {
                             "inventory demands"),
     "job_not_success": ("rule", "a job the inventory demands is skipped, "
                                 "cancelled, neutral or failed"),
+    "job_state_unknown": ("read", "a job of the run states no state this bar "
+                                  "can read: unstated is not green"),
     "inventory_missing": ("read", "the base branch states no required-job "
                                   "manifest; an absent list is not 'none required'"),
     "inventory_unreadable": ("read", "the required-job manifest could not be "

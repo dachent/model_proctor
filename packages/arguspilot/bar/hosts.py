@@ -29,7 +29,7 @@ from typing import NamedTuple
 from urllib.parse import quote
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_REPO = os.path.dirname(os.path.dirname(_HERE))
+_REPO = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
 _CORE = os.path.join(_REPO, "core")
 if _CORE not in sys.path:
     sys.path.insert(0, _CORE)
@@ -46,6 +46,17 @@ RUN_STATUS = {"success": "success", "failed": "failure", "failure": "failure",
 JOB_STATE = {"success": "success", "failed": "failure", "failure": "failure",
              "skipped": "skipped", "cancelled": "cancelled",
              "neutral": "neutral", "pending": "pending"}
+
+
+class SameTree(NamedTuple):
+    """The one answer the tree question has: equal, different, or not shown."""
+
+    same: object = None          # True, False, or None when it was not shown
+    why: str = ""
+
+    @property
+    def known(self):
+        return self.same is not None
 
 
 class Reply(NamedTuple):
@@ -119,7 +130,12 @@ class RestHost:
 
     def call(self, method, path, body=None, accept="application/json",
              call="call"):
-        url = path if path.startswith("http") else self.base_url + path
+        if path.startswith("http"):
+            url = path
+        elif path.startswith("/2.0/"):
+            url = self.API + path          # Bitbucket's own root, for a paged next
+        else:
+            url = self.base_url + path
         headers = [("Accept", accept), ("Content-Type", "application/json")]
         headers.extend(self._auth().items())
         payload = None if body is None else json.dumps(body).encode("utf-8")
@@ -156,6 +172,11 @@ class RestHost:
             _refuse(call, ifc.ADAPTER_UNKNOWN,
                     "%s answered something that is not JSON" % self.FAMILY)
 
+    # -- the tree question -------------------------------------------------
+    def same_tree(self, left, right):
+        """Do these two commits carry the same tree? `None` when not shown."""
+        raise NotImplementedRefusal("same_tree")
+
     # -- the shape helpers -------------------------------------------------
     def _run_view(self, run_id, sha, status, jobs=(), started_at=None):
         if started_at is not None:
@@ -175,9 +196,31 @@ class RestHost:
 # GitHub: the harness repo's host. The governor's verdict there is a check on a
 # tree, posted by the governor's App; approvals exist too, and are read.
 # ---------------------------------------------------------------------------
+class NotImplementedRefusal(ifc.InterfaceRefused):
+    """A transport that cannot answer this question says so, by name."""
+
+    def __init__(self, call):
+        super().__init__(INTERFACE, call, ifc.NOT_IMPLEMENTED,
+                         "this transport states no tree for that question")
+
+
 class GitHubHost(RestHost):
     FAMILY = "GitHub"
     API = "https://api.github.com"
+
+    def same_tree(self, left, right):
+        """The platform's own tree SHA of each commit, compared."""
+        left = _text(left, "same_tree", "left")
+        right = _text(right, "same_tree", "right")
+        try:
+            one = self.tree_of(left)
+            other = self.tree_of(right)
+        except ifc.InterfaceRefused as exc:
+            if exc.code in (ifc.NOT_IMPLEMENTED,):
+                raise
+            return SameTree(None, "the host did not state a tree (%s)"
+                            % exc.code)
+        return SameTree(one == other, "" if one == other else "trees differ")
 
     def _path(self, tail):
         return "/repos/%s%s" % (self.repo, tail)
@@ -475,7 +518,8 @@ class BitbucketHost(RestHost):
         return ((body.get("target") or {}).get("hash")) or _refuse(
             "read_head", ifc.ADAPTER_UNKNOWN, "the ref names no commit")
 
-    def _listing(self, rev):
+    def _listing(self, rev):  # noqa: D401 - kept for a caller that asked
+        """The recursive listing, left for a caller that needs paths; no tree."""
         out, url = [], "%s/src/%s/?pagelen=100&max_depth=100" % (self.api,
                                                                 quote(rev))
         while url:
@@ -491,11 +535,41 @@ class BitbucketHost(RestHost):
 
     def tree_of(self, rev):
         rev = _text(rev, "tree_of", "rev")
-        digest = hashlib.sha256()
-        for line in sorted(self._listing(rev)):
-            digest.update(line.encode("utf-8"))
-            digest.update(b"\n")
-        return "bb-" + digest.hexdigest()[:24]
+        raise NotImplementedRefusal("tree_of")
+
+    def same_tree(self, left, right):
+        """`/diffstat/{a}..{b}` is empty exactly when the two trees are equal.
+
+        Every page is read to its end: a page left unread, an error, or a
+        truncated answer is `None` ("not shown"), and a caller that needs the
+        answer gives no check rather than a guess.
+        """
+        left = _text(left, "same_tree", "left")
+        right = _text(right, "same_tree", "right")
+        url = "%s/diffstat/%s..%s?topic=false&pagelen=100" % (
+            self.api, quote(left), quote(right))
+        pages = 0
+        while url:
+            pages += 1
+            if pages > 50:
+                return SameTree(None, "the diffstat did not end in 50 pages")
+            try:
+                body = self.json("GET", url, call="same_tree")
+            except RateLimited as exc:
+                return SameTree(None, "429 after %s: not shown" % exc.retry_after)
+            except ifc.InterfaceRefused as exc:
+                return SameTree(None, "the host answered %s: not shown"
+                                % exc.code)
+            except Exception as exc:               # noqa: BLE001 - not shown
+                return SameTree(None, "the answer did not come (%s): not shown"
+                                % type(exc).__name__)
+            values = body.get("values") if isinstance(body, dict) else None
+            if values is None:
+                return SameTree(None, "the answer carries no values: not shown")
+            if values:
+                return SameTree(False, "the diffstat names a change")
+            url = body.get("next")
+        return SameTree(True, "")
 
     def read_blob(self, rev, path):
         rev = _text(rev, "read_blob", "rev")

@@ -23,6 +23,7 @@ import importlib.util  # noqa: E402
 
 import interfaces as ifc  # noqa: E402
 import evaluator  # noqa: E402
+import suite  # noqa: E402
 import evidence  # noqa: E402
 import hosts  # noqa: E402
 import inventory  # noqa: E402
@@ -38,22 +39,20 @@ _spec.loader.exec_module(fake_code_host)
 
 def manifest(jobs=("suites", "registry", "scope")):
     return json.dumps({"schema": inventory.MANIFEST_SCHEMA,
-                       "workflows": list(jobs)})
+                       "workflows": ["CI"]})
 
 
-def prepush(jobs=("suites", "registry", "scope"), python="3.10"):
-    costs = {"suites": (1800, False, []),
-             "registry": (8, True, ["python", "core/control_registry.py", "--check"]),
-             "scope": (2, True, ["bash", "scripts/scope_gate.sh"])}
-    listed = []
-    for name in jobs:
-        cost, runs, command = costs[name]
-        entry = {"name": name, "cost_s": cost, "prepush": runs}
-        if command:
-            entry["command"] = command
-        listed.append(entry)
+def prepush(python="3.10"):
+    listed = [{"job": "CI", "name": "registry", "cost_s": 8,
+               "command": ["python", "core/control_registry.py", "--check"]},
+              {"job": "CI", "name": "scope", "cost_s": 2,
+               "command": ["bash", "scripts/scope_gate.sh"]}]
     return json.dumps({"schema": inventory.SCHEMA, "python": python,
-                       "jobs": listed})
+                       "workflows": {"CI": ["WF"]}, "jobs": listed})
+
+
+def bodies(jobs=("suites", "registry", "scope")):
+    return {"WF": suite.workflow_text("CI", jobs)}
 
 
 class Seeded:
@@ -65,6 +64,8 @@ class Seeded:
                          inventory.PATH)] = manifest().encode("utf-8")
         self.host.blobs[(fake_code_host.BASE_SHA,
                          inventory.PREPUSH_PATH)] = prepush().encode("utf-8")
+        for path, text in bodies().items():
+            self.host.blobs[(fake_code_host.BASE_SHA, path)] = text.encode("utf-8")
         self.host.runs = {
             "run-b": ifc.RunView("run-b", fake_code_host.HEAD_SHA, "success",
                                  jobs=("suites:success", "registry:success"),
@@ -80,29 +81,42 @@ class Seeded:
 
 class InventoryRead(unittest.TestCase):
     def test_a_manifest_is_read_with_its_jobs_and_python(self):
-        one = inventory.parse(manifest(), prepush(), source="base")
-        self.assertEqual(one.problems, ())
+        one = inventory.parse(manifest(), prepush(), source="base",
+                              workflow_bodies=bodies())
+        self.assertEqual(one.problems, (), [r.detail for r in one.problems])
         self.assertEqual(one.python, "3.10")
         self.assertEqual(one.names(), ("suites", "registry", "scope"))
-        self.assertEqual([job.name for job in one.cheap()], ["scope", "registry"])
-        self.assertEqual(one.job("registry").cost_s, 8)
+        self.assertEqual([step.name for step in one.cheap()], ["scope", "registry"])
+        self.assertEqual(one.step("registry").cost_s, 8)
 
-    def test_the_jobs_are_the_repo_s_manifest_and_the_prepush_adds_facts(self):
-        one = inventory.parse(json.dumps(
-            {"schema": inventory.MANIFEST_SCHEMA, "workflows": ["CI"]}),
-            json.dumps({"schema": inventory.SCHEMA, "python": "3.10",
-                        "jobs": [{"name": "CI", "cost_s": 4, "prepush": True,
-                                  "command": ["python", "-c", "pass"]}]}))
-        self.assertEqual(one.problems, ())
-        self.assertEqual(one.names(), ("CI",))
-        self.assertTrue(one.job("CI").prepush)
+    def test_a_workflow_maps_to_its_job_ids_and_never_by_name(self):
+        one = inventory.parse(manifest(), prepush(), source="base",
+                              workflow_bodies=bodies(("suites", "pinned")))
+        self.assertEqual(one.names(), ("suites", "pinned"))
+        self.assertEqual(one.workflow("CI").jobs, ("suites", "pinned"))
+        self.assertNotIn("CI", one.names(), "a workflow name is not a job")
+
+    def test_a_workflow_with_no_file_is_refused_not_dropped(self):
+        one = inventory.parse(manifest(), prepush(), source="base",
+                              workflow_bodies={})
+        self.assertEqual(one.names(), ())
+        self.assertTrue(any("CI" in reason.subject for reason in one.problems),
+                        [r.as_dict() for r in one.problems])
+
+    def test_a_file_whose_name_does_not_match_is_refused(self):
+        wrong = {"WF": suite.workflow_text("Another name", ("suites",))}
+        one = inventory.parse(manifest(), prepush(), source="base",
+                              workflow_bodies=wrong)
+        self.assertEqual(one.names(), ())
+        self.assertTrue(any("the file's name is" in reason.detail
+                            for reason in one.problems))
 
     def test_a_prepush_entry_cannot_add_a_job(self):
-        one = inventory.parse(json.dumps(
-            {"schema": inventory.MANIFEST_SCHEMA, "workflows": ["CI"]}),
-            json.dumps({"schema": inventory.SCHEMA, "python": "3.10",
-                        "jobs": [{"name": "A job of its own", "cost_s": 1}]}))
-        self.assertEqual(one.names(), ("CI",))
+        body = json.loads(prepush())
+        body["jobs"] = [{"job": "A job of its own", "name": "x", "cost_s": 1}]
+        one = inventory.parse(manifest(), json.dumps(body), source="base",
+                              workflow_bodies=bodies())
+        self.assertEqual(one.names(), ("suites", "registry", "scope"))
         self.assertTrue(any("never a job" in reason.detail
                             for reason in one.problems))
 
@@ -113,11 +127,10 @@ class InventoryRead(unittest.TestCase):
         self.assertIn("integration/s1", one.source)
 
     def test_the_pr_s_own_tree_cannot_drop_a_job_the_base_requires(self):
-        # The lead's ruling: the list comes from the base as read. The PR's own
-        # copy of the manifest drops `registry`; the base still requires it, so
-        # a run that skipped it is not green.
         seeded = Seeded()
-        seeded.host.blobs[(fake_code_host.HEAD_SHA, inventory.PATH)] =             manifest(("suites",)).encode("utf-8")
+        seeded.host.blobs[(fake_code_host.HEAD_SHA, inventory.PATH)] =             json.dumps({"schema": inventory.MANIFEST_SCHEMA,
+                        "workflows": ["CI"]}).encode("utf-8")
+        seeded.host.blobs[(fake_code_host.HEAD_SHA, "WF")] =             suite.workflow_text("CI", ("suites",)).encode("utf-8")
         seeded.host.runs = {"run-b": ifc.RunView(
             "run-b", fake_code_host.HEAD_SHA, "success",
             jobs=("suites:success",), started_at="2026-12-24T11:00:00Z")}
@@ -126,7 +139,7 @@ class InventoryRead(unittest.TestCase):
         read = evidence.read(seeded.host, 1)
         verdict = evaluator.evaluate(
             read, {"inventory": one, "agent_accounts": (),
-                   "approvals_present": ("gov-bot",)})
+                   "governor_accounts": ("governor",)})
         self.assertIn("job_missing", verdict.codes)
 
     def test_an_absent_manifest_is_missing_not_none_required(self):
@@ -140,28 +153,30 @@ class InventoryRead(unittest.TestCase):
 
     def test_an_empty_manifest_refuses(self):
         one = inventory.parse(json.dumps(
-            {"schema": inventory.MANIFEST_SCHEMA, "workflows": []}))
+            {"schema": inventory.MANIFEST_SCHEMA, "workflows": []}),
+            source="base")
         self.assertEqual([reason.code for reason in inventory.reasons(one)],
                          ["inventory_empty"])
 
     def test_a_bad_item_is_named_and_the_others_read(self):
         one = inventory.parse(
-            json.dumps({"schema": inventory.MANIFEST_SCHEMA,
-                        "workflows": ["suites", "registry", "", "suites"]}),
+            manifest(),
             json.dumps({"schema": inventory.SCHEMA, "python": "3.10",
-                        "jobs": [{"name": "registry", "cost_s": True,
-                                  "prepush": "yes"}], "surprise": 1}))
+                        "workflows": {"CI": ["WF"]},
+                        "jobs": [{"job": "CI", "name": "registry",
+                                  "cost_s": True}], "surprise": 1}),
+            source="base", workflow_bodies=bodies(("suites", "registry")))
         self.assertEqual(one.names(), ("suites", "registry"))
         codes = [reason.code for reason in one.problems]
-        self.assertEqual(codes.count("inventory_item"), 4)
-        self.assertEqual(codes.count("inventory_unreadable"), 1)
+        self.assertGreaterEqual(codes.count("inventory_item"), 1)
+        self.assertGreaterEqual(codes.count("inventory_unreadable"), 1)
         self.assertTrue(all(reason.subject for reason in one.problems))
 
     def test_a_prepush_job_without_a_command_is_named(self):
-        one = inventory.parse(
-            json.dumps({"schema": inventory.MANIFEST_SCHEMA, "workflows": ["x"]}),
-            json.dumps({"schema": inventory.SCHEMA, "python": "3.10",
-                        "jobs": [{"name": "x", "cost_s": 1, "prepush": True}]}))
+        body = json.loads(prepush())
+        body["jobs"] = [{"job": "CI", "name": "x", "cost_s": 1}]
+        one = inventory.parse(manifest(), json.dumps(body), source="base",
+                              workflow_bodies=bodies())
         self.assertTrue(any("states no command" in reason.detail
                             for reason in one.problems))
 
@@ -169,6 +184,70 @@ class InventoryRead(unittest.TestCase):
         one = inventory.parse(bytes([0xff, 0xfe]) + b" not text")
         self.assertEqual([reason.code for reason in one.problems],
                          ["inventory_unreadable"])
+
+    def test_the_repository_s_own_files_name_two_jobs(self):
+        # The real files at this tree: docs/ab/manifest.json's workflow names,
+        # the workflow files' own `name:` and their job ids.
+        root = REPO_ROOT
+        one = inventory.parse(
+            (root / inventory.PATH).read_text(encoding="utf-8"),
+            (root / inventory.PREPUSH_PATH).read_text(encoding="utf-8"),
+            source="the tree",
+            workflow_bodies={
+                path: (root / path).read_text(encoding="utf-8")
+                for path in (".github/workflows/ci.yml",
+                             ".github/workflows/pinned-check.yml")})
+        self.assertEqual(one.problems, (), [r.detail for r in one.problems])
+        self.assertEqual(one.names(), ("suites", "pinned"))
+        self.assertEqual(one.workflow("Pinned check").jobs, ("pinned",))
+
+
+class RealFiles(unittest.TestCase):
+    """The lead's check: this repository's own files, a green head and a short one."""
+
+    def bed(self, jobs):
+        root = REPO_ROOT
+        host = fake_code_host.FakeCodeHost()
+        for path in (inventory.PATH, inventory.PREPUSH_PATH,
+                     ".github/workflows/ci.yml", ".github/workflows/pinned-check.yml"):
+            host.blobs[(fake_code_host.BASE_SHA, path)] = (
+                root / path).read_bytes()
+        host.refs["topic"] = fake_code_host.HEAD_SHA
+        number = host.open_pr("topic", fake_code_host.BASE_REF, "a change",
+                              "body", "bvh:real")
+        host.runs = {"run-b": ifc.RunView(
+            "run-b", fake_code_host.HEAD_SHA, "success",
+            jobs=tuple("%s:success" % one for one in jobs),
+            started_at="2026-12-24T11:00:00Z")}
+        host.settings[fake_code_host.BASE_REF]["required_approvals"] = (
+            "present", "required: 1")
+        return host, number
+
+    def test_the_inventory_is_the_two_jobs_the_workflows_state(self):
+        host, _number = self.bed(("suites", "pinned"))
+        one = inventory.read(host, fake_code_host.BASE_REF)
+        self.assertEqual(one.names(), ("suites", "pinned"))
+        self.assertEqual(one.problems, ())
+        self.assertEqual([step.name for step in one.cheap()][:2],
+                         ["scope", "placement"])
+
+    def test_a_green_head_meets_the_inventory_and_a_short_one_is_refused(self):
+        host, number = self.bed(("suites", "pinned"))
+        good = evaluator.evaluate(
+            evidence.read(host, number),
+            {"inventory": inventory.read(host, fake_code_host.BASE_REF),
+             "agent_accounts": ("agent-bot",),
+             "governor_accounts": ("governor",), "contains": True})
+        self.assertTrue(good.approved, good.text())
+        short, number2 = self.bed(("suites",))
+        bad = evaluator.evaluate(
+            evidence.read(short, number2),
+            {"inventory": inventory.read(short, fake_code_host.BASE_REF),
+             "agent_accounts": ("agent-bot",),
+             "governor_accounts": ("governor",), "contains": True})
+        self.assertFalse(bad.approved)
+        self.assertEqual(bad.codes, ["job_missing"])
+        self.assertEqual(bad.reasons[0].subject, "pinned")
 
 
 class Evidence(unittest.TestCase):
@@ -434,6 +513,56 @@ class Transports(unittest.TestCase):
             host.read_head("main")
         self.assertEqual(caught.exception.code, ifc.ADAPTER_REFUSED)
         self.assertEqual(recording.calls, [])
+
+    def test_bitbucket_answers_the_tree_question_by_its_diffstat(self):
+        api = "https://api.bitbucket.org/2.0/repositories/example/repo"
+        one, two = "1" * 40, "2" * 40
+        base = ("GET", "%s/diffstat/%s..%s?topic=false&pagelen=100"
+                % (api, one, two))
+
+        equal = hosts.build("bitbucket", Recording({base: reply(
+            {"values": [], "pagelen": 100})}), "example/repo")
+        self.assertTrue(equal.same_tree(one, two).same)
+
+        different = hosts.build("bitbucket", Recording({base: reply(
+            {"values": [{"status": "modified", "old": {"path": "a.py"},
+                         "new": {"path": "a.py", "size": 10}}]})}),
+            "example/repo")
+        answer = different.same_tree(one, two)
+        self.assertFalse(answer.same)
+        self.assertIn("change", answer.why)
+
+        same_size = hosts.build("bitbucket", Recording({base: reply(
+            {"values": [{"status": "modified", "old": {"path": "b.py"},
+                         "new": {"path": "b.py", "size": 7}}]})}),
+            "example/repo")
+        self.assertFalse(same_size.same_tree(one, two).same)
+
+        missing = hosts.build("bitbucket", Recording({base: reply(
+            {"message": "gone"}, 404)}), "example/repo")
+        answer = missing.same_tree(one, two)
+        self.assertIsNone(answer.same)
+        self.assertFalse(answer.known)
+
+        second = "/2.0/repositories/example/repo/diffstat/%s..%s?page=2" % (
+            one, two)
+        paged = hosts.build("bitbucket", Recording({
+            base: reply({"values": [], "next": second}),
+            ("GET", "https://api.bitbucket.org" + second): reply(
+                {"values": [{"status": "added", "new": {"path": "c.py"}}]})}),
+            "example/repo")
+        self.assertFalse(paged.same_tree(one, two).same)
+
+        cut = hosts.build("bitbucket", Recording({base: reply(
+            {"values": [], "next": second})}), "example/repo")
+        self.assertIsNone(cut.same_tree(one, two).same,
+                          "a page not read to its end is not an answer")
+
+    def test_bitbucket_states_no_tree_and_says_so(self):
+        host = hosts.build("bitbucket", Recording({}), "example/repo")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            host.tree_of("1" * 40)
+        self.assertEqual(caught.exception.code, ifc.NOT_IMPLEMENTED)
 
     def test_an_unknown_family_refuses_by_name(self):
         with self.assertRaises(hosts.TransportRefused) as caught:

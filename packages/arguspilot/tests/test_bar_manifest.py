@@ -20,10 +20,13 @@ sys.path.insert(0, str(PKG / "bar"))
 
 import inventory  # noqa: E402
 import manifest  # noqa: E402
+import suite  # noqa: E402
 import refusal  # noqa: E402
 
 MANIFEST = json.dumps({"schema": inventory.MANIFEST_SCHEMA,
                        "workflows": ["CI", "Pinned check"]})
+WF = {"CI": [".github/workflows/ci.yml"],
+      "Pinned check": [".github/workflows/pinned-check.yml"]}
 
 
 def prepush(entries=None, python="3.10"):
@@ -35,11 +38,18 @@ def prepush(entries=None, python="3.10"):
         {"job": "Pinned check", "name": "freeze", "cost_s": 3,
          "command": ["python", "core/interface_freeze.py", "--check"]}]
     return json.dumps({"schema": inventory.SCHEMA, "python": python,
-                       "jobs": entries})
+                       "workflows": WF, "jobs": entries})
+
+
+def bodies():
+    return {WF["CI"][0]: suite.workflow_text("CI", ("suites",)),
+            WF["Pinned check"][0]: suite.workflow_text("Pinned check",
+                                                       ("pinned",))}
 
 
 def stock(**over):
-    one = inventory.parse(MANIFEST, prepush(), source="base")
+    one = inventory.parse(MANIFEST, prepush(), source="base",
+                          workflow_bodies=bodies())
     for key, value in over.items():
         one = one._replace(**{key: value})
     return one
@@ -132,14 +142,18 @@ class Environment(unittest.TestCase):
 class Shipped(unittest.TestCase):
     def test_the_repository_s_own_prepush_file_parses(self):
         body = (REPO_ROOT / inventory.PREPUSH_PATH).read_text(encoding="utf-8")
+        files = {"CI": ".github/workflows/ci.yml",
+                 "Pinned check": ".github/workflows/pinned-check.yml"}
         one = inventory.parse((REPO_ROOT / inventory.PATH).read_text(
-            encoding="utf-8"), body, source="the tree")
+            encoding="utf-8"), body, source="the tree",
+            workflow_bodies={path: (REPO_ROOT / path).read_text(encoding="utf-8")
+                             for paths in files.values() for path in [paths]})
         self.assertEqual(one.problems, (), [r.detail for r in one.problems])
         self.assertEqual(one.python, "3.10")
         self.assertTrue(one.steps)
         for step in one.steps:
-            self.assertIn(step.job, one.names(),
-                          "%s stands for no required job" % step.name)
+            self.assertIsNotNone(one.workflow(step.job),
+                                 "%s stands for no workflow" % step.name)
             self.assertTrue(step.command)
 
 

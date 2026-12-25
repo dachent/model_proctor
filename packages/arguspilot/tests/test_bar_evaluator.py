@@ -33,7 +33,7 @@ OWNER = "owner-acct"
 
 def stock(names=("suites", "registry")):
     return inventory.Inventory(
-        tuple(inventory.Job(name, 10, False) for name in names), "3.10", "base")
+        tuple(inventory.Job(name) for name in names), "3.10", "base")
 
 
 def green(**over):
@@ -108,8 +108,49 @@ class Jobs(unittest.TestCase):
         one = evaluator.evaluate(*green(run=ifc.RunView(
             "r", HEAD, "success", jobs=("suites", "registry",),
             started_at="2026-12-24T10:00:00Z")))
-        # a bare name is a name the host states; the run's own status must be green
+        self.assertEqual(sorted(one.codes),
+                         ["job_state_unknown", "job_state_unknown"])
+        self.assertFalse(one.approved)
+
+    def test_a_matrix_states_one_job_twice_and_both_must_be_green(self):
+        one = evaluator.evaluate(*green(run=ifc.RunView(
+            "r", HEAD, "success",
+            jobs=("suites:success", "suites:skipped", "registry:success"),
+            started_at="2026-12-24T10:00:00Z")))
+        self.assertEqual(one.codes, ["job_not_success"])
+
+    def test_a_job_named_with_a_colon_keeps_its_name(self):
+        one = evaluator.evaluate(*green(run=ifc.RunView(
+            "r", HEAD, "success",
+            jobs=("suites:success", "registry:success", "build: linux:success"),
+            started_at="2026-12-24T10:00:00Z")))
         self.assertTrue(one.approved, one.text())
+
+    def test_the_states_compare_without_case(self):
+        one = evaluator.evaluate(*green(run=ifc.RunView(
+            "r", HEAD, "success", jobs=("suites:SUCCESS", "registry:Success"),
+            started_at="2026-12-24T10:00:00Z")))
+        self.assertTrue(one.approved, one.text())
+
+    def test_a_pending_run_is_neither_green_nor_red(self):
+        one = evaluator.evaluate(*green(run=ifc.RunView(
+            "r", HEAD, "pending", jobs=("suites:success", "registry:success"),
+            started_at="2026-12-24T10:00:00Z")))
+        self.assertEqual(one.codes, ["run_not_success"])
+        self.assertFalse(one.approved)
+
+    def test_a_pending_job_is_neither_green_nor_red(self):
+        one = evaluator.evaluate(*green(run=ifc.RunView(
+            "r", HEAD, "success", jobs=("suites:success", "registry:pending"),
+            started_at="2026-12-24T10:00:00Z")))
+        self.assertEqual(one.codes, ["job_not_success"])
+
+    def test_an_unknown_setting_is_not_an_absent_rule(self):
+        rule = evidence.RuleRead("integration/s1", (), (
+            ifc.SettingView("required_approvals", "unknown", None),), "read")
+        one = evaluator.evaluate(*green(rule=rule))
+        self.assertEqual(one.codes, ["rule_unread"])
+        self.assertEqual(one.necessity, "unknown")
 
     def test_no_run_at_all_is_named(self):
         one = evaluator.evaluate(*green(run=None, runs=()))
@@ -281,7 +322,7 @@ class Many(unittest.TestCase):
         broken = inventory.parse(
             '{"schema": "bvh.ab.manifest/1", "workflows": ["suites", "registry"]}',
             '{"schema": "bvh.prepush/1", "python": "3.10", "jobs": '
-            '[{"name": "registry", "cost_s": "ten"}]}')
+            '[{"job": "registry", "name": "registry", "cost_s": "ten"}]}')
         one = evaluator.evaluate(*green(inventory=broken))
         self.assertIn("inventory_item", one.codes)
         self.assertNotIn("job_missing", one.codes)

@@ -159,6 +159,7 @@ def check(read, record, cfg=None, *, waivers=None):
     bar_cfg.pop("registered_branch", None)
     bar_cfg["expect_contains"] = True
     bar_cfg["tested_tree"] = tested or None
+    bar_cfg["tested_head"] = head or None
     bar = evaluator.evaluate(read, bar_cfg)
     for one in bar.reasons:
         log.add(one.code, one.subject, one.detail)
@@ -177,4 +178,9 @@ def merge(host, number, *, expected_head, expected_base, message, intent_key):
 
 if __name__ == "__main__":
     import cli
-    sys.exit(cli.main(['check'] + sys.argv[1:]))
+
+    ARGV = sys.argv[1:]
+    if not ARGV or ARGV[0] not in ("check", "suite", "prepush", "merge",
+                                   "council", "drift"):
+        ARGV = ['check'] + ARGV
+    sys.exit(cli.main(ARGV))

@@ -28,6 +28,7 @@ for _path in (_CORE, _HERE):
 import admission  # noqa: E402
 import drift  # noqa: E402
 import interfaces as ifc  # noqa: E402
+import inventory  # noqa: E402
 import manifest  # noqa: E402
 import refusal  # noqa: E402
 import suite  # noqa: E402
@@ -86,13 +87,29 @@ def cmd_suite(args):
     return EXIT_OK if one["ok"] else EXIT_REFUSED
 
 
+def _text_file(path):
+    with open(path, encoding="utf-8-sig") as handle:
+        return handle.read()
+
+
 def cmd_prepush(args):
-    one = manifest.load(
-        (open(os.path.join(args.root, "docs", "ab", "manifest.json"),
-              encoding="utf-8-sig").read()),
-        (open(os.path.join(args.root, ".bvh", "prepush.json"),
-              encoding="utf-8-sig").read()),
-        source="the tree")
+    try:
+        body = _text_file(os.path.join(args.root, "docs", "ab", "manifest.json"))
+        prepush = _text_file(os.path.join(args.root, ".bvh", "prepush.json"))
+        bodies = {}
+        for paths in (inventory.mapping(prepush)[0] or {}).values():
+            for path in paths:
+                try:
+                    bodies[path] = _text_file(os.path.join(args.root, path))
+                except OSError:
+                    pass
+        one = manifest.load(body, prepush, source="the tree",
+                            workflow_bodies=bodies)
+    except OSError as exc:
+        reason = refusal.make("manifest_missing", args.root,
+                              "%s: %s" % (type(exc).__name__, exc.strerror))
+        _emit({"ok": False, "code": reason.code, "reasons": [reason.as_dict()]})
+        return EXIT_REFUSED
     problems = manifest.reasons(one)
     if not args.execute:
         document = {"ok": not problems, "problems": [p.as_dict() for p in problems],

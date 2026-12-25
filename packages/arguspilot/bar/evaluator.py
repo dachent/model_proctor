@@ -44,6 +44,9 @@ SKIP_MARKS = ("[skip ci]", "[ci skip]", "[no ci]", "[skip actions]")
 DONE_MARKS = ("#done", "#close", "#wontfix")
 SMART_MARKS = ("fixes #", "closes #", "resolves #")
 CHECK_NAME = "governor-bar"
+#: The states a job name may carry after its last colon (`name:state`).
+JOB_STATES = ("success", "failure", "skipped", "cancelled", "canceled",
+              "neutral", "pending")
 
 
 class Verdict(NamedTuple):
@@ -74,17 +77,45 @@ class Verdict(NamedTuple):
 
 
 def _job_state(entry):
-    """`name:state` as a host states a job, or a bare name (state unstated)."""
-    name, _, state = str(entry).partition(":")
-    return name.strip(), state.strip().lower()
+    """`name:state` as a host states a job, split at the **last** colon.
+
+    A job may be named `build: linux`, so the tail is a state only when it is
+    one of `JOB_STATES`; anything else is part of the name and the state is
+    unstated (`""`), which is never green.
+    """
+    text = str(entry).strip()
+    head, sep, tail = text.rpartition(":")
+    if sep and tail.strip().lower() in JOB_STATES:
+        return head.strip(), tail.strip().lower()
+    return text, ""
 
 
-def reached_tier(paths):
+def job_states(jobs):
+    """Every state a name was stated with: a matrix or a rerun states it twice."""
+    out = {}
+    for entry in jobs or ():
+        name, state = _job_state(entry)
+        out.setdefault(name, []).append(state)
+    return out
+
+
+def tier_of(paths):
+    """The tier the diff reaches, from the one path table this step owns.
+
+    SEAM: `packages/arguspilot/tier.py` (S8) holds the tier classifier, and this
+    function becomes `tier.merge(...)` when both are in one tree; until then it
+    is the only place `T3_PATHS` is read, so that change is one function.
+    """
     for path in paths or ():
         for pattern in T3_PATHS:
             if decisions.in_scope(str(path), [pattern]):
                 return "T3"
     return None
+
+
+def reached_tier(paths):
+    """Kept for callers of the older name; `tier_of` is the one reading."""
+    return tier_of(paths)
 
 
 def _ruled(paths, rulings):
@@ -140,16 +171,19 @@ def evaluate(read, cfg=None):
     else:
         if str(run.status).lower() not in ("success", "green"):
             log.add("run_not_success", run.run_id, "the run is %r" % (run.status,))
-        stated = dict(_job_state(one) for one in run.jobs or ())
+        stated = job_states(run.jobs)
         for name in required:
             if name not in stated:
                 log.add("job_missing", name,
                         "the run %s does not name it" % run.run_id)
                 continue
-            state = stated[name]
-            if state and state != "success":
-                log.add("job_not_success", name,
-                        "the job is %r in %s" % (state, run.run_id))
+            for state in stated[name]:
+                if not state:
+                    log.add("job_state_unknown", name,
+                            "the run %s states no state for it" % run.run_id)
+                elif state != "success":
+                    log.add("job_not_success", name,
+                            "the job is %r in %s" % (state, run.run_id))
         for one in read.runs or ():
             if run is not None and one.run_id == run.run_id:
                 continue
@@ -224,6 +258,24 @@ def evaluate(read, cfg=None):
                 log.add("tree_not_tested", pr.merge_sha[:12],
                         "the merge result's tree %r is not the tested tree %r"
                         % (merge_tree, tested))
+        # The same question through the transport that cannot state a tree:
+        # "is the merge result the tested head's tree?" — one answer or none.
+        tested_head = cfg.get("tested_head")
+        if pr.merge_sha and tested_head and read.same is not None:
+            try:
+                answer = read.same(pr.merge_sha, tested_head)
+            except Exception as exc:               # noqa: BLE001
+                answer = None
+                why = getattr(exc, "code", None) or type(exc).__name__
+            else:
+                why = getattr(answer, "why", "")
+            same = answer if isinstance(answer, bool) else getattr(answer, "same", None)
+            if same is None:
+                log.add("adapter_unknown", pr.merge_sha[:12],
+                        "the tree question was not answered: %s" % (why or "unknown"))
+            elif not same:
+                log.add("tree_not_tested", pr.merge_sha[:12],
+                        "the merge result is not the tested head's tree")
     elif cfg.get("contains") is False:
         log.add("base_moved", pr.base_ref,
                 "the head no longer contains the base it would merge into")
@@ -290,4 +342,9 @@ def evaluate(read, cfg=None):
 
 if __name__ == "__main__":
     import cli
-    sys.exit(cli.main(['check'] + sys.argv[1:]))
+
+    ARGV = sys.argv[1:]
+    if not ARGV or ARGV[0] not in ("check", "suite", "prepush", "merge",
+                                   "council", "drift"):
+        ARGV = ['check'] + ARGV
+    sys.exit(cli.main(ARGV))

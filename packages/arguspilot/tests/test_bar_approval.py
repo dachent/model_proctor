@@ -33,6 +33,7 @@ import approval  # noqa: E402
 import evaluator  # noqa: E402
 import evidence  # noqa: E402
 import inventory  # noqa: E402
+import suite  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location(
     "s5_fake_code_host2",
@@ -73,9 +74,8 @@ class Bed:
             if (origin / name).exists():
                 shutil.copyfile(str(origin / name), str(self.root / name))
         self.host = fake.FakeCodeHost()
-        self.host.blobs[(BASE, inventory.PATH)] = json.dumps(
-            {"schema": inventory.MANIFEST_SCHEMA,
-             "workflows": ["suites", "registry"]}).encode("utf-8")
+        for _path, _text in suite.files_for(("suites", "registry")).items():
+            self.host.blobs[(BASE, _path)] = _text.encode("utf-8")
         self.host.runs = {"run-b": ifc.RunView(
             "run-b", HEAD, "success",
             jobs=("suites:success", "registry:success"),

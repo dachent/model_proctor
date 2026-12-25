@@ -17,6 +17,7 @@ are still read, so one bad item never hides the rest.
 """
 import json
 import os
+import re
 import sys
 from typing import NamedTuple
 
@@ -36,7 +37,12 @@ PATH = ab_git.MANIFEST_PATH
 PREPUSH_PATH = ".bvh/prepush.json"
 MANIFEST_SCHEMA = "bvh.ab.manifest/1"
 JOBS_KEY = "workflows"
-KNOWN = ("schema", "python", "jobs")
+WORKFLOW_KEY = "workflows"
+#: A workflow file's own shape: its display name and the ids under `jobs:`.
+NAME_LINE = re.compile(r"^name:\s*(.+?)\s*$")
+JOBS_LINE = re.compile(r"^jobs:\s*$")
+JOB_ID = re.compile(r"^  ([A-Za-z0-9_.-]+):\s*$")
+KNOWN = ("schema", "python", "jobs", "workflows")
 JOB_KEYS = ("job", "name", "cost_s", "command")
 #: What the plan fixes for the harness repo's own pushes (MRG-2 R24).
 HARNESS_PYTHON = "3.10"
@@ -53,12 +59,21 @@ class InventoryRefused(RuntimeError):
 
 
 class Job(NamedTuple):
-    """One required job, by the name the manifest gives it."""
+    """One required job: the id the workflow states, and the workflow it is in."""
 
     name: str
+    workflow: str = ""
 
     def as_dict(self):
-        return {"name": self.name}
+        return {"name": self.name, "workflow": self.workflow}
+
+
+class Workflow(NamedTuple):
+    """One workflow as its own file at the base states it: name, path, job ids."""
+
+    name: str
+    path: str
+    jobs: tuple = ()
 
 
 class Step(NamedTuple):
@@ -82,6 +97,13 @@ class Inventory(NamedTuple):
     source: str = ""
     problems: tuple = ()
     steps: tuple = ()
+    workflows: tuple = ()
+
+    def workflow(self, name):
+        for one in self.workflows:
+            if one.name == name:
+                return one
+        return None
 
     def names(self):
         return tuple(job.name for job in self.jobs)
@@ -105,6 +127,9 @@ class Inventory(NamedTuple):
     def as_dict(self):
         return {"python": self.python, "source": self.source,
                 "jobs": [job.as_dict() for job in self.jobs],
+                "workflows": [{"name": one.name, "path": one.path,
+                               "jobs": list(one.jobs)}
+                              for one in self.workflows],
                 "steps": [one.as_dict() for one in self.steps],
                 "problems": [one.as_dict() for one in self.problems]}
 
@@ -170,12 +195,115 @@ def names_of(manifest_body, source=PATH):
     return tuple(names), tuple(problems)
 
 
+def workflow_jobs(body, path="the workflow"):
+    """One workflow file's display name and its job ids, read from the text.
+
+    Only what a workflow file states at the top level is read: `name:` and the
+    ids under `jobs:` (a two-space key, which is what a job id is). A file that
+    states no name or no job is a problem, named.
+    """
+    if isinstance(body, (bytes, bytearray)):
+        try:
+            body = bytes(body).decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError("%s is not UTF-8" % path)
+    name, jobs, inside = "", [], False
+    for line in str(body).splitlines():
+        if not inside:
+            hit = NAME_LINE.match(line)
+            if hit and not name:
+                name = hit.group(1).strip("\"'")
+            if JOBS_LINE.match(line):
+                inside = True
+            continue
+        hit = JOB_ID.match(line)
+        if hit:
+            jobs.append(hit.group(1))
+            continue
+        if line.strip() and not line.startswith(" "):
+            break
+    if not name:
+        raise ValueError("%s states no name" % path)
+    if not jobs:
+        raise ValueError("%s states no job" % path)
+    return name, tuple(jobs)
+
+
+def mapping(prepush_body, prepush_source=PREPUSH_PATH):
+    """Which workflow file(s) each display name stands for, as the file states it."""
+    if prepush_body is None:
+        return {}, []
+    body, why = _load(prepush_body, prepush_source)
+    if why is not None or not isinstance(body, dict):
+        return {}, [why] if why is not None else []
+    listed = body.get(WORKFLOW_KEY)
+    if listed is None:
+        return {}, [refusal.make("inventory_unreadable", prepush_source,
+                                 "no %r map: a workflow name cannot be read as "
+                                 "a job" % WORKFLOW_KEY)]
+    if not isinstance(listed, dict):
+        return {}, [refusal.make("inventory_unreadable", prepush_source,
+                                 "%r is %s, not a map" % (WORKFLOW_KEY,
+                                                          type(listed).__name__))]
+    out, problems = {}, []
+    for name, paths in listed.items():
+        if not isinstance(paths, list) or not paths or                 any(not isinstance(one, str) or not one for one in paths):
+            problems.append(refusal.make("inventory_unreadable", prepush_source,
+                                         "%r names no file" % (name,)))
+            continue
+        out[str(name)] = list(paths)
+    return out, problems
+
+
 def parse(manifest_body, prepush_body=None, source=PATH,
-          prepush_source=PREPUSH_PATH):
+          prepush_source=PREPUSH_PATH, workflow_bodies=None):
     """The inventory: the manifest's jobs, then the pre-push facts about them."""
     names, problems = names_of(manifest_body, source)
     problems = list(problems)
-    python, steps = "", []
+    python, steps, found = "", [], []
+    listed_jobs = []
+    files, file_problems = mapping(prepush_body, prepush_source)
+    problems.extend(file_problems)
+    bodies = dict(workflow_bodies or {})
+    for workflow in names:
+        paths = files.get(workflow)
+        if not paths:
+            problems.append(refusal.make(
+                "inventory_unreadable", workflow,
+                "the manifest names this workflow and no file stands for it; "
+                "its jobs cannot be read"))
+            continue
+        one_jobs, one_ok = [], False
+        for path in paths:
+            body = bodies.get(path)
+            if body is None:
+                problems.append(refusal.make("inventory_unreadable",
+                                             "%s %s" % (workflow, path),
+                                             "the workflow file was not read"))
+                continue
+            try:
+                stated, ids = workflow_jobs(body, path)
+            except ValueError as exc:
+                problems.append(refusal.make("inventory_unreadable", path,
+                                             str(exc)))
+                continue
+            if stated != workflow:
+                problems.append(refusal.make(
+                    "inventory_unreadable", path,
+                    "the file's name is %r, the manifest's workflow %r"
+                    % (stated, workflow)))
+                continue
+            one_jobs.extend(ids)
+            one_ok = True
+        if one_ok:
+            found.append(Workflow(workflow, paths[0], tuple(one_jobs)))
+            for name in one_jobs:
+                listed_jobs.append(Job(name, workflow))
+    for path in bodies:
+        if not any(path in paths for paths in files.values()):
+            problems.append(refusal.make(
+                "inventory_unreadable", path,
+                "a workflow file the manifest does not carry"))
     if prepush_body is not None:
         body, why = _load(prepush_body, prepush_source)
         if why is not None:
@@ -223,11 +351,11 @@ def parse(manifest_body, prepush_body=None, source=PATH,
             except ValueError as exc:
                 problems.append(refusal.make("inventory_item", where, str(exc)))
                 continue
-            if job not in names:
+            if job not in [one.name for one in found]:
                 problems.append(refusal.make(
                     "inventory_item", where,
-                    "%r is not a job of %s: the pre-push file adds facts, "
-                    "never a job" % (job, source)))
+                    "%r is not a workflow of %s: the pre-push file adds "
+                    "facts, never a job" % (job, source)))
                 continue
             cost = raw.get("cost_s", 0)
             if isinstance(cost, bool) or not isinstance(cost, int) or cost < 0:
@@ -246,8 +374,9 @@ def parse(manifest_body, prepush_body=None, source=PATH,
                 problems.append(refusal.make("inventory_item", where,
                                              "a pre-push step states no command"))
             steps.append(Step(job, name, cost, tuple(command)))
-    jobs = tuple(Job(name) for name in names)
-    return Inventory(jobs, python, source, tuple(problems), tuple(steps))
+    jobs = tuple(listed_jobs)
+    return Inventory(jobs, python, source, tuple(problems), tuple(steps),
+                     tuple(found))
 
 
 def read(host, base_ref, call="read"):
@@ -271,9 +400,19 @@ def read(host, base_ref, call="read"):
         prepush = host.read_blob(base_ref, PREPUSH_PATH)
     except ifc.InterfaceRefused:
         prepush = None
+    bodies, unread = {}, []
+    for workflow, paths in mapping(prepush).items() if False else []:
+        pass
+    for workflow, paths in (mapping(prepush)[0] or {}).items():
+        for path in paths:
+            try:
+                bodies[path] = host.read_blob(base_ref, path)
+            except ifc.InterfaceRefused as exc:
+                unread.append((path, exc.code))
     one = parse(manifest, prepush,
                 source="%s@%s" % (PATH, base_ref),
-                prepush_source="%s@%s" % (PREPUSH_PATH, base_ref))
+                prepush_source="%s@%s" % (PREPUSH_PATH, base_ref),
+                workflow_bodies=bodies)
     if not one.jobs and not one.problems:
         raise InventoryRefused(call, ifc.ARGUMENT_MISSING,
                                "%s at %s names no job" % (PATH, base_ref))

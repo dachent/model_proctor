@@ -135,9 +135,11 @@ def applied(one):
                        "cost_s": step.cost_s} for step in one.cheap()]}
 
 
-def load(body, prepush_body=None, source=inventory_module.PATH):
-    """Parse the two files a push reads; the inventory module owns the shapes."""
-    return inventory_module.parse(body, prepush_body, source=source)
+def load(body, prepush_body=None, source=inventory_module.PATH,
+         workflow_bodies=None):
+    """Parse the files a push reads; the inventory module owns the shapes."""
+    return inventory_module.parse(body, prepush_body, source=source,
+                                  workflow_bodies=workflow_bodies)
 
 
 def dumps(one):
@@ -146,4 +148,9 @@ def dumps(one):
 
 if __name__ == "__main__":
     import cli
-    sys.exit(cli.main(['prepush'] + sys.argv[1:]))
+
+    ARGV = sys.argv[1:]
+    if not ARGV or ARGV[0] not in ("check", "suite", "prepush", "merge",
+                                   "council", "drift"):
+        ARGV = ['prepush'] + ARGV
+    sys.exit(cli.main(ARGV))

@@ -54,6 +54,43 @@ def _fake_module():
     return _fake_module.module
 
 
+WF_PATH = ".github/workflows/ci.yml"
+WF_NAME = "CI"
+
+
+def workflow_text(name=WF_NAME, jobs=("suites", "registry")):
+    """One workflow file as the manifest's display name maps to its job ids."""
+    lines = ["name: %s" % name, "on:", "  pull_request:", "jobs:"]
+    for job in jobs:
+        lines += ["  %s:" % job, "    runs-on: windows-latest", "    steps:",
+                  "      - run: echo ok"]
+    return chr(10).join(lines) + chr(10)
+
+
+def files_for(jobs=("suites", "registry"), steps=None, python="3.10"):
+    """The three files a base carries: the manifest, the workflow, the pre-push."""
+    steps = steps if steps is not None else [
+        {"job": WF_NAME, "name": "registry", "cost_s": 8,
+         "command": ["python", "-c", "pass"]}]
+    return {
+        inventory.PATH: json.dumps({"schema": inventory.MANIFEST_SCHEMA,
+                                    "workflows": [WF_NAME]}),
+        WF_PATH: workflow_text(WF_NAME, jobs),
+        inventory.PREPUSH_PATH: json.dumps(
+            {"schema": inventory.SCHEMA, "python": python,
+             "workflows": {WF_NAME: [WF_PATH]}, "jobs": steps}),
+    }
+
+
+def _stated(entry):
+    """A green job entry: the name as given, with `:success` when it carries none."""
+    text = str(entry)
+    head, sep, tail = text.rpartition(":")
+    if sep and tail.strip().lower() in evaluator.JOB_STATES:
+        return text
+    return "%s:success" % text
+
+
 def clean(name="a clean head", base_ref=BASE_REF, jobs=None, **over):
     """The scene every case starts from: a green head the rule is met on."""
     scene = {
@@ -62,13 +99,15 @@ def clean(name="a clean head", base_ref=BASE_REF, jobs=None, **over):
         "head_ref": "integration/s2" if base_ref == MAIN else "topic",
         "author": "agent-bot",
         "manifest": ["suites", "registry"],
-        "steps": [{"job": "suites", "name": "registry", "cost_s": 8,
+        "python": "3.10",
+        "steps": [{"job": WF_NAME, "name": "registry", "cost_s": 8,
                    "command": ["python", "-c", "pass"]}],
         "settings": {"required_approvals": ["present", "required: 1"]},
         "checks": [],
         "approvals": ["governor"],
         "run": {"status": "success",
-                "jobs": list(jobs or ("suites:success", "registry:success")),
+                "jobs": [_stated(one) for one in
+                         (jobs or ("suites", "registry"))],
                 "started_at": "2026-12-24T10:00:00Z"},
         "runs": [],
         "trees": {},
@@ -93,13 +132,11 @@ def build(scene, injections=None):
     head_sha = fake.HEAD_SHA
     host.refs[base_ref] = base_sha
     host.refs.setdefault("main", base_sha)
-    host.blobs[(base_sha, inventory.PATH)] = json.dumps(
-        {"schema": inventory.MANIFEST_SCHEMA,
-         "workflows": list(scene.get("manifest") or [])}).encode("utf-8")
-    if scene.get("steps") is not None:
-        host.blobs[(base_sha, inventory.PREPUSH_PATH)] = json.dumps(
-            {"schema": inventory.SCHEMA, "python": "3.10",
-             "jobs": list(scene["steps"])}).encode("utf-8")
+    if scene.get("manifest") is not None:
+        files = files_for(tuple(scene.get("manifest") or ()),
+                          scene.get("steps"), scene.get("python") or "3.10")
+        for path, text in files.items():
+            host.blobs[(base_sha, path)] = text.encode("utf-8")
     if scene.get("head_ref"):
         host.refs[scene["head_ref"]] = head_sha
     for sha, tree in (scene.get("trees") or {}).items():

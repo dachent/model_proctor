@@ -89,6 +89,7 @@ class Read(NamedTuple):
     trees: tuple = ()
     reasons: tuple = ()
     source: str = ""
+    same: object = None
 
     @property
     def head(self):
@@ -261,4 +262,5 @@ def read(host, number, *, trees=("head", "base"), source=""):
                                     "tree_of: %s" % _why(exc)))
 
     return Read(pr, run, tuple(answered), approvals, rule, comments,
-                tuple(pairs), tuple(log), source)
+                tuple(pairs), tuple(log), source,
+                getattr(host, "same_tree", None))

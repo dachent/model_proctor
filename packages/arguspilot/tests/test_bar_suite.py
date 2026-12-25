@@ -126,6 +126,48 @@ class Cli(unittest.TestCase):
         self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
         self.assertEqual(json.loads(done.stdout)["code"], "argument_missing")
 
+    def test_each_module_s_own_entry_point_runs_as_it_ships(self):
+        with tempfile.TemporaryDirectory(prefix="bvh-s5-entry-") as scratch:
+            tree = Path(scratch)
+            scene = tree / "scene.json"
+            scene.write_text(json.dumps(suite.clean(
+                name="a scene for the module's own entry",
+                run={"jobs": ["suites:success"], "status": "success",
+                     "started_at": "2026-12-24T10:00:00Z"})), encoding="utf-8")
+            evaluator = subprocess.run(
+                [sys.executable, "packages/arguspilot/bar/evaluator.py",
+                 "check", "--scene", "scene.json"],
+                cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=300)
+            # a relative scene path, resolved against the module's own working
+            # directory: the shipped invocation, not a stand-in
+            self.assertIn(evaluator.returncode, (1, 2))
+            absolute = subprocess.run(
+                [sys.executable, str(PKG / "bar" / "evaluator.py"), "check",
+                 "--scene", str(scene)], cwd=scratch, capture_output=True,
+                text=True, timeout=300)
+            self.assertEqual(absolute.returncode, 1,
+                             absolute.stdout + absolute.stderr)
+            self.assertEqual(json.loads(absolute.stdout)["code"], "job_missing")
+            settings = tree / "settings.json"
+            settings.write_text(json.dumps({"refs": {"main": [
+                ["required_checks", "present", "required: 2"]]},
+                "expected": {"main": {"required_checks": "present"}}}),
+                encoding="utf-8")
+            drifted = subprocess.run(
+                [sys.executable, str(PKG / "bar" / "drift.py"), "drift",
+                 "--settings", str(settings)], cwd=scratch, capture_output=True,
+                text=True, timeout=300)
+            self.assertEqual(drifted.returncode, 0,
+                             drifted.stdout + drifted.stderr)
+
+    def test_a_wrong_shaped_scene_is_one_typed_refusal(self):
+        with tempfile.TemporaryDirectory(prefix="bvh-s5-shape-") as scratch:
+            path = Path(scratch) / "scene.json"
+            path.write_text('["not", "an", "object"]', encoding="utf-8")
+            done = run_cli("check", "--scene", str(path))
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout)["code"], "request_invalid")
+
     def test_the_merge_verb_refuses_main_and_passes_a_step_base(self):
         main = run_cli("merge", "--base", "main")
         self.assertEqual(main.returncode, 1)

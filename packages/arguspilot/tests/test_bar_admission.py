@@ -25,6 +25,7 @@ import admission  # noqa: E402
 import evidence  # noqa: E402
 import evaluator  # noqa: E402
 import inventory  # noqa: E402
+import suite  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import refusal  # noqa: E402
 import train as train_module  # noqa: E402
@@ -48,9 +49,8 @@ def record(verdict="PASS", head=HEAD, tree=TREE, **over):
 class Bed:
     def __init__(self):
         self.host = fake.FakeCodeHost()
-        self.host.blobs[(BASE, inventory.PATH)] = json.dumps(
-            {"schema": inventory.MANIFEST_SCHEMA,
-             "workflows": ["suites"]}).encode("utf-8")
+        for _path, _text in suite.files_for(("suites",)).items():
+            self.host.blobs[(BASE, _path)] = _text.encode("utf-8")
         self.host.runs = {"run-b": ifc.RunView(
             "run-b", HEAD, "success", jobs=("suites:success",),
             started_at="2026-12-24T11:00:00Z")}
@@ -142,7 +142,8 @@ class Main(unittest.TestCase):
         bed.host.shas.add("merge-of-sprint-1")
         bed.host.parents["merge-of-sprint-1"] = (BASE,)
         bed.host.trees["merge-of-sprint-1"] = merged_tree
-        bed.host.blobs[("merge-of-sprint-1", inventory.PATH)] =             bed.host.blobs[(BASE, inventory.PATH)]
+        for path in suite.files_for(("suites",)):
+            bed.host.blobs[("merge-of-sprint-1", path)] =                 bed.host.blobs[(BASE, path)]
         bed.host.refs["main"] = "merge-of-sprint-1"
         bed.host.prs[bed.number] = ifc.PrView(
             fake.REPO, bed.number, "integration/s2", HEAD, "main",
