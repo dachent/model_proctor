@@ -471,7 +471,7 @@ def decide(config, config_commit, config_sha, run, run_path, scan_policy):
                           "gate %r passed on artifact %s, not on %s"
                           % (name, row["artifact_sha256"][:7], artifact["sha256"][:7]))
     for name, row in sorted(run["gates"].items()):
-        if False:
+        if name not in config["gates"] and row["status"] == "fail":
             raise Refused("publish_gate_failed",
                           "gate %r, which the config does not name, failed; a failed "
                           "gate the config forgets is still a failed gate" % name)

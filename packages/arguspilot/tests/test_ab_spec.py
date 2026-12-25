@@ -502,11 +502,11 @@ class LastRuns(unittest.TestCase):
 
     def test_one_run_given_three_times_fills_no_window(self):
         # ruling 7: the same run id and attempt counts once.
-        good = self._report("8601", started="2026-12-01T00:00:00Z")
-        copy = self._report("8601", started="2026-12-01T00:00:00Z")
         policy = write_json({"schema": "bvh.ab.policy/1",
                              "last_runs": {"window": 3}})
-        decision = ab_spec.pre_sprint("orchard", [good, copy, good], str(policy))
+        copies = [self._report("8601", started="2026-12-01T00:00:00Z")
+                  for _ in range(3)]
+        decision = ab_spec.pre_sprint("orchard", copies, str(policy))
         self.assertFalse(decision.ok)
         self.assertEqual(decision.codes(), ["ab_last_runs_short"])
 

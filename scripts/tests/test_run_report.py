@@ -940,7 +940,9 @@ class Join(unittest.TestCase):
         document = report(self.case / "rep.json")
         self.assertEqual(list(document), ["run_id", "attempt", "sha", "tree_sha",
                                           "manifest_sha256", "status", "tests",
-                                          "absent", "outputs"])
+                                          "absent", "outputs", "started_at"])
+        self.assertRegex(document["started_at"],
+                         r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         self.assertEqual(document["tests"], {"tests/test_a.py::Same.test_same": "pass"})
         self.assertEqual(document["tree_sha"], self.tree_sha)
         self.assertEqual(document["sha"], self.sha)
