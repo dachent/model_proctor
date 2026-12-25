@@ -329,6 +329,20 @@ def _jobs_json(run, attempt, sha):
 # --- one sprint's evidence ---------------------------------------------------------
 
 
+def _output(family, verdict="PASS", status="pass"):
+    """One whole replay output, the shape core/replay_suite.judge_output accepts."""
+    case = {"case_id": family + "-wide-arms", "path": family + "-wide-arms.jsonl",
+            "family": family, "status": status, "rows": 9, "sha256": "d" * 64,
+            "owner_step": "S7a", "detail": ""}
+    document = {"schema": "bvh.replay.output/1", "family": family,
+                "corpus_sha256": "c" * 64, "verdict": verdict,
+                "owner_step": "S7a",
+                "counts": {"pass": 1 if status == "pass" else 0, "fail": 0,
+                           "not_measured": 0},
+                "quiet_cases": 1, "cases": [case], "sidecars": []}
+    return (json.dumps(document, sort_keys=True) + "\n").encode("utf-8")
+
+
 class Evidence:
     """Honest evidence for base..head of a line; a test changes what it is about.
 
@@ -337,7 +351,7 @@ class Evidence:
 
     def __init__(self, line, sprint="s1", run=7001):
         self.shop, self.line, self.base, self.head = line.shop, line, line.base, line.head
-        outputs = {R1: b'{"r1": 1}\n', R3: b"\x00\xff\x81 r3"}
+        outputs = {R1: _output("R1"), R3: _output("R3")}
         found = [sha for sha in (line.base, line.head) if MANIFEST in line.tree(sha)]
         self.manifest_sha = self.sha256(line.tree(found[0])[MANIFEST]) if found else "0" * 64
         self.a = self.report(run - 2000, line.base, outputs)
