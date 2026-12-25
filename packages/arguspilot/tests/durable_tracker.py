@@ -167,6 +167,27 @@ class JsonTracker(adapter_doubles.StrictTracker):
             self._load()
         return self
 
+    # -- reads see the other process's writes -----------------------------
+    def read_ticket(self, key):
+        self.reload()
+        return super().read_ticket(key)
+
+    def list_ready(self, query):
+        self.reload()
+        return super().list_ready(query)
+
+    def read_settings(self):
+        self.reload()
+        return super().read_settings()
+
+    def read_comments(self, key):
+        self.reload()
+        return super().read_comments(key)
+
+    def lookup_by_key(self, intent_key):
+        self.reload()
+        return super().lookup_by_key(intent_key)
+
     # -- the reply delay (a side file, never a config key) ----------------
     def reply_delay_s(self):
         """Seconds this tracker waits between writing a comment and answering."""

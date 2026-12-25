@@ -22,7 +22,9 @@ before the repair (the red proofs are `lanes/s1/S7b-1-red-*.log`):
 
 Run: python -m unittest discover -s packages/arguspilot/tests -p "test_gov_heartbeat.py" -v
 """
+import hashlib
 import json
+import os
 import sys
 import time
 import unittest
@@ -99,22 +101,58 @@ class Heartbeat(GovCase):
         self.assertFalse(deadman.heartbeat_path(self.roots.state).exists(),
                          "the seam's tick also wrote the governor's own line")
 
+    def test_a_held_heartbeat_file_is_named_and_never_fails_the_tick(self):
+        """J3: a beat that cannot be written names itself; the tick completes."""
+        from scenario_machine import _hold_open
+        governor = self.governor()
+        path = deadman.heartbeat_path(self.roots.state)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("", encoding="utf-8")
+        held = _hold_open(path)
+        try:
+            report = self.tick(governor)
+        finally:
+            held.close()
+        local = (report.heartbeat or {}).get("local") or {}
+        self.assertEqual(local.get("state"), "not_written", report.heartbeat)
+        self.assertTrue([one for one in report.named
+                         if one.get("heartbeat") == "local"],
+                        "the held heartbeat was not named: %r" % (report.named,))
+        self.assertTrue(gov_kit.events(self.conn, "tick"),
+                        "the tick wrote no record")
+
 
 class DurableTrackerCase(GovCase):
     """One comment for one key, in a file, across two processes."""
 
     def test_a_second_instance_sees_the_first_one_s_comment(self):
-        path = self.roots.tmp / "tracker.jsonl"
-        first = durable_tracker.DurableTracker(path)
+        path = self.roots.tmp / "tracker.json"
+        first = durable_tracker.JsonTracker(path)
         delivery = first.comment("PROJ-1", "the body\nBvh-Intent: k-1", "k-1")
-        second = durable_tracker.DurableTracker(path)
+        second = durable_tracker.JsonTracker(path)
         again = second.comment("PROJ-1", "the body\nBvh-Intent: k-1", "k-1")
         self.assertEqual(again.remote_id, delivery.remote_id)
-        lines = [line for line in path.read_text(encoding="utf-8").splitlines()
-                 if line.strip()]
-        self.assertEqual(len(lines), 1, lines)
-        self.assertEqual(len(second.read_comments("PROJ-1")), 1)
-        self.assertEqual(second.lookup_by_key("k-1").kind, "comment")
+        self.assertEqual(len(second.comment_rows("PROJ-1")), 1)
+        found = second.lookup_by_key("k-1")
+        self.assertEqual(found.kind, "comment")
+        self.assertEqual(found.body_hash, hashlib.sha256(
+            b"the body\nBvh-Intent: k-1").hexdigest(),
+            "a lookup by key carries the content hash (J2)")
+
+    def test_the_reply_delay_is_a_side_file_and_the_window_is_wide(self):
+        path = self.roots.tmp / "tracker.json"
+        tracker = durable_tracker.JsonTracker(path)
+        durable_tracker.delay_path(path).write_text(
+            json.dumps({"seconds": 0.6}), encoding="utf-8")
+        started = time.perf_counter()
+        tracker.comment("PROJ-1", "body\nBvh-Intent: k-2", "k-2")
+        spent = time.perf_counter() - started
+        self.assertGreaterEqual(spent, 0.55)
+        self.assertLess(spent, 5.0)
+        # the state was saved before the wait: a reader in another process sees
+        # the comment although the writer has not answered yet
+        self.assertEqual(len(durable_tracker.JsonTracker(path)
+                             .comment_rows("PROJ-1")), 1)
 
 
 class FakeFamily(GovCase):
@@ -122,27 +160,33 @@ class FakeFamily(GovCase):
 
     def _external(self):
         host = fake_host.FakeHost(server_id="srv-ext",
-                                  host_version="2.10.2",
+                                  host_version="2.11.0",
                                   token="tok-ext-0123456789")
         host.add("session_900", ">> s7b/lane-a",
                  metadata={"bvh_lane": "s7b/lane-a"})
         host.start()
         self.addCleanup(host.stop)
-        return host
+        folder = self.roots.tmp / "host"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "srv-ext.json").write_text(json.dumps({
+            "server_id": "srv-ext", "host": "127.0.0.1", "port": host.port,
+            "pid": os.getpid(), "product": "kimi-code-desktop",
+            "host_version": "2.11.0", "started_at": time.time(),
+            "heartbeat_at": time.time() * 1000.0}), encoding="utf-8")
+        (folder / "server.token").write_text(host.token + "\n",
+                                             encoding="utf-8")
+        return host, folder
 
     def test_an_external_host_and_a_durable_tracker_are_built(self):
-        host = self._external()
-        path = self.roots.tmp / "tracker.jsonl"
+        host, folder = self._external()
+        path = self.roots.tmp / "tracker.json"
         family = adapters.build(
-            "fake", config={"fake_host": {
-                "host": "127.0.0.1", "port": host.port,
-                "token": host.token, "server_id": host.server_id,
-                "host_version": "2.10.2"},
-                "fake_tracker": {"path": str(path)},
-                "host_ttl_seconds": 7})
+            "fake", config={"fake_host": str(folder),
+                            "fake_tracker": str(path),
+                            "host_ttl_seconds": 7})
         self.assertIsNone(family.session_host.fake,
                           "the family started a second host")
-        self.assertIsInstance(family.tracker, durable_tracker.DurableTracker)
+        self.assertIsInstance(family.tracker, durable_tracker.JsonTracker)
         self.assertEqual([one.session_id
                           for one in family.session_host.list_sessions()],
                          ["session_900"])

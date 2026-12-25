@@ -44,6 +44,9 @@ class Kills(unittest.TestCase):
         self.assertEqual(measured["pages"]["comments"], 0, measured)
         self.assertLessEqual(measured["host_sessions"], 1, measured)
         self.assertIn("started_lane", measured)
+        # J6: the child process was given the kit's room, not the machine's
+        self.assertGreaterEqual(int(measured.get("free_bytes") or 0),
+                                50 * 2 ** 30, measured)
 
 
 if __name__ == "__main__":

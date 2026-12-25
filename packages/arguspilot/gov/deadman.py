@@ -26,7 +26,7 @@ tracker's own scheduled rule is `rule_definition` — its condition, its page, a
 no beat at all and carried no rule: the off-machine dead-man had nothing to read.
 
 A second, local beat is here for the other reader: every completed tick appends
-one line to `state\heartbeat.jsonl` (`write_heartbeat`), which is what
+one line to `state/heartbeat.jsonl` (`write_heartbeat`), which is what
 `read_heartbeat` reads on this machine. It is written last and best effort, and
 it never fails a tick that completed.
 
@@ -233,15 +233,28 @@ def last_beat_epoch(comments):
 
 
 def write_tracker_heartbeat(adapter, ticket, *, epoch, at=None, pid=None,
-                            every_s=HEARTBEAT_EVERY_S, intent=None):
+                            every_s=HEARTBEAT_EVERY_S, intent=None,
+                            last_epoch=None):
     """Write one beat on the ticket, unless one was written within `every_s`.
 
     The adapter is the governor's gated tracker, so the body passes the outbound
     scan like every other write. The intent key is the beat's own — one object
     per beat, and a beat is idempotent by its comment id, never by its text.
+
+    `last_epoch` is what the governor's **own store** remembers of the last beat
+    it wrote (K5): when it says the window has not passed, the issue is not read
+    at all — otherwise every tick would read every comment of the issue to learn
+    that the beat is fresh. A store with no beat (a restart, a new store) passes
+    None and the tracker is read once, which is also how a beat another process
+    wrote is seen.
     """
     if adapter is None:
         return {"state": "not_configured", "why": "no tracker"}
+    if last_epoch is not None and \
+            float(epoch) - float(last_epoch) < float(every_s):
+        return {"state": "not_due", "epoch": float(last_epoch),
+                "next_after_s": round(float(every_s) - (float(epoch) -
+                                                        float(last_epoch)), 3)}
     try:
         comments = adapter.read_comments(ticket)
     except Exception as exc:                   # noqa: BLE001 - named, not raised
@@ -337,8 +350,16 @@ def run_rule(rule, *, at, comments, deliver, read_back=None, state=None,
     stamp = _stamp(epoch_now)
     body = body_for(decision, rule["page"]["ticket"], _stamp(epoch_now))
     body = body + "\n\n" + (rule.get("page") or {}).get("mention", "@owner")
+    # K1: the key carries the episode — the epoch of the last beat the issue
+    # holds (for an absent or unreadable beat, the last one it knows; none at
+    # all is "none"). A beat that came back and stopped again is another
+    # episode and another page, and the same episode after the rule's state is
+    # lost still finds the page the tracker already holds.
+    beat = last_beat_epoch(comments)
+    episode = ("beat:%.3f" % float(beat)) if beat is not None else "none"
     key = "%s%s" % (KEY_FOR, hashlib.sha256(
-        ("%s|%s" % (rule.get("name"), decision.get("page"))).encode("utf-8")
+        ("%s|%s|%s" % (rule.get("name"), decision.get("page"),
+                       episode)).encode("utf-8")
     ).hexdigest()[:16])
     if known is not None:
         try:

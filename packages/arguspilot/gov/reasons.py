@@ -47,6 +47,10 @@ USED = "used"
 DROPPED = "dropped"
 #: A failure retried no further: the lane is held and the tick names it (GOV-2/3).
 HELD = "held"
+#: A hold that ended (K2): a later turn of the session ended well, or the
+#: owner's/tracker's new input arrived. The latest state per reason is what
+#: `held` reads, so the release is another note on the same reason.
+RELEASED = "released"
 #: The ticket states that start and wake nothing (W6).
 QUIET_TICKET_STATES = ("DONE", "CANCELLED", "CANCELED", "BLOCKED", "CLOSED")
 
@@ -162,6 +166,31 @@ def held(conn, lane):
     return [body for body in latest.values() if body.get("state") == HELD]
 
 
+def release(store, conn, lane, why, *, at=None, kind=None):
+    """End every hold the lane has, with the reason (K2); returns the released ids.
+
+    A hold is not for ever: a later turn of the session that ended well, or the
+    owner's or tracker's new input, ends it. The release is another note on the
+    same reason id, so the latest state is `released` and `held` no longer
+    answers with it — no fourth page type, no silent timeout.
+    """
+    released = []
+    for body in held(conn, lane):
+        if kind is not None and body.get("kind") != kind:
+            continue
+        reason_id = body.get("reason_id")
+        if not reason_id:
+            continue
+        _append(store, conn, ENTITY, lane,
+                "reason:%s:%s:released:%s" % (lane, reason_id,
+                                              clock.now(at).replace(":", "")),
+                "note",
+                {"reason_id": reason_id, "state": RELEASED, "why": str(why),
+                 "at": clock.now(at)}, at)
+        released.append(reason_id)
+    return released
+
+
 def consume(store, conn, lane, reason_id, prompt_id, *, at=None):
     """Settle one reason: the prompt it named was answered done."""
     body = {"reason_id": reason_id, "state": USED, "prompt_id": prompt_id,
@@ -238,6 +267,40 @@ def _turn_ended(governor, lane, view, at):
             "detail": "turn %s" % turn_id}
 
 
+def _ended_well(turn):
+    """Did this ended turn finish the work it was given (K2's "ended well")?"""
+    if not isinstance(turn, dict):
+        return False
+    if str(turn.get("status") or "").lower() != "ended":
+        return False
+    try:
+        import retry
+        if retry.failure_of(turn):
+            return False
+    except Exception:                          # noqa: BLE001 - unreadable is not well
+        return False
+    return str(turn.get("outcome") or "").lower() == "completed"
+
+
+def _last_good_ordinal(governor, view, turn):
+    """The ordinal of the newest turn before `turn` that ended well (else 0)."""
+    host = getattr(governor, "host", None)
+    if host is None or not view.session_id or not hasattr(host, "turns"):
+        return 0
+    try:
+        turns = list(host.turns(view.session_id) or ())
+    except Exception:                          # noqa: BLE001 - no reading, no count
+        return 0
+    this = turn.get("turn_id") if isinstance(turn, dict) else None
+    best = 0
+    for one in turns:
+        if not isinstance(one, dict) or one.get("turn_id") == this:
+            continue
+        if _ended_well(one):
+            best = max(best, int(one.get("ordinal") or 0))
+    return best
+
+
 def _provider_error(governor, lane, view, turn, failure, at=None, wait_base=None):
     """One recorded answer to a turn the provider failed (GOV-3, GOV-2).
 
@@ -246,6 +309,10 @@ def _provider_error(governor, lane, view, turn, failure, at=None, wait_base=None
     limit is `retry.MAX_RETRIES`); a permanent or unclassified one is held and
     reported. The record is per turn, so a second tick reads it instead of
     acting twice, and a restart reads it from the ledger, not from memory.
+
+    K2: the attempt count is only the failures since the last turn of this lane
+    that **ended well** — one passing 429 last week is not the first attempt of
+    today's failure. Each reason carries its turn's ordinal for that count.
     """
     import retry
     turn_id = _turn_id(turn)
@@ -253,15 +320,19 @@ def _provider_error(governor, lane, view, turn, failure, at=None, wait_base=None
         return None
     reason_id = "provider:%s:%s" % (view.session_id, turn_id)
     conn = governor.store().connection()
-    seen = {body.get("reason_id") for body in _payloads(conn, ENTITY, lane)}
+    payloads = _payloads(conn, ENTITY, lane)
+    seen = {body.get("reason_id") for body in payloads}
     if reason_id in seen:
         return None
-    attempts = len({body.get("reason_id") for body in _payloads(conn, ENTITY, lane)
-                    if body.get("kind") == "provider_error"})
+    last_good = _last_good_ordinal(governor, view, turn)
+    attempts = len({body.get("reason_id") for body in payloads
+                    if body.get("kind") == "provider_error"
+                    and int(body.get("ordinal") or 0) > last_good})
     answer = retry.plan(failure, attempts, base=wait_base)
     extra = {"class": answer.get("class"), "attempt": answer.get("attempt"),
              "failure": answer.get("failure"), "session_id": view.session_id,
-             "turn_id": turn_id, "wait_s": answer.get("wait_s")}
+             "turn_id": turn_id, "wait_s": answer.get("wait_s"),
+             "ordinal": int(turn.get("ordinal") or 0)}
     if answer.get("retry"):
         record(governor.store(), conn, lane, "provider_error", reason_id,
                "The provider failed the lane's turn (%s); the governor resumes "
@@ -351,6 +422,16 @@ def collect(governor, lane, view, ticket=None, at=None, wait_base=None):
             found.append(one)
     found.extend(_watch_due(conn, lane, at))
     found.extend(_new_input(conn, lane, ticket, at))
+    # K2: a hold ends when a later turn of this session ended well, or when the
+    # owner's or the tracker's new input arrived. Both are reasons the tick can
+    # see, so the end is recorded here, once, with its reason.
+    if held(conn, lane):
+        if turn is not None and _ended_well(turn):
+            release(governor.store(), conn, lane,
+                    "a later turn of the session ended well", at=at)
+        if any(one.get("kind") == "new_input" for one in found):
+            release(governor.store(), conn, lane,
+                    "new input from the owner or the tracker arrived", at=at)
     for body in found:
         if body.get("recorded"):
             continue

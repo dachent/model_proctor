@@ -11,11 +11,42 @@ environment:
     BVH_SMOKE_CLOCK_OFFSET_S=3600
 
 The file is put on `PYTHONPATH` for that one process only. With no value, or
-zero, nothing is patched and the process runs on the real clock.
+zero, nothing is patched and the process runs on the real clock. The next
+`sitecustomize.py` on `sys.path` is executed too (the join's one chain), so a
+proof run that also gives the process its room gets both effects.
 """
 import datetime as _datetime
 import os as _os
-import time as _time
+import sys as _sys
+
+_HERE = _os.path.dirname(_os.path.abspath(__file__))
+
+
+def _chain():
+    """Execute the next `sitecustomize.py` on `sys.path`, once."""
+    seen = False
+    for entry in list(_sys.path):
+        try:
+            entry = _os.path.abspath(entry or ".")
+        except (TypeError, ValueError):
+            continue
+        if not seen:
+            if entry == _HERE:
+                seen = True
+            continue
+        candidate = _os.path.join(entry, "sitecustomize.py")
+        if _os.path.isfile(candidate) and candidate != __file__:
+            try:
+                with open(candidate, "rb") as stream:
+                    code = compile(stream.read(), candidate, "exec")
+                exec(code, {"__name__": "sitecustomize_next",
+                            "__file__": candidate})
+            except Exception:                  # noqa: BLE001 - a proof aid
+                pass
+            return
+
+
+_chain()
 
 _OFFSET = float(_os.environ.get("BVH_SMOKE_CLOCK_OFFSET_S") or 0.0)
 
@@ -36,9 +67,9 @@ if _OFFSET:
 
     _datetime.datetime = _Shifted
 
-    _REAL_TIME = _time.time
+    _REAL_TIME = _time_time = _sys.modules["time"].time
 
     def _shifted_time():
         return _REAL_TIME() + _OFFSET
 
-    _time.time = _shifted_time
+    _sys.modules["time"].time = _shifted_time

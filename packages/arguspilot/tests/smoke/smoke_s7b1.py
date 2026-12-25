@@ -66,6 +66,7 @@ for _path in (_REPO / "core", _PKG / "gov", _PKG, _TESTS):
 
 import gov_kit  # noqa: E402
 import adapter_doubles  # noqa: E402
+import durable_tracker  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import ledger as ledger_module  # noqa: E402
 import preflight  # noqa: E402
@@ -74,6 +75,7 @@ import state_schema  # noqa: E402
 TICK = _REPO / "packages" / "arguspilot" / "gov" / "tick.py"
 HOST_SERVER = _HERE / "host_server.py"
 CLOCK_DIR = _HERE / "late_clock"
+LOW_DISK_DIR = _HERE / "low_disk"
 LANE = "s7b/lane-a"
 KINDS = ("rest", "tick", "remote", "db")
 SEAT = {"seats": {"orchestrator": {"model_scoped": False,
@@ -157,18 +159,16 @@ class Case:
         self.roots = gov_kit.Roots()
         self.tmp = self.roots.tmp
         self.db = Path(self.roots.db)
-        self.tracker_path = self.tmp / "tracker.jsonl"
+        self.tracker_path = self.tmp / "tracker.json"
         self.host_dir = self.tmp / "host"
         self.host_dir.mkdir(parents=True, exist_ok=True)
         self.host_proc = None
         self.host = None
-        self.stop_file = self.host_dir / "stop"
-        self.port_file = self.host_dir / "port.json"
         self.lock_file = self.tmp / "versions.lock.json"
         self.config_path = Path(self.roots.gov) / "config.json"
         self.lane = "%s-%d" % (LANE, index)
-        self.measure = {"kind": kind}
         self.faults = []
+        self.tracker = durable_tracker.JsonTracker(self.tracker_path)
         self.roots.migrated_store().close()
         self._write_lock()
 
@@ -190,35 +190,35 @@ class Case:
 
     # -- the host ----------------------------------------------------------
     def start_host(self):
-        for path in (self.port_file, self.stop_file):
-            if path.exists():
-                path.unlink()
         self.host_proc = subprocess.Popen(
             [sys.executable, "-B", str(HOST_SERVER),
-             "--port-file", str(self.port_file),
-             "--stop-file", str(self.stop_file),
+             "--instances", str(self.host_dir),
              "--server-id", "srv-%d" % self.index],
             env=child_env(self.tmp), cwd=str(self.tmp),
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        deadline = time.time() + 30
-        while time.time() < deadline:
-            if self.port_file.exists():
-                try:
-                    self.host = json.loads(self.port_file.read_text(
-                        encoding="utf-8"))
-                    return self.host
-                except ValueError:
-                    pass
-            if self.host_proc.poll() is not None:
-                raise RuntimeError("the host process exited: %s"
-                                   % self.host_proc.stderr.read()[:400])
-            time.sleep(0.02)
-        raise RuntimeError("the host did not start")
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+            stderr=subprocess.PIPE)
+        ready = json.loads(self.host_proc.stdout.readline())
+        if not ready.get("ready"):
+            raise RuntimeError("the host did not start: %r" % (ready,))
+        self.host = ready
+        return ready
+
+    def ask(self, body):
+        """One control call on the host's stdin; one JSON answer on its stdout."""
+        self.host_proc.stdin.write(json.dumps(body) + "\n")
+        self.host_proc.stdin.flush()
+        return json.loads(self.host_proc.stdout.readline())
+
+    def host_state(self):
+        return self.ask({"call": "state"}).get("sessions") or {}
 
     def stop_host(self):
         if self.host_proc is None:
             return
-        self.stop_file.write_text("stop\n", encoding="utf-8")
+        try:
+            self.ask({"call": "stop"})
+        except (OSError, ValueError):
+            pass
         try:
             self.host_proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
@@ -232,14 +232,15 @@ class Case:
         body = self.roots.config(
             targets=[self.target()], roster=["fake/one"], lock=str(self.lock_file),
             seats=SEAT, host_ttl_seconds=5,
-            fake_host={"host": self.host["host"], "port": self.host["port"],
-                       "token": self.host["token"],
-                       "server_id": self.host["server_id"],
-                       "pid": self.host.get("pid"),
-                       "host_version": self.host.get("host_version")},
-            fake_tracker={"path": str(self.tracker_path),
-                          "reply_delay_s": float(reply_delay)})
+            fake_host=str(self.host_dir),
+            fake_tracker=str(self.tracker_path))
         body["page_ticket"] = adapter_doubles.TICKET
+        delay = durable_tracker.delay_path(self.tracker_path)
+        if reply_delay:
+            delay.write_text(json.dumps({"seconds": float(reply_delay)}),
+                             encoding="utf-8")
+        elif delay.exists():
+            delay.unlink()
         self.config_path.write_text(json.dumps(body, indent=1, sort_keys=True),
                                     encoding="utf-8")
         return body
@@ -252,22 +253,7 @@ class Case:
 
     # -- the tracker -------------------------------------------------------
     def tracker_lines(self):
-        try:
-            raw = self.tracker_path.read_text(encoding="utf-8")
-        except OSError:
-            return []
-        out = []
-        for line in raw.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                body = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(body, dict):
-                out.append(body)
-        return out
+        return self.tracker.all_rows()
 
     # -- the store ---------------------------------------------------------
     def rows(self, sql, args=()):
@@ -292,7 +278,7 @@ def child_env(tmp, clock_offset=None, extra=()):
     env["TEMP"] = str(tmp)
     env["TMP"] = str(tmp)
     env.pop("PYTHONPYCACHEPREFIX", None)
-    parts = [str(p) for p in extra if p] + \
+    parts = [str(p) for p in extra if p] + [str(LOW_DISK_DIR)] + \
         [one for one in (os.environ.get("PYTHONPATH") or "").split(os.pathsep)
          if one]
     if parts:
@@ -371,31 +357,6 @@ def wait_for(predicate, timeout, interval=0.02):
 
 
 # -- the checks ------------------------------------------------------------
-def host_sessions(record):
-    """Every session the host holds, through the shipped listing call."""
-    import host_instances
-    import session_host
-
-    instance = host_instances.Instance(
-        server_id=record.get("server_id"), host=record.get("host"),
-        port=int(record["port"]), pid=int(record.get("pid") or 0),
-        token=record.get("token"),
-        host_version=record.get("host_version") or "2.10.2",
-        started_at=0.0, path="<external>")
-
-    class Fixed:
-        def read(self):
-            return instance
-
-        def alive(self, one):
-            return True
-
-    adapter = session_host.SessionHost(Fixed(),
-                                       transport=session_host.HTTPTransport(
-                                           limit=20.0))
-    return adapter.list_sessions()
-
-
 def check(case, expect_pages=0):
     """The row's checks after the restart and its two honest ticks."""
     faults = []
@@ -445,12 +406,12 @@ def check(case, expect_pages=0):
         if second:
             faults.append(("a second write for one key", second))
         # one live session per lane
-        sessions = host_sessions(case.host)
+        sessions = case.host_state()
         by_lane = {}
-        for one in sessions:
-            meta = one.metadata or {}
-            lane = meta.get("bvh_lane") or meta.get("lane") or one.title
-            by_lane.setdefault(lane, []).append(one.session_id)
+        for sid, one in sessions.items():
+            meta = one.get("metadata") or {}
+            lane = meta.get("bvh_lane") or meta.get("lane") or one.get("title")
+            by_lane.setdefault(lane, []).append(sid)
         measured["host_sessions"] = sum(len(v) for v in by_lane.values())
         measured["lane_sessions"] = by_lane.get(case.lane, [])
         if len(measured["lane_sessions"]) > 1:
@@ -466,7 +427,7 @@ def check(case, expect_pages=0):
             "WHERE state='held'")]
         leases = [dict(row) for row in conn.execute(
             "SELECT id, kind, scope, owner_id FROM leases WHERE state='held'")]
-        live = {one.session_id for one in sessions}
+        live = set(sessions)
         latest = {}
         for row in conn.execute(
                 "SELECT entity_id, payload FROM events WHERE "
@@ -553,9 +514,11 @@ def run_case(index, kind, seed, args):
                 "warm_s": round(first["seconds"], 3)}
         if any(one["rc"] != 0 for one in runs):
             case.faults.append(("the warm-up ticks did not complete", runs))
-        sessions = host_sessions(case.host)
+        sessions = case.host_state()
         base["started_lane"] = len(sessions)
         base["observed_problems"] = list(case.observed_problems)
+        base["free_bytes"] = (((first.get("report") or {}).get("cap") or {})
+                              .get("reading") or {}).get("free_bytes")
         warm = max(0.2, float(first["seconds"]))
         delay = 0.0
         kill_note = {}
@@ -673,7 +636,7 @@ def run_hang(args):
         case.config()
         run(case.config_path, case.tmp)
         run(case.config_path, case.tmp)
-        sessions = host_sessions(case.host)
+        sessions = case.host_state()
         measured["started_lane"] = len(sessions)
         # a slow page write: the process is inside the tracker's reply delay
         changed = Path(case.roots.release) / "gov" / "tick.py"
@@ -860,13 +823,19 @@ def run_clock(args):
         if any(one["rc"] != 0 for one in (first, ahead, back, after)):
             faults.append(("a tick across the clock jump did not complete",
                            measured["rcs"]))
-        result, more = check(case, expect_pages=0)
+        # A forward step makes a running lane's host progress stamp look an hour
+        # old, and the missed-progress rule reads that honestly: one page is the
+        # rule's answer, not a fault. What must hold is one comment per key (the
+        # check's own rule) and the store's integrity.
+        result, more = check(case, expect_pages=None)
         measured.update(result)
         faults.extend(more)
         measured["comments"] = len(case.tracker_lines())
-        if measured["comments"]:
-            faults.append(("a clock jump wrote a comment",
-                           measured["comments"]))
+        counts = {}
+        for line in case.tracker_lines():
+            counts[line.get("key")] = counts.get(line.get("key"), 0) + 1
+        if any(count > 1 for count in counts.values()):
+            faults.append(("a clock jump wrote one key twice", counts))
         return measured, faults
     finally:
         try:

@@ -72,7 +72,7 @@ CONFIG_REQUIRED = ("db", "spool", "state", "custody", "gov", "manifest",
                    "authorized", "adapters")
 CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
                    "instance_id", "host_pages", "installed", "roster",
-                   "profile", "seats", "lock", "fake_host", "fake_tracker",
+                   "seats", "lock", "fake_host", "fake_tracker",
                    "heartbeat_ticket", "retry", "host_ttl_seconds")
 ERROR_ALREADY_EXISTS = 183
 MARKER_KEYS = ("sid", "log", "trace")
@@ -159,6 +159,10 @@ class TickReport:
     pages: list = field(default_factory=list)
     incidents: dict = field(default_factory=dict)
     conditions: list = field(default_factory=list)
+    #: Every page's condition opened this tick: `clear_conditions` must keep it,
+    #: or the next tick re-opens it at the next occurrence and a live condition
+    #: pages again (K1). Filled by `dispatch.page_condition`.
+    conditions_seen: list = field(default_factory=list)
     drain: dict = field(default_factory=dict)
     moved_aside: list = field(default_factory=list)
     named: list = field(default_factory=list)
@@ -228,6 +232,8 @@ class Governor:
         self._register = None
         self._writer = None
         self._gate = None
+        #: Conditions opened in the current tick (K1): never closed by that tick.
+        self._conditions_seen = []
         self._raw_tracker = None
         self._raw_code_host = None
         self.lock = lock or GovernorLock(self.state, kernel=kernel)
@@ -402,6 +408,7 @@ class Governor:
 
     def _tick(self, report):
         report.env = self._environment()
+        self._conditions_seen = []
         try:
             self._store()
         except state_schema.SchemaRefused as exc:
@@ -432,6 +439,8 @@ class Governor:
         report.incidents = self._incidents(report)
         report.dispatch = self._dispatch(comparison, report)
         seen.extend(report.dispatch.pop("_conditions", []))
+        seen.extend(report.conditions_seen)
+        seen.extend(self._conditions_seen)
         report.sweep = self._sweep()
         report.sessions = self._sessions(report)
         report.asks = self._asks(report)
@@ -559,6 +568,10 @@ class Governor:
             return {"state": "not_configured", "code": code}
         opened = pages.open_condition(self._store(), self._store().connection(),
                                       code, digest, at=at)
+        # K1: a condition opened in this tick must not be closed by this tick's
+        # own clear, whatever report the caller passed (the seat's page uses its
+        # own). The list is reset at the start of every tick.
+        self._conditions_seen.append(opened["entity"])
         entry = {"code": code, "key": opened["key"],
                  "entity": opened["entity"], "occurrence": opened["occurrence"]}
         try:
@@ -640,6 +653,12 @@ class Governor:
                    "pages": len(report.pages),
                    "bytecode": report.env,
                    "refused": report.refused or None,
+                   "held": [{key: one.get(key) for key in
+                             ("lane", "reason_id", "reason_kind", "why",
+                              "failure", "detail")}
+                            for one in (report.dispatch.get("no_start") or ())
+                            if isinstance(one, dict)
+                            and one.get("state") == "held"],
                    "named": len(report.named)}
         self._store().append(self._store().connection(), ifc.Event(
             event_id="tick:%d:record" % number, kind="state",
@@ -702,7 +721,11 @@ class Governor:
                     % (type(exc).__name__, str(exc)[:200])}
 
     def _tracker_heartbeat(self, report, deadman):
-        """The beat on the tracker's heartbeat issue; never raises (S7b-2)."""
+        """The beat on the tracker's heartbeat issue; never raises (S7b-2).
+
+        K5: the store remembers the last beat this governor wrote, so a tick
+        whose window has not passed does not read the issue's comments at all.
+        """
         ticket = self.heartbeat_ticket
         if not ticket:
             return {"state": "not_configured", "why": "no heartbeat_ticket"}
@@ -710,12 +733,46 @@ class Governor:
         if epoch is None:
             return {"state": "not_written", "why": "the tick's own time"}
         try:
-            return deadman.write_tracker_heartbeat(
+            last = self._last_beat_epoch()
+            answer = deadman.write_tracker_heartbeat(
                 self.tracker, ticket, epoch=epoch, at=report.at,
-                pid=os.getpid())
+                pid=os.getpid(), last_epoch=last)
         except Exception as exc:               # noqa: BLE001 - named, never raised
             return {"state": "not_written", "why": "%s: %s"
                     % (type(exc).__name__, str(exc)[:200])}
+        if answer.get("state") == "written":
+            self._record_beat(answer.get("epoch"), at=report.at)
+        return answer
+
+    def _last_beat_epoch(self):
+        """The epoch of the last beat this store recorded, or None."""
+        try:
+            row = self._store().connection().execute(
+                "SELECT payload FROM events WHERE entity_type='heartbeat' "
+                "ORDER BY seq DESC LIMIT 1").fetchone()
+        except Exception:                      # noqa: BLE001 - no store, no memory
+            return None
+        if row is None:
+            return None
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            return None
+        value = body.get("epoch") if isinstance(body, dict) else None
+        return float(value) if isinstance(value, (int, float)) else None
+
+    def _record_beat(self, epoch, *, at=None):
+        """One event: the beat this store wrote (K5's memory, best effort)."""
+        try:
+            conn = self._store().connection()
+            self._store().append(conn, ifc.Event(
+                event_id="heartbeat:%.3f" % float(epoch), kind="state",
+                entity_type="heartbeat", entity_id="governor", at=clock.now(at),
+                payload={"epoch": float(epoch), "at": clock.now(at)}),
+                self._store().current_revision(conn, "heartbeat", "governor"))
+        except Exception:                      # noqa: BLE001 - a memory, not the beat
+            return None
+        return {"epoch": float(epoch)}
 
     def _incidents(self, report):
         """One page per open incident (STO-4; 4.10's third page type).
@@ -1036,7 +1093,7 @@ def reading_now(state_root, leases=None, host=None, policy=None):
     stopping every dispatch on a term no lane can feed yet.
     """
     usage = shutil.disk_usage(state_root)
-    busy, seen = 0, 0
+    busy, seen, unreadable = 0, 0, 0
     rows = []
     if leases is not None:
         try:
@@ -1046,30 +1103,42 @@ def reading_now(state_root, leases=None, host=None, policy=None):
     if host is not None:
         for slot in rows:
             seen += 1
-            state = _activity_of(host, slot.session_id)
-            if state is None:
-                # unreadable is not busy: the term stays as it is and the source
-                # says how many of the slots could not be read
-                continue
-            if str(state).lower() not in ("idle", "completed", "interrupted", ""):
+            view = _activity_of(host, slot.session_id)
+            if view is None:
+                # K3: an unreadable slot is BUSY (it may be running), and the
+                # source says how many of the slots could not be read
                 busy += 1
+                unreadable += 1
+                continue
+            state = str(view.get("state") or "").strip().lower()
+            if state not in ("idle", "completed", "interrupted", ""):
+                busy += 1
+            elif state == "idle" and view.get("ended") is None:
+                # K4: a session just created or prompted whose turn the host
+                # does not show yet is running; an idle one whose turn ended is
+                # not (its slot is released, not counted)
+                busy += 1
+    source = "tick: %d busy of %d slots; tokens unmeasured (counted 0, " \
+             "GOV-5 owns them)" % (busy, seen)
+    if unreadable:
+        source += "; %d slot(s) unreadable, counted busy (K3)" % unreadable
     row = {"free_bytes": int(usage.free), "ram_bytes": _free_ram(),
            "wt_bytes": _folder_bytes(_root("wt")),
            "cache_bytes": _folder_bytes(_root("cache")),
            "session_bytes": _folder_bytes(_root("sessions")),
            "provider_in_flight": busy, "provider_input_tokens": 0,
            "provider_credit": None,
-           "provider_source": "tick: %d busy of %d slots; tokens unmeasured "
-                              "(counted 0, GOV-5 owns them)" % (busy, seen)}
+           "provider_source": source}
     return row
 
 
 def _activity_of(host, session_id):
-    """One session's activity word, through the adapter's own two calls.
+    """One session's activity and whether a turn of it ended, through the adapter.
 
-    `SessionHost` answers a session's activity in its `session()` record; an
-    adapter with a bare `activity()` call answers there. A call that raises is
-    None — unreadable, which is never counted as busy and never as idle.
+    `SessionHost` answers both in its `session()` record (the activity word and
+    `last_turn_outcome`); an adapter with a bare `activity()` call answers the
+    word alone. A call that raises is None — unreadable, which is BUSY (K3), not
+    idle: the slot may be running.
     """
     try:
         if hasattr(host, "activity"):
@@ -1077,14 +1146,18 @@ def _activity_of(host, session_id):
             state = getattr(activity, "activity", None)
             if state is None and isinstance(activity, dict):
                 state = activity.get("state")
-            return state
+            return {"state": state, "ended": "unknown"}
         if hasattr(host, "session"):
             record = host.session(session_id)
             state = getattr(record, "activity", None)
+            ended = getattr(record, "last_turn_outcome", None)
             if state:
-                return state
-            return "idle" if getattr(record, "busy", None) is False else "busy"
-    except Exception:                  # noqa: BLE001 - an unreadable slot is unknown
+                return {"state": state, "ended": ended}
+            busy = getattr(record, "busy", None)
+            if busy is False:
+                return {"state": "idle", "ended": ended}
+            return {"state": "busy", "ended": ended}
+    except Exception:                  # noqa: BLE001 - an unreadable slot is busy
         return None
     return None
 

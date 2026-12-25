@@ -1797,6 +1797,7 @@ class StateCommands:
             "tickets": tickets,
             "register_revision": self._revision(None),
             "holds": holds_part,
+            "held": self._read_held_reasons(),
             "incidents": incidents_part,
             "grants": grants_part,
             "leases": leases_part,
@@ -1809,6 +1810,24 @@ class StateCommands:
             "ledger_head": self._ledger.chain_head(self._conn),
             "store": str(self.db_path),
             "parts": self._parts()}
+
+    def _read_held_reasons(self):
+        """The lanes held by a reason, with why (K2: on the board, not only in a log)."""
+        latest = {}
+        for row in self._conn.execute(
+                "SELECT entity_id, payload FROM events WHERE "
+                "entity_type='wake_reason' ORDER BY seq"):
+            try:
+                body = json.loads(row["payload"] or "{}")
+            except ValueError:
+                continue
+            if isinstance(body, dict) and body.get("reason_id"):
+                latest[(row["entity_id"], body["reason_id"])] = body
+        return [{"lane": lane, "reason_id": body.get("reason_id"),
+                 "why": body.get("why"), "failure": body.get("failure"),
+                 "at": body.get("at")}
+                for (lane, _reason), body in sorted(latest.items())
+                if body.get("state") == "held"]
 
     def _parts(self):
         """The named parts the handlers add; one that cannot be read is named."""

@@ -1069,6 +1069,9 @@ def _wake_with_reason(governor, target, view, stamp, model=None, plan=None):
             return {"target": target.key, "state": "held",
                     "lane": target.lane, "session_id": view.session_id,
                     "reason_id": held[-1].get("reason_id"),
+                    "reason_kind": held[-1].get("kind"),
+                    "why": held[-1].get("why"),
+                    "failure": held[-1].get("failure"),
                     "code": ifc.POLICY_REFUSED,
                     "detail": "held: %s" % (held[-1].get("why") or "a failure "
                                             "the retry rule does not retry")}
@@ -1289,6 +1292,11 @@ def page_condition(governor, report, code, parts, text, at=None):
                          at=at)
     if ok and isinstance(entry, dict) and report is not None:
         report.pages.append(entry)
+        entity = entry.get("entity")
+        if entity:
+            # K1: the condition stays open for this tick; otherwise the tick's
+            # own clear closes it and the next tick re-opens a new occurrence
+            report.conditions_seen.append(entity)
     return entry if ok else entry.as_dict()
 
 
