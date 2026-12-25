@@ -112,8 +112,39 @@ class Facts(unittest.TestCase):
     def test_11_an_unknown_prompt_id_answers_40402_for_an_abort(self):
         bound = self.fake.add("session_one", ">> s1/one")
         answer = self.call("/api/v1/sessions/%s/prompts/p-none:abort" % bound,
-                           method="POST")
+                           body={}, method="POST")
         self.assertEqual(answer.body["code"], 40402)
+
+    def test_12_every_post_with_an_empty_json_body_is_refused(self):
+        """2.11.0: an empty body under a JSON content-type is 50001 on every
+        POST/PUT route, so an adapter call without a body never reaches it."""
+        headers = dict(self.headers, **{"Content-Type": "application/json"})
+        ids = {"session_id": "session_000", "prompt_id": "p-1",
+               "agent_id": "main"}
+        seen = 0
+        for name, row in sorted(host_api_table.load()["calls"].items()):
+            if row["method"] not in ("POST", "PUT"):
+                continue
+            target = row["path"].format(**ids)
+            answer = self.transport(self.instance, row["method"], target, None,
+                                    headers)
+            self.assertEqual(answer.body.get("code"), 50001,
+                             f"{name}: {answer.body}")
+            seen += 1
+        self.assertGreaterEqual(seen, 4, "the POST/PUT routes were not checked")
+
+    def test_13_a_2_10_2_host_takes_an_empty_abort_body(self):
+        old = fake_host.FakeHost(host_version="2.10.2", token=TOKEN).start()
+        self.addCleanup(old.stop)
+        bound = old.add("session_old", ">> s1/old")
+        headers = dict(self.headers, **{"Content-Type": "application/json"})
+        instance = session_host.Instance(
+            server_id=old.server_id, host="127.0.0.1", port=old.port, pid=0,
+            token=TOKEN)
+        answer = session_host.HTTPTransport(limit=10.0)(
+            instance, "POST",
+            "/api/v1/sessions/%s/prompts/p-9:abort" % bound, None, headers)
+        self.assertNotEqual(answer.body.get("code"), 50001, answer.body)
 
 
 if __name__ == "__main__":

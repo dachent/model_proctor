@@ -19,21 +19,21 @@
       ],
       "seed": {
         "files": {
-          "versions.lock.json": "{\n  \"schema\": \"bvh.versions/v1\",\n  \"components\": {\n    \"kimi_code\": {\n      \"version\": \"2.10.1\",\n      \"licence\": \"proprietary\"\n    },\n    \"superpowers\": {\n      \"version\": \"7.0.1\",\n      \"licence\": \"MIT\"\n    },\n    \"gitleaks\": {\n      \"version\": \"8.28.0\",\n      \"licence\": \"MIT\",\n      \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n    },\n    \"python\": {\n      \"version\": \"3.10\",\n      \"licence\": \"PSF-2.0\"\n    }\n  }\n}\n",
-          "observed.json": "{\n  \"kimi_code\": {\n    \"version\": \"2.10.2\",\n    \"sha256\": null\n  },\n  \"superpowers\": {\n    \"version\": \"7.0.1\",\n    \"sha256\": null\n  },\n  \"gitleaks\": {\n    \"version\": \"8.29.0\",\n    \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n  },\n  \"python\": {\n    \"version\": \"3.10.5\",\n    \"sha256\": null\n  }\n}\n"
+          "versions.lock.json": "{\n  \"schema\": \"bvh.versions/v1\",\n  \"components\": {\n    \"kimi_code\": {\n      \"version\": \"2.10.2\",\n      \"licence\": \"proprietary\"\n    },\n    \"superpowers\": {\n      \"version\": \"7.0.1\",\n      \"licence\": \"MIT\"\n    },\n    \"gitleaks\": {\n      \"version\": \"8.28.0\",\n      \"licence\": \"MIT\",\n      \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n    },\n    \"python\": {\n      \"version\": \"3.10\",\n      \"licence\": \"PSF-2.0\"\n    }\n  }\n}\n",
+          "observed.json": "{\n  \"kimi_code\": {\n    \"version\": \"2.11.0\",\n    \"sha256\": null\n  },\n  \"superpowers\": {\n    \"version\": \"7.0.1\",\n    \"sha256\": null\n  },\n  \"gitleaks\": {\n    \"version\": \"8.29.0\",\n    \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n  },\n  \"python\": {\n    \"version\": \"3.10.5\",\n    \"sha256\": null\n  }\n}\n"
         },
         "expect_exit": 4,
         "expect_code": "preflight_refused"
       },
       "twin": {
         "files": {
-          "versions.lock.json": "{\n  \"schema\": \"bvh.versions/v1\",\n  \"components\": {\n    \"kimi_code\": {\n      \"version\": \"2.10.2\",\n      \"licence\": \"proprietary\"\n    },\n    \"superpowers\": {\n      \"version\": \"7.0.1\",\n      \"licence\": \"MIT\"\n    },\n    \"gitleaks\": {\n      \"version\": \"8.28.0\",\n      \"licence\": \"MIT\",\n      \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n    },\n    \"python\": {\n      \"version\": \"3.10\",\n      \"licence\": \"PSF-2.0\"\n    }\n  }\n}\n",
-          "observed.json": "{\n  \"kimi_code\": {\n    \"version\": \"2.10.2\",\n    \"sha256\": null\n  },\n  \"superpowers\": {\n    \"version\": \"7.0.1\",\n    \"sha256\": null\n  },\n  \"gitleaks\": {\n    \"version\": \"8.28.0\",\n    \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n  },\n  \"python\": {\n    \"version\": \"3.10.5\",\n    \"sha256\": null\n  }\n}\n"
+          "versions.lock.json": "{\n  \"schema\": \"bvh.versions/v1\",\n  \"components\": {\n    \"kimi_code\": {\n      \"version\": \"2.11.0\",\n      \"licence\": \"proprietary\"\n    },\n    \"superpowers\": {\n      \"version\": \"7.0.1\",\n      \"licence\": \"MIT\"\n    },\n    \"gitleaks\": {\n      \"version\": \"8.28.0\",\n      \"licence\": \"MIT\",\n      \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n    },\n    \"python\": {\n      \"version\": \"3.10\",\n      \"licence\": \"PSF-2.0\"\n    }\n  }\n}\n",
+          "observed.json": "{\n  \"kimi_code\": {\n    \"version\": \"2.11.0\",\n    \"sha256\": null\n  },\n  \"superpowers\": {\n    \"version\": \"7.0.1\",\n    \"sha256\": null\n  },\n  \"gitleaks\": {\n    \"version\": \"8.28.0\",\n    \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n  },\n  \"python\": {\n    \"version\": \"3.10.5\",\n    \"sha256\": null\n  }\n}\n"
         },
         "expect_exit": 0
       },
       "acceptance_test": "core/tests/test_preflight.py::CliTest::test_cli_refuses_on_a_mismatch",
-      "note": "a component that does not match the lock refuses the launch, including the host's own version moving on by itself (the seed locks 2.10.1 and observes 2.10.2); the JSON report carries the code beside the same problems and exit 4"
+      "note": "a component that does not match the lock refuses the launch, including the host's own version moving on by itself (the seed locks 2.10.2 and observes 2.11.0); the JSON report carries the code beside the same problems and exit 4"
     }
   ]
 }

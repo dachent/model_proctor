@@ -67,9 +67,11 @@ class Queue:
 
 
 class Outcome:
-    def __init__(self, state, detail=""):
+    def __init__(self, state, detail="", code=None, host_code=None):
         self.state = state
         self.detail = detail
+        self.code = code
+        self.host_code = host_code
 
 
 class Gone(Exception):
@@ -87,6 +89,7 @@ class LaneHost:
         self.fail_cancel = set()
         self.fail_read = set()
         self.gone = set()
+        self.abort_refusal = {}
 
     def add(self, sid, activity="turn", queued=(), outcome="completed"):
         self.sessions[sid] = {"activity": activity, "queued": list(queued),
@@ -107,6 +110,12 @@ class LaneHost:
 
     def abort(self, sid, prompt_id):
         one = self.sessions[sid]
+        if sid in self.abort_refusal:
+            code, host_code = self.abort_refusal[sid]
+            if prompt_id in one["queued"]:
+                one["queued"].remove(prompt_id)   # the host dropped it anyway
+            return Outcome("not_done", "the host refused the abort",
+                           code=code, host_code=host_code)
         if prompt_id not in one["queued"]:
             return Outcome("not_done", "not queued")
         one["queued"].remove(prompt_id)
@@ -230,6 +239,24 @@ class ReadBack(Base):
                                    "parent_sid": "hs-lane"}],
                            wait=lambda seconds: None)
         self.assertTrue(report["quiet"])
+
+    def test_a_refused_abort_is_not_quiet_even_with_an_empty_queue(self):
+        """Any abort answer but 40402 leaves the queued work unknown."""
+        host = LaneHost()
+        host.add("hs-lane", activity="turn", queued=("p-1",))
+        host.abort_refusal["hs-lane"] = (ifc.REQUEST_INVALID, 50001)
+        with self.assertRaises(stop.StopRefused) as caught:
+            stop.stop(host, [{"sid": "hs-lane"}], wait=lambda seconds: None,
+                      deadline_s=0.0)
+        self.assertIn("the abort of p-1 was refused", str(caught.exception))
+
+    def test_a_40402_abort_is_the_prompt_already_gone(self):
+        host = LaneHost()
+        host.add("hs-lane", activity="turn", queued=("p-1",))
+        host.abort_refusal["hs-lane"] = (ifc.KEY_LOOKUP_MISSING, 40402)
+        report = stop.stop(host, [{"sid": "hs-lane"}], wait=lambda seconds: None)
+        self.assertTrue(report["quiet"])
+        self.assertEqual(report["abort_refusals"], [])
 
     def test_a_session_still_busy_after_the_cancel_is_not_quiet(self):
         host = LaneHost()
