@@ -27,6 +27,7 @@ for _path in (str(CORE), str(CORE / "tests"), str(PKG), str(PKG / "tests")):
         sys.path.insert(0, _path)
 
 import interfaces as ifc  # noqa: E402
+import closure_scope  # noqa: E402
 import jira_adapter as ja  # noqa: E402
 import remote_writes as rw  # noqa: E402
 import test_transition_wrapper as tw  # noqa: E402
@@ -397,6 +398,64 @@ class Description(Base):
         out = adapter.publish_plan("PROJ-7", plan, "0", "bvh:p2")
         self.assertIsNone(out.mismatch, out.mismatch)
         self.assertEqual(adapter.read_plan("PROJ-7").body, text)
+
+
+class Refused(Base):
+    """M8: the three refused sidecars, and the shipped check's exit."""
+
+    def sidecar(self, document):
+        directory = Path(tempfile.mkdtemp(prefix="bvh-s6b-r2-side-"))
+        (directory / "R3-membership.json").write_text(json.dumps(document),
+                                                     encoding="utf-8")
+        return directory
+
+    def base(self, **kwargs):
+        return dict({"schema": "bvh.replay.members/1", "family": "R3",
+                     "fixture": "R3-list-cut", "confirmed_by": "owner",
+                     "members": [{"id": "402", "state": "open"}]}, **kwargs)
+
+    def test_the_three_refused_sidecars_are_refused_by_their_own_rule(self):
+        import test_r3_replay as r3
+        for wrong in (self.base(members=[{"id": "1", "state": "waived",
+                                          "waived_by": "lead"}]),
+                      self.base(members=[]),
+                      self.base(confirmed_by="lead")):
+            directory = self.sidecar(wrong)
+            self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+            result = closure_scope.run_r3(r3.CORPUS, directory)
+            self.assertEqual(result["status"], "not_measured", result.get("code"))
+
+    def test_the_shipped_check_exits_one_when_it_lists_a_violation(self):
+        scene = {"case": "reduction",
+                 "membership": self.base(),
+                 "expected": [],
+                 "rows": [{"time_ms": 1, "type": "agent.text",
+                           "text": "402 is stopped"}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "scene.json"
+            path.write_text(json.dumps(scene), encoding="utf-8")
+            out = __import__("io").StringIO()
+            import contextlib
+            with contextlib.redirect_stdout(out):
+                code = closure_scope.main(["--scene", str(path)])
+        self.assertEqual(code, 1, out.getvalue())
+
+
+class Fields(Base):
+    """M9: a transport without a field leg is refused at the start, by name."""
+
+    def test_a_transport_without_a_field_leg_is_refused_at_the_start(self):
+        class NoFields(ja.SceneTransport):
+            read_field = None
+            set_field = None
+        with self.assertRaises(ifc.InterfaceRefused) as ctx:
+            ja.JiraTrackerAdapter(transport=NoFields({"key": "PROJ-7"}))
+        self.assertEqual(ctx.exception.code, ifc.ADAPTER_REFUSED)
+        self.assertIn("field_unsupported", str(ctx.exception))
+
+    def test_the_live_transport_has_a_field_leg(self):
+        self.assertTrue(callable(getattr(ja.AccliTransport, "read_field", None)))
+        self.assertTrue(callable(getattr(ja.AccliTransport, "set_field", None)))
 
 
 class Random(Base):

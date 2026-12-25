@@ -59,6 +59,8 @@ LIVE_CALLS = {
                   "--value", "{value}", "--json"),
     "settings": ("settings", "--json"),
     "history": ("view", "{key}", "--json", "--fields", "changelog"),
+    "read_field": ("field", "get", "--key", "{key}", "--field", "{field}",
+                    "--json"),
 }
 
 _SELFTEST_TOKEN = selftest_gate.mint()
@@ -285,6 +287,12 @@ class AccliTransport:
     def settings(self):
         return self._call("settings")
 
+    def read_field(self, key, field):
+        return self._call("read_field", key=key, field=field)
+
+    def history(self, key):
+        return self._call("history", key=key)
+
 
 class SceneTransport:
     """A platform stand-in answering from one document (a ticket per key)."""
@@ -419,6 +427,12 @@ class JiraTrackerAdapter:
             raise ifc.InterfaceRefused(INTERFACE, "start", ifc.ARGUMENT_MISSING,
                                        "plan_max_chars is a positive count")
         self._plan_limit = plan_max_chars
+        if not callable(getattr(transport, "read_field", None)) \
+                or not callable(getattr(transport, "set_field", None)):
+            raise ifc.InterfaceRefused(
+                INTERFACE, "start", ifc.ADAPTER_REFUSED,
+                "field_unsupported: this transport cannot read or write a field, and "
+                "the adapter says so before any write rather than on the first one")
 
     def contract_seed(self):
         seed = getattr(self._transport, "seed", None)

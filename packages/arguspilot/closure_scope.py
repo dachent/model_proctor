@@ -734,7 +734,10 @@ def run_r3(corpus, sidecars, *, expected=()):
                         or raw.get("schema") != MEMBERSHIP_SCHEMA \
                         or raw.get("family") != "R3":
                     continue
-                row = membership_document(candidate)
+                try:
+                    row = membership_document(candidate)
+                except ScopeRefused:
+                    continue
                 if row.get("fixture") == path.stem:
                     document = row
                     break
