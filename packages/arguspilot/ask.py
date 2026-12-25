@@ -447,43 +447,42 @@ def filter_ask(ask, context, *, done_module=None, command_runner=None):
         raise AskRefused("filter", "ask_shape",
                          "context.rules and context.capabilities are lists")
     questions = _questions(ask, "filter")
-    kept, released, routed = [], [], []
-    for one in questions:
-        if _answered(one, context) is not None:
-            raise AskRefused(
-                "filter", "ask_already_answered",
-                "question %r was answered already; a re-ask is not an ask"
-                % (one["id"],))
-        _rule_check(one, rules)
-        _capability_check(one, capabilities)
-        _signature_check(one, authority_steps)
-        _measurement_check(one)
-        verdict = _authority_question(one, context)
-        if verdict is not None and "released" in verdict:
-            released.append(verdict)
-            continue
-        routing = _setting_check(one, context)
-        if routing is not None:
-            routed.append(routing)
-            one = dict(one)
-            one["text"] = ("%s (the setting %s changes from %r to %r; why: %s)"
-                           % (one["text"], routing["setting"], routing["old"],
-                              routing["new"], routing["why"]))
-        kept.append(one)
     blocker = _blocker(ask, "filter")
-    command = None
-    if ask.get("command") not in (None, "", {}):
-        owner = ask.get("owner") or context.get("owner") or {}
-        command = owner_command(dict(ask["command"], owner=owner),
-                                context.get("sources") or {},
-                                runner=command_runner)
-    if kind == "done":
-        command = None
-        body = done_body(ask.get("done"), done_module)
-    elif command is not None:
-        body = command["rendered"]
-    else:
-        body = None
+    kept, released, routed = [], [], []
+    body = None
+    if blocker is None:
+        for one in questions:
+            if _answered(one, context) is not None:
+                raise AskRefused(
+                    "filter", "ask_already_answered",
+                    "question %r was answered already; a re-ask is not an ask"
+                    % (one["id"],))
+            _rule_check(one, rules)
+            _capability_check(one, capabilities)
+            _signature_check(one, authority_steps)
+            _measurement_check(one)
+            verdict = _authority_question(one, context)
+            if verdict is not None and "released" in verdict:
+                released.append(verdict)
+                continue
+            routing = _setting_check(one, context)
+            if routing is not None:
+                routed.append(routing)
+                one = dict(one)
+                one["text"] = ("%s (the setting %s changes from %r to %r; "
+                               "why: %s)"
+                               % (one["text"], routing["setting"],
+                                  routing["old"], routing["new"],
+                                  routing["why"]))
+            kept.append(one)
+        if ask.get("command") not in (None, "", {}):
+            owner = ask.get("owner") or context.get("owner") or {}
+            command = owner_command(dict(ask["command"], owner=owner),
+                                    context.get("sources") or {},
+                                    runner=command_runner)
+            body = command["rendered"]
+        if kind == "done":
+            body = done_body(ask.get("done"), done_module)
     if not kept and blocker is None and body is None:
         return {"ask": ask, "rendered": "", "blocker": None,
                 "released": released, "routed": routed,

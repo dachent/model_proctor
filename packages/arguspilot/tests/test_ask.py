@@ -239,6 +239,15 @@ class Filter(unittest.TestCase):
         self.assertEqual(caught.exception.code,
                          "ask_measurement_not_discriminating")
 
+    def test_a_blocker_displaces_an_answered_deferred_question(self):
+        question = self.question()
+        out = ask.filter_ask(
+            self.ask([question], blocker={"text": "the store refuses",
+                                          "why": "nothing lands"}),
+            self.context(answered=[{"question_id": "q-1"}]))
+        self.assertTrue(out["rendered"].startswith("BLOCKER:"))
+        self.assertNotIn(question["text"], out["rendered"])
+
     def test_a_done_ask_uses_s6s_body_and_writes_no_second_body(self):
         calls = []
 
