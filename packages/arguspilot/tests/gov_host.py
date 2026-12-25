@@ -133,6 +133,6 @@ class _Transport:
 
 
 def build(server_id="srv-fake", token="tok-fake-0123456789",
-          host_version="2.10.2"):
+          host_version="2.11.0"):
     return InProcessHost(server_id=server_id, token=token,
                          host_version=host_version)

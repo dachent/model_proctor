@@ -347,6 +347,18 @@ class Prompts(Base):
         self.assertEqual([one["outcome"] for one in self.host.turns(sid)],
                          ["interrupted"])
 
+    def test_a_running_abort_answers_done_and_interrupts_the_turn(self):
+        """2.11.0: aborting the prompt that is running stops its turn (S-LOCK)."""
+        bound = self.bind()
+        sid = bound.session_id
+        self.host.prompt(sid, "first", "p-1")
+        self.assertEqual(self.host.session(sid).activity, "turn")
+        aborted = self.host.abort(sid, "p-1")
+        self.assertEqual(aborted.state, "done", aborted.detail)
+        self.assertEqual(self.host.session(sid).activity, "idle")
+        self.assertEqual([one["outcome"] for one in self.host.turns(sid)],
+                         ["interrupted"])
+
     def test_a_cancel_alone_leaves_the_queue_running(self):
         bound = self.bind()
         sid = bound.session_id
