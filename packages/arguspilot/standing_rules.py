@@ -185,11 +185,12 @@ def detect_language(text):
             best, best_hits = code, found
     other = sum(1 for word in words
                 if any(word in markers for markers in OTHER_LATIN.values()))
+    if (other >= 3 and other / float(len(words)) >= 0.20 and english < 0.5
+            and other >= best_hits):
+        return "other"
     if (best_hits >= 3 and best_hits / float(len(words)) >= 0.20
             and english < 0.5):
         return best
-    if other >= 3 and other / float(len(words)) >= 0.20 and english < 0.5:
-        return "other"
     if english >= 0.10:
         return "en"
     if best_hits >= 2 and best_hits / float(len(words)) >= 0.10:

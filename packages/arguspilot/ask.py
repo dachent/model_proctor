@@ -230,17 +230,21 @@ def _render(question_rows, blocker, body, deadline, refused):
 
 # -- the stores (W1) --------------------------------------------------------
 
-def _event_payloads(conn, entity):
+def _event_rows(conn, entity):
     out = []
     for row in conn.execute(
-            "SELECT payload FROM events WHERE entity_type=? ORDER BY seq",
+            "SELECT id, payload FROM events WHERE entity_type=? ORDER BY seq",
             (entity,)):
         try:
             body = json.loads(row["payload"] or "{}")
         except ValueError:
             body = {"unreadable": "the event payload"}
-        out.append(body)
+        out.append((row["id"], body))
     return out
+
+
+def _event_payloads(conn, entity):
+    return [body for _event_id, body in _event_rows(conn, entity)]
 
 
 def _config_sources(config):
@@ -339,6 +343,7 @@ def stores_context(state_root, config_path=None, repo=None, at=None, db_path=Non
         "rules": rules + rulings, "rulings": rulings,
         "answered": _event_payloads(conn, "answer"),
         "asks": _event_payloads(conn, "ask"),
+        "ask_events": _event_rows(conn, "ask"),
         "config": config, "capabilities": list(config.get("agent_tools") or []),
         "owner_only": list(config.get("owner_only_steps") or []),
         "owner_shell": _owner_shell(config),
@@ -360,13 +365,16 @@ def stores_for(ledger, register=None, config=None, repo=None, at=None):
         loaded = rule_register.load(Path(repo) if repo else _REPO)
         rules = [{"id": one["id"], "text": one["text"]}
                  for one in (loaded[1] if isinstance(loaded, tuple) else loaded)]
-    except Exception:                               # noqa: BLE001
-        rules = []
+    except Exception as exc:                        # noqa: BLE001
+        code = getattr(exc, "code", None) or "rules_unreadable"
+        raise AskRefused("context", code,
+                         "the rule register cannot be read: %s" % (exc,)) from None
     config = config if isinstance(config, dict) else {}
     return {"ledger": ledger, "connection": conn,
             "register": register, "holds": register.holds() if register else [],
             "rules": rules, "rulings": [], "answered": _event_payloads(conn, "answer"),
-            "asks": _event_payloads(conn, "ask"), "config": config,
+            "asks": _event_payloads(conn, "ask"),
+        "ask_events": _event_rows(conn, "ask"), "config": config,
             "capabilities": list(config.get("agent_tools") or []),
             "owner_only": list(config.get("owner_only_steps") or []),
             "owner_shell": _owner_shell(config),
@@ -411,10 +419,15 @@ def record_answer(stores, *, question_id=None, subject=None, text=None,
                "ask_id": ask_id,
                "text_hash": _question_digest(text) if text else None}
     event_id = "answer:%s:%s" % (subject or "one", (payload["text_hash"] or "")[:12])
-    ledger.append(conn, ifc.Event(
-        event_id=event_id, kind="note", entity_type="answer",
-        entity_id=subject, at=stores.get("at") or _stamp(), payload=payload),
-        ledger.current_revision(conn, "answer", subject))
+    try:
+        ledger.append(conn, ifc.Event(
+            event_id=event_id, kind="note", entity_type="answer",
+            entity_id=subject, at=stores.get("at") or _stamp(), payload=payload),
+            ledger.current_revision(conn, "answer", subject))
+    except Exception as exc:                        # noqa: BLE001
+        code = getattr(exc, "code", None) or "store_unreadable"
+        if code not in ("duplicate_event", "event_duplicate", "duplicate"):
+            raise AskRefused("record", code, str(exc)) from None
     stores.setdefault("answered", []).append(payload)
     return event_id
 
@@ -442,16 +455,23 @@ def _contradicts(option, rule):
 
 
 def _answered(question, stores):
+    """An answer answers one ask: same subject AND same text or same ask event."""
     subject = str(question.get("subject") or question.get("setting")
                   or question.get("action") or "")
     digest = _question_digest(question["text"])
     for one in stores["answered"]:
         if not isinstance(one, dict):
             continue
-        if subject and one.get("subject") == subject:
-            return one
+        if not subject or one.get("subject") != subject:
+            continue
         if one.get("text_hash") == digest:
             return one
+        ask_id = one.get("ask_id")
+        if ask_id:
+            for event_id, body in stores.get("ask_events") or ():
+                if event_id == ask_id and body.get("question_id") == question["id"] \
+                        and body.get("subject") == subject:
+                    return one
     return None
 
 
@@ -528,7 +548,7 @@ def _action_table(action):
         if all(part in tokens for part in phrase.split()):
             return "owner"
     for phrase in LANE_ACTIONS:
-        if all(part in tokens for part in phrase.split()):
+        if words == phrase:
             return "lane"
     return None
 
@@ -635,14 +655,28 @@ def _measurement_check(question, stores):
 KIND_FIELDS = {"decision": {"ruling"}, "authority": {"action"},
                "step": {"step"}, "setting": {"setting"}, "sign-in": set()}
 AGENT_VERBS = ("git push", "push", "run tests", "run the suite", "commit",
+               "test", "run", "verify", "review",
                "edit", "apply the patch", "run the build")
 OWNER_VERBS = ("merge into main", "merge to main", "mark done", "done",
+               "delete", "publish", "release", "force push",
                "admit the sprint", "waive", "change the plan",
                "change the setting", "security setting", "council")
 
 
+REQUEST = re.compile(r"(?i)^(?:please\s+)?(?:shall i|may i|can you|should i|would you)")
+
+
 def _text_kind(text):
-    tokens = _normal_words(text)
+    """A verb counts only as a request to act: imperative, or after please/shall I."""
+    stripped = text.strip()
+    tokens = _normal_words(stripped)
+    requested = bool(REQUEST.match(stripped))
+    if tokens and not requested:
+        requested = bool(re.match(
+            r"(?i)^(please\s+)?(run|push|merge|commit|edit|test|verify|review|delete|publish|apply|open|move|mark|release|force)",
+            stripped))
+    if not requested:
+        return None
     for verb in AGENT_VERBS:
         if all(part in tokens for part in verb.split()):
             return "step"

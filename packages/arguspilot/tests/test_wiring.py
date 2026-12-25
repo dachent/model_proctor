@@ -1,4 +1,5 @@
-"""The owner-facing places: what goes through the filter, and what is a notice."""
+"""The owner-facing places over a real store: the governor's Done ask and the
+Done answer; an answer answers one ask; an unreadable rule register refuses."""
 import sys
 import unittest
 from pathlib import Path
@@ -8,87 +9,122 @@ from _support import REPO_ROOT, import_package
 
 import_package()
 sys.path.insert(0, str(REPO_ROOT / "core"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import done_ask  # noqa: E402
 import gov.dispatch as dispatch  # noqa: E402
+import gov_kit  # noqa: E402
+import grant_register  # noqa: E402
+import interfaces as ifc  # noqa: E402
+import ledger as ledger_module  # noqa: E402
 import ask  # noqa: E402
 
 
-class DispatchQuestion(unittest.TestCase):
-    def test_the_governors_done_ask_goes_through_the_filter(self):
-        calls = []
+class Comment:
+    def __init__(self, comment_id, author_id, body):
+        self.comment_id = comment_id
+        self.author_id = author_id
+        self.body = body
+        self.key = None
+        self.at = ""
 
-        def fake_filter(one, stores, **options):
-            calls.append((one, options))
-            return {"refused": [], "rendered": "QUESTION"}
 
+class Adapter:
+    def __init__(self, comment):
+        self.comment = comment
+
+    def read_ticket(self, key):
+        return mock.Mock(body="text", state="DONE")
+
+    def read_comments(self, key):
+        return [self.comment]
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.roots = gov_kit.Roots()
+        self.addCleanup(self.roots.close)
+        self.roots.migrated_store().close()
+        self.ledger = ledger_module.Ledger.open(self.roots.db)
+        self.addCleanup(self.ledger.close)
+        self.register = grant_register.AuthorityRegister(self.ledger)
+
+    def stores(self):
+        return ask.stores_for(self.ledger, self.register,
+                              repo=str(REPO_ROOT))
+
+    def ask_done(self, ticket, marker, action="done"):
+        question = {"id": "done:%s:%s" % (ticket, marker),
+                    "kind": "authority", "subject": ticket,
+                    "text": "Mark %s done for acceptance %s?" % (ticket, marker),
+                    "options": ["approve", "leave"], "action": action}
+        return ask.filter_ask({"kind": "question", "questions": [question]},
+                              self.stores())
+
+
+class DispatchQuestion(Base):
+    def test_two_records_ask_twice_and_over_the_same_real_store(self):
+        first = self.ask_done("TIKE-1", "a" * 12)
+        self.assertEqual(first["refused"], [])
+        ask_id = first["recorded"][0]
+        ask.record_answer(self.stores(), subject="TIKE-1",
+                          text="record-one", ask_id=ask_id)
+        again = self.ask_done("TIKE-1", "a" * 12)
+        self.assertEqual(again["refused"][0]["code"], "ask_already_answered")
+        renewed = self.ask_done("TIKE-1", "b" * 12)
+        self.assertEqual(renewed["refused"], [])
+
+    def test_an_answer_on_the_ticket_does_not_answer_another_question(self):
+        first = self.ask_done("TIKE-1", "a" * 12)
+        ask.record_answer(self.stores(), subject="TIKE-1", text="record-one",
+                          ask_id=first["recorded"][0])
+        other = ask.filter_ask({"kind": "question", "questions": [{
+            "id": "storage", "kind": "decision", "subject": "TIKE-1",
+            "text": "Which storage for TIKE-1?", "options": ["blob", "folder"]}]},
+            self.stores())
+        self.assertEqual(other["refused"], [])
+
+    def test_the_governor_records_its_ask_through_the_real_filter(self):
         with mock.patch.object(dispatch, "complete_lane",
-                               return_value={"complete": True, "pr": 12}), \
-                mock.patch.object(ask, "filter_ask", fake_filter), \
-                mock.patch.object(ask, "stores_for", return_value={}), \
-                mock.patch.object(dispatch, "_append"), \
-                mock.patch.object(dispatch, "_next", return_value=1), \
-                mock.patch.object(dispatch, "clock") as clock:
-            clock.now.return_value = "2026-12-25T10:00:00"
+                               return_value={"complete": True, "pr": 12}):
             payload = dispatch.ask_done(
-                mock.Mock(connection=mock.Mock()), mock.Mock(),
-                "TIKE-1", code_host=mock.Mock(), leases=mock.Mock(),
-                repo="org/name", base_ref="main", lane="s9/a",
-                branch="b", verified_sha="a" * 40, acceptance="text")
+                self.ledger, self.ledger.connection(), "TIKE-1",
+                code_host=mock.Mock(),
+                leases=mock.Mock(), repo="o/n", base_ref="main",
+                lane="s9/a", branch="b", verified_sha="a" * 40,
+                acceptance="text")
         self.assertEqual(payload["state"], "open")
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][0]["questions"][0]["kind"], "authority")
-        self.assertEqual(calls[0][0]["questions"][0]["action"], "done")
-
-    def test_a_refused_question_stops_the_governors_ask(self):
-        with mock.patch.object(dispatch, "complete_lane",
-                               return_value={"complete": True, "pr": 12}), \
-                mock.patch.object(ask, "filter_ask",
-                                  return_value={"refused": [{
-                                      "id": "done:TIKE-1",
-                                      "code": "ask_action_unknown",
-                                      "detail": "no"}]}), \
-                mock.patch.object(ask, "stores_for", return_value={}), \
-                mock.patch.object(dispatch, "_append"), \
-                mock.patch.object(dispatch, "_next", return_value=1):
-            with self.assertRaises(dispatch.DispatchRefused) as caught:
-                dispatch.ask_done(
-                    mock.Mock(connection=mock.Mock()), mock.Mock(), "TIKE-1",
-                    code_host=mock.Mock(), leases=mock.Mock(), repo="o/n",
-                    base_ref="main", lane="s9/a", branch="b",
-                    verified_sha="a" * 40, acceptance="text")
-        self.assertEqual(caught.exception.code, "ask_action_unknown")
+        rows = self.ledger.connection().execute(
+            "SELECT COUNT(*) FROM events WHERE entity_type='ask'").fetchone()[0]
+        self.assertEqual(rows, 1)
 
 
-class DoneAnswer(unittest.TestCase):
-    def test_the_owners_answer_is_recorded_where_the_comment_is_read(self):
-        recorded = []
+class DoneAnswer(Base):
+    def test_the_answer_is_recorded_once_and_a_new_record_may_ask(self):
+        first = self.ask_done("TIKE-1", "a" * 12)
+        record_hash = "c" * 64
+        gate = done_ask.DoneGate(
+            self.ledger,
+            Adapter(Comment("17", "owner", "DONE TIKE-1 " + record_hash)),
+            self.register, writer=mock.Mock(), owner_account="owner")
+        gate._answer("TIKE-1", "github:comment:17", record_hash)
+        rows = self.ledger.connection().execute(
+            "SELECT id, payload FROM events WHERE entity_type='answer'").fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["payload"].count(first["recorded"][0]), 1)
+        gate._answer("TIKE-1", "github:comment:17", record_hash)
+        self.assertEqual(self.ledger.connection().execute(
+            "SELECT COUNT(*) FROM events WHERE entity_type='answer'").fetchone()[0], 1)
+        renewed = self.ask_done("TIKE-1", "b" * 12)
+        self.assertEqual(renewed["refused"], [])
 
-        class Adapter:
-            @staticmethod
-            def read_ticket(ticket):
-                return mock.Mock()
 
-            @staticmethod
-            def read_comments(ticket):
-                return [mock.Mock(comment_id="17", author_id="owner")]
-
-        ledger = mock.Mock()
-        ledger.connection.return_value = mock.Mock()
-        register = mock.Mock()
-        register.require_grant = mock.Mock()
-        gate = done_ask.DoneGate(ledger, Adapter(), register,
-                                 writer=mock.Mock(), owner_account="owner")
-        gate._after = mock.Mock()
-        with mock.patch.object(done_ask.owner_lines, "acts_in",
-                               return_value=[mock.Mock(kind="DONE",
-                                                       ticket="TIKE-1")]), \
-                mock.patch.object(done_ask.owner_lines, "done_for",
-                                  return_value=mock.Mock()), \
-                mock.patch.object(ask, "stores_for", return_value={}), \
-                mock.patch.object(ask, "record_answer",
-                                  side_effect=lambda stores, **kw: recorded.append(kw)):
-            gate._answer("TIKE-1", "github:comment:17", "a" * 64)
-        self.assertEqual(recorded[0]["subject"], "TIKE-1")
+class RuleRegister(Base):
+    def test_an_unreadable_rule_register_is_refused_by_name(self):
+        with self.assertRaises(ask.AskRefused) as caught:
+            ask.stores_for(self.ledger, self.register,
+                           repo=str(Path(self.roots.tmp) / "no-rules"))
+        self.assertTrue(caught.exception.code)
+        self.assertIn("rule register", caught.exception.detail)
 
 
 if __name__ == "__main__":

@@ -532,11 +532,19 @@ class DoneGate:
         self._after(matches[0], comments, ticket, record_hash)
         try:
             import ask as ask_module
+            row = self._conn.execute(
+                "SELECT id FROM events WHERE entity_type='ask' AND "
+                "entity_id=? ORDER BY seq DESC LIMIT 1", (str(ticket),)).fetchone()
             ask_module.record_answer(
                 ask_module.stores_for(self._ledger, self._register),
-                subject=str(ticket), text=source_id)
-        except Exception:                            # noqa: BLE001
-            pass
+                subject=str(ticket), text=record_hash,
+                ask_id=row["id"] if row is not None else None)
+        except Exception as exc:                    # noqa: BLE001
+            code = getattr(exc, "code", None) or "store_unreadable"
+            if code not in ("duplicate_event", "event_duplicate", "duplicate"):
+                raise DoneRefused("close", code,
+                                  "the owner's answer could not be recorded: %s"
+                                  % (exc,)) from None
         return matches[0]
 
     def _after(self, act_comment, comments, ticket, record_hash):

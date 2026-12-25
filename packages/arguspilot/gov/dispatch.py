@@ -150,10 +150,12 @@ def ask_done(store, conn, ticket, *, code_host, leases, repo, base_ref, lane,
         raise DispatchRefused("ask_done", complete["code"], complete["detail"])
     import ask as ask_module
     stores = ask_module.stores_for(store, at=at)
+    marker = hashlib.sha256(acceptance.encode("utf-8")).hexdigest()[:12]
     filtered = ask_module.filter_ask({"kind": "question", "questions": [{
-        "id": "done:%s" % ticket, "kind": "authority",
-        "text": "Mark %s done?" % ticket, "options": ["approve", "leave"],
-        "action": "done", "subject": str(ticket)}]}, stores, record=False)
+        "id": "done:%s:%s" % (ticket, marker), "kind": "authority",
+        "text": "Mark %s done for acceptance %s?" % (ticket, marker),
+        "options": ["approve", "leave"], "action": "done",
+        "subject": str(ticket)}]}, stores)
     if filtered["refused"]:
         raise DispatchRefused("ask_done", filtered["refused"][0]["code"],
                               filtered["refused"][0]["detail"])

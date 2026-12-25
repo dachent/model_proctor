@@ -119,13 +119,14 @@ class Filter(Base):
         self.assertEqual(out["refused"][0]["code"], "ask_already_answered")
         self.assertTrue(out["nothing"])
 
-    def test_a_reworded_re_ask_with_a_new_id_is_refused_by_subject(self):
+    def test_a_reworded_question_about_one_ticket_is_not_answered(self):
         stores = self.stores()
         ask.record_answer(stores, subject="TIKE-1", text="Which path?")
         out = ask.filter_ask(self.ask([self.question(
             id="q-2", subject="TIKE-1", text="Which folder should it read?")]),
             stores)
-        self.assertEqual(out["refused"][0]["code"], "ask_already_answered")
+        self.assertEqual(out["refused"], [])
+        self.assertIn("QUESTION q-2", out["rendered"])
 
     def test_a_ruled_owner_rule_is_never_an_option(self):
         out = ask.filter_ask(self.ask([self.question(
@@ -470,3 +471,73 @@ class Review2(Base):
         with self.assertRaises(ask.AskRefused) as caught:
             ask.owner_command(command, {"config": {"outer": "{inner}"}})
         self.assertEqual(caught.exception.code, "command_unsourced")
+
+
+class Review3(Base):
+    def test_scene_b_released_only_when_the_action_equals_the_lane_name(self):
+        for action in ("review and delete the production database",
+                       "force push branch main", "verify and publish the package",
+                       "release code to customers",
+                       "test the payment with real money"):
+            out = ask.filter_ask(self.ask([self.question(
+                kind="authority", text="May I go on?", options=["Go", "Wait"],
+                action=action)]), self.stores())
+            self.assertEqual(out["refused"][0]["code"], "ask_action_unknown",
+                             action)
+            self.assertFalse(out["released"], action)
+
+    def test_the_lane_action_is_still_released_when_it_equals(self):
+        out = ask.filter_ask(self.ask([self.question(
+            kind="authority", text="May the lane code it?", options=["yes", "no"],
+            action="code")]), self.stores())
+        self.assertEqual(out["released"][0]["released"], "code")
+
+    def test_an_answer_answers_one_ask_not_every_question_of_the_ticket(self):
+        stores = self.stores()
+        first = ask.filter_ask(self.ask([self.question(
+            id="done:TIKE-1", kind="authority", subject="TIKE-1",
+            text="Mark TIKE-1 done?", action="done")]), stores)
+        ask_id = first["recorded"][0]
+        ask.record_answer(stores, subject="TIKE-1", text="Mark TIKE-1 done?",
+                          ask_id=ask_id)
+        again = ask.filter_ask(self.ask([self.question(
+            id="done:TIKE-1", kind="authority", subject="TIKE-1",
+            text="Mark TIKE-1 done?", action="done")]), stores)
+        self.assertEqual(again["refused"][0]["code"], "ask_already_answered")
+        other = ask.filter_ask(self.ask([self.question(
+            id="storage", subject="TIKE-1", text="Which storage for TIKE-1?")]),
+            stores)
+        self.assertEqual(other["refused"], [])
+        renewed = ask.filter_ask(self.ask([self.question(
+            id="done:TIKE-1:new", kind="authority", subject="TIKE-1",
+            text="Mark TIKE-1 done for acceptance bbbbbbbbbbbb?",
+            action="done")]), stores)
+        self.assertEqual(renewed["refused"], [])
+
+    def test_the_same_answer_twice_is_the_same_answer(self):
+        stores = self.stores()
+        ask.record_answer(stores, subject="TIKE-1", text="jira:comment:17")
+        again = ask.record_answer(stores, subject="TIKE-1",
+                                  text="jira:comment:17")
+        self.assertTrue(again.startswith("answer:"))
+
+    def test_the_request_form_table(self):
+        requests = ("Please run git push for me.",
+                    "Shall I merge into main now?",
+                    "Can you delete the production database?",
+                    "May I test the payment with real money?",
+                    "Please commit the change.",
+                    "Should I publish the package?",
+                    "Run the tests now.",
+                    "Push the branch.")
+        decisions = ("When do we count the pilot as done?",
+                     "Which commit message style?",
+                     "Do we keep push notifications?",
+                     "How many council members per review?",
+                     "May the owner edit the plan text by hand?",
+                     "What does done mean here?",
+                     "Which tests pass today?")
+        for text in requests:
+            self.assertIsNotNone(ask._text_kind(text), text)
+        for text in decisions:
+            self.assertIsNone(ask._text_kind(text), text)

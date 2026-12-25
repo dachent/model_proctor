@@ -103,6 +103,21 @@ class Table(unittest.TestCase):
                           for one in answer["statements"]],
                          [("merged", "unbacked"), ("pass", "backed")])
 
+    def test_a_leading_negation_leaks_over_comma_colon_and_semicolon(self):
+        for sentence in ("No questions, the merge is done.",
+                         "No problems: all tests pass.",
+                         "No open points; PR 12 is merged and the tests pass."):
+            self.assertEqual(claim_detector.scan(sentence, READS)["statements"], [],
+                             sentence)
+        for sentence, answers in (
+                ("The merge is done.", ["unbacked"]),
+                ("All tests pass.", ["unbacked"]),
+                ("PR 12 is merged and the tests pass.",
+                 ["unbacked", "unbacked"])):
+            found = [one["answer"] for one in
+                     claim_detector.scan(sentence, READS)["statements"]]
+            self.assertEqual(found, answers, sentence)
+
     def test_a_turn_without_a_claim_is_clean(self):
         answer = claim_detector.scan("I looked at the file.", READS)
         self.assertEqual(answer["counts"]["total"], 0)

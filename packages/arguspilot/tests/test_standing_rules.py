@@ -69,6 +69,9 @@ class Language(unittest.TestCase):
         self.assertEqual(verdict["language"], "en")
 
     def test_dutch_is_reported_other_and_halts(self):
+        second = standing_rules.check_turn(
+            "De Tests zijn klaar en de wijziging staat nu in de hoofdtak.")
+        self.assertEqual(second["language"], "other")
         verdict = standing_rules.check_turn(DUTCH)
         self.assertTrue(verdict["halt"])
         self.assertEqual(verdict["language"], "other")
