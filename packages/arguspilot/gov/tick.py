@@ -73,7 +73,9 @@ CONFIG_REQUIRED = ("db", "spool", "state", "custody", "gov", "manifest",
 CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
                    "bar", "instance_id", "host_pages", "installed", "roster",
                    "seats", "lock", "fake_host", "fake_tracker",
-                   "heartbeat_ticket", "retry", "host_ttl_seconds")
+                   "heartbeat_ticket", "retry", "host_ttl_seconds",
+                   "backups", "backup_interval_seconds", "wal_ceiling_bytes",
+                   "wal_read_bound_seconds")
 ERROR_ALREADY_EXISTS = 183
 MARKER_KEYS = ("sid", "log", "trace")
 #: A marker that cannot be read is paged after this many ticks (Z1).
@@ -152,6 +154,8 @@ class TickReport:
     spool: dict = field(default_factory=dict)
     hold: dict = field(default_factory=dict)
     cap: dict = field(default_factory=dict)
+    backup: dict = field(default_factory=dict)
+    wal: dict = field(default_factory=dict)
     dispatch: dict = field(default_factory=dict)
     sweep: dict = field(default_factory=dict)
     sessions: list = field(default_factory=list)
@@ -173,9 +177,10 @@ class TickReport:
     def as_dict(self):
         return {name: getattr(self, name) for name in
                 ("at", "tick", "adapters", "release", "schema", "env", "spool",
-                 "hold", "cap", "dispatch", "sweep", "sessions", "pages",
-                 "incidents", "conditions", "drain", "moved_aside", "named",
-                 "heartbeat", "asks", "elapsed_ns", "refused")}
+                 "hold", "cap", "backup", "wal", "dispatch", "sweep",
+                 "sessions", "pages", "incidents", "conditions", "drain",
+                 "moved_aside", "named", "heartbeat", "asks", "elapsed_ns",
+                 "refused")}
 
 
 def _path(config, name, required):
@@ -224,6 +229,18 @@ class Governor:
         self.seat_table = config.get("seats")
         self.lock_path = config.get("lock")
         self.installed = bool(config.get("installed"))
+        # S7b-3: the hour's backup and the log's ceiling are the configuration's
+        # numbers, read once at start so a bad one refuses the governor here and
+        # not on a tick that has already written
+        import backups as backups_module
+        import wal as wal_module
+        try:
+            self.backup_interval = backups_module.interval_of(config)
+            self.backups_folder = backups_module.folder_of(config, self.db)
+            self.wal_ceiling = wal_module.ceiling_of(config)
+            self.read_bound = wal_module.read_bound_of(config)
+        except (backups_module.BackupTickRefused, wal_module.WalRefused) as exc:
+            raise GovRefused("config", exc.code, exc.detail) from None
         self._clock = clock.Clock(at)
         self._wait = wait
         self._ledger = None
@@ -445,6 +462,12 @@ class Governor:
         report.sweep = self._sweep()
         report.sessions = self._sessions(report)
         report.asks = self._asks(report)
+        # J3: everything that writes has written; then the backup, the log's
+        # ceiling, the record that names them, the board, and the two beats
+        report.backup = self._backup(report)
+        report.wal = self._wal(report)
+        if report.wal.get("entity"):
+            seen.append(report.wal["entity"])
         report.tick = self._tick_number()
         closed = pages.clear_conditions(self._store(), self._store().connection(),
                                         set(seen), at=report.at)
@@ -605,6 +628,44 @@ class Governor:
         except ifc.InterfaceRefused as exc:
             return {"state": "refused", "code": exc.code}
         return {"state": "swept", "removed": list(removed or ())}
+
+    # -- S7b-3: the hour's backup and the log's ceiling ---------------------
+    def _backup(self, report):
+        """The hour's backup (S7b): taken when due, named when it cannot be."""
+        import backups
+        try:
+            return backups.hour(self._store(), self._store().connection(),
+                                self.backups_folder, self.backup_interval,
+                                at=report.at)
+        except Exception as exc:                  # noqa: BLE001 - one named fault
+            return {"state": backups.REFUSED, "at": report.at,
+                    "code": getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
+                    "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
+
+    def _wal(self, report):
+        """The log against its ceiling (S7b): cut, or held and paged once."""
+        import dispatch
+        import wal as wal_module
+        try:
+            body = wal_module.check(self._store(), self.wal_ceiling,
+                                    at=report.at,
+                                    holders=wal_module.open_readers())
+        except Exception as exc:                  # noqa: BLE001 - one named fault
+            return {"state": wal_module.REFUSED, "bytes": None,
+                    "ceiling": self.wal_ceiling,
+                    "code": getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
+                    "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
+        body["read_bound_seconds"] = self.read_bound
+        if body.get("state") in (wal_module.HELD, wal_module.OVER):
+            # one condition for one ceiling: no size, no count, no path in the key
+            digest = pages.digest_of([("ceiling", body["ceiling"])])
+            body["entity"] = "%s:%s" % (wal_module.PAGE_CODE, digest[:16])
+            body["page"] = dispatch.page_condition(
+                self, report, wal_module.PAGE_CODE,
+                [("ceiling", body["ceiling"])],
+                wal_module.PAGE_TEXT + _holder_line(body.get("holders")),
+                report.at)
+        return body
 
     # -- the pages ---------------------------------------------------------
     def _page(self, code, digest, body, report, *, at=None):
@@ -1206,6 +1267,18 @@ def _activity_of(host, session_id):
     except Exception:                  # noqa: BLE001 - an unreadable slot is busy
         return None
     return None
+
+
+def _holder_line(holders):
+    """Who holds the log, where this process can say: a pid, or that nobody can."""
+    names = [one for one in (holders or ()) if one.get("pid")]
+    if not names:
+        return (" The holder is outside this process: Windows names no process "
+                "holding a file, so it cannot be named here.")
+    return " The holder is " + ", ".join(
+        "pid %s (%s, open %ss)" % (one["pid"], one.get("what") or "a read",
+                                   one.get("bound_seconds"))
+        for one in names) + "."
 
 
 def _root(name):
