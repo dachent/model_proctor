@@ -495,14 +495,29 @@ class SessionHost:
             session_id=quote(str(sid), safe="") if sid else "",
             prompt_id=quote(str(prompt_id), safe="") if prompt_id else "",
             agent_id=quote(str(agent or DEFAULT_AGENT), safe=""))
-        pairs = dict(row.get("query") or {})
-        for key, value in (query or {}).items():
-            if key not in pairs:
+        given = dict(query or {})
+        known = row.get("query") or {}
+        for key, value in given.items():
+            if key not in known:
                 raise _refuse(name, ifc.REQUEST_INVALID,
                               f"the host's {name} takes no query {key!r}")
-            pairs[key] = value
-        if pairs:
-            target += "?" + urlencode(pairs)
+            problems = host_api_table.check(known[key], value,
+                                            f"{name}.{key}")
+            if problems:
+                raise _refuse(name, ifc.REQUEST_INVALID,
+                              "; ".join(problems[:3]))
+        if given:
+            pairs = []
+            for key, value in given.items():
+                if value is True:
+                    text_value = "true"
+                elif value is False:
+                    text_value = "false"
+                else:
+                    text_value = str(value)
+                pairs.append(quote(str(key), safe="") + "=" +
+                             quote(text_value, safe=""))
+            target += "?" + "&".join(pairs)
         headers = self._headers(inst, bearer)
         answer = self.transport(inst, row["method"], target, body, headers)
         if answer.status == 0:
@@ -590,21 +605,27 @@ class SessionHost:
             metadata=metadata if isinstance(metadata, dict) else {},
             last_turn_outcome=body.get("last_turn_outcome"))
 
-    def list_sessions(self, *, instance=None, has_prompt=None, busy=None,
-                      page_size=100, all_pages=True, limit_pages=100):
-        """The listing, every page of it unless `all_pages` is false.
+    def list_sessions(self, *, instance=None, has_prompt=None, archived=None,
+                      page_size=100, all_pages=True, limit_pages=200):
+        """The listing in token mode: every page, no `page` parameter.
 
-        The host pages at 100 (S3 line 3), so a look-up that reads one page
-        misses a session whenever the host holds more than a page.
+        The host facts (2026-12-24): `page=0` is 40001 and `page=1` is the first
+        page, so a count from 0 is never sent; without `page` the answer carries
+        `next_page_token` while there is more, and that token is the only page
+        cursor used. `archived=false` is the host's default and **hides** the
+        archived sessions, so a complete look-up reads both.
         """
         inst = self._instance(instance)
-        out, page = [], 0
-        while True:
-            query = {"page_size": int(page_size), "page": page}
+        out, token = [], None
+        for _ in range(int(limit_pages)):
+            query = {"page_size": int(page_size)}
             if has_prompt is not None:
-                query["has_prompt"] = "true" if has_prompt else "false"
-            if busy is not None:
-                query["busy"] = "true" if busy else "false"
+                query["has_prompt"] = bool(has_prompt)
+            if archived is not None:
+                # the description types `archived` as a string ("true"/"false")
+                query["archived"] = "true" if archived else "false"
+            if token:
+                query["page_token"] = token
             data = self._call("list", inst, query=query)
             items = data.get("items")
             if not isinstance(items, list):
@@ -615,11 +636,14 @@ class SessionHost:
                     out.append(self._record(one))
             if not all_pages or not data.get("has_more"):
                 return out
-            page += 1
-            if page >= limit_pages:
+            token = data.get("next_page_token")
+            if not isinstance(token, str) or not token:
                 raise _refuse("list", ifc.ADAPTER_UNKNOWN,
-                              f"the listing has more than {limit_pages} pages; "
-                              f"the look-up is not complete")
+                              "the listing says there is more and gives no "
+                              "page token; the look-up is not complete")
+        raise _refuse("list", ifc.ADAPTER_UNKNOWN,
+                      f"the listing has more than {limit_pages} pages; the "
+                      f"look-up is not complete")
 
     def prompts(self, sid, *, instance=None):
         sid = _text(sid, "prompts", "a session")
@@ -840,68 +864,70 @@ class SessionHost:
 
     # -- one read for a lane's own view (S7a-B) ---------------------------
     def lane_view(self, lane, *, instance=None):
-        """One read that answers for a whole lane name.
+        """H3: one read that answers for a whole lane name, and never raises.
 
-        `lane` is the full name (`sprint/lane`) and the title is made from it by
-        `title_for`, so nothing compares a part. The answer is one of three:
-
-        * `found` — `{"state": "found", "session_id", "activity", "model",
-          "has_queue", "slot"}`: the session the host holds for that title. The
-          model is the one the session carries (`agent_config.model`) or, when
-          the description does not give it on a session (S3's receipt: it does
-          not), `None` and the row is the authority. `slot` is the slot the
-          session's key holds, when a gate can tell.
-        * `absent` — `{"state": "absent"}`: **only after a complete listing**,
-          both page-ways; a listing that cannot complete raises, so absence is
-          never a guess.
-        * `unknown` — `{"state": "unknown", "code", "detail"}`: the host could
-          not be read (no answer, a body that is not the envelope, a listing
-          that did not finish). A caller must treat it as neither found nor
-          absent.
+        A session belongs to the lane when **its metadata names the lane, our
+        row's session id is it, or its title says so**. `absent` is answered
+        only when a complete listing (both archived values) holds none of the
+        three **and** the row's session id, read directly, is the host's typed
+        "not found". Two different ids are `unknown`, and so is any read that
+        could not complete — a caller must never close a lane on it.
         """
-        lane = _text(lane, "lane_view", "a full lane name")
-        inst = self._instance(instance)
+        try:
+            lane = _text(lane, "lane_view", "a full lane name")
+            inst = self._instance(instance)
+        except SessionHostRefused as exc:
+            return {"state": "unknown", "code": exc.code,
+                    "detail": str(exc.detail)}
         title = title_for(lane)
+        row = self._row_for_lane(lane)
+        row_sid = row.get("sid") if row else None
         try:
-            matches = [one for one in self._lookup_title(title)]
+            matches = self._lookup_lane(lane, row_sid)
         except SessionHostRefused as exc:
             return {"state": "unknown", "code": exc.code,
                     "detail": str(exc.detail)}
-        if not matches:
-            return {"state": "absent", "lane": lane, "title": title}
-        if len(matches) > 1:
+        direct, direct_state = None, None
+        if row_sid:
+            try:
+                direct = self.session(row_sid, instance=inst)
+                direct_state = "found"
+            except SessionHostRefused as exc:
+                direct_state = ("not_found" if exc.code == ifc.KEY_LOOKUP_MISSING
+                                else "unknown")
+        ids = {one.session_id for one in matches}
+        if row_sid:
+            ids.add(row_sid)
+        if len(ids) > 1:
             return {"state": "unknown", "code": ifc.REQUEST_ID_REUSED,
-                    "detail": f"{len(matches)} sessions carry the title "
-                              f"{title!r}"}
-        one = matches[0]
-        model = None
-        try:
-            body = self.session(one.session_id, instance=inst)
-        except SessionHostRefused as exc:
-            return {"state": "unknown", "code": exc.code,
-                    "detail": str(exc.detail)}
-        queue = None
-        try:
-            queue = self.prompts(one.session_id, instance=inst)
-        except SessionHostRefused:
+                    "detail": "the lane's own records name two sessions",
+                    "sessions": sorted(ids), "lane": lane, "title": title}
+        if matches or direct is not None:
+            one = direct if direct is not None else matches[0]
             queue = None
-        return {"state": "found", "lane": lane, "title": title,
-                "session_id": one.session_id, "activity": body.activity,
-                "model": model, "has_queue": None if queue is None
-                else bool(queue.queued),
-                "slot": self._slot_for(lane, one.session_id)}
+            try:
+                queue = self.prompts(one.session_id, instance=inst)
+            except SessionHostRefused:
+                queue = None
+            return {"state": "found", "lane": lane, "title": title,
+                    "session_id": one.session_id, "activity": one.activity,
+                    "model": None,
+                    "has_queue": (None if queue is None else bool(queue.queued)),
+                    "slot": self._slot_for(lane, one.session_id)}
+        if direct_state == "unknown":
+            return {"state": "unknown", "code": ifc.ADAPTER_UNKNOWN,
+                    "detail": f"the row's session {row_sid!r} could not be read",
+                    "lane": lane, "title": title}
+        return {"state": "absent", "lane": lane, "title": title,
+                "session_id": row_sid}
 
-    def _lookup_title(self, title):
-        """Every session whose title is exactly `title`, both page-ways."""
-        seen, found = set(), []
-        for has_prompt in (None, False, True):
-            for one in self.list_sessions(has_prompt=has_prompt):
-                if one.session_id in seen:
-                    continue
-                seen.add(one.session_id)
-                if one.title == title:
-                    found.append(one)
-        return found
+    def _row_for_lane(self, lane):
+        if self.conn is None:
+            return None
+        found = self.conn.execute(
+            "SELECT * FROM sessions WHERE lane=? ORDER BY imported_at DESC, "
+            "sid LIMIT 1", (lane,)).fetchone()
+        return None if found is None else dict(found)
 
     # -- the slot and the row ---------------------------------------------
     def _take(self, lane, slot_key, agent, ttl_seconds, lease_id):
@@ -995,12 +1021,44 @@ class SessionHost:
 
     def _by_lease(self, inst, lease_id):
         seen, found = {}, []
-        for has_prompt in (None, False, True):
-            for one in self.list_sessions(instance=inst, has_prompt=has_prompt):
+        for archived in (False, True):
+            for has_prompt in (None, False, True):
+                for one in self.list_sessions(instance=inst,
+                                              has_prompt=has_prompt,
+                                              archived=archived):
+                    if one.session_id in seen:
+                        continue
+                    seen[one.session_id] = True
+                    if one.lease_id == lease_id:
+                        found.append(one)
+        return found
+
+    def _lookup_title(self, title):
+        """Every session whose title is exactly `title`, archived or not."""
+        seen, found = set(), []
+        for archived in (False, True):
+            for one in self.list_sessions(archived=archived):
                 if one.session_id in seen:
                     continue
-                seen[one.session_id] = True
-                if one.lease_id == lease_id:
+                seen.add(one.session_id)
+                if one.title == title:
+                    found.append(one)
+        return found
+
+    def _lookup_lane(self, lane, row_sid=None):
+        """H3: the lane's session by metadata lane, the row's id, or the title."""
+        title = title_for(lane)
+        seen, found = {}, []
+        for archived in (False, True):
+            for one in self.list_sessions(archived=archived):
+                if one.session_id in seen:
+                    continue
+                seen[one.session_id] = one
+                metadata = one.metadata or {}
+                if metadata.get("lane") == lane or \
+                        metadata.get("bvh_lane") == lane or \
+                        one.title == title or \
+                        (row_sid is not None and one.session_id == row_sid):
                     found.append(one)
         return found
 

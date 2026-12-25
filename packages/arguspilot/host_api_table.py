@@ -60,6 +60,23 @@ PATHS = {
     "turns": "/api/v1/sessions/{session_id}/agents/{agent_id}/turns",
 }
 
+#: The host facts, measured on the real host (2026-12-24) and kept as sentences
+#: so a table test holds the fake against every one of them.
+HOST_FACTS = (
+    "no query: code 0, 50 items, total, has_more true, next_page_token present",
+    "page=0 is code 40001; page=1 is the first page",
+    "page=1 and page=2 give different items and no next_page_token (page mode)",
+    "page=9999 is code 0, empty, has_more false",
+    "without page, next_page_token is given while there is more (token mode)",
+    "page_size=0 and page_size=5000 are code 40001; page_size=3 is fine",
+    "sort=junk, busy=junk, has_prompt=junk are code 40001",
+    "an unknown parameter name is ignored, code 0",
+    "busy and has_prompt are optional",
+    "archived=false is the default and hides the archived ones; archived=true is "
+    "only the archived ones",
+    "an unknown prompt id answers 40402 for an abort",
+)
+
 #: Where the receipt measured the host doing something the description does not
 #: say (or not doing what it makes required). Each line names the source.
 DIFFERENCES = {
@@ -90,6 +107,131 @@ DIFFERENCES = {
         "is per session (a parent's cancel does not reach its children)",
     ],
 }
+
+
+#: Every schema word this table may carry. A schema with a word outside this set
+#: is refused by `check`, so the validator never silently ignores a rule.
+KNOWN_WORDS = frozenset((
+    "type", "enum", "required", "properties", "additionalProperties", "items",
+    "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "minLength",
+    "maxLength", "pattern", "format", "anyOf", "oneOf", "allOf", "nullable",
+    "minItems", "maxItems", "uniqueItems", "default", "description", "title",
+    "cycle", "unresolved", "example", "deprecated", "readOnly", "writeOnly",
+    "$ref", "$schema", "definitions", "const",
+))
+KNOWN_FORMATS = frozenset(("date-time", "date", "uuid", "uri", "email",
+                           "int64", "double", "binary", "byte", "password"))
+
+
+class UnknownWord(ValueError):
+    """The schema carries a word this validator does not know."""
+
+
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def check(schema, value, where="value", out=None):
+    """Every way `value` does not fit `schema`; [] means it fits.
+
+    One validator for requests and answers, in the adapter and in the fake: it
+    knows the words in `KNOWN_WORDS` and **refuses a schema word it does not
+    know** (`UnknownWord`), so a rule can never be silently skipped.
+    """
+    out = out if out is not None else []
+    if not isinstance(schema, dict):
+        return out
+    unknown = sorted(set(schema) - KNOWN_WORDS)
+    if unknown:
+        raise UnknownWord(f"{where}: the schema uses {unknown}")
+    for alt_key in ("anyOf", "oneOf"):
+        if isinstance(schema.get(alt_key), list):
+            best = None
+            for alt in schema[alt_key]:
+                found = check(alt, value, where, [])
+                if not found:
+                    return out
+                best = found if best is None else best
+            out.extend(best or [f"{where}: no alternative fits"])
+            return out
+    if isinstance(schema.get("allOf"), list):
+        for alt in schema["allOf"]:
+            check(alt, value, where, out)
+    if schema.get("nullable") and value is None:
+        return out
+    if "const" in schema and value != schema["const"]:
+        out.append(f"{where}: {value!r} is not {schema['const']!r}")
+    enum = schema.get("enum")
+    if enum is not None and value not in enum:
+        out.append(f"{where}: {value!r} is not one of {enum}")
+    kind = schema.get("type")
+    if kind is not None:
+        ok = {"string": isinstance(value, str),
+              "boolean": isinstance(value, bool),
+              "integer": isinstance(value, int) and not isinstance(value, bool),
+              "number": _is_number(value),
+              "object": isinstance(value, dict),
+              "array": isinstance(value, list),
+              "null": value is None}.get(kind, True)
+        if not ok:
+            out.append(f"{where}: {type(value).__name__} is not {kind}")
+            return out
+    if isinstance(value, str):
+        if "minLength" in schema and len(value) < schema["minLength"]:
+            out.append(f"{where}: shorter than {schema['minLength']}")
+        if "maxLength" in schema and len(value) > schema["maxLength"]:
+            out.append(f"{where}: longer than {schema['maxLength']}")
+        pattern = schema.get("pattern")
+        if pattern:
+            import re
+            if re.search(pattern, value) is None:
+                out.append(f"{where}: does not match {pattern!r}")
+        fmt = schema.get("format")
+        if fmt and fmt not in KNOWN_FORMATS:
+            raise UnknownWord(f"{where}: the format {fmt!r} is not known")
+    if _is_number(value):
+        if "minimum" in schema and value < schema["minimum"]:
+            out.append(f"{where}: below {schema['minimum']}")
+        if "maximum" in schema and value > schema["maximum"]:
+            out.append(f"{where}: above {schema['maximum']}")
+        if schema.get("exclusiveMinimum") is True and "minimum" in schema \
+                and value <= schema["minimum"]:
+            out.append(f"{where}: not above {schema['minimum']}")
+        if schema.get("exclusiveMaximum") is True and "maximum" in schema \
+                and value >= schema["maximum"]:
+            out.append(f"{where}: not below {schema['maximum']}")
+    if isinstance(value, dict):
+        props = schema.get("properties") or {}
+        for key in schema.get("required") or ():
+            if key not in value:
+                out.append(f"{where}: no {key}")
+        if schema.get("additionalProperties") is False:
+            for key in value:
+                if key not in props:
+                    out.append(f"{where}: extra {key}")
+        elif isinstance(schema.get("additionalProperties"), dict):
+            for key, inner in value.items():
+                if key not in props:
+                    check(schema["additionalProperties"], inner,
+                          f"{where}.{key}", out)
+        for key, inner in props.items():
+            if key in value:
+                check(inner, value[key], f"{where}.{key}", out)
+    if isinstance(value, list):
+        if "minItems" in schema and len(value) < schema["minItems"]:
+            out.append(f"{where}: fewer than {schema['minItems']} items")
+        if "maxItems" in schema and len(value) > schema["maxItems"]:
+            out.append(f"{where}: more than {schema['maxItems']} items")
+        if schema.get("items"):
+            for index, one in enumerate(value):
+                check(schema["items"], one, f"{where}[{index}]", out)
+    return out
+
+
+def check_or_raise(schema, value, where="value"):
+    problems = [one for one in check(schema, value, where)
+                if not isinstance(one, UnknownWord)]
+    return problems
 
 
 def _resolve(node, doc, depth=0, seen=()):
