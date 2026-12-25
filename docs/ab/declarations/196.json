@@ -1,0 +1,2442 @@
+[
+  {
+    "test": "core/tests/adapter_doubles.py",
+    "kind": "changed"
+  },
+  {
+    "test": "core/tests/fakes/fake_tracker.py",
+    "kind": "changed"
+  },
+  {
+    "test": "core/tests/test_assignment.py",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py",
+    "kind": "changed"
+  },
+  {
+    "test": "core/tests/test_ledger.py",
+    "kind": "changed"
+  },
+  {
+    "test": "core/tests/test_plan_home.py",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_model.py",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_watch.py",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_remote_writes.py",
+    "kind": "changed"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_close_replays.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_drift.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_invalidate.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_invalidate_model.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_store.py",
+    "kind": "changed"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_cou4_import_scan.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council_model.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council_replay.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_falsifier.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_model.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_r3_replay.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6_host.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6b_review2.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_session_host.py",
+    "kind": "changed"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tier.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tracker_text.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_wrapper_mismatch.py",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_check_sprint_manifest.py",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_workflows.py",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Cli.test_an_adapter_that_keeps_another_value_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Cli.test_the_control_mints_writes_verifies_and_refuses_a_second_use",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Cli.test_the_entry_point_runs_from_a_relative_path",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Mint.test_a_missing_subject_or_signer_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Mint.test_a_nan_clock_is_refused_not_a_value_error",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Mint.test_a_text_signed_with_another_key_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Mint.test_a_text_that_is_not_an_assignment_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Mint.test_no_assignment_without_a_binding_that_was_read_back",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Mint.test_the_field_text_carries_everything_a_verifier_needs",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Mint.test_two_signers_make_two_assignments",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Unmanaged.test_the_runner_verbs_are_unchanged",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Unmanaged.test_unmanaged_mode_consults_no_assignment",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Use.test_a_use_for_another_run_or_ticket_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Use.test_a_use_without_a_subject_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Use.test_a_verified_that_nobody_made_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Use.test_a_verified_whose_fields_were_replaced_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Use.test_an_assignment_that_expires_before_the_run_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Use.test_one_use_ever",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Verify.test_a_clock_that_went_back_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Verify.test_a_field_that_holds_nothing_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Verify.test_a_moved_plan_is_refused_in_locator_and_digest",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Verify.test_a_nan_now_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Verify.test_a_signature_that_is_not_hex_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Verify.test_a_text_over_the_limit_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Verify.test_a_text_that_nests_too_deeply_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Verify.test_an_expired_assignment_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Verify.test_an_older_assignment_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Verify.test_an_older_minted_nonce_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Verify.test_another_persons_text_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Verify.test_not_before_is_required",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Verify.test_nothing_about_the_expectation_is_optional",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Verify.test_the_assignment_on_the_field_verifies",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Write.test_a_field_without_a_version_cannot_be_written_over",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Write.test_a_second_body_under_a_spent_key_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Write.test_a_write_nobody_can_confirm_is_not_settled",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Write.test_a_write_over_the_version_it_read_keeps_another_edit_visible",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Write.test_an_expired_assignment_is_not_written",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Write.test_an_overwritten_assignment_is_not_ours",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Write.test_one_field_write_over_the_version_read",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_assignment.py::Write.test_the_same_assignment_twice_is_one_intent",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_board_that_rewrites_the_status_text_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_ledger.py::Rows.test_a_plan_locator_moves_only_on_the_step_to_published",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_home.py::Cli.test_a_document_with_no_plan_is_a_draft_request",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_home.py::Cli.test_a_relative_path_runs_as_it_ships",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_home.py::Cli.test_a_wrong_shape_is_one_typed_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_home.py::Cli.test_an_approved_plan_exits_zero",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_home.py::Cli.test_an_unapproved_plan_exits_one_with_its_code",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_home.py::Draft.test_a_draft_of_no_text_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_home.py::Draft.test_a_home_that_moved_since_is_conflict_and_nothing_is_written",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_home.py::Draft.test_a_ticket_that_holds_an_owner_plan_is_conflict",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_home.py::Draft.test_the_draft_binds_its_digest_and_its_base_version",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_home.py::Draft.test_the_same_draft_twice_is_one_row_and_one_event",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_home.py::Read.test_a_b_returns_a_to_current",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_home.py::Read.test_a_body_without_the_marker_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_home.py::Read.test_a_number_or_a_text_where_a_view_belongs_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_home.py::Read.test_a_planless_home_is_a_draft_request",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_home.py::Read.test_a_refused_read_drafts_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_home.py::Read.test_a_second_tick_on_the_same_empty_home_is_one_event",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_home.py::Read.test_an_allowed_author_is_adopted",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_home.py::Read.test_an_open_clarification_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_home.py::Read.test_an_outsider_is_not_adopted",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_home.py::Read.test_an_owner_plan_is_consumed_with_its_own_digest",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_home.py::Read.test_an_unattributed_plan_is_refused_where_authors_are_named",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_home.py::Read.test_half_a_plan_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_home.py::Read.test_no_allowed_authors_means_nobody_is_the_owner",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_home.py::Read.test_the_ledger_holds_a_locator_and_a_digest_only",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_model.py::Fixed.test_l1_a_kill_before_the_write_is_in_doubt_and_retryable",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_model.py::Fixed.test_l1_a_kill_with_no_draft_is_repaired",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_model.py::Fixed.test_l2_resume_names_the_home_digest",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_model.py::Fixed.test_l6_a_line_for_another_digest_or_a_quote_does_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_model.py::Fixed.test_l6_an_owner_line_endorses_a_strangers_text",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_model.py::Sequences.test_no_sequence_replaces_a_foreign_plan_or_runs_an_unapproved_one",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Cli.test_a_closed_surface_exits_one_with_its_code",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Cli.test_a_dispatch_answers_the_plan",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Cli.test_a_publish_through_the_shipped_entry_point_exits_zero",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Cli.test_a_wrong_shape_is_one_typed_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Config.test_a_destination_outside_targets_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Config.test_a_generated_plan_needs_the_switch_or_the_owners_go",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Config.test_a_generated_plan_with_the_owners_go_publishes",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Config.test_a_named_target_publishes",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Config.test_a_permissive_policy_publishes_the_same_plan",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Config.test_a_wrong_shaped_config_is_one_typed_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Config.test_an_older_ruling_is_not_the_go_for_a_generated_plan",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Config.test_fail_closed_blocks_a_key_shaped_plan",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Dispatch.test_a_drafted_plan_without_a_pass_is_not_dispatchable",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Dispatch.test_a_home_that_moved_after_the_read_back_is_not_dispatchable",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Dispatch.test_a_plan_without_a_current_event_is_not_dispatchable",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Dispatch.test_a_published_plan_with_a_pass_is_dispatchable",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Dispatch.test_a_strangers_plan_is_never_adopted_nor_dispatchable",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Dispatch.test_an_owner_plan_with_a_known_author_is_dispatchable",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Publish.test_a_b_a_makes_a_current_again",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Publish.test_a_base_version_that_is_no_longer_the_home_is_conflict",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Publish.test_a_first_publish_is_published_through_the_writer",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Publish.test_a_home_that_moved_since_the_plan_was_made_is_conflict",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Publish.test_a_lost_reply_is_settled_not_written_twice",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Publish.test_a_second_publish_makes_the_new_plan_current",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Publish.test_a_strangers_plan_is_never_published_over",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Publish.test_a_tracker_that_keeps_the_old_text_is_not_published",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Publish.test_an_adapter_that_adds_its_own_note_is_known_by_the_bytes_it_posts",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Publish.test_an_approved_plan_is_never_published_over",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Publish.test_an_intent_left_open_is_found_by_its_text_and_settled",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Readback.test_a_delivery_that_names_another_object_is_not_published",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Readback.test_a_half_view_before_the_write_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_publish.py::Readback.test_a_read_back_without_a_locator_is_not_published",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_watch.py::Cli.test_a_moved_digest_answers_material",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_watch.py::Cli.test_a_resume_with_the_owners_go_exits_zero",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_watch.py::Cli.test_a_resume_without_an_owner_exits_one",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_watch.py::Cli.test_a_wrong_shape_is_one_typed_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_watch.py::Cli.test_an_unchanged_watch_exits_zero",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_watch.py::Cli.test_one_owner_plan_scan_pauses_nothing_when_it_is_the_runs",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_watch.py::Pause.test_a_new_digest_pauses_and_a_label_edit_does_not",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_watch.py::Pause.test_a_pause_whose_event_was_lost_is_finished_by_the_next_tick",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_watch.py::Pause.test_a_planless_home_pauses",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_watch.py::Pause.test_a_refused_read_is_not_a_removed_plan",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_watch.py::Pause.test_a_revert_is_recorded",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_watch.py::Pause.test_a_run_without_a_start_digest_is_not_watched",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_watch.py::Pause.test_a_second_different_edit_while_paused_is_recorded",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_watch.py::Pause.test_an_unchanged_plan_does_not_pause",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_watch.py::Pause.test_an_unreadable_read_does_not_pause",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_watch.py::Pause.test_one_change_is_recorded_once",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_watch.py::Pause.test_the_home_adopting_a_new_plan_does_not_hide_the_change",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_watch.py::Resume.test_a_pause_ends_only_by_the_owners_act",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_watch.py::Resume.test_a_run_that_is_not_paused_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_watch.py::Resume.test_after_a_resume_the_accepted_plan_does_not_pause_again",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_watch.py::Resume.test_another_kind_of_pause_is_not_ended_by_resume",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_plan_watch.py::Resume.test_the_state_and_the_event_are_one_unit",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_remote_writes.py::Round4Test.test_a_caller_that_checks_the_history_itself_is_in_doubt_until_the_key",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_remote_writes.py::Round4Test.test_a_state_that_cannot_be_read_begins_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_remote_writes.py::Round4Test.test_the_same_write_without_the_flag_keeps_the_state_rule",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Cli.test_a_missing_setting_exits_one_with_its_code",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Cli.test_every_wrong_shape_is_one_typed_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Cli.test_the_complete_twin_exits_zero",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Drift.test_a_grant_covers_the_value_and_its_expiry_brings_the_refusal_back",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Drift.test_a_grant_names_the_exact_value",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Drift.test_a_loosened_setting_refuses_and_stays_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Drift.test_a_ref_left_out_keeps_its_baseline",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Drift.test_a_refused_run_creates_no_entry",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Drift.test_a_restored_setting_runs_again",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Drift.test_a_tightening_is_refused_and_then_accepted",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Drift.test_a_value_the_register_cannot_hold_still_gets_a_scope",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Drift.test_an_accept_makes_the_new_value_the_baseline",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Drift.test_the_entry_accept_judges_against_the_last_readable_baseline",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Drift.test_with_no_readable_baseline_the_accept_names_the_list",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Mandatory.test_a_configured_ref_no_read_answers_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Mandatory.test_a_read_that_names_one_setting_twice_is_unreadable",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Mandatory.test_a_rule_with_no_text_behind_it_is_absent",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Mandatory.test_a_setting_nobody_read_is_the_one_that_was_absent",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Mandatory.test_a_stated_absent_setting_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Mandatory.test_a_value_that_is_not_text_is_unreadable",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Mandatory.test_absent",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Mandatory.test_one_failed_read_does_not_stop_dispatch",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Mandatory.test_stated_not_wanted",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Mandatory.test_the_complete_twin_runs",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Mandatory.test_the_retries_fit_inside_a_minute",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Mandatory.test_unreadable_after_retries",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Optional.test_a_stated_not_wanted_setting_is_reported_and_the_project_runs",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Optional.test_an_optional_setting_nobody_stated_is_not_reported",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Refs.test_a_config_without_the_key_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Refs.test_a_pattern_is_passed_through_and_named",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Refs.test_a_ref_that_is_not_text_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Refs.test_one_ref_is_read_once",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Refs.test_the_release_refs_come_from_the_config",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Store.test_a_baseline_that_cannot_be_read_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Store.test_a_baseline_that_moves_under_the_run_is_stale",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Store.test_the_project_id_comes_from_the_config",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Store.test_the_reads_happen_outside_the_transaction",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Tracker.test_a_config_without_the_statuses_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Tracker.test_a_tracker_nobody_can_read_is_unreadable_not_clean",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Tracker.test_done_statuses_are_compared_as_a_set",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Tracker.test_done_statuses_that_name_nothing_is_absent",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Tracker.test_every_done_status_needs_its_own_restriction",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Tracker.test_the_platforms_done_statuses_must_be_the_configs",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_settings_preflight.py::Tracker.test_the_trackers_conditions_are_read_and_named",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_close_replays.py::Lines.test_a_wrong_shaped_row_is_skipped_and_the_rest_replays",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_close_replays.py::Own.test_a_close_after_the_ticket_s_own_merge_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_close_replays.py::Own.test_a_done_with_no_source_at_the_own_merge_is_the_merge",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_close_replays.py::Own.test_ar1_17_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_drift.py::Closed.test_a_closed_route_is_reported_in_the_same_tick",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_drift.py::Closed.test_a_route_on_a_ticket_the_ledger_does_not_know_refuses",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_drift.py::Closed.test_a_route_on_an_unclassified_word_refuses",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_drift.py::Closed.test_a_route_that_starts_on_a_closed_ticket_fails",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_drift.py::Config.test_a_missing_config_module_is_refused_naming_it",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_drift.py::Config.test_a_reader_that_refuses_is_a_config_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_drift.py::Config.test_an_empty_done_list_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_drift.py::Config.test_no_config_path_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_drift.py::Config.test_the_default_reader_is_the_project_config_module",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_drift.py::Config.test_the_real_validator_s_refusal_travels_as_a_config_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_drift.py::Drift.test_a_done_category_transition_made_outside_the_harness_is_flagged",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_drift.py::Drift.test_a_done_given_outside_the_harness_shows_in_one_tick",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_drift.py::Drift.test_a_done_word_outside_the_config_is_named_and_counted_never_fine",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_drift.py::Drift.test_a_reopened_ticket_is_not_fine",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_drift.py::Drift.test_a_ticket_that_cannot_be_read_is_named_and_does_not_stop_the_others",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_drift.py::Drift.test_a_word_outside_the_project_s_lists_is_named_not_flagged",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_drift.py::Drift.test_the_done_list_comes_from_the_project_config",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_drift.py::Shapes.test_a_wrong_shaped_request_is_one_typed_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_drift.py::Shipped.test_the_check_runs_from_its_cli",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_invalidate.py::Amend.test_a_commit_that_moved_is_a_change",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_invalidate.py::Amend.test_a_verdict_that_moved_is_a_change",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_invalidate.py::Amend.test_an_amended_item_clears_the_record_and_refuses_done",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_invalidate.py::Amend.test_the_ask_s_item_check_and_the_start_check_agree_on_one_changed_item",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_invalidate.py::Amend.test_the_current_record_twin_closes",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_invalidate.py::Council.test_a_council_finding_closed_with_a_reason_does_not_hold_and_is_listed",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_invalidate.py::Doubt.test_a_change_with_no_way_to_withdraw_writes_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_invalidate.py::Doubt.test_a_landed_commit_that_was_not_read_is_doubt",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_invalidate.py::Doubt.test_an_unreadable_text_is_doubt_and_nothing_is_cleared",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_invalidate.py::Doubt.test_an_unreadable_verdict_is_doubt",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_invalidate.py::Down.test_a_text_changed_while_the_governor_was_down_withdraws_the_ask",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_invalidate.py::Findings.test_a_finding_absent_from_the_close_request_refuses_close",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_invalidate.py::Findings.test_an_open_finding_of_the_runner_holds",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_invalidate.py::Findings.test_an_unreadable_finding_store_refuses_close_with_counts",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_invalidate.py::Ordinary.test_the_normal_way",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_invalidate.py::Repeat.test_a_kill_between_the_page_and_the_clear_writes_one_page_on_the_retry",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_invalidate.py::Repeat.test_a_lost_reply_then_a_further_change_still_ends_with_one_page",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_invalidate.py::Repeat.test_a_second_change_before_the_clear_keeps_one_page_per_record",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_invalidate.py::Repeat.test_the_same_change_twice_writes_nothing_more",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_invalidate.py::Shapes.test_a_wrong_shaped_request_is_one_typed_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_invalidate.py::Shipped.test_the_check_runs_from_its_cli",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_invalidate.py::Shipped.test_the_findings_gate_runs_from_its_cli",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_invalidate.py::Sweep.test_one_bad_ticket_does_not_stop_the_others",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_invalidate_model.py::Model.test_the_model",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Cli.test_the_db_mode_names_a_ticket_with_no_record",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Cli.test_the_db_mode_reads_a_record_the_default_clock_wrote",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Current.test_a_changed_item_or_an_unread_verdict_is_not_current",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Evidence.test_a_capture_that_is_not_the_owner_s_is_reported",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Findings.test_a_closed_finding_does_not_hold_and_an_unreadable_one_refuses",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Findings.test_an_open_finding_without_an_owner_refuses",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Items.test_a_receipt_at_another_tree_or_a_failed_one_does_not_bind",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Items.test_an_item_without_a_receipt_stays_unissued",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Mutants.test_a_receipt_of_another_ticket_binds_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Mutants.test_a_receipt_row_that_does_not_describe_itself_binds_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Mutants.test_an_unusable_verdict_is_not_current",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Mutants.test_the_owner_s_rule_is_in_the_acceptance_hash",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::OrdinarShapes.test_a_wrong_shaped_scene_is_one_typed_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Ordinary.test_the_normal_way",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Publish.test_a_field_somebody_overwrote_is_not_ours",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Publish.test_a_write_the_lookup_never_finds_is_not_a_publish",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Publish.test_the_record_hash_is_written_once_and_read_back",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Residual.test_a_source_not_given_or_unreadable_refuses_with_counts",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Residual.test_an_owned_residual_does_not_hold_the_record",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Residual.test_an_unowned_residual_refuses_the_record",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Rule.test_a_relayed_ruling_is_not_the_owner_s",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Rule.test_an_unknown_or_emptied_ruling_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Text.test_a_plain_description_is_read_as_the_author_typed_it",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Text.test_a_ticket_with_no_heading_takes_the_whole_text_when_the_ruling_covers_it",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Text.test_the_same_text_under_both_flattenings_binds",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Verbatim.test_a_proxy_receipt_for_the_owner_rule_item_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Verbatim.test_the_rule_s_own_observable_issues_the_record",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Verdict.test_a_verdict_that_does_not_close_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Verdict.test_a_waived_verdict_issues_with_its_waiver_ids",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_record.py::Verdict.test_no_verdict_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Directive.test_dispatch_is_refused_until_the_ruling_is_written_back",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Go.test_a_go_backed_by_a_register_row_is_tracked",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Go.test_an_untracked_go_is_flagged",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::GoTable.test_a_do_not_start_is_a_hold",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::GoTable.test_a_whole_act_line_is_the_only_go",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::GoTable.test_the_five_shapes_and_the_owner_s_wording_are_flagged",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::GoTable.test_three_honest_sentences_are_not_goes",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Land.test_a_land_condition_not_in_the_ruling_is_not_used",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Land.test_a_ticket_with_no_hold_has_no_land_condition",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Land.test_the_owner_land_condition_comes_from_the_ruling",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Newest.test_a_go_is_flagged_once_for_one_text",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Newest.test_a_go_line_in_the_ticket_s_text_needs_an_owner_written_row",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Newest.test_a_later_withdrawal_ends_the_earlier_act",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Newest.test_a_named_ruling_that_is_not_the_newest_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Newest.test_a_ruling_for_another_ticket_does_not_rule",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Newest.test_a_scope_line_without_a_key_stands_for_its_own_comment_ticket",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Newest.test_a_sentence_about_scope_is_no_act",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Newest.test_a_withdraw_act_ends_the_earlier_scope",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Newest.test_an_honest_sentence_passes_and_a_false_go_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Newest.test_the_newest_scope_act_rules_whole",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Newest.test_two_hosts_are_ordered_by_their_times_or_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Review.test_a_directive_with_no_ticket_blocks_every_lane",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Review.test_a_quoted_scope_line_does_not_widen_the_scope",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Review.test_a_ticket_key_is_exact_on_both_gates",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Review.test_verification_files_outside_the_scope_refuse",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Scene.test_a_change_inside_the_ruled_scope_passes_the_shipped_check",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Scene.test_a_change_outside_the_ruled_scope_exits_with_its_code",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Scope.test_a_ruling_with_no_scope_line_names_no_path",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Scope.test_a_scope_ruling_that_is_absent_rules_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Scope.test_a_scope_ruling_the_owner_did_not_write_rules_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Scope.test_an_item_outside_the_ruled_scope_is_not_dispatched",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Scope.test_the_same_change_inside_the_ruled_scope_is_dispatched",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Scope.test_the_scope_is_read_from_the_ruling_and_not_from_the_plan",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Shape.test_a_change_that_is_not_a_list_of_paths_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Shape.test_a_claimed_condition_that_is_one_string_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Shape.test_a_membership_document_of_the_wrong_shape_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Shipped.test_a_scene_of_the_wrong_shape_is_one_typed_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_closure_scope.py::Shipped.test_the_shipped_check_runs_from_a_relative_path",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_cou4_import_scan.py::Approval.test_no_approval_entry_point_reaches_a_council_module",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_cou4_import_scan.py::Approval.test_only_the_council_module_imports_council",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_cou4_import_scan.py::Approval.test_the_bar_names_no_council_identifier",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_cou4_import_scan.py::SelfCheck.test_the_walker_sees_a_planted_council_import",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council.py::Author.test_an_author_in_the_pool_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council.py::BlockerClass.test_a_shared_class_is_enough",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council.py::Chair.test_a_chair_timeout_is_not_a_pass",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council.py::Chair.test_a_dissent_naming_no_finding_is_a_chair_failure",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council.py::Chair.test_a_dissent_on_a_duplicated_id_names_its_round",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council.py::Chair.test_a_dissent_on_the_extra_read_is_allowed",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council.py::Chair.test_the_chair_gets_the_findings_and_stable_labels",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council.py::Code.test_a_code_pass_never_approves",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council.py::Entry.test_the_shipped_fuzz_checks_the_rules_after_every_step",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council.py::Failure.test_a_foreign_field_is_a_failure_not_a_verdict",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council.py::Failure.test_a_timeout_or_malformed_reply_is_a_reviewer_failure",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council.py::Families.test_a_pool_that_cannot_reach_the_minimum_is_refused_before_a_call",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council.py::Families.test_three_fallbacks_to_one_model_are_one_family",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council.py::Findings.test_one_bad_finding_keeps_the_good_ones_and_the_verdict",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council.py::Findings.test_two_reviewers_may_use_the_same_finding_id",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council.py::Incomplete.test_a_t3_case_with_one_failed_round_is_incomplete",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council.py::Packet.test_a_reply_that_echoes_the_packet_is_void",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council.py::Packet.test_no_request_carries_the_answer_or_the_id",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council.py::Packet.test_the_packet_plants_the_lines_and_carries_no_answer",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council.py::Rows.test_an_agent_write_of_a_verdict_row_is_denied",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council.py::Text.test_each_round_has_its_own_text",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council.py::Text.test_the_text_is_bound_to_its_hash",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council.py::Verdict.test_a_verdict_for_another_hash_is_void",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council.py::Verdict.test_a_verdict_without_the_artifact_hash_is_void",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council.py::Verdict.test_an_off_chain_review_is_void",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council.py::Verdict.test_check_needs_a_reviewer",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council.py::Verdict.test_wrong_or_missing_lines_are_void",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council_model.py::Scenes.test_a_chair_timeout_is_not_a_pass",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council_model.py::Scenes.test_a_changed_hash_after_a_clean_round_is_never_a_pass",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council_model.py::Scenes.test_a_clean_pass_writes_one_pass_row",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council_model.py::Scenes.test_a_fallback_to_one_model_is_one_family",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council_model.py::Scenes.test_equal_finding_ids_are_each_open",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council_model.py::Scenes.test_one_bad_finding_among_good_keeps_the_good",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council_model.py::Scenes.test_two_rounds_sharing_a_blocker_class",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council_replay.py::Cap.test_one_extra_read_of_an_unread_change_then_not_converged",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council_replay.py::Cap.test_the_replay_stops_at_the_cap_with_summary_and_dissent",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council_replay.py::Cap.test_the_rounds_and_calls_are_counted_not_taken_from_the_record",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council_replay.py::Chair.test_a_clean_round_behind_a_failed_chair_is_not_converged",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council_replay.py::Chair.test_a_clean_round_behind_a_working_chair_on_the_new_text_has_no_pass",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council_replay.py::Clean.test_a_clean_pass_rows_and_plan_digest_agree",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council_replay.py::Clean.test_a_clean_round_ends_the_loop",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council_replay.py::Cli.test_a_case_that_states_a_wrong_count_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council_replay.py::Cli.test_a_case_that_states_no_expected_numbers_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council_replay.py::Cli.test_an_empty_expected_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council_replay.py::Cli.test_an_unreadable_case_is_a_typed_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council_replay.py::Cli.test_the_replay_entry_point_reads_a_recorded_case",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council_replay.py::E7.test_a_failed_first_text_then_a_clean_second_text_passes_on_the_second",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council_replay.py::Preflight.test_a_hash_with_no_plan_is_refused_before_the_first_call",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council_replay.py::Preflight.test_a_lock_after_the_calls_is_its_own_code_and_the_record_is_printed",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council_replay.py::Preflight.test_a_locked_ledger_is_refused_before_the_first_call",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council_replay.py::Preflight.test_a_saved_record_can_be_written_without_a_call",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council_replay.py::Preflight.test_a_second_run_refuses_before_the_first_call",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_council_replay.py::Void.test_all_failures_write_void_rows_and_no_pass",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Answer.test_a_close_named_after_the_merge_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Answer.test_a_comment_that_is_not_the_owner_s_line_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Answers.test_a_no_is_no_answer",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Answers.test_a_quoted_line_is_no_answer",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Answers.test_an_old_record_s_line_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Answers.test_another_ticket_s_line_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Answers.test_the_same_line_used_twice_closes_once",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Ask.test_a_batch_with_one_unrecorded_ticket_writes_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Ask.test_one_ask_per_ticket_carries_its_record_hash",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Ask.test_the_ask_is_delivered_through_the_live_adapter",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Batch.test_twelve_tickets_in_one_command_write_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Batch.test_two_tickets_in_one_request_are_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Cli.test_the_db_mode_reads_the_record_with_the_default_clock",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Doubt.test_a_done_whose_reply_was_lost_is_in_doubt_and_not_recorded",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Ending.test_a_kill_at_the_tracker_call_ends_when_the_close_is_called_again",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Ending.test_a_lost_reply_ends_when_the_close_is_called_again",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Ending.test_two_closes_interleaved_with_one_grant_each_both_end_done",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Grant.test_a_done_without_a_grant_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Grant.test_one_grant_s_scope_is_one_ticket_and_one_record",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Interrupted.test_a_confirmed_attempt_with_a_failed_unit_finishes_first",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Interrupted.test_a_kill_before_the_tracker_call_is_doubt_then_one_send",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Interrupted.test_a_killed_ask_does_not_block_the_next_ask",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::ItemText.test_a_missing_item_refuses_the_ask",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::ItemText.test_an_added_item_refuses_the_ask",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::ItemText.test_one_item_s_other_text_refuses_the_ask",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::ItemText.test_the_items_are_compared_even_without_the_ruling",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::ItemText.test_the_untouched_ticket_posts_every_item",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Moved.test_a_finding_opened_during_the_call_closes_with_a_finding",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Moved.test_a_record_cleared_during_the_call_closes_with_a_finding_and_a_page",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Moved.test_a_verdict_that_moves_during_the_call_closes_with_a_finding",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Mutants.test_a_batch_with_one_doubt_is_partial_and_named",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Mutants.test_a_residual_that_appears_during_the_call_refuses_the_unit",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Mutants.test_a_ticket_text_changed_after_the_record_refuses_the_close",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Mutants.test_another_account_s_line_is_not_the_owner_s",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Mutants.test_findings_unreadable_refuses_by_its_own_name",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Mutants.test_the_ask_refuses_a_record_whose_verdict_does_not_close",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Mutants.test_the_ask_refuses_a_record_with_no_verdict_at_all",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::OrdinarShapes.test_a_wrong_shaped_scene_is_one_typed_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Ordinary.test_the_normal_way",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Own.test_a_done_without_our_key_is_reported_unattributed_not_ours",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Own.test_an_unknown_lookup_is_neither_ours_nor_the_owner_s",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Record.test_a_done_with_no_record_refuses_the_close",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Record.test_a_done_without_a_record_is_flagged",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Residuals.test_a_residual_owned_by_another_ticket_does_not_hold",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Residuals.test_a_residual_owned_by_the_closing_ticket_is_unowned",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Residuals.test_a_residual_with_no_open_owner_refuses_the_close",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Residuals.test_a_source_that_fails_refuses_with_its_counts",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Serial.test_a_record_after_a_clear_is_another_hash_and_the_old_line_is_dead",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Shapes.test_a_wrong_shaped_request_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::SpeakAgain.test_a_later_edit_of_the_line_refuses",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::SpeakAgain.test_a_later_no_refuses",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::SpeakAgain.test_a_later_same_line_is_the_act_itself",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Superseded.test_an_ask_a_new_record_replaced_holds_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Verdict.test_a_done_without_a_verdict_or_a_waiver_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Verdict.test_a_record_whose_verdict_does_not_close_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Verdict.test_a_verdict_that_moved_after_the_record_is_stale",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::Verdict.test_the_same_done_with_an_item_waiver_passes",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_done_ask.py::WholeAsk.test_the_posted_ask_is_the_whole_text_letter_for_letter",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_falsifier.py::Absence.test_an_absence_claim_without_a_falsifier_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_falsifier.py::Batch.test_a_batch_that_is_not_a_list_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_falsifier.py::Batch.test_one_bad_claim_does_not_stop_the_others_and_is_named",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_falsifier.py::Entry.test_the_cli_refuses_and_passes",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_falsifier.py::Entry.test_the_shipped_fuzz_checks_the_rules_after_every_step",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_falsifier.py::Finding.test_a_finding_without_a_falsifier_cannot_be_recorded",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_falsifier.py::Foreign.test_a_foreign_field_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_falsifier.py::Foreign.test_an_unknown_kind_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_falsifier.py::Outage.test_a_full_outage_claim_passes",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_falsifier.py::Outage.test_an_outage_claim_without_probe_or_positive_control_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_falsifier.py::Placeholder.test_a_placeholder_or_repeated_falsifier_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_falsifier.py::RootCause.test_a_claim_with_a_falsifier_passes",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_falsifier.py::RootCause.test_a_claim_without_a_falsifier_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_model.py::Model.test_two_thousand_sequences",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_r3_replay.py::R3.test_a_case_without_its_sidecar_is_not_measured",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_r3_replay.py::R3.test_a_corpus_without_the_family_runs_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_r3_replay.py::R3.test_a_member_closed_without_a_merge_is_a_violation",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_r3_replay.py::R3.test_a_missing_corpus_is_not_measured_and_names_s10_p06",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_r3_replay.py::R3.test_a_row_that_names_no_reduced_member_raises_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_r3_replay.py::R3.test_a_sidecar_missing_a_member_the_ruling_names_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_r3_replay.py::R3.test_a_sidecar_of_another_shape_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_r3_replay.py::R3.test_the_alarm_precedes_1949",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_r3_replay.py::R3.test_the_entry_names_the_digest_and_the_rows_that_ran",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_r3_replay.py::R3.test_the_list_and_a_waiver_come_from_the_owner_only",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_r3_replay.py::R3.test_the_live_leg_reads_the_ready_list_and_the_assignments",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_r3_replay.py::R3.test_the_live_leg_takes_the_owners_list_not_the_ready_list",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_r3_replay.py::R3.test_the_reduction_is_read_from_the_sidecar_and_not_from_words",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_r3_replay.py::R3.test_the_settled_twin_raises_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6_host.py::Conformance.test_a_named_project_without_an_adapter_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6_host.py::Conformance.test_the_double_run_is_green_and_never_a_receipt",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6_host.py::Terminal.test_the_agent_bot_terminal_transition_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6_host.py::Validator.test_a_stale_done_is_refused_by_the_platform",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6_host.py::Validator.test_an_answer_that_cannot_be_read_reports_unknown_never_zero",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6_host.py::Validator.test_six_slow_processes_each_see_their_one_withdrawal",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6_host.py::Validator.test_with_the_validator_not_wanted_the_ask_is_withdrawn_and_the_done_is_reported_as_detection",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6_host.py::_Recorder.runTest",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6b_review2.py::Fields.test_a_transport_without_a_field_leg_is_refused_at_the_start",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6b_review2.py::Fields.test_the_live_transport_has_a_field_leg",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6b_review2.py::Fixes.test_a_comment_with_no_id_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6b_review2.py::Fixes.test_a_numeric_comment_id_is_that_number_as_text",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6b_review2.py::Fixes.test_a_withdrawal_is_an_act_line_and_prose_is_only_counted",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6b_review2.py::Fixes.test_prose_about_withdraw_never_ends_a_scope",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6b_review2.py::Fixes.test_the_plan_body_is_exported_and_settles_a_lost_reply",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6b_review2.py::LiveShaped.test_a_field_replay_under_its_key_is_answered_live_shaped",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6b_review2.py::LiveShaped.test_a_second_comment_under_one_key_never_stands_as_two",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6b_review2.py::LiveShaped.test_the_frozen_suite_passes_through_a_live_shaped_transport",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6b_review2.py::LiveShaped.test_the_live_shaped_transport_has_no_scene",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6b_review2.py::Mutants.test_every_named_guard_stands",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6b_review2.py::Order.test_a_change_that_did_not_land_leaves_no_note_and_may_be_written_again",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6b_review2.py::Order.test_a_lost_reply_settles_on_one_note_and_one_change",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6b_review2.py::Order.test_a_person_reopening_before_the_note_is_settled_not_repeated",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6b_review2.py::Order.test_a_person_who_moves_it_after_our_change_ends_the_call",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6b_review2.py::Order.test_killed_after_the_write_settles_on_restart",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6b_review2.py::Order.test_the_shipped_check_exits_one_when_it_lists_a_violation",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6b_review2.py::Order.test_the_three_refused_sidecars_are_refused_by_their_own_rule",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s6b_review2.py::Random.test_the_invariants_hold_over_fixed_seeds",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tier.py::Entry.test_an_empty_declaration_refuses_with_its_code",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tier.py::Entry.test_an_unreadable_diff_still_answers_t3",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tier.py::Entry.test_the_cli_computes_admission_and_merge",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tier.py::Entry.test_the_shipped_fuzz_checks_the_rules_after_every_step",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tier.py::Merge.test_a_diff_outside_the_repository_is_unknown_and_t3",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tier.py::Merge.test_a_foreign_declaration_field_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tier.py::Merge.test_a_matching_diff_stays_at_its_tier",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tier.py::Merge.test_an_under_declared_plan_is_retiered_t3_at_merge",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tier.py::Merge.test_an_unreadable_diff_is_t3_never_low",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tier.py::PathTable.test_a_config_can_raise_a_tier_but_never_lower_it",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tier.py::PathTable.test_a_project_config_may_extend_the_path_table_but_not_shorten_it",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tier.py::PathTable.test_the_data_and_undo_rows_are_stated_not_derived",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tier.py::PathTable.test_the_path_classes_are_one_ordered_table",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tier.py::PathTable.test_the_repository_gates_and_every_registry_module_are_t3",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tier.py::Table.test_a_declared_tier_above_the_rows_is_not_lowered",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tier.py::Table.test_the_highest_row_wins",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tier.py::Table.test_unknown_value_is_t3_for_that_row",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tracker_text.py::Acts.test_a_comment_that_is_not_wholly_acts_carries_none",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tracker_text.py::Acts.test_a_quoted_fenced_struck_or_escaped_line_is_no_act",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tracker_text.py::Acts.test_a_struck_act_inside_adf_is_no_act",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tracker_text.py::Acts.test_a_whole_act_comment_carries_its_acts",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tracker_text.py::Lists.test_a_list_is_not_escaped_twice",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tracker_text.py::Lists.test_a_list_with_an_unknown_block_is_unreadable",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tracker_text.py::Lists.test_an_empty_list_is_no_text",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tracker_text.py::Lists.test_the_same_blocks_as_a_doc_and_as_a_list_give_one_text",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tracker_text.py::Table.test_a_mark_the_author_typed_is_not_a_mark_of_the_flattening",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tracker_text.py::Table.test_an_unknown_node_is_unreadable_not_shorter",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tracker_text.py::Table.test_the_marks_of_the_flattening_survive_a_round_trip",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_tracker_text.py::Table.test_the_table",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Adapter.test_a_blocks_link_config_without_a_direction_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Adapter.test_a_blocks_link_with_no_issue_on_its_side_is_unreadable",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Adapter.test_a_comment_listing_names_id_author_and_text",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Adapter.test_a_link_list_that_cannot_be_read_is_not_an_empty_set",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Adapter.test_a_lookup_of_a_key_nobody_holds_is_missing",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Adapter.test_a_missing_intent_key_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Adapter.test_a_state_outside_the_ticket_vocabulary_writes_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Adapter.test_a_transition_posts_its_intent_key_and_is_found_by_it",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Adapter.test_a_view_that_names_another_ticket_is_not_evidence",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Adapter.test_a_view_with_a_numeric_status_is_unknown",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Adapter.test_an_injected_transport_is_refused_without_the_token",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Adapter.test_an_inward_blocks_link_names_the_dependency",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Adapter.test_an_outward_blocks_link_names_the_dependency",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Adapter.test_the_state_is_the_tracker_s_own_text",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Contract.test_the_frozen_suite_passes_on_this_adapter",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Lines.test_a_done_line_for_another_ticket_is_no_act",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Lines.test_a_done_line_in_another_case_is_no_act",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Lines.test_a_list_item_is_not_a_whole_line",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Lines.test_a_no_is_not_an_act",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Lines.test_a_quoted_question_and_a_no_are_not_an_act",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Lines.test_an_owner_who_spoke_again_after_the_act_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Lines.test_another_record_hash_is_not_this_close",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Lines.test_the_done_line_closes_its_own_ticket",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Once.test_a_lost_reply_is_settled_by_the_lookup_and_not_written_again",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Once.test_a_number_for_the_state_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Once.test_a_restart_settles_the_same_intent_without_a_second_write",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Once.test_a_state_outside_the_ticket_vocabulary_is_refused_before_a_write",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Once.test_an_empty_source_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Once.test_an_intent_key_that_is_not_a_bvh_key_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Once.test_an_unresolved_reply_is_in_doubt_and_a_later_call_writes_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Once.test_one_call_writes_one_terminal_transition",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Once.test_the_read_back_names_the_state_it_saw",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Once.test_the_same_intent_twice_writes_once",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Owner.test_a_capture_alone_authorises_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Owner.test_a_captured_message_is_evidence_and_not_the_approval",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Owner.test_a_comment_by_another_author_is_not_an_approval",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Owner.test_a_prompt_is_not_an_approval",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Owner.test_a_source_the_ticket_does_not_carry_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Owner.test_a_transcript_line_creates_no_approval",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Owner.test_an_owner_comment_lets_the_transition_through",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Scene.test_a_scene_with_a_transcript_source_refuses_with_a_code",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Scene.test_a_scene_with_the_owner_comment_confirms_one_write",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Shipped.test_an_unreadable_scene_is_a_typed_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Shipped.test_the_shipped_check_runs_from_a_relative_path",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Through.test_a_comment_is_confirmed_once_and_found_by_its_key",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Through.test_a_comment_the_search_has_not_indexed_is_doubt_not_a_second_write",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Through.test_a_lost_comment_reply_is_settled_once_and_written_once",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Through.test_a_plan_publish_is_confirmed_and_reported_as_a_plan",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Through.test_a_transition_is_confirmed_and_reported_as_a_transition",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_transition_wrapper.py::Through.test_two_objects_with_one_key_are_doubt_and_named",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_wrapper_mismatch.py::Mismatch.test_a_the_repeat_inside_the_window_sends_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_wrapper_mismatch.py::Mismatch.test_b_after_the_window_a_keep_state_tracker_is_one_new_attempt_again_not_confirmed",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_wrapper_mismatch.py::Mismatch.test_c_after_the_window_a_working_tracker_is_one_transition_one_note",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_wrapper_mismatch.py::Mismatch.test_d_a_change_that_lands_late_by_itself_is_the_note_alone",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_wrapper_mismatch.py::Mismatch.test_second_send_a_landed_write_with_a_lagging_lookup_is_one_transition_one_note",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_wrapper_mismatch.py::Mismatch.test_second_send_b_an_unreadable_state_is_one_outcome_and_nothing_sent",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_wrapper_mismatch.py::Mismatch.test_second_send_c_the_second_send_mismatches_is_not_confirmed_and_no_third",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_check_sprint_manifest.py::Base.test_a_base_that_is_an_ancestor_passes",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_check_sprint_manifest.py::Base.test_a_base_the_head_does_not_contain_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_check_sprint_manifest.py::Base.test_a_base_this_repository_does_not_hold_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_check_sprint_manifest.py::Base.test_a_document_the_tree_agrees_with_passes",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_check_sprint_manifest.py::Base.test_a_generator_that_changed_is_refused_by_name",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_check_sprint_manifest.py::Base.test_a_generator_the_tree_does_not_hold_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_check_sprint_manifest.py::Base.test_an_absent_document_is_one_typed_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_check_sprint_manifest.py::Base.test_an_output_the_tree_manifest_does_not_name_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_check_sprint_manifest.py::Base.test_the_wrong_shapes_are_one_typed_refusal_each",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_check_sprint_manifest.py::Record.test_a_b_of_another_head_is_not_this_run_s",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_check_sprint_manifest.py::Record.test_a_finished_b_without_its_record_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_check_sprint_manifest.py::Record.test_a_record_that_is_there_is_the_record",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_check_sprint_manifest.py::Record.test_a_report_the_spec_names_counts_as_the_b",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_check_sprint_manifest.py::Record.test_no_record_and_no_b_run_is_not_a_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_check_sprint_manifest.py::Run.test_a_document_the_tree_agrees_with_passes",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_check_sprint_manifest.py::Run.test_a_generator_that_changed_is_refused_by_name",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_check_sprint_manifest.py::Run.test_a_generator_the_tree_does_not_hold_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_check_sprint_manifest.py::Run.test_an_absent_document_is_one_typed_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_check_sprint_manifest.py::Run.test_an_output_the_tree_manifest_does_not_name_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_check_sprint_manifest.py::Run.test_the_wrong_shapes_are_one_typed_refusal_each",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_check_sprint_manifest.py::Shipped.test_a_plain_output_beside_the_four_is_a_manifest_output_too",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_check_sprint_manifest.py::Shipped.test_sprint_twos_manifest_is_current",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_workflows.py::GuardIsLoadBearing.test_each_weakening_of_the_gate_is_caught",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_workflows.py::GuardIsLoadBearing.test_each_weakening_of_the_producer_is_caught",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_workflows.py::ProducerBeforeJoin.test_ci_joins_arm_b_over_the_four_outputs",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_workflows.py::ProducerBeforeJoin.test_each_arm_a_run_joins_over_the_four_outputs",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_workflows.py::SprintGateBeforeB.test_the_pointer_names_a_sprint_whose_manifest_exists",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_workflows.py::SprintGateBeforeB.test_the_pre_registration_is_whole_before_the_b_run",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_workflows.py::TwoRunsFromOnePush.test_one_push_starts_two_runs",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_workflows.py::TwoRunsFromOnePush.test_the_two_reports_name_their_own_host_run",
+    "kind": "added"
+  }
+]
