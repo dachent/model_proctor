@@ -181,11 +181,18 @@ class World:
         return None if row is None else row["sid"]
 
     def lane_session(self):
-        """The session the host holds for the lane, if it holds one."""
+        """The lane's session: the one the host holds, else the newest row.
+
+        A marker names the session whose process ended, and that session may be
+        off the host already — the ledger's row still names it (Z1).
+        """
         for sid, one in self.host.sessions.items():
             if (one.get("metadata") or {}).get("lane") == LANE:
                 return sid
-        return None
+        row = self.conn.execute(
+            "SELECT sid FROM sessions WHERE lane=? ORDER BY rowid DESC LIMIT 1",
+            (LANE,)).fetchone()
+        return None if row is None else row["sid"]
 
     def comments(self):
         return list(self.tracker.comments.get(TICKET, ()))
@@ -512,6 +519,7 @@ def actions():
     def kill(world, point="create"):
         undo = None
         world.hostile += 1
+        world.honest = 0
         try:
             try:
                 undo = _kill_at(world, point)
@@ -527,6 +535,7 @@ def actions():
     def lost(world, when="after"):
         """The create's reply lost before the act, or after it landed."""
         world.hostile += 1
+        world.honest = 0
         world.host.lose_on = ("create", when)
         try:
             world.governor.run_tick()
@@ -536,6 +545,7 @@ def actions():
     def late(world):
         """A create that lands only after a few listings have gone by."""
         world.hostile += 1
+        world.honest = 0
         world.host.delay_listings = 6
         try:
             world.governor.run_tick()
@@ -545,12 +555,14 @@ def actions():
     def gone(world):
         """The host has lost the lane's session (a deleted idle session)."""
         world.hostile += 1
+        world.honest = 0
         for sid, one in list(world.host.sessions.items()):
             if (one.get("metadata") or {}).get("lane") == LANE:
                 world.host.delete(sid)
 
     def down(world):
         world.hostile += 1
+        world.honest = 0
         world.host.outage = True
 
     def up(world):
@@ -558,6 +570,7 @@ def actions():
 
     def restart(world):
         world.hostile += 1
+        world.honest = 0
         world.host.restart()
 
     def marker(world, kind="good", sid=None):
@@ -605,6 +618,7 @@ def actions():
     def refuse(world, route="prompt"):
         """The host refuses one call of this route, then answers again."""
         world.hostile += 1
+        world.honest = 0
         world.host.error = (40001, "the host will not take it")
         world.host.error_on = route
 
