@@ -465,6 +465,10 @@ def filter_ask(ask, context, *, done_module=None, command_runner=None):
         routing = _setting_check(one, context)
         if routing is not None:
             routed.append(routing)
+            one = dict(one)
+            one["text"] = ("%s (the setting %s changes from %r to %r; why: %s)"
+                           % (one["text"], routing["setting"], routing["old"],
+                              routing["new"], routing["why"]))
         kept.append(one)
     blocker = _blocker(ask, "filter")
     command = None

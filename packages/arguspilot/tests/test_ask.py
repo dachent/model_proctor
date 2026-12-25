@@ -198,6 +198,7 @@ class Filter(unittest.TestCase):
         self.assertEqual(out["routed"][0]["setting"], "branch_restrictions")
         self.assertEqual(out["routed"][0]["old"], "one approver")
         self.assertIn("Change the branch restriction", out["rendered"])
+        self.assertIn("from 'one approver' to 'two approvers'", out["rendered"])
 
     def test_a_missing_foreign_setting_is_not_an_ask(self):
         question = self.question(
