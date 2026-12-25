@@ -1007,16 +1007,15 @@
       ],
       "carried": [
         "S1b: deleting `incidents.json` reads as no incidents; after the import the source is recorded and a deletion is refused",
-        "HELD: routing `core/incidents.py`'s call sites to the gate is outside the approved S2 scope (`docs/steps/S2.md` raises it under AUT-4); the import and the gate land, the call-site change waits for the owner's ruling"
+        "HELD: routing `core/incidents.py`'s call sites to the gate was outside the approved S2 scope (`docs/steps/S2.md` raises it under AUT-4); the import and the gate landed, and the call-site change waited for the owner's ruling, which was given on 2026-12-24 and landed in step S2-P11-B (`docs/steps/S2-P11-B.md`)"
       ],
       "files": [
         "core/incidents_migrate.py",
         "core/tests/test_incidents_migrate.py"
       ],
-      "held": true,
       "id": "P11",
       "interface": "STO-4's store, migrated",
-      "name": "The incident store onto control.db (held at the call sites)",
+      "name": "The incident store onto control.db",
       "needs": [
         "S2-IF"
       ],
