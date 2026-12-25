@@ -8,39 +8,46 @@ source is read through the module that owns it and is `read`, `failed` or
 
 | source | read through | a residual is |
 |---|---|---|
-| open incidents of this lane | `incidents_store.open_incidents` | one incident of the ticket's lane, or of a lane the store cannot name |
+| open incidents of this lane | `incidents_store.open_incidents` | one of the ticket's lane, or of a lane the store cannot name |
 | unsettled remote writes | `RemoteWriter.pending` (LED-4) | one intent still INTENDED, WRITTEN or OUTCOME_UNKNOWN |
-| held leases of this lane or its session | `LeaseStore.held` (STO-2) | one lease this lane holds |
+| held leases of this lane or its session | `LeaseStore.held` (STO-2) | one lease this lane holds, by scope or owner |
 | an unaccepted restore | `resume.unaccepted_restore` (LED-1) | the drill id |
 | open findings | `closure_store.open_findings` (CLO-3) | a finding with no open owning ticket besides this one |
-| the ticket's branch | `git ls-remote` + `git status` (CLO-2) | uncommitted work; a last commit no remote has; a branch gone before its commit landed |
-| red checks of the landed commit | `CodeHost.runs_for_commit` / `read_run` (CLO-5) | a red check with no later green run of the same check on the same tree |
+| the ticket's branch | `git` (CLO-2) | uncommitted work; a head no remote has; a head the landed commit does not contain |
+| the runs of the landed commit | `CodeHost.runs_for_commit` / `read_run` (CLO-5) | a red check with no later green run of the same check on the same tree |
 
 **The ticket.** It must be in the ledger, compared exactly as the ledger spells
-it: a key it does not hold is `ticket_unknown`, never a clean set in lower case
-(B2). Its **lane** and **branch** come from the ledger too — the lane from the
-session slot of its last run, the branch from the ticket's own row — never from
-the caller's worktree (B4, N6). If the ledger cannot name the lane, the lane
-sources are `not_given` and the check refuses rather than guessing.
+it: a key it does not hold is `ticket_unknown`, never a clean set in lower case.
+Its **lane** and **branch** come from the ledger — the branch from the ticket's
+row, the lane from the session slot of its **latest** run, and only that run: a
+ticket whose latest run has no session has no lane, and an older run never
+answers for it (`not_given`, refused). Both are written by `Ledger.bind_run`.
 
-**Ownership (B1).** The ticket being closed owns nothing here: its own residuals
-are exactly what this check exists to refuse. A residual is owned only by
-**another** ticket that exists and is not `DONE`.
+**Ownership.** The ticket being closed owns nothing here: its own residuals are
+exactly what this check exists to refuse. A residual is owned only by **another**
+ticket that exists and is not `DONE`. One refusal per unowned residual.
 
-**One refusal per unowned residual**, and a residual that names a ticket the
-ledger does not hold refuses on its own.
-
-**Counts (CTL-2).** `found`, `read` and `failed` over the sources; a failed source
-refuses with the counts, a source that was not given refuses as well — a check
-that cannot read the run history or the branch cannot certify the set. Files the
-close request rests on are read through `gate_base.read_required`, so one
-readable file among unreadable ones fails with the counts.
+**Green is one word.** A run is clean only when its status is `GREEN` from
+`core/merge_train.py`; `RED` gives the red checks, and every other word — a word
+nobody knows, a run with no job names, no run at all — is a residual or
+`not_given`, never a pass.
 
 **Time is the order (B5).** A healing run must be another run of the *same*
-check, green, on the *same* tree as the one that failed, and it must have
-**started after** it: `RunView.started_at` (S-PLN-A's field), `None` = unknown =
-refused. The run that failed must really have failed and really have run that
-check.
+check, green, on the *same* tree, and it must have **started after** the one that
+failed: `RunView.started_at`, `None` = unknown = refused.
+
+**The two reads that are not the database.** The worktree read and the run read
+are network calls. Both can be **handed in** (`read_branch`, `read_runs`): a
+caller that closes inside one unit makes them before it, hands them in, and reads
+them again after (N2, N3). `repo` is the worktree path and `run_repo` the
+`owner/name` the host names a repository by; they are two arguments because they
+are two things.
+
+**Counts (CTL-2).** `found`, `read` and `failed` over the sources; a failed source
+refuses with the counts and a source that was not given refuses as well. A git
+read that cannot answer is a **failed** source with its reason ("cannot tell"),
+never "not contained". Files the request rests on are read through
+`gate_base.read_required`.
 
 Stdlib only, Python 3.10.
 """
@@ -65,6 +72,7 @@ import gate_base  # noqa: E402
 import incidents_store  # noqa: E402
 import ledger as ledger_module  # noqa: E402
 import lease_store as lease_module  # noqa: E402
+import merge_train  # noqa: E402
 import remote_writes  # noqa: E402
 import resume  # noqa: E402
 import state_schema as schema  # noqa: E402
@@ -72,7 +80,13 @@ import state_schema as schema  # noqa: E402
 INTERFACE = "ClosureResidual"
 SOURCE_STATES = ("read", "failed", "not_given")
 RESIDUAL_KINDS = ("incident", "remote_write", "lease", "restore", "findings",
-                  "uncommitted_work", "unpushed_commit", "healed_check")
+                  "uncommitted_work", "unpushed_commit", "run_not_green",
+                  "healed_check")
+#: The host's words, from the one place core holds them (`merge_train`): a run is
+#: clean only on GREEN; RED names the checks that failed; anything else is
+#: neither and is reported as such (B1).
+GREEN = merge_train.GREEN
+RED = merge_train.RED
 GIT_TIMEOUT = 120
 SHA = re.compile(r"^[0-9a-f]{40}$")
 BRANCH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
@@ -175,20 +189,12 @@ def _row(conn, sql, args, call):
                               f"{type(exc).__name__}: {exc}") from None
 
 
-def _rows(conn, sql, args, call):
-    try:
-        return conn.execute(sql, args).fetchall()
-    except sqlite3.Error as exc:
-        raise ResidualRefused(call, "store_unreadable",
-                              f"{type(exc).__name__}: {exc}") from None
-
-
 def ticket_of(conn, ticket):
-    """The ticket as the ledger spells it, with its lane and branch (B2, B4, N6).
+    """The ticket as the ledger spells it, with its lane and branch.
 
-    The lane is the one of the session slot that ran the ticket's latest run: the
-    ledger is the only place a lane is written down, and a lane it cannot name is
-    `None` — which the callers turn into `not_given`, never into a guess.
+    The lane is taken from the session slot of the ticket's **latest** run and
+    from no earlier one: a run that has no session leaves the lane unknown, and
+    unknown is answered as such, never with another run's lane (B5).
     """
     if not isinstance(ticket, str) or not ticket.strip():
         raise ResidualRefused("check", "ticket_unknown",
@@ -201,39 +207,39 @@ def ticket_of(conn, ticket):
             "check", "ticket_unknown",
             f"the ledger holds no ticket {ticket!r}; a close is certified for the "
             f"key the ledger carries, in its own letters (B2)")
-    lane, session_id = None, None
-    runs = _rows(conn, "SELECT session_id FROM runs WHERE ticket_key=? AND "
-                       "session_id IS NOT NULL AND session_id != '' "
-                       "ORDER BY attempt_no DESC, rowid DESC", (ticket,), "lane")
-    for run in runs:
-        session_id = run["session_id"]
+    lane = None
+    latest = _row(conn, "SELECT session_id FROM runs WHERE ticket_key=? "
+                        "ORDER BY attempt_no DESC, rowid DESC LIMIT 1",
+                  (ticket,), "lane")
+    session_id = None
+    if latest is not None:
+        session_id = (latest["session_id"] or "").strip() or None
+    if session_id:
         slot = _row(conn, "SELECT lane FROM slot_leases WHERE session_id=? "
                           "ORDER BY taken_at DESC, rowid DESC LIMIT 1",
                     (session_id,), "lane")
         if slot is not None:
-            lane = slot["lane"]
-            break
+            lane = (slot["lane"] or "").strip() or None
     return Ticket(key=row["key"], state=row["state"], branch=row["branch"],
                   lane=lane, session_id=session_id)
 
 
 def _owned(conn, owner, ticket):
-    """Another ticket that exists and is not DONE owns the residual (B1)."""
+    """Another ticket that exists and is not DONE owns the residual."""
     if not isinstance(owner, str) or not owner.strip():
         return False
     if owner == ticket:
-        return False          # the closing ticket owns nothing (B1)
+        return False          # the closing ticket owns nothing
     row = _row(conn, "SELECT state FROM tickets WHERE key=?", (owner,),
                "ownership")
     return row is not None and row["state"] != "DONE"
 
 
 # ---------------------------------------------------------------------------
-# The sources.
+# The sources that are the store's.
 # ---------------------------------------------------------------------------
 
 def _incidents(conn, ticket, sources, residuals):
-    """This lane's incidents, and those whose lane the store cannot name (B4)."""
     if ticket.lane is None:
         sources.append(Source("incidents", "not_given",
                               "the ledger names no lane for this ticket, so its "
@@ -246,7 +252,7 @@ def _incidents(conn, ticket, sources, residuals):
                               f"{type(exc).__name__}: {exc}"))
         return
     mine = [row for row in rows
-            if row.get("lane") in (ticket.lane, None, "")]
+            if (row.get("lane") or "").strip() in (ticket.lane, "")]
     sources.append(Source("incidents", "read",
                           f"{len(mine)} of {len(rows)} open in this lane",
                           len(mine)))
@@ -281,25 +287,29 @@ def _remote_writes(path, conn, ticket, sources, residuals):
             f"{intent.kind} for {intent.target!r} is {intent.state} (LED-4)"))
 
 
-def _scope_of(lease):
-    scope = getattr(lease, "scope", "") or ""
-    return str(scope).replace("\\", "/").rstrip("/")
-
-
 def _is_this_lane(lease, ticket):
-    """A lease this lane holds: its session's, or one whose scope names the lane."""
-    scope = _scope_of(lease)
-    if ticket.session_id and getattr(lease, "kind", None) == "session" \
-            and scope == ticket.session_id:
+    """By scope **or** owner: the session's, or one whose scope/owner names the lane.
+
+    The letters are folded the way the lease store folds a session and a scope, so
+    a session id in another case is the same session (B5).
+    """
+    scope = str(getattr(lease, "scope", "") or "").replace("\\", "/").rstrip("/")
+    owner = str(getattr(lease, "owner_id", "") or "").replace("\\", "/").rstrip("/")
+    session = (ticket.session_id or "").strip()
+    lane = (ticket.lane or "").strip()
+
+    def folds(value, wanted):
+        if not wanted or not value:
+            return False
+        left, right = value.casefold(), wanted.casefold()
+        return left == right or left.endswith("/" + right)
+
+    if session and (folds(scope, session) or folds(owner, session)):
         return True
-    lane = ticket.lane
-    if not lane:
-        return False
-    return scope == lane or scope.endswith("/" + lane)
+    return bool(lane and (folds(scope, lane) or folds(owner, lane)))
 
 
 def _leases(path, ticket, sources, residuals):
-    """This lane's leases, not everybody's (B4)."""
     if ticket.lane is None:
         sources.append(Source("leases", "not_given",
                               "the ledger names no lane for this ticket, so its "
@@ -317,8 +327,8 @@ def _leases(path, ticket, sources, residuals):
     for lease in mine:
         residuals.append(Residual(
             "lease", lease.lease_id, None, False,
-            f"{lease.kind} on {lease.scope!r} is held until its owner releases "
-            f"it (STO-2)"))
+            f"{lease.kind} on {lease.scope!r} is held by {lease.owner_id!r} until "
+            f"its owner releases it (STO-2)"))
 
 
 def _restore(conn, sources, residuals):
@@ -357,44 +367,52 @@ def _findings(conn, ticket, sources, residuals):
 
 
 # ---------------------------------------------------------------------------
-# The worktree and the remote.
+# The worktree and its branch.
 # ---------------------------------------------------------------------------
 
 def _git(repo, *args):
+    """(ok, output-or-reason): a git that cannot answer is never a "no"."""
     try:
         run = subprocess.run(["git", "-C", str(repo), *args],
                              capture_output=True, text=True,
                              timeout=GIT_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise ResidualRefused("remote_branch", "store_unreadable",
-                              f"{type(exc).__name__}: {exc}") from None
+        return False, f"git {args[0]} did not answer: {type(exc).__name__}: {exc}"
     if run.returncode != 0:
-        raise ResidualRefused(
-            "remote_branch", "store_unreadable",
-            (run.stderr or run.stdout).strip()[-300:] or f"git {args[0]} failed")
-    return (run.stdout or "").strip()
-
-
-def _git_ok(repo, *args):
-    """(True, output) when git succeeded, (False, why) when it refused."""
-    try:
-        run = subprocess.run(["git", "-C", str(repo), *args],
-                             capture_output=True, text=True,
-                             timeout=GIT_TIMEOUT)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return False, f"{type(exc).__name__}: {exc}"
-    if run.returncode != 0:
-        return False, (run.stderr or run.stdout).strip()[-300:]
+        detail = (run.stderr or run.stdout).strip().splitlines()
+        return False, f"git {args[0]} refused: {detail[-1] if detail else ''}"
     return True, (run.stdout or "").strip()
 
 
-def worktree_state(repo, branch, landed_commit=None):
-    """(head, remote_sha, dirty, complete_without_the_branch).
+def _git_code(repo, *args):
+    """(returncode, stdout, stderr) — for git's own three-way answers."""
+    try:
+        run = subprocess.run(["git", "-C", str(repo), *args],
+                             capture_output=True, text=True,
+                             timeout=GIT_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return -1, "", f"{type(exc).__name__}: {exc}"
+    return run.returncode, (run.stdout or "").strip(),         (run.stderr or "").strip()
 
-    `branch` is the one the **ledger** names (N6), not whatever the worktree is
-    on. A branch the remote no longer has is complete when the landed commit is
-    already contained in the remote's head: that is a branch deleted after its
-    merge, not work lost.
+
+def _cannot_tell(why):
+    return ResidualRefused(
+        "remote_branch", "store_unreadable",
+        f"cannot tell: {why}")
+
+
+def worktree_state(repo, branch, landed_commit=None):
+    """(head, remote_sha, dirty, complete) for the ledger's branch (B2, B3).
+
+    `head` is `refs/heads/<branch>` of the worktree — the branch the **ledger**
+    names, never whatever the worktree happens to stand on. `complete` is true
+    only when that head is contained in the **landed commit**: a branch deleted at
+    the remote after its merge changes nothing about that, and a local commit the
+    landed commit does not contain is unpushed work whatever the remote holds.
+
+    The objects needed are fetched first, bounded to the ticket's branch and the
+    remote's own head. A git that cannot answer is `cannot tell` — a **failed**
+    source with its reason, never "not contained" (B3).
     """
     if not repo:
         raise ResidualRefused("remote_branch", "sources_not_given",
@@ -412,59 +430,71 @@ def worktree_state(repo, branch, landed_commit=None):
         raise ResidualRefused(
             "remote_branch", "sources_not_given",
             f"the landed commit is 40 lower-case hex, not {landed_commit!r} (N7)")
-    head = _git(repo, "rev-parse", "HEAD")
-    dirty = bool(_git(repo, "status", "--porcelain"))
-    remote = _git(repo, "ls-remote", "origin", "refs/heads/%s" % branch)
+    # bounded: this branch and the remote's head, nothing else
+    _git(repo, "fetch", "--quiet", "--no-tags", "origin",
+         "+refs/heads/%s:refs/remotes/origin/%s" % (branch, branch),
+         "HEAD")
+    ok, head = _git(repo, "rev-parse", "--verify", "--quiet",
+                    "refs/heads/%s" % branch)
+    if not ok or not SHA.fullmatch(head):
+        raise ResidualRefused(
+            "remote_branch", "store_unreadable",
+            f"the worktree has no branch {branch!r} (the ledger's branch)")
+    ok, status = _git(repo, "status", "--porcelain")
+    if not ok:
+        raise _cannot_tell(status)
+    dirty = bool(status)
+    ok, remote = _git(repo, "ls-remote", "origin", "refs/heads/%s" % branch)
+    if not ok:
+        raise _cannot_tell(remote)
     sha = remote.split()[0] if remote.split() else ""
     complete = False
-    if not sha and landed_commit:
-        ok, remote_head = _git_ok(repo, "ls-remote", "origin", "HEAD")
-        tip = remote_head.split()[0] if ok and remote_head.split() else ""
-        if tip:
-            contained, _why = _git_ok(repo, "merge-base", "--is-ancestor",
-                                      landed_commit, tip)
-            complete = contained
+    if landed_commit:
+        # git answers this three ways: 0 contained, 1 not contained, anything
+        # else is git unable to answer — and that is never "not contained" (B3)
+        code, _out, why = _git_code(repo, "merge-base", "--is-ancestor", head,
+                                    landed_commit)
+        if code == 0:
+            complete = True
+        elif code != 1:
+            raise _cannot_tell(why or f"git merge-base exited {code}")
     return head, sha, dirty, complete
 
 
-def _branch(repo, ticket, landed_commit, sources, residuals, reader=None):
-    if reader is None:
-        if not repo:
-            sources.append(Source("remote_branch", "not_given",
-                                  "no worktree was given"))
-            return
-        reader = lambda: worktree_state(  # noqa: E731
-            repo, ticket.branch, landed_commit)
-    try:
-        head, sha, dirty, complete = reader()
-    except ResidualRefused as exc:
-        # an input the caller did not give is `not_given`; a read that failed is
-        # `failed`, and both refuse (CTL-2)
+def _branch(ticket, sources, residuals, outcome):
+    """The worktree read, already made (N7: git is called once per check)."""
+    if outcome is None:
+        sources.append(Source("remote_branch", "not_given",
+                              "no worktree was given"))
+        return
+    kind, value = outcome
+    if kind == "refused":
         sources.append(Source("remote_branch",
-                              "not_given" if exc.code == "sources_not_given"
-                              else "failed", exc.detail))
+                              "not_given" if value.code == "sources_not_given"
+                              else "failed", value.detail))
         return
-    except Exception as exc:
+    if kind == "error":
         sources.append(Source("remote_branch", "failed",
-                              f"{type(exc).__name__}: {exc}"))
+                              f"{type(value).__name__}: {value}"))
         return
+    head, sha, dirty, complete = value
     if not SHA.fullmatch(str(head)):
         sources.append(Source("remote_branch", "failed",
                               f"the worktree's head is not a commit: {head!r}"))
         return
     sources.append(Source("remote_branch", "read",
-                          f"{ticket.branch} at {sha or 'no such branch'}",
-                          1))
+                          f"{ticket.branch} at {sha or 'no such branch'}", 1))
     if dirty:
         residuals.append(Residual(
             "uncommitted_work", head, None, False,
             "the worktree holds changes that are in no commit (CLO-2)"))
+    if complete:
+        return
     if not sha:
-        if not complete:
-            residuals.append(Residual(
-                "unpushed_commit", head, None, False,
-                f"branch {ticket.branch!r} is on no remote and the landed commit "
-                f"is not on the remote's head either (CLO-2)"))
+        residuals.append(Residual(
+            "unpushed_commit", head, None, False,
+            f"branch {ticket.branch!r} is on no remote and the landed commit "
+            f"does not contain {head} (CLO-2)"))
     elif sha != head:
         residuals.append(Residual(
             "unpushed_commit", head, None, False,
@@ -472,115 +502,40 @@ def _branch(repo, ticket, landed_commit, sources, residuals, reader=None):
 
 
 # ---------------------------------------------------------------------------
-# The red checks and the claims that they healed.
+# The runs of the landed commit.
 # ---------------------------------------------------------------------------
 
-def healed(host, repo, check, failed_run_id):
-    """(run id, reason): a later green run of the same check on the same tree.
-
-    B5: the named run must really be a failed run of that check, and the green
-    run must be another run on the same tree that **started after** it. The time
-    is `RunView.started_at`; `None` is unknown, and unknown is refused — a run
-    that cannot say when it started cannot say it came after.
-    """
-    failed = host.read_run(failed_run_id)
-    if getattr(failed, "status", None) != "failed":
-        return None, (f"run {failed_run_id} is {getattr(failed, 'status', None)!r}"
-                      f", not a failed run")
-    if check not in tuple(getattr(failed, "jobs", ()) or ()):
-        return None, f"run {failed_run_id} did not run {check}"
-    started = getattr(failed, "started_at", None)
-    if not started:
-        return None, (f"run {failed_run_id} does not say when it started, so "
-                      f"nothing can be shown to come after it")
-    for run in host.runs_for_commit(repo, failed.sha):
-        if run.run_id == failed.run_id:
-            continue
-        if getattr(run, "status", None) != "success":
-            continue
-        if check not in tuple(getattr(run, "jobs", ()) or ()):
-            continue
-        if getattr(run, "sha", None) != getattr(failed, "sha", None):
-            continue
-        later = getattr(run, "started_at", None)
-        if not later or str(later) <= str(started):
-            continue
-        return run.run_id, None
-    return None, (f"{check} failed in run {failed_run_id} and no later run of it "
-                  f"passed on that tree (CLO-5)")
+def _jobs(run):
+    return tuple(getattr(run, "jobs", ()) or ())
 
 
-def _red_claims(host, repo, landed_commit):
-    """Every red check of the landed commit, as (check, failed run id) (B6)."""
+def _run_walks(runs, residuals):
+    """Every red check of the landed commit, and every run that is not green."""
     claims = []
-    for run in host.runs_for_commit(repo, landed_commit):
-        if getattr(run, "status", None) != "failed":
+    for run in runs:
+        status = getattr(run, "status", None)
+        jobs = _jobs(run)
+        if status == RED:
+            if not jobs:
+                residuals.append(Residual(
+                    "run_not_green", run.run_id, None, False,
+                    "the run is red and names no job, so no check is shown red "
+                    "either"))
+                continue
+            for job in jobs:
+                claims.append((job, run))
             continue
-        for job in tuple(getattr(run, "jobs", ()) or ()):
-            claims.append((job, run.run_id))
+        if status == GREEN:
+            if not jobs:
+                residuals.append(Residual(
+                    "run_not_green", run.run_id, None, False,
+                    "a green run that names no job certifies no check"))
+            continue
+        residuals.append(Residual(
+            "run_not_green", run.run_id, None, False,
+            f"the run's status is {status!r}, which is neither {GREEN!r} nor "
+            f"{RED!r}: it is not green (B1)"))
     return claims
-
-
-def _healed(host, repo, claims, landed_commit, sources, residuals):
-    """Read the red checks of the landed commit, claimed or not (B6)."""
-    if host is None:
-        sources.append(Source("healed", "not_given",
-                              "no code host was given, so the red checks of the "
-                              "landed commit are not looked at"))
-        return
-    if not landed_commit or not SHA.fullmatch(str(landed_commit)):
-        sources.append(Source("healed", "not_given",
-                              "no landed commit was given, so the runs to read "
-                              "are unknown"))
-        return
-    read = 0
-    checked = set()
-    try:
-        for check, failed_run_id in _red_claims(host, repo, landed_commit):
-            if (check, failed_run_id) in checked:
-                continue
-            checked.add((check, failed_run_id))
-            read += 1
-            run_id, why = healed(host, repo, check, failed_run_id)
-            if run_id:
-                continue
-            residuals.append(Residual("healed_check", check, None, False, why))
-    except Exception as exc:
-        sources.append(Source("healed", "failed",
-                              f"the runs of {landed_commit} cannot be read: "
-                              f"{type(exc).__name__}: {exc}"))
-        return
-    for claim in claims:
-        if not isinstance(claim, (list, tuple)) or len(claim) != 2:
-            residuals.append(Residual(
-                "healed_check", str(claim), None, False,
-                f"{claim!r} is not (check, failed run id), so nothing shows it "
-                f"is green (CLO-5)"))
-            continue
-        check, failed_run_id = claim
-        if not isinstance(check, str) or not check.strip() or \
-                not isinstance(failed_run_id, str) or not failed_run_id.strip():
-            residuals.append(Residual(
-                "healed_check", str(claim), None, False,
-                f"{claim!r} does not name a check and a run, so nothing shows "
-                f"it is green (CLO-5)"))
-            continue
-        if (check, failed_run_id) in checked:
-            continue
-        checked.add((check, failed_run_id))
-        read += 1
-        try:
-            run_id, why = healed(host, repo, check, failed_run_id)
-        except Exception as exc:
-            residuals.append(Residual(
-                "healed_check", check, None, False,
-                f"{check}: the claim cannot be read ({type(exc).__name__}: "
-                f"{exc}), so it is not green"))
-            continue
-        if run_id:
-            continue
-        residuals.append(Residual("healed_check", check, None, False, why))
-    sources.append(Source("healed", "read", f"{read} red check(s) read", read))
 
 
 # ---------------------------------------------------------------------------
@@ -588,34 +543,31 @@ def _healed(host, repo, claims, landed_commit, sources, residuals):
 # ---------------------------------------------------------------------------
 
 def check(conn, ticket, path, repo=None, host=None, claims=(), evidence=(),
-          read_branch=None, landed_commit=None):
+          read_branch=None, read_runs=None, landed_commit=None, run_repo=None):
     """The residual set, one refusal per unowned residual.
 
-    `ticket` must be the key the ledger holds (B2). `landed_commit` is the tree
-    the closure record was issued for; the red checks and the branch read-back
-    are read against it. `claims` are `(check, failed_run_id)` pairs the close
-    request adds to the ones read from the host. `evidence` are `(name, path)`
-    inputs the request rests on. `read_branch` is the worktree read-back: **a
-    caller that will close inside one unit should make it before the unit, hand
-    it in, and read it again after** (N2).
+    `ticket` must be the key the ledger holds. `repo` is the **worktree path** git
+    reads and `run_repo` the `owner/name` the code host names a repository by —
+    two arguments for two things (N2). `landed_commit` is the commit the closure
+    record was issued for; the branch read and the run read are both about it.
+
+    `read_branch` and `read_runs` are the two network reads. **A caller that
+    closes inside one unit makes them before that unit, hands them in and reads
+    them again after it** (N2, N3); without them this function makes the reads
+    itself, and a read that cannot answer is a failed source.
     """
-    # N2: the slow git read is first and can be handed in, so a caller that wraps
-    # this in its own unit has already paid for it outside
-    read = read_branch
     ticket_row = ticket_of(conn, ticket)
-    prepared = None
-    if read is None and repo:
-        try:
-            prepared = worktree_state(repo, ticket_row.branch, landed_commit)
-        except ResidualRefused:
-            prepared = None
-            # the read is reported as a failed source below, not raised here
-    elif read is not None:
-        try:
-            prepared = read()
-        except Exception:
-            prepared = None
     _evidence(evidence)
+
+    branch_outcome = _make_read(
+        read_branch,
+        None if (repo is None and read_branch is None)
+        else (lambda: worktree_state(repo, ticket_row.branch, landed_commit)))
+    runs_outcome = _make_read(
+        read_runs,
+        None if (read_runs is None and (host is None or not run_repo))
+        else (lambda: host.runs_for_commit(run_repo, landed_commit)))
+
     sources = []
     residuals = []
     _incidents(conn, ticket_row, sources, residuals)
@@ -623,9 +575,8 @@ def check(conn, ticket, path, repo=None, host=None, claims=(), evidence=(),
     _leases(path, ticket_row, sources, residuals)
     _restore(conn, sources, residuals)
     _findings(conn, ticket_row, sources, residuals)
-    _branch(repo, ticket_row, landed_commit, sources, residuals,
-            reader=(lambda: prepared) if prepared is not None else read)
-    _healed(host, repo, claims, landed_commit, sources, residuals)
+    _branch(ticket_row, sources, residuals, branch_outcome)
+    _healed(ticket_row, sources, residuals, claims, runs_outcome, landed_commit)
     counts = _counts(sources)
     failed = [one for one in sources if one.state == "failed"]
     if failed:
@@ -646,6 +597,115 @@ def check(conn, ticket, path, repo=None, host=None, claims=(), evidence=(),
         for one in residuals if not one.owned)
     return Result(ticket=ticket_row.key, residuals=tuple(residuals),
                   refusals=refusals, sources=tuple(sources), counts=counts)
+
+
+def _make_read(reader, fallback):
+    """(kind, value) for one of the two network reads, made once (N7)."""
+    if reader is not None:
+        try:
+            return ("ok", reader())
+        except ResidualRefused as exc:
+            return ("refused", exc)
+        except Exception as exc:
+            return ("error", exc)
+    if fallback is None:
+        return None
+    return _make_read(fallback, None)
+
+
+def _healed(ticket, sources, residuals, claims, runs_outcome, landed_commit):
+    if runs_outcome is None:
+        sources.append(Source("runs", "not_given",
+                              "no code host and no run read was given, so the "
+                              "runs of the landed commit are not read"))
+        return
+    kind, value = runs_outcome
+    if kind == "refused":
+        sources.append(Source("runs",
+                              "not_given" if value.code == "sources_not_given"
+                              else "failed", value.detail))
+        return
+    if kind == "error":
+        sources.append(Source("runs", "failed", f"{type(value).__name__}: {value}"))
+        return
+    runs = list(value)
+    if not runs:
+        sources.append(Source("runs", "not_given",
+                              f"no run of {landed_commit} was read, so nothing "
+                              f"shows a check green (B1)"))
+        return
+    red = _run_walks(runs, residuals)
+    read = 0
+    seen = set()
+    for check_name, failed in red:
+        if (check_name, failed.run_id) in seen:
+            continue
+        seen.add((check_name, failed.run_id))
+        read += 1
+        run_id, why = _heal_in(runs, check_name, failed)
+        if run_id:
+            continue
+        residuals.append(Residual("healed_check", check_name, None, False, why))
+    for claim in claims:
+        if not isinstance(claim, (list, tuple)) or len(claim) != 2:
+            residuals.append(Residual(
+                "healed_check", str(claim), None, False,
+                f"{claim!r} is not (check, failed run id), so nothing shows it "
+                f"is green (CLO-5)"))
+            continue
+        check_name, failed_run_id = claim
+        if not isinstance(check_name, str) or not check_name.strip() or \
+                not isinstance(failed_run_id, str) or not failed_run_id.strip():
+            residuals.append(Residual(
+                "healed_check", str(claim), None, False,
+                f"{claim!r} does not name a check and a run, so nothing shows "
+                f"it is green (CLO-5)"))
+            continue
+        if (check_name, failed_run_id) in seen:
+            continue
+        seen.add((check_name, failed_run_id))
+        failed = [run for run in runs if run.run_id == failed_run_id]
+        if not failed:
+            residuals.append(Residual(
+                "healed_check", check_name, None, False,
+                f"run {failed_run_id} is not among the runs of "
+                f"{landed_commit}, so the claim cannot be checked"))
+            continue
+        read += 1
+        run_id, why = _heal_in(runs, check_name, failed[0])
+        if run_id:
+            continue
+        residuals.append(Residual("healed_check", check_name, None, False, why))
+    sources.append(Source("runs", "read", f"{len(runs)} run(s), {read} red "
+                                         f"check(s) read", len(runs)))
+
+
+def _heal_in(runs, check_name, failed):
+    """A heal among the runs already read: same tree, same check, later, green."""
+    if getattr(failed, "status", None) != RED:
+        return None, (f"run {failed.run_id} is "
+                      f"{getattr(failed, 'status', None)!r}, not a red run")
+    if check_name not in _jobs(failed):
+        return None, f"run {failed.run_id} did not run {check_name}"
+    started = getattr(failed, "started_at", None)
+    if not started:
+        return None, (f"run {failed.run_id} does not say when it started, so "
+                      f"nothing can be shown to come after it")
+    for run in runs:
+        if run.run_id == failed.run_id:
+            continue
+        if getattr(run, "sha", None) != getattr(failed, "sha", None):
+            continue
+        if getattr(run, "status", None) != GREEN:
+            continue
+        if check_name not in _jobs(run):
+            continue
+        later = getattr(run, "started_at", None)
+        if not later or str(later) <= str(started):
+            continue
+        return run.run_id, None
+    return None, (f"{check_name} failed in run {failed.run_id} and no later green "
+                  f"run of it passed on that tree (CLO-5)")
 
 
 def _evidence(evidence):
@@ -690,18 +750,9 @@ def main(argv=None):
     parser.add_argument("--repo", help="the lane's worktree (CLO-2 read-back)")
     parser.add_argument("--landed-commit", help="the commit the record was "
                                                "issued for")
-    parser.add_argument("--healed", action="append", default=[],
-                        metavar="CHECK=FAILED_RUN",
-                        help="a check the close request claims is green again")
     parser.add_argument("--evidence", action="append", default=[],
                         metavar="NAME=PATH", help="a file the request rests on")
     args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
-    claims = []
-    for raw in args.healed:
-        check_name, _, failed_run = raw.partition("=")
-        if not check_name or not failed_run:
-            parser.error("--healed wants CHECK=FAILED_RUN, got %r" % raw)
-        claims.append((check_name, failed_run))
     evidence = []
     for raw in args.evidence:
         name, _, path = raw.partition("=")
@@ -712,7 +763,7 @@ def main(argv=None):
     try:
         ledger = open_ledger(args.db)
         result = check(ledger.connection(), args.ticket, args.db,
-                       repo=args.repo, claims=claims, evidence=evidence,
+                       repo=args.repo, evidence=evidence,
                        landed_commit=args.landed_commit)
     except (ResidualRefused, gate_base.InputRefused) as exc:
         print(json.dumps({"ok": False, "code": exc.code,

@@ -338,7 +338,8 @@ def _record(call, payload, revision):
         receipt_id = _text_field(call, one, "receipt_id", False)
         observed = _text_field(call, one, "observed", False)
         stamped.append({"item": item_id, "text_hash": digest,
-                        "receipt_id": receipt_id, "observed": observed})
+                        "receipt_id": receipt_id or None,
+                        "observed": observed or None})
     waivers = payload.get("waiver_ids", [])
     if waivers is None:
         waivers = []
@@ -638,7 +639,8 @@ class ClosureStore:
                     f"item {item_id!r} carries a text hash that is not its "
                     f"text's: {given!r} is not {digest!r}")
             stamped.append({"item": item_id, "text_hash": digest,
-                            "receipt_id": receipt_id, "observed": observed})
+                            "receipt_id": receipt_id or None,
+                            "observed": observed or None})
         return stamped
 
     # -- findings ----------------------------------------------------------

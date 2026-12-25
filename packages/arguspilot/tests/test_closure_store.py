@@ -677,3 +677,21 @@ class Written(Base):
             self.assertRefused("record_stale", self.issue)
         self.assertEqual(self.events(), 0)
         self.assertEqual(self.store.revision(self.conn, TICKET), 0)
+
+
+class Empty(Base):
+    """An empty optional field is an absent one, before it is hashed (N4)."""
+
+    def test_an_empty_observable_round_trips(self):
+        record = self.issue(items=[("row-1", "one", "R-1", ""),
+                                   ("row-2", "two", "", "seen")])
+        self.assertIsNone(record.items[0]["observed"])
+        self.assertIsNone(record.items[1]["receipt_id"])
+        stored = self.store.current(self.conn, TICKET)
+        self.assertEqual(record.record_hash, stored.record_hash)
+
+    def test_an_absent_observable_and_an_empty_one_are_one_record(self):
+        first = self.issue(items=[("row-1", "one", "R-1")])
+        second = self.issue(expected_revision=1,
+                            items=[("row-1", "one", "R-1", "")])
+        self.assertEqual(first.record_hash, second.record_hash)
