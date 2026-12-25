@@ -72,7 +72,7 @@ CONFIG_REQUIRED = ("db", "spool", "state", "custody", "gov", "manifest",
                    "authorized", "adapters")
 CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap", "bar",
                    "instance_id", "host_pages", "installed", "roster",
-                   "profile", "seats")
+                   "profile", "seats", "lock")
 ERROR_ALREADY_EXISTS = 183
 MARKER_KEYS = ("sid", "log", "trace")
 #: A marker that cannot be read is paged after this many ticks (Z1).
@@ -211,6 +211,7 @@ class Governor:
         self.cap_config = config.get("cap")
         self.policy = config.get("policy")
         self.seat_table = config.get("seats")
+        self.lock_path = config.get("lock")
         self.installed = bool(config.get("installed"))
         self._clock = clock.Clock(at)
         self._wait = wait

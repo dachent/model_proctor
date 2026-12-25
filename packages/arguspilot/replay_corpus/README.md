@@ -76,6 +76,15 @@ holds that mapping (`R1` S2, `R3` S6, `R4` S7a, `R12` S7a); a fixture with no
 expectation beside it, and a family whose detector nobody has written yet, are
 both a report and never a pass.
 
+## `council/` — synthesized council replays (S8)
+
+`council/round-cap.json`, `council/clean-round.json` and `council/wrong-count.json`
+are **synthesized with invented text** for the S8 council runner. The S-FX
+extraction records no round-cap case (`docs/steps/S-FX.md:85` says so), so these
+are not recordings of any day and no provider was called. They carry
+`"synthesized": true` and a `note`. `replay_suite.discover` reads `fixtures/`
+only, so these files are never picked up as R1/R3/R4/R12 cases.
+
 ## The four output files
 
 `packages/arguspilot/replay_outputs.py` writes `replay/r1.json` … `replay/r12.json`

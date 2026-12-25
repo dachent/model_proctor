@@ -494,6 +494,16 @@ def _status_rejected(body):
     return False
 
 
+def document_text(text):
+    """The one form of a plan's text: `\n` breaks, exactly one at the end.
+
+    A tracker gives a comment back without its last break, so the publisher sends
+    and digests this form and the adapter reads it back into the same form.
+    """
+    text = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    return text.rstrip("\n") + "\n"
+
+
 def is_approved_plan(body):
     if not isinstance(body, str) or not body.strip():
         return False

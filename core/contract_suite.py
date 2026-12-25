@@ -1014,6 +1014,12 @@ def _read_board(impl, selection, page_size=3):
         if not isinstance(answer, list):
             raise ContractError(f"list_ready page {page} returned {answer!r}, "
                                 "not a list")
+        if len(answer) > page_size:
+            raise ContractError(
+                f"page {page} carries {len(answer)} tickets where {page_size} "
+                f"were asked for: a server that answers its own page size has "
+                f"paged before it filtered, and a short page at the end of it is "
+                f"not the end of the board (review2 A3 1b)")
         keys = [ticket.key for ticket in answer]
         if not keys:
             return seen
@@ -1052,6 +1058,13 @@ def _scenario_board(impl):
     if not selection or not open_keys:
         raise SkipCall("the fixture declares no board (`board_keys` and "
                        "`open_keys` in contract_seed())")
+    raw = seeds.get("raw_states") or {}
+    for key, text in sorted(raw.items()):
+        got = impl.read_ticket(key).state
+        if got != text:
+            raise ContractError(f"{key} reads back state {got!r} where the "
+                                f"tracker states {text!r}: TicketView.state is "
+                                f"the tracker's own text, unchanged")
     finished = [key for key in selection if key not in set(open_keys)]
     run = 0
     for key in selection:
@@ -1448,6 +1461,16 @@ def _utc_time(text):
         return None
 
 
+def _moves(current, state):
+    """Is `current` -> `state` a legal move in the ticket table (or no move)?
+
+    A platform's status text is its own (`In Progress`), so a double that stores
+    the raw text still judges a transition on the vocabulary word it means.
+    """
+    return (state == current
+            or state in schema.TICKET_TRANSITIONS.get(current, ()))
+
+
 def _utc_z(text):
     """A host's start time, as the interface carries it (MRG-1)."""
     return _utc_time(text) is not None
@@ -1719,7 +1742,7 @@ SEED_REQUIRED = {
     "TrackerAdapter": ("ticket_key", "planless_key", "board_keys", "open_keys",
                        "cycle_keys", "blocked_pairs", "unreadable_link_key",
                        "tracker_settings", "field_name", "unwritable_field",
-                       "second_ticket_key"),
+                       "second_ticket_key", "raw_states"),
     "CodeHost": ("base_ref", "repo", "host_settings", "host_patterns",
                  "count_settings", "run_ids", "run_commit"),
 }
@@ -2035,6 +2058,8 @@ def _call_revoke(impl):
 
 def _call_host_lookup(impl):
     _number, _view, _base = _host_pr(impl, "lookup")
+    # a host's search can lag its write as a tracker's does (review2 A4)
+    _with_wait(impl, lambda: impl.lookup_by_key("bvh:suite-pr-lookup"))
     return ("bvh:suite-pr-lookup",)
 
 
@@ -2067,8 +2092,10 @@ def _call_read_run(impl):
 
 def _call_host_validate(impl):
     number, _view, _base = _host_pr(impl, "validate")
-    return (seed_values(impl)["repo"], number,
-            ifc.Delivery("written", key="bvh:suite-pr-validate"))
+    repo = seed_values(impl)["repo"]
+    delivery = ifc.Delivery("written", key="bvh:suite-pr-validate")
+    _with_wait(impl, lambda: impl.validate_delivery(repo, number, delivery))
+    return (repo, number, delivery)
 
 
 def _head_rev(impl):

@@ -33,6 +33,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import uuid
 from typing import NamedTuple
 
@@ -584,6 +585,16 @@ def tick(governor, report, comparison, at=None):
         body["lanes"] = _views(governor)
         return body
     body["models"] = list(models)
+    if not body["models"]:
+        # an empty live list is what the catalog answered: nothing starts, and
+        # the refusal names the catalog (Q1: an empty list is not a roster)
+        body["state"] = "no_roster"
+        for target in good:
+            body["refused"].append(
+                {"target": target.key, "code": ifc.ARGUMENT_MISSING,
+                 "detail": "the live catalog names no model, so no start"})
+        body["lanes"] = _views(governor)
+        return body
     ok, withdrawn = _guarded("asks", _withdraw_stale, governor, good, stamp)
     body["asks_withdrawn"] = withdrawn if ok else []
     if not ok:
@@ -633,9 +644,10 @@ def tick(governor, report, comparison, at=None):
                            governor.store(), conn, governor.code_host,
                            repo=target.repo, base_ref=target.base_ref, at=stamp)
         body["red_main"].append(red if ok else red.as_dict())
+    cache = {}
     for target in good:
         one = _decide(governor, target, views, active_now, stamp,
-                      models=body["models"])
+                      models=body["models"], cache=cache)
         for state in ("started", "woken", "running", "ready"):
             if one.get("state") == state:
                 body[state].append(one)
@@ -645,6 +657,11 @@ def tick(governor, report, comparison, at=None):
                 body["refused"].append(one)
             else:
                 body["no_start"].append(one)
+    if "seat" in cache and isinstance(cache["seat"], dict):
+        body["seat_read"] = {"ns": cache["seat"]["ns"],
+                             "lock": "read", "observed": "read"}
+    elif "seat" in cache:
+        body["seat_read"] = cache["seat"].as_dict()
     if body["refused"] and not (body["started"] or body["woken"]):
         body["state"] = "refused"
     elif not (body["started"] or body["woken"]) and _said_something(body):
@@ -746,11 +763,12 @@ def _release_idle(governor, good, views):
                              lambda sid: governor.host.session(sid), keep=keep)
 
 
-def _decide(governor, target, views, active_holds, stamp, models=None):
+def _decide(governor, target, views, active_holds, stamp, models=None,
+            cache=None):
     """One target's decision, and the slot of an idle lane it does not wake."""
     view = lane_view.of(views, target.lane)
     one = _one_target(governor, target, views, active_holds, stamp,
-                      models=models)
+                      models=models, cache=cache if cache is not None else {})
     if view.state == lane_view.IDLE and one.get("state") != "woken"             and view.slot_id:
         ok, released = _guarded("release idle slot %s" % target.lane,
                                 governor.leases().release_slot, view.slot_id,
@@ -762,7 +780,8 @@ def _decide(governor, target, views, active_holds, stamp, models=None):
 
 
 # -- one target's decision -------------------------------------------------
-def _one_target(governor, target, views, active_holds, stamp, models=None):
+def _one_target(governor, target, views, active_holds, stamp, models=None,
+                cache=None):
     """One target end to end, from the lane view; every fault is that target's."""
     conn = governor.store().connection()
     view = lane_view.of(views, target.lane)
@@ -794,8 +813,26 @@ def _one_target(governor, target, views, active_holds, stamp, models=None):
                 "code": ifc.POLICY_REFUSED,
                 "detail": "a preflight refusal is recorded: %s"
                           % (verdict.get("detail") or verdict.get("verdict"))}
+    held = hold_eval.gating(active_holds, lane=target.lane,
+                            ticket=target.tracker_ticket, action="dispatch")
+    if held is not None:
+        return {"target": target.key, "state": "ready", "lane": target.lane,
+                "gated_by": getattr(held, "hold_id", None)}
+    if view.state == lane_view.RUNNING:
+        return {"target": target.key, "state": "running", "lane": target.lane,
+                "session_id": view.session_id, "detail": "the turn is running"}
+    if view.state not in (lane_view.NONE, lane_view.IDLE):
+        return {"target": target.key, "state": "no_start", "lane": target.lane,
+                "detail": "the lane is %s, so nothing starts" % view.state}
+    # a start is due: now the seat is asked, and the lock and the readings are
+    # read once for this tick (Y1)
+    inputs = seat_inputs(governor, cache if cache is not None else {})
+    if isinstance(inputs, Failure):
+        return {"target": target.key, "state": "refused", "code": inputs.code,
+                "detail": inputs.detail}
     ok, seat = _guarded("seats %s" % target.key, _seat, governor, target,
-                        models=models)
+                        models=models, lock=inputs["lock"],
+                        observed=inputs["observed"])
     if not ok:
         return {"target": target.key, "state": "refused", "code": seat.code,
                 "detail": "the seat preflight failed: %s" % seat.detail}
@@ -809,14 +846,6 @@ def _one_target(governor, target, views, active_holds, stamp, models=None):
     if not ok:
         return {"target": target.key, "state": "refused", "code": checked.code,
                 "detail": checked.detail}
-    held = hold_eval.gating(active_holds, lane=target.lane,
-                            ticket=target.tracker_ticket, action="dispatch")
-    if held is not None:
-        return {"target": target.key, "state": "ready", "lane": target.lane,
-                "gated_by": getattr(held, "hold_id", None)}
-    if view.state == lane_view.RUNNING:
-        return {"target": target.key, "state": "running", "lane": target.lane,
-                "session_id": view.session_id, "detail": "the turn is running"}
     model = None
     if models:
         if not isinstance(seat, dict) or not seat.get("model"):
@@ -832,11 +861,8 @@ def _one_target(governor, target, views, active_holds, stamp, models=None):
     if view.state == lane_view.IDLE:
         return _wake_with_reason(governor, target, view, stamp, model=model,
                                  plan=plan.get("digest"))
-    if view.state == lane_view.NONE:
-        return _start_new(governor, target, stamp, model=model,
-                          plan=plan.get("digest"))
-    return {"target": target.key, "state": "no_start", "lane": target.lane,
-            "detail": "the lane is %s, so nothing starts" % view.state}
+    return _start_new(governor, target, stamp, model=model,
+                      plan=plan.get("digest"))
 
 
 def _start_new(governor, target, stamp, model=None, plan=None):
@@ -1366,33 +1392,36 @@ def _activity(host, sid):
         "idle" if getattr(record, "busy", False) is False else "busy")
 
 
-def _seat(governor, target, models=None):
-    """S7a-C's seat verdict: the roster, the lock and the served credentials.
+def _seat(governor, target, models=None, lock=None, observed=None):
+    """S7a-C's seat verdict, under the one contract the tick gives it (Y1).
 
-    One call per start (W12): the same answer names the model the create states
-    and the model it is read back against. A hook that raises is a failure of
-    this target, with the hook's own code where it has one.
+    `hook(target, models=..., lock=..., observed=...)`, called **once**: the
+    lock and the readings are the tick's own (read once per tick, only when a
+    start is due), the roster is the tick's, and the answer names the model the
+    create states. No hook at all is a refusal — GOV-5: a seat nobody checked
+    does not run — and a hook whose signature is not this one is a refusal with
+    its own name, never a second guess at what it wanted.
     """
     ok, call = _guarded("hook seats", _hook, "seats")
     if not ok:
         raise DispatchRefused("seat", call.code, call.detail)
     if call is None:
-        return None
-    served = {"models": models, "lock": _load_lock(),
-              "credentials": {"profile": governor.config.get("profile"),
-                              "served": False}}
-    body = None
-    for kwargs in (served, {"models": models}, {}):
-        try:
-            body = call(target, **kwargs)
-            break
-        except TypeError:
-            continue
-    else:
+        raise DispatchRefused(
+            "seat", ifc.POLICY_REFUSED,
+            "no seat table: GOV-5 refuses a start no seat was checked for (a "
+            "test without a seat registers the kit's stand-in on purpose)")
+    try:
+        body = call(target, models=models, lock=lock, observed=observed)
+    except TypeError as exc:
+        raise DispatchRefused(
+            "seat", ifc.ADAPTER_REFUSED,
+            "the seats hook does not take (target, models, lock, observed): %s"
+            % (str(exc)[:200],)) from None
+    if not isinstance(body, dict):
         raise DispatchRefused("seat", ifc.ADAPTER_REFUSED,
-                              "the seats hook takes neither the seam's fields "
-                              "nor the model roster")
-    return body if isinstance(body, dict) else None
+                              "the seats hook answered %s, not a verdict"
+                              % type(body).__name__)
+    return body
 
 
 def _hook(name):
@@ -1400,24 +1429,54 @@ def _hook(name):
     return gov.hook(name)
 
 
-def _load_lock():
-    """The preflight's own lock, read through its one loader (W14).
+def _load_lock(governor=None):
+    """The host-capability lock, read through the one loader (Y1, RUN-1).
 
-    The governor's mutex is this process's exclusion; a seat preflight asks
-    about the *release* lock (`core/preflight.load_lock`), which is the one that
-    says which seat may be taken. A lock that cannot be read is handed on as it
-    is — the refusal's own words, never a stand-in value.
+    The config may name the file (`lock`); without one the loader's own default
+    applies. A lock that cannot be read or does not validate is a refusal with
+    the check's own code and the loader's own words — a seat that runs against a
+    lock nobody could read is a seat nobody checked.
     """
     import preflight
+    path = getattr(governor, "lock_path", None)
     try:
-        return preflight.load_lock()
+        return preflight.load_lock(path)
     except preflight.LockRefused as exc:
-        return {"state": "unreadable",
-                "detail": "; ".join(str(one) for one in
-                                    (getattr(exc, "problems", None) or [])[:3])}
-    except Exception as exc:                   # noqa: BLE001 - named, not a stand-in
-        return {"state": "unreadable",
-                "detail": "%s: %s" % (type(exc).__name__, str(exc)[:200])}
+        raise DispatchRefused(
+            "lock", ifc.CHECK_REFUSED,
+            "the lock cannot be read: " + "; ".join(
+                str(one) for one in (exc.problems or [])[:4])) from None
+
+
+def _observed():
+    """The host-capability readings this machine gives (core/preflight)."""
+    import preflight
+    return preflight.observe_all()
+
+
+def seat_inputs(governor, cache):
+    """(lock, observed, ns) for this tick, read at most once (Y1).
+
+    Only called when a start is actually due, so a tick with nothing to start
+    pays nothing; the cost is measured and recorded in the tick's report. An
+    unreadable lock is a refusal under its own code, never a seat that runs
+    unguarded.
+    """
+    if "seat" in cache:
+        return cache["seat"]
+    started = time.perf_counter_ns()
+    ok, lock = _guarded("lock", _load_lock, governor)
+    if not ok:
+        cache["seat"] = lock
+        return lock
+    ok, seen = _guarded("observe", _observed)
+    if not ok:
+        cache["seat"] = seen
+        return seen
+    value = {"lock": lock, "observed": seen,
+             "ns": time.perf_counter_ns() - started}
+    cache["seat"] = value
+    return value
 
 
 def _plan(governor, target):

@@ -1,0 +1,76 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "packages/arguspilot/falsifier.py",
+  "controls": [
+    {
+      "id": "cou-3-root-cause-falsifier",
+      "requirement": "COU-3",
+      "owner_step": "S8",
+      "module": "packages/arguspilot/falsifier.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/falsifier.py",
+        "check"
+      ],
+      "seed": {
+        "files": {
+          "bad.json": "[{\"kind\": \"root_cause\", \"text\": \"the gate is inert\"}]"
+        },
+        "args": [
+          "--claims",
+          "{tree}/bad.json"
+        ],
+        "expect_exit": 2,
+        "expect_code": "claim_falsifier_missing"
+      },
+      "twin": {
+        "files": {
+          "good.json": "[{\"kind\": \"root_cause\", \"text\": \"the gate is inert\", \"falsifier\": \"remove the guard and watch the seed go red\"}]"
+        },
+        "args": [
+          "--claims",
+          "{tree}/good.json"
+        ],
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_falsifier.py::RootCause::test_a_claim_without_a_falsifier_is_refused",
+      "note": "a root-cause claim with no falsifier is refused by index and by code; the clean twin carries what would show it false"
+    },
+    {
+      "id": "cou-3-outage-positive-control",
+      "requirement": "COU-3",
+      "owner_step": "S8",
+      "module": "packages/arguspilot/falsifier.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/falsifier.py",
+        "check"
+      ],
+      "seed": {
+        "files": {
+          "bad.json": "[{\"kind\": \"outage\", \"text\": \"the host was down\", \"probe\": \"call the health endpoint\"}]"
+        },
+        "args": [
+          "--claims",
+          "{tree}/bad.json"
+        ],
+        "expect_exit": 2,
+        "expect_code": "claim_positive_control_missing"
+      },
+      "twin": {
+        "files": {
+          "good.json": "[{\"kind\": \"outage\", \"text\": \"the host was down\", \"probe\": \"call the health endpoint\", \"positive_control\": \"the same call to a known-live fake answers ok\"}]"
+        },
+        "args": [
+          "--claims",
+          "{tree}/good.json"
+        ],
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_falsifier.py::Outage::test_an_outage_claim_without_probe_or_positive_control_is_refused",
+      "note": "an outage claim whose probe has no positive control is a park without evidence (5 #37); the clean twin shows the probe against a known-positive case"
+    }
+  ]
+}
