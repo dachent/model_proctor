@@ -223,6 +223,84 @@ class Order(Base):
         self.assertEqual(notes(scene, "bvh:i-1"), 1)
 
 
+class Listing(Base):
+    """M5: one reader for every listing; only a recognised empty one means absent."""
+
+    ANSWERS_NOT_KNOWN = (
+        {"error": "rate limited", "status": 429},
+        {"values": [1]},
+        {"errorMessages": ["x"]},
+        {"comments": [], "errorMessages": ["x"]},
+        {"comments": [], "total": 5},
+        {"comments": [], "isLast": False, "nextPageToken": "z"},
+        {"comments": [], "isLast": False},
+        {"comments": [], "status": 503},
+        None,
+        "",
+        5,
+    )
+
+    class Stand(ja.SceneTransport):
+        answer = None
+
+        def search(self, jql):
+            return type(self).answer
+
+    def test_an_answer_that_is_not_a_recognised_listing_is_not_absent(self):
+        for answer in self.ANSWERS_NOT_KNOWN:
+            stand = self.Stand({"key": "PROJ-7", "state": "CODING"})
+            type(stand).answer = answer
+            adapter = ja.JiraTrackerAdapter(transport=stand)
+            with self.assertRaises(ifc.InterfaceRefused) as ctx:
+                adapter.lookup_by_key("bvh:q")
+            self.assertEqual(ctx.exception.code, ifc.ADAPTER_UNKNOWN, answer)
+
+    def test_a_recognised_empty_listing_is_the_one_absence(self):
+        stand = self.Stand({"key": "PROJ-7", "state": "CODING"})
+        type(stand).answer = []
+        adapter = ja.JiraTrackerAdapter(transport=stand)
+        with self.assertRaises(ifc.InterfaceRefused) as ctx:
+            adapter.lookup_by_key("bvh:q")
+        self.assertEqual(ctx.exception.code, ifc.KEY_LOOKUP_MISSING)
+
+    def test_the_live_transport_passes_its_pages_on_unjudged(self):
+        import jira_plan
+
+        def answer(argv, **_kwargs):
+            return ('{"comments":[{"id":"1","author":{"accountId":"a"},'
+                    '"body":"x"}]}\n{"errorMessages":["page 2 failed"]}')
+
+        saved = jira_plan._acli_stdout, jira_plan._admitted_acli
+        real = jira_plan._REAL_ACLI
+        jira_plan._acli_stdout = answer
+        jira_plan._admitted_acli = lambda: real
+        try:
+            adapter = ja.JiraTrackerAdapter()
+            with self.assertRaises(ifc.InterfaceRefused) as ctx:
+                adapter.read_comments("PROJ-7")
+            self.assertEqual(ctx.exception.code, ifc.ADAPTER_UNKNOWN)
+        finally:
+            jira_plan._acli_stdout, jira_plan._admitted_acli = saved
+
+    def test_no_transport_text_reaches_a_refusal(self):
+        class Leak(ja.SceneTransport):
+            def view(self, key):
+                raise RuntimeError("401 https://bot:FAKE@jira.example.invalid/x "
+                                   "Bearer FAKEFAKE")
+
+            search = comments = read_field = set_field = comment = transition = view
+        adapter = ja.JiraTrackerAdapter(transport=Leak({"key": "PROJ-7"}))
+        for call in (lambda: adapter.read_ticket("PROJ-7"),
+                     lambda: adapter.read_comments("PROJ-7"),
+                     lambda: adapter.lookup_by_key("bvh:1"),
+                     lambda: adapter.comment("PROJ-7", "x", "bvh:1"),
+                     lambda: adapter.read_field("PROJ-7", "f")):
+            with self.assertRaises(ifc.InterfaceRefused) as ctx:
+                call()
+            for leak in ("FAKE", "Bearer", "jira.example", "bot:"):
+                self.assertNotIn(leak, str(ctx.exception), call)
+
+
 class Random(Base):
     """M10: the fuzz test -- fixed seeds, person edits, kills, at both points."""
 

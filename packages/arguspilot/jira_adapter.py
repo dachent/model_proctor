@@ -58,6 +58,7 @@ LIVE_CALLS = {
     "set_field": ("field", "set", "--key", "{key}", "--field", "{field}",
                   "--value", "{value}", "--json"),
     "settings": ("settings", "--json"),
+    "history": ("view", "{key}", "--json", "--fields", "changelog"),
 }
 
 _SELFTEST_TOKEN = selftest_gate.mint()
@@ -117,6 +118,18 @@ def _comment_id(value):
     return _text(value)
 
 
+def _asked(transport, call, name, key=None, *args, **kwargs):
+    """One place a transport call is made: any failure is a typed refusal, no text."""
+    try:
+        return getattr(transport, name)(*args, **kwargs)
+    except ifc.InterfaceRefused:
+        raise
+    except BaseException as exc:
+        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            raise
+        raise _refused(call, ifc.ADAPTER_UNKNOWN, exc, key) from None
+
+
 def _refused(call, code, exc=None, key=None):
     detail = type(exc).__name__ if exc is not None else code
     status = getattr(exc, "status", None) or getattr(exc, "status_code", None)
@@ -127,22 +140,75 @@ def _refused(call, code, exc=None, key=None):
     return ifc.InterfaceRefused(INTERFACE, call, code, detail)
 
 
-def _listing(answer):
-    """The rows of a recognised listing, or None -- and None is never "empty"."""
-    if isinstance(answer, list):
-        rows = answer
-    elif isinstance(answer, dict):
+LIST_KEYS = ("comments", "results", "values", "issues")
+
+
+def _page(document):
+    """(rows, total, more) of one page of a listing, or None when it is not one.
+
+    An error answer -- an `error` key, `errorMessages`, a numeric status of 400 or
+    more -- is not a listing. A page that says it is not the last and names no next
+    page, or that carries fewer rows than its own total with no next page, is a
+    listing this reader cannot see the end of: not known, never "all of them".
+    """
+    if isinstance(document, list):
+        rows = document
+        total = None
+        more = False
+    elif isinstance(document, dict):
+        if "error" in document or document.get("errorMessages"):
+            return None
+        status = document.get("status")
+        if isinstance(status, int) and not isinstance(status, bool) and status >= 400:
+            return None
         rows = None
-        for name in ("comments", "results", "values", "issues"):
-            if isinstance(answer.get(name), list):
-                rows = answer[name]
+        for name in LIST_KEYS:
+            if isinstance(document.get(name), list):
+                rows = document[name]
                 break
         if rows is None:
+            return None
+        total = document.get("total")
+        if isinstance(total, bool) or not isinstance(total, int):
+            total = None
+        token = document.get("nextPageToken") or document.get("next")
+        more = document.get("isLast") is False and bool(token)
+        if document.get("isLast") is False and not token:
+            return None
+        if total is not None and len(rows) < total and not token \
+                and document.get("isLast") is not False:
             return None
     else:
         return None
     if any(not isinstance(row, dict) for row in rows):
         return None
+    return rows, total, more
+
+
+def _is_page(document):
+    """A page envelope names rows, an error, a total or its place in a sequence."""
+    if not isinstance(document, dict):
+        return False
+    names = set(LIST_KEYS) | {"error", "errorMessages", "isLast", "total",
+                             "nextPageToken", "next", "status"}
+    return bool(names & set(document))
+
+
+def _listing(answer):
+    """Every row of a recognised listing, pages included, or None -- never "empty"."""
+    if isinstance(answer, list) and not any(_is_page(one) for one in answer):
+        answer = [answer]
+    documents = answer if isinstance(answer, list) else [answer]
+    if not documents:
+        return []
+    rows = []
+    for index, document in enumerate(documents):
+        page = _page(document)
+        if page is None:
+            return None
+        rows.extend(page[0])
+        if page[2] and index == len(documents) - 1:
+            return None
     return rows
 
 
@@ -189,10 +255,17 @@ class AccliTransport:
         return jira_plan._bound_ticket(key, self._call("view", key=key))
 
     def comments(self, key):
-        return jira_plan.comments(key, live=True)
+        argv = [part.format(key=key) if "{" in part else part
+                for part in LIVE_CALLS["comments"]]
+        return jira_plan._decode_json_stream(jira_plan._acli_stdout(argv))
 
     def search(self, jql):
-        return self._call("search", jql=jql)
+        argv = [part.format(jql=jql) if "{" in part else part
+                for part in LIVE_CALLS["search"]]
+        return jira_plan._decode_json_stream(jira_plan._acli_stdout(argv))
+
+    def history(self, key):
+        return self._call("history", key=key)
 
     def comment(self, key, body):
         return self._call("comment", key=key, body=body)
