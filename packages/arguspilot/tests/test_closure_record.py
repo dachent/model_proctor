@@ -194,13 +194,17 @@ class Text(Base):
                          ["R-1", "R-2"])
         self.assertEqual(len(adf.record.items), 2)
 
-    def test_a_ticket_with_no_heading_gets_the_rule_as_its_text(self):
-        # AUT-7: the owner's rule is the acceptance text of its ticket, so a
-        # ticket whose body carries no section still has one item: the rule
+    def test_a_ticket_with_no_heading_takes_the_whole_text_when_the_ruling_covers_it(self):
+        # C2: no acceptance heading refuses, unless the ruling "ticket with no
+        # heading" (row D1) covers it: then the WHOLE text is the one item
         world = self.world(description="a ticket with no headings",
-                           receipts=[{"id": "R-1", "acceptance_item": RULE}])
-        issued = world.issue()
-        self.assertEqual([one["text"] for one in issued.items], [RULE])
+                           receipts=[{"id": "R-1", "acceptance_item": RULE},
+                                     {"id": "R-2", "acceptance_item":
+                                      "a ticket with no headings"}])
+        self.assertRefused(closure_record.ACCEPTANCE_TEXT_MISSING, world.issue)
+        issued = world.issue(allow_whole_text=True)
+        self.assertEqual([one["text"] for one in issued.items],
+                         [RULE, "a ticket with no headings"])
 
 
 class Items(Base):

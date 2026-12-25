@@ -146,11 +146,19 @@ class World:
             settle_seconds=30, sleep=lambda _seconds: None,
             lease_store=leases)
         if grant:
-            self.add_grant()
+            self.grant_wanted = True
+        else:
+            self.grant_wanted = False
+        self._granted = 0
         self.records = closure_record.ClosureRecord(
             self.ledger, self.adapter, self.register,
             receipts=self.receipts, store=self.store)
         self.residual_rows = []
+        self.merged_pr = ifc.PrView(
+            repo=REPO_ID, number=1, head_ref="step/x", head_sha=COMMIT,
+            base_ref="integration/s2", base_sha="0" * 40,
+            author_id="agent-account-1", state="merged", mergeable=True,
+            merge_sha=COMMIT)
         self.done = done_ask.DoneGate(
             self.ledger, self.adapter, self.register, self.writer,
             owner_account=OWNER, records=self.records)
@@ -162,9 +170,13 @@ class World:
         return {"ok": True, "rows": rows,
                 "counts": {"found": len(rows), "read": len(rows), "failed": 0}}
 
-    def add_grant(self, grant_id="G-1"):
+    def add_grant(self, grant_id="G-1", ticket=None, record_hash=None):
+        ticket = ticket or TICKET
+        record_hash = record_hash or (self.record(ticket).record_hash
+                                      if self.record(ticket) else "")
         self.register.record_grant(ifc.Grant(
-            grant_id=grant_id, scope=done_ask.SCOPE, state="pending",
+            grant_id=grant_id,
+            scope=done_ask.grant_scope(ticket, record_hash), state="pending",
             source_id=SOURCE, source_kind="owner_comment"))
         self.register.activate_grant(grant_id)
         return grant_id
@@ -201,11 +213,21 @@ class World:
         issued = self.records.issue(ticket, **values)
         self.set_answer(done_ask.done_line(ticket, issued.record.record_hash),
                         ticket=ticket)
+        if self.grant_wanted:
+            self._granted += 1
+            self.add_grant("G-%d" % self._granted, ticket,
+                           issued.record.record_hash)
         return issued
+
+    def do_ask(self, tickets, **overrides):
+        values = dict(residual=self.residual, ruling_id=self.base["ruling_id"])
+        values.update(overrides)
+        return self.done.ask(tickets, **values)
 
     def do_close(self, ticket=TICKET, **overrides):
         values = dict(source_id=SOURCE, ruling_id=self.base["ruling_id"],
-                      residual=self.residual, at=closure_record.SCENE_NOW)
+                      residual=self.residual, at=closure_record.SCENE_NOW,
+                      merged_pr=self.merged_pr)
         values.update(overrides)
         return self.done.close(ticket, **values)
 
@@ -320,7 +342,9 @@ class Grant(Base):
         self.assertEqual(world.ledger.current_state(world.conn, "ticket",
                                                     TICKET), "INTEGRATE")
 
-    def test_one_grant_lets_one_done_through_not_two(self):
+    def test_one_grant_s_scope_is_one_ticket_and_one_record(self):
+        # a grant names the ticket and the record's hash: another ticket's grant
+        # is not this close's grant, so it is refused without being spent
         world = self.world(tickets={TICKET: {"state": "INTEGRATE"},
                                     SECOND: {"state": "INTEGRATE"}},
                            receipts=[{"id": "R-1", "acceptance_item": RULE,
@@ -330,16 +354,18 @@ class Grant(Base):
                                      {"id": "R-3", "acceptance_item": RULE,
                                       "ticket": SECOND},
                                      {"id": "R-4", "acceptance_item": GREEN,
-                                      "ticket": SECOND}])
+                                      "ticket": SECOND}],
+                           grant=False)
         world.issue(TICKET)
         world.issue(SECOND)
         world.set_answer(done_ask.done_line(
             SECOND, world.record(SECOND).record_hash),
             ticket=SECOND, comment_id="1002")
+        world.add_grant("G-1", TICKET, world.record(TICKET).record_hash)
         first = world.do_close(TICKET)
         self.assertTrue(first.confirmed, first.as_dict())
         self.assertIsNotNone(world.register.grant("G-1").consumed_at)
-        self.assertRefused(ifc.GRANT_CONSUMED, world.do_close, SECOND,
+        self.assertRefused(ifc.GRANT_MISSING, world.do_close, SECOND,
                            source_id="jira:comment:1002")
         self.assertEqual(world.ledger.current_state(world.conn, "ticket",
                                                     SECOND), "INTEGRATE")
@@ -445,7 +471,7 @@ class Ask(Base):
                                       "ticket": SECOND}])
         first = world.issue(TICKET)
         second = world.issue(SECOND)
-        ask = world.done.ask([TICKET, SECOND])
+        ask = world.do_ask([TICKET, SECOND])
         self.assertTrue(ask.delivered, ask.as_dict())
         self.assertEqual([one["ticket"] for one in ask.rows], [TICKET, SECOND])
         bodies = [one.body for one in world.tracker.comments["PROJ-8"]]
@@ -455,7 +481,7 @@ class Ask(Base):
         # one ask per ticket, each with its own key
         self.assertEqual(len({one["intent_key"] for one in ask.rows}), 2)
         # asking again is one comment, not two (the key is the same)
-        again = world.done.ask([TICKET, SECOND])
+        again = world.do_ask([TICKET, SECOND])
         self.assertTrue(again.delivered, again.as_dict())
         asks = [one for one in world.tracker.comments[TICKET]
                 if (one.body or "").startswith("comment: %s" % TICKET)]
@@ -465,7 +491,7 @@ class Ask(Base):
         world = self.world(tickets={TICKET: {"state": "INTEGRATE"},
                                     SECOND: {"state": "INTEGRATE"}})
         world.issue(TICKET)
-        refused = self.assertRefused(done_ask.RECORD_UNISSUED, world.done.ask,
+        refused = self.assertRefused(done_ask.RECORD_UNISSUED, world.do_ask,
                                      [TICKET, SECOND])
         self.assertIn(SECOND, refused.detail)
         self.assertEqual(world.tracker.keys, {})
@@ -480,7 +506,13 @@ class Doubt(Base):
         self.assertEqual(closed.state, done_ask.NOT_CONFIRMED)
         self.assertEqual(world.ledger.current_state(world.conn, "ticket",
                                                     TICKET), "INTEGRATE")
-        self.assertIsNone(world.register.grant("G-1").consumed_at)
+        # the grant is spent before the tracker is called (C4), by this close's
+        # own key: the same key may go on with it, nobody else
+        grant = world.register.grant("G-1")
+        self.assertIsNotNone(grant.consumed_at)
+        self.assertEqual(grant.action_id,
+                         "done:%s:%s" % (TICKET,
+                                         closed.record_hash[:12]))
 
 
 class Answers(Base):
@@ -538,9 +570,10 @@ class Answers(Base):
         world.set_answer(line)
         self.assertTrue(world.do_close().confirmed)
         written = len(world.tracker.keys)
-        # the same line again: the ticket is already DONE, nothing is written
-        self.assertRefused(done_ask.TICKET_NOT_READY, world.do_close,
-                           intent_key="bvh:s6-done:PROJ-7:again")
+        # the same line again: this record has already closed it, and the answer
+        # is that (exit 0), with nothing written
+        again = world.do_close(intent_key="bvh:s6-done:PROJ-7:again")
+        self.assertEqual(again.state, done_ask.ALREADY_CLOSED)
         self.assertEqual(len(world.tracker.keys), written)
 
 
@@ -551,8 +584,8 @@ class Shapes(Base):
         self.assertRefused(ifc.ARGUMENT_MISSING, world.done.close, 5,
                            SOURCE, ruling_id=world.base["ruling_id"],
                            residual=world.residual)
-        self.assertRefused(ifc.ARGUMENT_MISSING, world.done.ask, [])
-        self.assertRefused(ifc.ARGUMENT_MISSING, world.done.ask, [7])
+        self.assertRefused(ifc.ARGUMENT_MISSING, world.do_ask, [])
+        self.assertRefused(ifc.ARGUMENT_MISSING, world.do_ask, [7])
         self.assertRefused(ifc.ARGUMENT_MISSING, world.done.close, TICKET,
                            "  ", ruling_id=world.base["ruling_id"],
                            residual=world.residual)
@@ -638,7 +671,7 @@ class Ordinary(Base):
     def test_the_normal_way(self):
         world = self.world()
         issued = world.issue()
-        ask = world.done.ask(TICKET)
+        ask = world.do_ask(TICKET)
         self.assertTrue(ask.delivered, ask.as_dict())
         closed = world.do_close()
         self.assertTrue(closed.confirmed, closed.as_dict())

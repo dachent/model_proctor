@@ -90,6 +90,10 @@ FIELD = "closure_record"
 VERBATIM_ITEM = "verbatim-rule"
 
 VERBATIM_NOT_OWNER = "verbatim_not_owner"
+ACCEPTANCE_AMBIGUOUS = "acceptance_ambiguous"
+ACCEPTANCE_TEXT_MISSING = "acceptance_text_missing"
+ACCEPTANCE_FOREIGN_TEXT = "acceptance_foreign_text"
+ACCEPTANCE_NO_ITEM = "acceptance_no_item"
 ITEM_UNBOUND = "item_unbound"
 RECEIPTS_UNREADABLE = "receipts_unreadable"
 FINDINGS_UNREADABLE = "findings_unreadable"
@@ -101,7 +105,8 @@ FIELD_OVERWRITTEN = "field_overwritten"
 RECORD_UNPUBLISHED = "record_unpublished"
 LANDED_TREE_MISSING = "landed_tree_missing"
 
-CODES = (VERBATIM_NOT_OWNER,
+CODES = (VERBATIM_NOT_OWNER, ACCEPTANCE_AMBIGUOUS, ACCEPTANCE_TEXT_MISSING,
+         ACCEPTANCE_FOREIGN_TEXT, ACCEPTANCE_NO_ITEM,
          ITEM_UNBOUND, RECEIPTS_UNREADABLE, FINDINGS_UNREADABLE,
          RESIDUAL_NOT_GIVEN, RESIDUAL_UNREADABLE, RESIDUAL_UNOWNED,
          VERDICT_NOT_USABLE, RECORD_UNPUBLISHED, FIELD_OVERWRITTEN,
@@ -168,6 +173,107 @@ NEXT_HEADING = re.compile(r"^[ \t>]*#{1,6}[ \t]")
 #: One item: a bullet, a numbered line, or (when the section has no bullets) a
 #: plain line. The marker is not part of the item's text.
 BULLET = re.compile(r"^[ \t>]*(?:[-*+]|[0-9]{1,2}[.)])[ \t]+(?P<text>\S.*?)[ \t]*$")
+#: A heading, in either form a tracker writes: `## Acceptance` or `h2. Acceptance`.
+HEADING = re.compile(r"^(?P<hashes>#{1,6})[ \t]+(?P<heading>.*\S)[ \t]*$"
+                     r"|^[ \t]*h(?P<level>[1-6])\.[ \t]+(?P<heading2>.*\S)[ \t]*$")
+#: The one closed list of heading words an acceptance section may carry (C2).
+ACCEPTANCE_TITLES = ("acceptance", "acceptance criteria", "acceptance text",
+                     "definition of done", "done when", "done criteria")
+#: A box an author ticked, or left empty: it is not part of the item's text.
+BOX = re.compile(r"^\[[ xX]\][ \t]+")
+
+
+def heading_of(line):
+    """(level, title) of a heading line, or None; `## X` and `h2. X` alike."""
+    match = HEADING.match(line or "")
+    if not match:
+        return None
+    if match.group("hashes"):
+        return len(match.group("hashes")), match.group("heading").strip()
+    return int(match.group("level")), match.group("heading2").strip()
+
+
+def _acceptance_title(title):
+    """Is this heading one of the closed list of acceptance words (C2)?"""
+    clean = (title or "").strip().rstrip(":").strip().lower()
+    clean = re.sub(r"[*_`]", "", clean).strip()
+    return clean in ACCEPTANCE_TITLES
+
+
+def parse_acceptance(body, allow_whole_text=False):
+    """One parser over the ticket's text: the acceptance section and its items.
+
+    The section runs to the next heading of the same or a higher level, so a
+    sub-heading belongs to it; a bullet starts an item and a following plain
+    line continues it; a section with no bullet takes its plain lines as items.
+    More than one acceptance section, a section with no item, and text that is
+    neither a heading nor an item each refuse with the line named. No section at
+    all refuses too, unless the caller's ruling covers a ticket with no heading
+    (`allow_whole_text`): then the whole text is the one item, never nothing.
+    """
+    text = canonical_text(plain_text(body))
+    lines = text.split("\n") if text else []
+    heads = [(index, heading_of(line)) for index, line in enumerate(lines)]
+    heads = [(index, one[0], one[1]) for index, one in heads if one]
+    accept = [one for one in heads if _acceptance_title(one[2])]
+    if len(accept) > 1:
+        return {"ok": False, "code": ACCEPTANCE_AMBIGUOUS,
+                "detail": "more than one acceptance heading: line(s) %s"
+                          % [one[0] + 1 for one in accept]}
+    if not accept:
+        if allow_whole_text and text.strip():
+            return {"ok": True, "section": text, "items": [text]}
+        return {"ok": False, "code": ACCEPTANCE_TEXT_MISSING,
+                "detail": "no acceptance heading in the ticket's text"}
+    start, level, _title = accept[0]
+    end = len(lines)
+    for index, other_level, _other in heads:
+        if index > start and other_level <= level:
+            end = index
+            break
+    body_lines = lines[start + 1:end]
+    section = canonical_text("\n".join(body_lines))
+    items, bad = _section_items(body_lines, start)
+    if bad is not None:
+        return {"ok": False, "code": ACCEPTANCE_FOREIGN_TEXT,
+                "detail": "line %d is neither a heading nor an item: %r"
+                          % (bad[0], bad[1])}
+    if not items:
+        return {"ok": False, "code": ACCEPTANCE_NO_ITEM,
+                "detail": "the acceptance section at line %d has no item"
+                          % (start + 1)}
+    return {"ok": True, "section": section, "items": items}
+
+
+def _section_items(body_lines, start):
+    """(items, the first line that is neither heading nor item or None)."""
+    bullets = []
+    for offset, line in enumerate(body_lines):
+        if heading_of(line) is not None or not line.strip():
+            continue
+        match = BULLET.match(line)
+        if match:
+            bullets.append((offset, BOX.sub("", match.group("text")).strip()))
+    if not bullets:
+        # no bullet at all: every plain line is one item of its own
+        items = []
+        for offset, line in enumerate(body_lines):
+            if heading_of(line) is not None or not line.strip():
+                continue
+            items.append(line.strip())
+        return items, None
+    items = []
+    for offset, line in enumerate(body_lines):
+        if heading_of(line) is not None or not line.strip():
+            continue
+        match = BULLET.match(line)
+        if match:
+            items.append(BOX.sub("", match.group("text")).strip())
+            continue
+        if not items:
+            return [], (start + 2 + offset, line.strip())
+        items[-1] = items[-1] + " " + line.strip()
+    return items, None
 
 
 def plain_text(body):
@@ -226,19 +332,22 @@ def acceptance_items(section):
     return [line.strip() for line in lines if line.strip()]
 
 
-def acceptance_text(body, verbatim=None):
-    """The text the record's `acceptance_text_hash` covers.
+def acceptance_text(body, verbatim=None, allow_whole_text=False):
+    """The text the record's `acceptance_text_hash` covers (C2).
 
-    The ticket's acceptance section, and the owner's rule appended when the
-    ticket's own text does not carry it: AUT-7 makes the rule the acceptance
-    text of its ticket, and a record that left it out would hash text the owner
-    never gave.
+    The ticket's own acceptance section — the raw section, so a text edited
+    inside it changes the record's hash — and the owner's rule appended when the
+    ticket's text does not carry it: AUT-7 makes the rule the acceptance text of
+    its ticket, and a record that left it out would hash text the owner never
+    gave. A ticket with no heading and its ruling's allowance takes the whole
+    text as its item.
     """
-    section = acceptance_section(body)
+    parsed = parse_acceptance(body, allow_whole_text)
+    section = parsed.get("section") or ""
     rule = canonical_text(verbatim)
     if not rule:
         return section
-    if rule in acceptance_items(section) or rule == section:
+    if rule in (parsed.get("items") or ()) or rule == section:
         return section
     return canonical_text(section + "\n" + rule) if section else rule
 
@@ -328,7 +437,7 @@ def _describe(row):
 # The one comparison: is this record still the record for this ticket?
 # ---------------------------------------------------------------------------
 
-def is_current(record, body, verdict, rule=None):
+def is_current(record, body, verdict, rule=None, allow_whole_text=False):
     """(True, "") or (False, why): the three hashes CLO-1 R24 names, re-read.
 
     `body` is the ticket's text as the tracker holds it now, `verdict` the
@@ -340,7 +449,8 @@ def is_current(record, body, verdict, rule=None):
     if record is None:
         return False, "no record"
     wanted = record.acceptance_text_hash
-    given = closure_store.item_text_hash(acceptance_text(body, rule))
+    given = closure_store.item_text_hash(
+        acceptance_text(body, rule, allow_whole_text=allow_whole_text))
     if wanted != given:
         return False, ("the acceptance text changed: the record is for %s"
                        % wanted)
@@ -431,6 +541,7 @@ class ClosureRecord:
     # -- the issue ---------------------------------------------------------
     def issue(self, ticket, landed_commit, landed_tree, ruling_id, *,
               sprint=None, verdict_id=None, residual=None, evidence=None,
+              allow_whole_text=False,
               at=""):
         """Issue the ticket's closure record, or refuse and write nothing."""
         _text("issue", "ticket", ticket, required=True)
@@ -448,13 +559,18 @@ class ClosureRecord:
 
         body = self.ticket_text(ticket)
         rule, source = self.verbatim_rule(ruling_id)
-        section = acceptance_section(body)
-        items = acceptance_items(section)
-        if rule not in items:
+        parsed = parse_acceptance(body, allow_whole_text)
+        if not parsed["ok"]:
+            raise RecordRefused("issue", parsed["code"], parsed["detail"])
+        section = parsed["section"]
+        items = [one for one in parsed["items"] if one != rule]
+        if rule not in parsed["items"]:
             items = [rule] + items
+        else:
+            items = parsed["items"]
         verbatim_item = VERBATIM_ITEM
 
-        text = acceptance_text(body, rule)
+        text = acceptance_text(body, rule, allow_whole_text=allow_whole_text)
         verdict = self._verdict(sprint=sprint, verdict_id=verdict_id)
         waivers = [one.waiver for one in verdict.items if one.waiver]
         bound = self._bind(ticket, items, landed_tree, verbatim_item, rule)
