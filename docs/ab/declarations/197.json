@@ -4,6 +4,10 @@
     "kind": "changed"
   },
   {
+    "test": "core/tests/test_module_names.py",
+    "kind": "added"
+  },
+  {
     "test": "core/tests/test_project_config.py",
     "kind": "changed"
   },
@@ -80,11 +84,23 @@
     "kind": "added"
   },
   {
+    "test": "packages/arguspilot/tests/test_tier.py",
+    "kind": "changed"
+  },
+  {
     "test": "packages/arguspilot/tests/test_views.py",
     "kind": "added"
   },
   {
     "test": "packages/arguspilot/tests/test_wiring.py",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_module_names.py::Names.test_no_shipped_module_shares_its_name",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_module_names.py::Names.test_two_folders_with_one_name_are_found",
     "kind": "added"
   },
   {
