@@ -376,16 +376,20 @@ def _hold_open(path):
                                 OPEN_EXISTING, 0, None)
     if handle == wintypes.HANDLE(-1).value or handle in (None, 0):
         raise OSError("the marker cannot be held open")
-    return _Held(kernel, handle)
+    return _Held(kernel, handle, str(path))
 
 
 class _Held:
-    def __init__(self, kernel, handle):
+    def __init__(self, kernel, handle, path=None):
         self.kernel = kernel
         self.handle = handle
+        self.path = path
 
     def close(self):
+        if self.handle is None:
+            return
         self.kernel.CloseHandle(self.handle)
+        self.handle = None
 
 
 def _marker(world, kind="good", sid=None):
@@ -412,6 +416,14 @@ def _marker(world, kind="good", sid=None):
     path = world.ended / ("%s.json" % sid)
     if kind == "half":
         body = body[:len(body) // 2]
+    # the action's own lock on this path goes first: a marker written over a
+    # file the machine still holds open is the machine's fault, not the
+    # governor's (X5)
+    for one in list(getattr(world, "locks", ())):
+        if one.path is not None and os.path.normcase(one.path) == \
+                os.path.normcase(str(path)):
+            one.close()
+            world.locks.remove(one)
     path.write_text(body, encoding="utf-8")
     if kind == "locked":
         world.locks = getattr(world, "locks", [])
