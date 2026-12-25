@@ -3200,6 +3200,33 @@
         "waiver_invalid": "core/tests/test_ab_refusals.py::CommandLine::test_waiver_invalid_a_waiver_argument_without_a_source",
         "record_invalid": "core/tests/test_ab_refusals.py::CommandLine::test_waiver_invalid_a_waiver_argument_without_a_source"
       }
+    },
+    {
+      "id": "ctl-cfg-1-config-refusal",
+      "requirement": "CFG-1",
+      "module": "core/project_config.py",
+      "owner_step": "S-PLN",
+      "codes": [
+        "policy_refused",
+        "schema_refused"
+      ],
+      "acceptance_test": "core/tests/test_project_config.py::Cli::test_a_refused_config_exits_two_with_a_path",
+      "reason": "the config validator is live through its registry entry; the two codes it raises are a refused shape and a refused policy, both named by a field path"
+    },
+    {
+      "id": "ctl-trk-1-readiness-refusal",
+      "requirement": "TRK-1",
+      "module": "core/readiness.py",
+      "owner_step": "S-PLN",
+      "codes": [
+        "adapter_refused",
+        "adapter_unknown",
+        "argument_missing",
+        "request_invalid",
+        "schema_refused"
+      ],
+      "acceptance_test": "core/tests/test_readiness.py::Cli::test_a_blocked_board_exits_three",
+      "reason": "readiness is live through its registry entry; a page the adapter refused or could not answer, a bound outside its range, a scan with no project, and a read document of the wrong shape"
     }
   ]
 }
