@@ -33,6 +33,42 @@
       },
       "acceptance_test": "packages/arguspilot/tests/test_views.py::Tracker::test_the_board_shows_the_ledger_state_and_flags_divergence",
       "note": "a missing ledger file is one typed refusal; the equal twin renders without a divergence"
+    },
+    {
+      "id": "ctl-plan-1-3-duplicate-ticket",
+      "requirement": "LED-4",
+      "owner_step": "S9",
+      "module": "packages/arguspilot/views.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/views.py",
+        "propose",
+        "--tracker",
+        "{tree}/tracker.json",
+        "--title"
+      ],
+      "seed": {
+        "files": {
+          "tracker.json": "[{\"ticket\": \"PROJ-7\", \"title\": \"Fix the widget\", \"state\": \"TODO\"}]"
+        },
+        "args": [
+          "fix the   widget"
+        ],
+        "expect_exit": 1,
+        "expect_code": "duplicate_title"
+      },
+      "twin": {
+        "files": {
+          "tracker.json": "[{\"ticket\": \"PROJ-7\", \"title\": \"Fix the widget\", \"state\": \"TODO\"}]"
+        },
+        "args": [
+          "a different thing"
+        ],
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_pend_bar_views.py::Propose::test_a_title_that_normalises_to_an_open_one_is_refused",
+      "note": "plan 1.3, ticket de-dup: a proposed title equal to an open ticket's after normalising is refused and the ticket key is named; a different title passes. The twin's title is passed as a seed arg"
     }
   ]
 }

@@ -30,6 +30,35 @@
       },
       "acceptance_test": "packages/arguspilot/tests/test_bar_drift.py::Page::test_a_drift_pages_once",
       "note": "a mandatory setting the project relies on is read every 10 minutes and on a webhook; absent is a drift with its ref and name, and the same read with the setting present is clean"
+    },
+    {
+      "id": "ctl-plan-1-3-tags-only-harness",
+      "requirement": "MRG-4",
+      "owner_step": "S5",
+      "module": "packages/arguspilot/bar/drift.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/bar/drift.py",
+        "drift",
+        "--settings",
+        "{tree}/settings.json"
+      ],
+      "seed": {
+        "files": {
+          "settings.json": "{\"refs\": {\"main\": [[\"required_approvals\", \"present\", \"required: 1\"]]}, \"expected\": {\"main\": {\"required_approvals\": \"present\"}}, \"tags\": [\"v9\"], \"recorded_tags\": [\"v8\"], \"now\": 1000.0}"
+        },
+        "expect_exit": 1,
+        "expect_code": "tag_unrecorded"
+      },
+      "twin": {
+        "files": {
+          "settings.json": "{\"refs\": {\"main\": [[\"required_approvals\", \"present\", \"required: 1\"]]}, \"expected\": {\"main\": {\"required_approvals\": \"present\"}}, \"tags\": [\"v8\"], \"recorded_tags\": [\"v8\"], \"now\": 1000.0}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_pend_bar_views.py::Drift::test_a_tag_no_harness_record_made_is_tag_unrecorded",
+      "note": "plan 1.3, tags only by the harness: a tag no harness record made is named once, on one page, with its own code; the twin's tag is recorded"
     }
   ]
 }

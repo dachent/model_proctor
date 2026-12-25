@@ -29,9 +29,11 @@ import inventory as inventory_module  # noqa: E402
 import refusal  # noqa: E402
 
 INTERFACE = "Manifest"
+#: The machine-local list's file name, at the state root `core/paths.py` declares.
+DENYLIST_NAME = "commit-denylist.json"
 
 #: The controls this module is the live implementation of (CTL-1).
-CONTROLS = ("ctl-mrg-2-prepush-version",)
+CONTROLS = ("ctl-mrg-2-prepush-version", "ctl-plan-1-3-commit-denylist")
 #: What a push may spend on one step before it is called hung, not slow.
 STEP_TIMEOUT_S = 300
 LOG_TAIL = 1200
@@ -51,6 +53,7 @@ class Prepush(NamedTuple):
     environment: str = ""
     lease_held: bool = False
     log: str = ""
+    denylist: str = ""
 
     @property
     def codes(self):
@@ -60,6 +63,7 @@ class Prepush(NamedTuple):
         return {"ok": self.ok, "ran": [dict(one) for one in self.ran],
                 "failed": self.failed, "environment": self.environment,
                 "lease_held": self.lease_held, "log": self.log,
+                "denylist": self.denylist,
                 "problems": [one.as_dict() for one in self.problems]}
 
 
@@ -103,8 +107,14 @@ def reasons(one):
     return out
 
 
-def run(one, *, runner=None, held=None, cwd=None, timeout_s=STEP_TIMEOUT_S):
-    """The steps cheapest first, first failure stops; the lease is never taken."""
+def run(one, *, runner=None, held=None, cwd=None, timeout_s=STEP_TIMEOUT_S,
+        added=None, entries=None, list_state=""):
+    """The commit's paths first, then the steps cheapest first; the lease is never taken."""
+    for path, entry in denied(added, entries):
+        return Prepush(False, (), path,
+                       (refusal.make("commit_denied", path,
+                                     "the machine-local list names %r" % entry),),
+                       "", bool(held() if callable(held) else False), "")
     problems = tuple(reasons(one))
     if problems:
         return Prepush(False, problems=problems)
@@ -122,7 +132,7 @@ def run(one, *, runner=None, held=None, cwd=None, timeout_s=STEP_TIMEOUT_S):
             return Prepush(False, tuple(ran), step.name,
                            (refusal.make("step_failed", step.name,
                                          "the step exited %s" % code),),
-                           "", lease_held, log[-LOG_TAIL:])
+                           "", lease_held, log[-LOG_TAIL:], list_state)
     return Prepush(True, tuple(ran), "", (), "", lease_held, "")
 
 
@@ -140,6 +150,59 @@ def _subprocess(step, cwd, timeout_s):
     except OSError as exc:
         return 127, "%s: %s" % (type(exc).__name__, exc)
     return done.returncode, (done.stdout or "") + (done.stderr or "")
+
+
+def denylist_path(environ=None):
+    """Where the machine-local commit list lives: `core/paths.py`'s state root."""
+    import paths as paths_module
+    return paths_module.get("state", environ) / DENYLIST_NAME
+
+
+def read_denylist(path=None, environ=None):
+    """The list's entries, and whether a list was there at all.
+
+    A missing list is not a refusal: nothing is denied, and the report says so
+    (`denylist_absent`) rather than passing as if the list had been read.
+    """
+    where = path or denylist_path(environ)
+    try:
+        with open(where, encoding="utf-8-sig") as handle:
+            body = json.load(handle)
+    except FileNotFoundError:
+        return (), "absent", str(where)
+    except (OSError, ValueError) as exc:
+        return (), "unreadable:%s" % type(exc).__name__, str(where)
+    if not isinstance(body, dict) or not isinstance(body.get("paths"), list):
+        return (), "unreadable:shape", str(where)
+    entries = tuple(one for one in body["paths"]
+                    if isinstance(one, str) and one.strip())
+    return entries, "", str(where)
+
+
+def _denied_by(rel, entries):
+    """The entry that denies this path, whole; a folder ends in `/` or `/**`."""
+    rel = str(rel).replace("\\", "/").strip("/")
+    for entry in entries:
+        one = entry.replace("\\", "/").strip()
+        folder = one[:-3] if one.endswith("/**") else one.rstrip("/")
+        if not folder:
+            continue
+        if rel == folder:
+            return entry
+        if (one.endswith("/") or one.endswith("/**")) and rel.startswith(
+                folder + "/"):
+            return entry
+    return None
+
+
+def denied(paths, entries):
+    """(path, entry) for every added path the machine-local list names."""
+    out = []
+    for one in paths or ():
+        hit = _denied_by(one, entries or ())
+        if hit is not None:
+            out.append((str(one), hit))
+    return tuple(out)
 
 
 def applied(one):

@@ -67,6 +67,11 @@ MEANINGS = {
     "setting_unonboarded": ("rule", "a ref the project relies on has no "
                                     "onboarded settings"),
     "step_failed": ("rule", "a pre-push step failed"),
+    "commit_denied": ("rule", "the commit adds a path on the machine-local "
+                              "denylist, which only the owner edits"),
+    "tag_unrecorded": ("rule", "a tag exists that no harness record made"),
+    "duplicate_title": ("rule", "a proposed ticket's title equals an open "
+                                "ticket's, after normalising"),
     "job_missing": ("rule", "the run does not name a job the required-job "
                             "inventory demands"),
     "job_not_success": ("rule", "a job the inventory demands is skipped, "

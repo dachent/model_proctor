@@ -81,6 +81,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 
 import interfaces as ifc
@@ -89,6 +90,23 @@ import state_schema as schema
 import sweeper
 
 INTERFACE = "ReceiptStore"
+
+# The controls this module ships; core/control_registry.py scans this tuple.
+CONTROLS = (
+    "ctl-receipt-store-receipt-tree-mismatch",
+    "ctl-led-3-receipts",
+    "ctl-receipt-store-receipt-exists",
+    "ctl-receipt-exists",
+    "ctl-receipt-store-receipt-incomplete",
+    "ctl-receipt-fields",
+    "ctl-receipt-missing-field",
+    "ctl-receipt-store-receipt-spool-supplied",
+    "ctl-receipt-spool-supplied",
+    "ctl-receipt-store-receipt-origin-unknown",
+    "ctl-receipt-store-plumbing",
+    "ctl-receipt-store-argument-missing",
+    "ctl-receipt-store-lock-held",
+)
 
 # The identifier shape S2.md settles for a spool name, used here for the one
 # tracker key a receipt may name: a receipt for 17 tickets (lesson #23) is not a
@@ -800,3 +818,145 @@ def _payload(call, event, receipt_id):
         _refuse(call, ifc.RECEIPT_INCOMPLETE,
                 f"the ledger event of {receipt_id!r} holds no record")
     return payload
+
+
+# -- one scene, for a control seed ------------------------------------------
+#
+# The registry enters a module through its own `__main__`, so the store carries
+# the scene runner the bar's CLI uses too: one builder of a receipt, one store.
+
+SCENE_OK = 0
+SCENE_REFUSED = 1
+
+
+def stated(fields, key, default):
+    """The scene's value when it states the key, its own default when it does not."""
+    return str(fields[key]) if key in fields else str(default)
+
+
+def scene_receipt(row, index):
+    """The `ifc.Receipt` one row of a scene describes."""
+    fields = dict(row or {})
+    tree = str(fields.get("tree_hash") or "tree-head")
+    return ifc.Receipt(
+        receipt_id=stated(fields, "id", "R-%d" % index),
+        ticket_key=stated(fields, "ticket_key", "PROJ-1"),
+        acceptance_item=stated(fields, "acceptance_item", "row %d" % index),
+        assignment_id=stated(fields, "assignment_id", "A-%d" % index),
+        provider_kind=stated(fields, "provider_kind", "session"),
+        provider_id=stated(fields, "provider_id", "sid"),
+        origin=stated(fields, "origin", "governor"),
+        input_hash=stated(fields, "input_hash", "in"),
+        artifact_hash=stated(fields, "artifact_hash", "art"),
+        tree_hash=tree,
+        observed_tree_hash=str(fields.get("observed_tree_hash") or tree),
+        terminal_status=str(fields.get("terminal_status") or "passed"),
+        verified_tree=str(fields.get("verified_tree") or tree),
+        issued_by=stated(fields, "issued_by", "governor"),
+        issued_at=stated(fields, "issued_at", "2026-12-24T10:00:00Z"))
+
+
+def scene_store():
+    """A control store in a temporary folder, with its incidents imported."""
+    import incidents_migrate
+    folder = tempfile.mkdtemp(prefix="bvh-scene-")
+    with open(os.path.join(folder, "incidents.json"), "w",
+              encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps({"schema": "bvh.incidents/v1",
+                                 "incidents": []}))
+    conn = schema.open_control(os.path.join(folder, "control.db"), create=True)
+    incidents_migrate.import_json(conn)
+    return folder, conn
+
+
+def scene_emit(document):
+    """One JSON document on stdout: what a seed reads its code from."""
+    sys.stdout.write(json.dumps(document, sort_keys=True) + "\n")
+    sys.stdout.flush()
+
+
+def scene(argv=None):
+    """One scene through the store's own surface: `--scene <file>`.
+
+    `mode` is `issue` (each row issued in turn) or `read` (one id read back).
+    `no_store` drops the receipts table first and `issue_null` hands `issue` no
+    receipt at all, so the store's own plumbing answers. A refusal prints its
+    code and exits 1; nothing is caught that the store does not name.
+    """
+    import argparse
+    parser = argparse.ArgumentParser(description="one scene through ReceiptStore")
+    parser.add_argument("--scene", required=True)
+    args = parser.parse_args(argv)
+    with open(args.scene, encoding="utf-8") as handle:
+        body = json.load(handle)
+    if not isinstance(body, dict):
+        scene_emit({"ok": False, "code": "request_invalid"})
+        return SCENE_REFUSED
+    folder, conn = scene_store()
+    holder = None
+    try:
+        conn.execute(
+            "INSERT OR IGNORE INTO tickets(key, title, state, opened_at, "
+            "updated_at) VALUES(?,?,?,?,?)",
+            ("PROJ-1", "a ticket", "CODING", "2026-12-21T00:00:00",
+             "2026-12-21T00:00:00"))
+        conn.commit()
+        store = ReceiptStore(ledger_mod.Ledger(conn=conn))
+        mode = str(body.get("mode") or "read")
+        if body.get("busy"):
+            import sqlite3
+            conn.execute("PRAGMA journal_mode=DELETE")
+            holder = sqlite3.connect(os.path.join(folder, "control.db"),
+                                     timeout=0.1, isolation_level=None)
+            holder.execute("BEGIN EXCLUSIVE")
+            holder.execute(
+                "INSERT INTO events(id, seq, at, kind, entity_type, entity_id, "
+                "actor, actor_role, revision_before, revision_after, payload, "
+                "prev_hash, chain_hash) VALUES('hold',0,'2026-12-21T00:00:00Z',"
+                "'hold','x','x','s5','governor',0,0,'{}','','')")
+        if body.get("no_store"):
+            conn.execute("DROP TABLE receipts")
+            conn.commit()
+        if body.get("issue_null"):
+            try:
+                store.issue(None)
+            except Exception as exc:                # noqa: BLE001 - one refusal
+                scene_emit({"ok": False, "code": getattr(exc, "code",
+                                                         "adapter_unknown")})
+                return SCENE_REFUSED
+        if mode == "issue":
+            rows = list(body.get("receipts") or ())
+            for index, row in enumerate(rows, start=1):
+                try:
+                    store.issue(scene_receipt(row, index))
+                except Exception as exc:            # noqa: BLE001 - one refusal
+                    scene_emit({"ok": False,
+                                "code": getattr(exc, "code", "adapter_unknown"),
+                                "detail": str(getattr(exc, "detail", ""))[:200]})
+                    return SCENE_REFUSED
+            scene_emit({"ok": True, "issued": len(rows)})
+            return SCENE_OK
+        one = None
+        want = str(body["id"]) if "id" in body else "R-1"
+        try:
+            one = store.read(want)
+        except Exception as exc:                    # noqa: BLE001 - one refusal
+            scene_emit({"ok": False, "code": getattr(exc, "code",
+                                                     "adapter_unknown"),
+                        "detail": str(getattr(exc, "detail", ""))[:200]})
+            return SCENE_REFUSED
+        scene_emit({"ok": True, "receipt": one.receipt_id,
+                    "tree_hash": one.tree_hash})
+        return SCENE_OK
+    finally:
+        if holder is not None:
+            try:
+                holder.execute("ROLLBACK")
+            except Exception:                       # noqa: BLE001
+                pass
+            holder.close()
+        conn.close()
+
+
+if __name__ == "__main__":
+    sys.exit(scene())

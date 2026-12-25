@@ -17,6 +17,7 @@ import ast
 import json
 import os
 import sys
+import tempfile
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
@@ -31,6 +32,7 @@ import drift  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import inventory  # noqa: E402
 import manifest  # noqa: E402
+import outbound_gate  # noqa: E402
 import refs  # noqa: E402
 import refusal  # noqa: E402
 import suite  # noqa: E402
@@ -115,17 +117,35 @@ def cmd_prepush(args):
                               "%s: %s" % (type(exc).__name__, exc.strerror))
         _emit({"ok": False, "code": reason.code, "reasons": [reason.as_dict()]})
         return EXIT_REFUSED
-    problems = manifest.reasons(one)
+    entries, list_state, where = manifest.read_denylist(args.denylist)
+    added = ()
+    if args.paths:
+        try:
+            listed = _read_json(args.paths, "prepush")
+        except refusal.BarRefused:
+            listed = None
+        added = tuple(listed) if isinstance(listed, list) else tuple(
+            (listed or {}).get("paths") or ())
+    denied = manifest.denied(added, entries)
+    problems = [refusal.make("commit_denied", path,
+                             "the machine-local list names %r" % entry)
+                for path, entry in denied]
+    problems += list(manifest.reasons(one))
+    listed_state = {"where": where, "state": list_state or "read",
+                    "denied": [list(pair) for pair in denied]}
     if not args.execute:
-        document = {"ok": not problems, "problems": [p.as_dict() for p in problems],
-                    "plan": manifest.applied(one),
+        document = {"ok": not problems,
+                    "problems": [one.as_dict() for one in problems],
+                    "plan": manifest.applied(one), "denylist": listed_state,
                     "note": "no step was run; --run runs them"}
         if problems:
             document["code"] = problems[0].code
         _emit(document)
         return EXIT_OK if not problems else EXIT_REFUSED
-    answer = manifest.run(one, cwd=args.root)
+    answer = manifest.run(one, cwd=args.root, added=added, entries=entries,
+                          list_state=list_state or "read")
     document = answer.as_dict()
+    document["denylist"] = listed_state
     if answer.problems:
         document["code"] = answer.problems[0].code
     _emit(document)
@@ -231,6 +251,130 @@ def cmd_council(args):
     return EXIT_OK if not found else EXIT_REFUSED
 
 
+def _temp_store():
+    """A control store in a temporary folder, for a scene that needs one."""
+    import receipt_store
+    return receipt_store.scene_store()
+
+
+def cmd_gate(args):
+    """One write through `OutboundGate`: the path every bar write takes."""
+    return outbound_gate.scene(["--scene", args.scene])
+
+
+class _SceneHost:
+    """The little a receipts scene needs of a host: the head and its tree."""
+
+    def __init__(self, head, tree):
+        self.head = head
+        self.tree = tree
+
+    def tree_of(self, rev):
+        if self.tree is None:
+            raise ifc.InterfaceRefused("CodeHost", "tree_of",
+                                       ifc.NOT_IMPLEMENTED, "no tree")
+        return self.tree
+
+    def pr_state(self, number):
+        return type("P", (), {"head_sha": self.head})()
+
+
+def _receipt_of(row, index):
+    """The store's own builder, so a scene and the store agree on one receipt."""
+    import receipt_store
+    return receipt_store.scene_receipt(row, index)
+
+
+def cmd_receipts(args):
+    """The hook's receipt reader, or the store's own issue, over a scene."""
+    import sys as _sys
+    _gov = os.path.join(_PKG, "gov")
+    if _gov not in _sys.path:
+        _sys.path.insert(0, _gov)
+    import bar_hook
+    import ledger as ledger_module
+    import receipt_store
+    body = _read_json(args.scene, "receipts")
+    if not isinstance(body, dict):
+        raise refusal.BarRefused("receipts", ifc.REQUEST_INVALID,
+                                 "the scene is not an object")
+    folder, conn = _temp_store()
+    holder = None
+    try:
+        conn.execute(
+            "INSERT OR IGNORE INTO tickets(key, title, state, opened_at, "
+            "updated_at) VALUES(?,?,?,?,?)",
+            ("PROJ-1", "a ticket", "CODING", "2026-12-21T00:00:00",
+             "2026-12-21T00:00:00"))
+        conn.commit()
+        store = receipt_store.ReceiptStore(ledger_module.Ledger(conn=conn))
+        mode = str(body.get("mode") or "read")
+        if body.get("busy"):
+            import sqlite3
+            holder = sqlite3.connect(os.path.join(folder, "control.db"),
+                                     timeout=0.1, isolation_level=None)
+            holder.execute("BEGIN IMMEDIATE")
+            holder.execute(
+                "INSERT INTO events(id, seq, at, kind, entity_type, entity_id, "
+                "actor, actor_role, revision_before, revision_after, payload, "
+                "prev_hash, chain_hash) VALUES('hold',0,'2026-12-21T00:00:00Z',"
+                "'hold','x','x','s5','governor',0,0,'{}','','')")
+        if body.get("no_events"):
+            conn.execute("DROP TABLE events")
+            conn.commit()
+        if body.get("no_store"):
+            conn.execute("DROP TABLE receipts")
+            conn.commit()
+            try:
+                store.read("R-1")                  # the store's own plumbing check
+            except Exception as exc:               # noqa: BLE001 - one refusal
+                _emit({"ok": False, "code": getattr(exc, "code",
+                                                    "adapter_unknown"),
+                       "detail": str(getattr(exc, "detail", ""))[:200]})
+                return EXIT_REFUSED
+        if body.get("issue_null"):
+            try:
+                store.issue(None)
+            except Exception as exc:               # noqa: BLE001 - one refusal
+                _emit({"ok": False, "code": getattr(exc, "code",
+                                                    "adapter_unknown")})
+                return EXIT_REFUSED
+        if mode == "issue":
+            for index, row in enumerate(body.get("receipts") or (), start=1):
+                try:
+                    store.issue(_receipt_of(row, index))
+                except Exception as exc:           # noqa: BLE001 - one refusal
+                    _emit({"ok": False,
+                           "code": getattr(exc, "code", "adapter_unknown"),
+                           "detail": str(getattr(exc, "detail", ""))[:200]})
+                    return EXIT_REFUSED
+            _emit({"ok": True, "issued": len(body.get("receipts") or ())})
+            return EXIT_OK
+        head = str(body.get("head") or "a" * 40)
+        scene_host = _SceneHost(head, body.get("tree"))
+        reader = bar_hook._receipts_reader({}, conn, conn, scene_host, None)
+        try:
+            problems = reader(scene_host.pr_state(1))
+        except Exception as exc:                   # noqa: BLE001 - one refusal
+            _emit({"ok": False, "code": getattr(exc, "code", "adapter_unknown"),
+                   "detail": str(exc)[:200]})
+            return EXIT_REFUSED
+        if problems:
+            _emit({"ok": False, "code": problems[0].code,
+                   "reasons": [one.as_dict() for one in problems]})
+            return EXIT_REFUSED
+        _emit({"ok": True, "receipts": "validated"})
+        return EXIT_OK
+    finally:
+        if holder is not None:
+            try:
+                holder.execute("ROLLBACK")
+            except Exception:                      # noqa: BLE001
+                pass
+            holder.close()
+        conn.close()
+
+
 def cmd_drift(args):
     body = _read_json(args.settings, "drift")
     if not isinstance(body, dict):
@@ -244,7 +388,9 @@ def cmd_drift(args):
                        for one in entries or ()]
     reader = drift.Reader(read=lambda ref: stated.get(ref, ()),
                           expected=body.get("expected") or {})
-    one = reader.tick(now=body.get("now") or 1000.0, refs=tuple(refs))
+    one = reader.tick(now=body.get("now") or 1000.0, refs=tuple(refs),
+                      tags=tuple(body.get("tags") or ()),
+                      recorded_tags=tuple(body.get("recorded_tags") or ()))
     document = one.as_dict()
     document["ok"] = not one.reasons
     if one.reasons:
@@ -269,6 +415,10 @@ def main(argv=None):
     push = sub.add_parser("prepush", help="the pre-push plan, or the run")
     push.add_argument("--root", default=_REPO)
     push.add_argument("--run", dest="execute", action="store_true")
+    push.add_argument("--paths", default=None,
+                      help="the commit's added paths: a JSON list or {paths: []}")
+    push.add_argument("--denylist", default=None,
+                      help="the machine-local list (default: paths.get('state'))")
     push.set_defaults(handler=cmd_prepush)
 
     merge = sub.add_parser("merge", help="the merge policy for a base ref")
@@ -278,6 +428,15 @@ def main(argv=None):
     council = sub.add_parser("council", help="no council module on the bar's path")
     council.add_argument("--root", default=None)
     council.set_defaults(handler=cmd_council)
+
+    gate_parser = sub.add_parser("gate", help="one write through the outbound gate")
+    gate_parser.add_argument("--scene", required=True)
+    gate_parser.set_defaults(handler=cmd_gate)
+
+    receipts_parser = sub.add_parser("receipts",
+                                     help="the hook's receipt reader over a scene")
+    receipts_parser.add_argument("--scene", required=True)
+    receipts_parser.set_defaults(handler=cmd_receipts)
 
     one_drift = sub.add_parser("drift", help="one drift read over a settings file")
     one_drift.add_argument("--settings", required=True)
