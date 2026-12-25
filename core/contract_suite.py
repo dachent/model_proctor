@@ -1367,6 +1367,12 @@ def _scenario_assignment_replay(impl):
     if impl.read_field(key, field).value != value:
         raise ContractError("a stale write changed the field: nothing is "
                             "written when the version is not the one read")
+    notes = [one for one in impl.read_comments(key)
+             if one.key == "bvh:suite-assign-stale"]
+    if notes:
+        raise ContractError("a refused write left its note behind: the note is "
+                            "written after the field, and a write that wrote "
+                            "nothing writes no note")
     try:
         impl.set_field(other, field, value, impl.read_field(other, field).version,
                        "bvh:suite-assign-1")

@@ -1473,6 +1473,22 @@ class ReadinessSettingsAndReplayTest(unittest.TestCase):
                       "a run states its time, and two runs keep their order"
                       ).run(Fractions())
 
+    def test_a_note_left_behind_by_a_refused_write_fails(self):
+        class NotesAnyway(BenchTracker):
+            """Writes the note before the version check: a refused write leaves it."""
+
+            def set_field(self, key, field, value, expected_version, intent_key):
+                self._comment += 1
+                self.comments.setdefault(key, []).append(
+                    ifc.Comment("c-%d" % self._comment, "author-1", "t",
+                                body=value, key=intent_key))
+                return super().set_field(key, field, value, expected_version,
+                                         intent_key)
+
+        self.fails(NotesAnyway(), "TrackerAdapter",
+                   "a replayed field write is refused",
+                   "a refused write left its note behind")
+
     def test_a_settings_read_that_drops_a_name_fails(self):
         class Short(BenchTracker):
             def read_settings(self):

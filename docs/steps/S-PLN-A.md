@@ -1,11 +1,13 @@
 # S-PLN-A — TRK-2: the conformance suite, the frozen read surface, the fake
 
 Sprint 2, build lane S-PLN-A. Basis: the S-PLN step plan (draft) package P2,
-enlarged by the lead ruling **R-S2-1** (the one frozen change of sprint 2), and
-the common rules `briefs/s2-common.txt`. Branch `step/S-PLN-A` cut from
-`integration/s1` = `1c011f4`.
+enlarged by the lead ruling **R-S2-1** (the one frozen change of sprint 2), by the
+rulings of 2026-12-24 (paging, `read_plan`, `RunView`, `field_write` over a
+version, the board, the ticket link, the settings patterns) and by review1 and
+review2. The common rules are `briefs/s2-common.txt`; the branch `step/S-PLN-A` is
+cut from `integration/s1` = `1c011f4`.
 
-## What this lane delivers, in two commits
+## What this lane delivers
 
 ### 1. The frozen interface change (lands first; the other lanes code against it)
 
@@ -58,22 +60,31 @@ read-only connection open when the file is not a database. The freeze tool
 reports **no table or vocabulary definition moved** for it
 (`core/interface_freeze.py --check` names only the interface and suite
 definitions this change moves), so it is a source-only edit and needs no schema
-note. The change note
-`docs/baseline/interface-notes/20261224173739-…json` covers exactly the six gated
-definitions that moved: `interface:TrackerAdapter`, `refusals:TrackerAdapter`,
-`interface:CodeHost`, `refusals:CodeHost`, `dataclass:SettingView`,
-`suite:contract`.
+note. Each change of a gated definition has its own note under
+`docs/baseline/interface-notes/` (the interfaces, the refusals, `SettingView`,
+`FieldView`, `RunView`, the intent table, the remote-write vocabulary and
+`suite:contract`, one note per change); `core/interface_freeze.py --check` names
+the note count it accepts.
 
 ### 2. The fakes and the shipped entry point (TRK-2's P2 as the draft has it)
 
 | file | what it is |
 |---|---|
-| `core/conformance.py` | the shipped entry point: `--interface <Name> --adapter <path>:<Attr>`, one JSON answer, exit 0/1. Three refusals: `argument_missing`, `adapter_unknown`, `adapter_refused` |
+| `core/conformance.py` | the shipped entry point: `--interface <Name> --adapter <path>:<Attr>`, one JSON document, exit 0/1. Three refusals: `argument_missing`, `adapter_unknown`, `adapter_refused`; a **skip** is a failure, and an import-time `sys.exit` is `adapter_unknown` |
 | `core/tests/fakes/fake_tracker.py` | the test-only `TrackerAdapter`: seven tickets (four open, three finished in a run longer than the page), a cyclic pair, an unreadable link, one value per ticket and field, conditions with one `unknown` |
-| `core/tests/fakes/fake_code_host.py` | the test-only `CodeHost`: branches with ancestry, PRs, merges and approvals pinned, a run, and restrictions for `main`, `integration/s1` and `release/1.0` |
+| `core/tests/fakes/fake_code_host.py` | the test-only `CodeHost` as a platform behaves: branches with ancestry, a PR that follows its head ref, approvals bound to a head and shown in `pr_state`, a merge that moves its base and happens once, `compare` by ancestry, and restrictions for `main`, `integration/s1` and `release/1.0` plus a pattern's weakest |
+| `core/tests/fakes/honest_tracker.py` | the second shipped double (review2 S6): opaque `etag-` tokens, a 300 ms late search and listing, its own page size — it passes the whole suite, so a later change cannot refuse a real platform |
 | `core/tests/test_fake_adapters.py` | the fake passes the suite through `core/conformance.py`, and the entry point's three refusals |
 | `core/tests/test_no_fake_import.py` | no product module imports the fakes (a static walk, with a self-check) |
 | `docs/controls/registry/conformance.json` | `ctl-conformance-adapter-passes`: a refusing adapter is refused with its code, the shipped fake passes the same entry point |
+
+`core/remote_writes.py` (this lane's part of LED-4): `KIND_TABLE`'s `field_write`
+row (kind `field`, the note listing decides) and `status_write`'s (listing and the
+ticket's state); `begin` stores the write's `expected_version` and `intended_value`
+(migration 4), and a resend reads them from the row; a field write settles by
+`read_field` first (LANDED / LANDED AND OVERWRITTEN / NOT_LANDED_CONFLICT), and a
+write found landed without its note gets the note **once**, by the writer, in send
+and in reconcile (`_ensure_note`).
 
 ### The numbered sentences (review2 S1)
 
@@ -126,7 +137,9 @@ fail it, and the honest ones that pass (the bench, the strict double, the fake).
 | 5.1 R092, D3, D13 (TRK-2) — the fake passes the suite | `test_fake_adapters.py::Suite::test_the_fake_passes_every_case` | the fake answers permissively or lacks a method: `check_interface` fails on a success call or a scenario |
 | TRK-1 the board and its paging (the suite's half) | `test_fake_adapters.py::Board` (4), `::Cycle`; `test_contract_suite.py::ReadinessSettingsAndReplayTest` (`FirstPage`, `SamePage`, `Stale`, `Endless`, `PagesFirst`, `NoGap`) | a reader that treats a short page as the end loses a key; a page repeated, a page with nothing new, a read that never ends, or a filter after the paging each fail |
 | CFG-2's read surface (R22) | `test_fake_adapters.py::Settings::test_a_setting_whose_outcome_is_not_shown_reads_unknown`, `::test_a_ref_the_host_does_not_know_is_refused_not_unfettered` | the reference answers every ref, or reports `unknown` as `present` |
-| PLN-4's replay (the suite's half) | `test_fake_adapters.py::FieldWrite::test_a_replayed_assignment_is_refused_and_the_first_is_found` | the same intent key writes twice |
+| PLN-4's field write (the suite's half) | `test_fake_adapters.py::FieldWrite` (5) | a spent key writes twice, a delivery without the value, another value, a note behind a refused write, an unwritable field answered as delivered |
+| W2 the note is part of settling | `test_remote_writes.py::Round4Test::test_a_landed_field_write_without_its_note_gets_the_note_once`, `::test_a_kill_between_the_note_and_the_row_posts_no_second_note` | the writer posts no note, posts it twice, or posts one for a write that did not land |
+| W5 a late find by the listing alone | `begin` answers `landed` and `send` settles; `claim` never calls it illegal | a late find read as `retry` and then `illegal_transition` |
 | STO-6/STO-7 on the new write | `test_outbound_gate.py` sweeps (`TRACKER_WRITES` now includes `set_field`) | the proxy calls the inner adapter without `check_write`: the `set_field` subtests of the write sweep, the raw-text sweep and the argument sweep fail |
 | the scenarios have teeth | `test_contract_suite.py::ReadinessSettingsAndReplayTest` (twenty-nine negative controls) | any of the rules is removed from a scenario |
 | the entry point as it ships | `test_fake_adapters.py::Refusals::test_the_entry_point_runs_as_it_ships` (relative paths, the real clock, the shipped fake), `::test_every_failing_point_is_named_not_only_the_first`, `::test_the_cli_refuses_its_own_wrong_shape_with_a_code`, `::test_a_constructor_that_raises_is_one_refusal_without_a_traceback` | `conform` swallowing the result, or a wrong shape answered with a traceback or with exit 0 |
@@ -144,9 +157,11 @@ fail it, and the honest ones that pass (the bench, the strict double, the fake).
   lane's report for the merge turn; until they land, that one test is red for
   this module and nothing else.
 - **`docs/baseline/baseline.json`.** `scripts/count_tests.py --check` reports
-  `core/tests: 3224 -> 3255` (+31). The baseline is the merge turn's, by the
-  count tool.
+  `core/tests: 3224 -> 3318`. The baseline is the merge turn's, by the count tool.
 - **`docs/steps/S-PLN.md`** (the lead's step document, with the four open-point
   answers) is not this lane's file.
 - The real Jira and Bitbucket legs of TRK-2 are **not CI** (the draft's row 20):
   they are a host receipt at S11f, and this step does not claim them.
+- **W3, a ruled limit:** a platform whose version is the value's hash cannot see a
+  value set back to the old one; with the note lost, a resend can overwrite that
+  revert. Named in `TrackerAdapter.read_field`'s text and in the seam file.
