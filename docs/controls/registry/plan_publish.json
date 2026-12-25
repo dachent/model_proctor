@@ -1,0 +1,34 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "core/plan_publish.py",
+  "controls": [
+    {
+      "id": "ctl-pln-3-plan-publish",
+      "requirement": "PLN-3",
+      "owner_step": "S-PLN",
+      "module": "core/plan_publish.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/plan_publish.py",
+        "--publish",
+        "{tree}/publish.json"
+      ],
+      "seed": {
+        "files": {
+          "publish.json": "{\n  \"config\": {\n    \"schema\": \"bvh.project-config/v1\",\n    \"project_id\": \"proj-fixture\",\n    \"tracker\": {\"kind\": \"fixture-tracker\", \"url\": \"https://tracker.invalid\", \"project\": \"DEMO\"},\n    \"code\": {\"host\": \"fixture-host\", \"repo\": \"org/name\"},\n    \"selection\": {\"keys\": [\"PROJ-1\"]},\n    \"plan_home\": {\"kind\": \"comment\"},\n    \"verification\": {\"trusted_commands\": [[\"python\", \"-m\", \"unittest\"]], \"verify_timeout_s\": 600, \"stagnation_threshold\": 3, \"max_dispatches\": 3},\n    \"policy\": {\"merge\": \"owner\"},\n    \"data_policy\": {\"scan\": \"secret-engine/v1\", \"fail_closed\": false, \"publish\": {\"surfaces\": [\"comment\"], \"targets\": []}},\n    \"publish\": {\"auto_publish_generated\": false}\n  },\n  \"ticket\": {\"key\": \"PROJ-1\"},\n  \"plan\": {\"body\": \"## Implementation Plan\\nStatus: APPROVED\\n1. Ship it.\\n\", \"version\": \"\"},\n  \"base_version\": \"\",\n  \"lane\": \"s1/seed\"\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "plan_publish_refused"
+      },
+      "twin": {
+        "files": {
+          "publish.json": "{\n  \"config\": {\n    \"schema\": \"bvh.project-config/v1\",\n    \"project_id\": \"proj-fixture\",\n    \"tracker\": {\"kind\": \"fixture-tracker\", \"url\": \"https://tracker.invalid\", \"project\": \"DEMO\"},\n    \"code\": {\"host\": \"fixture-host\", \"repo\": \"org/name\"},\n    \"selection\": {\"keys\": [\"PROJ-1\"]},\n    \"plan_home\": {\"kind\": \"comment\"},\n    \"verification\": {\"trusted_commands\": [[\"python\", \"-m\", \"unittest\"]], \"verify_timeout_s\": 600, \"stagnation_threshold\": 3, \"max_dispatches\": 3},\n    \"policy\": {\"merge\": \"owner\"},\n    \"data_policy\": {\"scan\": \"secret-engine/v1\", \"fail_closed\": false, \"publish\": {\"surfaces\": [\"plan\", \"comment\"], \"targets\": [\"PROJ-1\"]}},\n    \"publish\": {\"auto_publish_generated\": false}\n  },\n  \"ticket\": {\"key\": \"PROJ-1\"},\n  \"plan\": {\"body\": \"## Implementation Plan\\nStatus: APPROVED\\n1. Ship it.\\n\", \"version\": \"\"},\n  \"base_version\": \"\",\n  \"lane\": \"s1/seed\"\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_plan_publish.py::Publish::test_a_first_publish_is_published_through_the_writer",
+      "note": "PLN-3/R6: the seed is a language whose data_policy does not open the plan surface — publish() refuses before any adapter; the twin is the same plan under a policy that opens it and names the ticket, which the same entry point publishes through RemoteWriter and reads back."
+    }
+  ]
+}

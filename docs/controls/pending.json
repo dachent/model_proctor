@@ -3203,6 +3203,50 @@
       }
     },
     {
+      "id": "ctl-pln-plan-home",
+      "requirement": "PLN-1",
+      "module": "core/plan_home.py",
+      "owner_step": "S-PLN",
+      "codes": [
+        "plan_home_refused",
+        "plan_not_actionable",
+        "plan_unknown",
+        "argument_missing",
+        "schema_refused"
+      ],
+      "acceptance_test": "core/tests/test_plan_home.py::Read::test_an_unattributed_plan_is_refused_where_authors_are_named",
+      "reason": "plan 4.3 S-PLN: the plan home is a library the governor calls; its refusals are the codes the row names, and one owner line endorses a stranger text (L6 ruling)"
+    },
+    {
+      "id": "ctl-pln-plan-publish",
+      "requirement": "PLN-3",
+      "module": "core/plan_publish.py",
+      "owner_step": "S-PLN",
+      "codes": [
+        "plan_publish_refused",
+        "key_lookup_missing",
+        "version_conflict",
+        "argument_missing",
+        "schema_refused"
+      ],
+      "acceptance_test": "core/tests/test_plan_publish.py::Dispatch::test_a_plan_without_a_current_event_is_not_dispatchable",
+      "reason": "plan 4.3 S-PLN: the publish is a library over RemoteWriter (kind plan_publish); its refusals are the codes the row names"
+    },
+    {
+      "id": "ctl-pln-plan-watch",
+      "requirement": "PLN-5",
+      "module": "core/plan_watch.py",
+      "owner_step": "S-PLN",
+      "codes": [
+        "plan_watch_refused",
+        "plan_pause_owner_only",
+        "argument_missing",
+        "schema_refused"
+      ],
+      "acceptance_test": "core/tests/test_plan_watch.py::Resume::test_a_pause_ends_only_by_the_owners_act",
+      "reason": "plan 4.3 S-PLN: the watch and resume are a library the governor calls; resume reads the home and accepts only the owner line for its digest (L2)"
+    },
+    {
       "id": "ctl-s10-a-launch-gate-run-1",
       "requirement": "RUN-1",
       "module": "packages/arguspilot/launch_gate.py",
