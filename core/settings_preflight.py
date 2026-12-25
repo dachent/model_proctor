@@ -162,29 +162,50 @@ def tracker_names(observed):
     return tuple(names)
 
 
-def value_key(setting, value):
-    """How a value is compared and how a grant names it.
-
-    `done_statuses` is a set of names, so its order is not a change; everything
-    else is the platform's own words, compared exactly.
-    """
+def normalised_value(setting, value):
+    """The value as it is compared: `done_statuses` as a set of names, else text."""
     if setting == DONE_STATUSES:
         return "\n".join(sorted(set(done_statuses(value))))
     return value if isinstance(value, str) else ""
 
 
+def value_digest(setting, value):
+    """The one function that names a value in a grant's scope (D2).
+
+    A digest, not the value: the register refuses a scope with a control
+    character, a non-ASCII character or a double blank, and a status list or a
+    non-ASCII status name would then have no grant an owner could record at all.
+    Sixteen hex digits of the sha-256 of the normalised value, and the refusal
+    prints the exact scope to copy.
+    """
+    text = normalised_value(setting, value)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def scope_of(kind, ref, setting, value):
+    """The exact scope text an owner grants: a cover, or an accept (D2)."""
+    return "%s:%s:%s@%s" % (kind, ref or "tracker", setting,
+                            value_digest(setting, value))
+
+
+def scopes_for(why):
+    """The cover and the accept scope for one refusal, ready to copy."""
+    return {"cover_scope": scope_of(COVER, why.ref, why.setting, why.value),
+            "accept_scope": scope_of(ACCEPT, why.ref, why.setting, why.value)}
+
+
 def no_effect(setting, value):
-    """A rule stated present with nothing or zero behind it has no effect."""
+    """A counted rule stated present with no text behind it has no effect.
+
+    Only empty text is judged here (D9): `absent` is the adapter's own word for a
+    rule a platform says has nothing behind it, and guessing at free text ("0",
+    "none", "[]") showed more ways to be wrong than right. So a rule that says
+    `present` with `""` is refused as `absent`, and every other text is read as
+    the platform's answer, whatever it says.
+    """
     if setting not in COUNTED:
         return False
-    words = (value or "").strip()
-    if not words:
-        return True
-    tail = words.replace(":", " ").replace(",", " ").split()
-    if not tail:
-        return True
-    last = tail[-1]
-    return last.isdigit() and int(last) == 0
+    return not isinstance(value, str) or not value.strip()
 
 
 @dataclass(frozen=True)
@@ -245,6 +266,7 @@ class Report:
     refs: tuple = ()                                  # ((kind, ref), ...)
     recorded: str = ""                                # the event id, when written
     baseline_of_run: dict = field(default_factory=dict)   # what the run read first
+    grants_of_run: object = None                      # the register it asked
 
     def as_dict(self):
         return {"schema": SCHEMA, "project_id": self.project_id,
@@ -358,6 +380,12 @@ def _checked(name, stated):
             _refuse("reads", ifc.SCHEMA_REFUSED,
                     "%s states %r as %r, not one of %s"
                     % (name, one.name, one.state, list(ifc.SETTING_STATES)))
+        if one.value is not None and not isinstance(one.value, str):
+            # a value is the platform's own words or null: anything else is a
+            # read nobody can use, and the whole ref goes unreadable (D6)
+            _refuse("reads", ifc.SCHEMA_REFUSED,
+                    "%s states %r with a value of type %s, not text or null"
+                    % (name, one.name, type(one.value).__name__))
         if one.name in seen:
             _refuse("reads", ifc.SCHEMA_REFUSED,
                     "%s states %r twice" % (name, one.name))
@@ -414,28 +442,6 @@ def _whole(call, name, value):
 
 # -- the verdict ---------------------------------------------------------------
 
-def _validated(config):
-    """P1's one validator, with `tracker.statuses` carried until P1 knows it.
-
-    S-PLN-B owns that key (the lead's ruling of 2026-12-24) and its validator
-    takes it once it lands; until then its refusal of the unknown key is
-    answered by validating the config without that one block, and every other
-    refusal comes back untouched. The moment the validator accepts the key the
-    first call is the one that runs.
-    """
-    try:
-        return project_config.validate(config)
-    except ifc.InterfaceRefused as exc:
-        text = str(exc)
-        if "statuses" not in text or "tracker" not in text:
-            raise
-        rest = copy.deepcopy(config)
-        tracker = rest.get("tracker")
-        if isinstance(tracker, dict):
-            tracker.pop("statuses", None)
-        return project_config.validate(rest)
-
-
 def declared_done(config, validated=None):
     """The config's done statuses, as a set (the lead's ticket ruling).
 
@@ -471,6 +477,7 @@ def judge(one_reads, *, not_wanted=(), baseline=None, grants=None,
     declared = _declared(not_wanted)
     kept = _baseline(baseline)
     refused, granted = [], []
+    accepted_here = set()
     observed = {}
     counted = dict.fromkeys(REASONS, 0)
     tries, refs, read = {}, [], {}
@@ -498,12 +505,19 @@ def judge(one_reads, *, not_wanted=(), baseline=None, grants=None,
             if view is not None and view.state == "present":
                 platform = frozenset(done_statuses(view.value))
                 if platform != done:
-                    refused.append(_refusal(
+                    why = _refusal(
                         DONE_STATUSES, "drifted", one, view,
                         detail={"was": sorted(done),
                                 "why": "the platform's done statuses %s are not "
                                        "the config's %s"
-                                       % (sorted(platform), sorted(done))}))
+                                       % (sorted(platform), sorted(done))})
+                    why.detail.update(scopes_for(why))
+                    covered = _covered(grants, why)
+                    if covered is not None:
+                        granted.append(covered)
+                        accepted_here.add((why.ref, why.setting))
+                        continue
+                    refused.append(why)
                     continue
         for name in names:
             why = _why(one, name, declared, kept, observed)
@@ -517,18 +531,16 @@ def judge(one_reads, *, not_wanted=(), baseline=None, grants=None,
             refused.append(why)
     for one in refused:
         counted[one.reason] += 1
-    held = set()
     for one in granted:
-        if one.kind_of_grant != ACCEPT:
-            held.add((one.ref, one.setting))
+        if one.kind_of_grant == ACCEPT:
+            accepted_here.add((one.ref, one.setting))
     optional = _optional(one_reads, declared, observed)
     verdict = Report(ok=not refused, project_id=project_id or "",
                      refused=tuple(refused), granted=tuple(granted),
                      optional=tuple(optional), counted=counted, read=read,
                      tries=tries, refs=tuple(refs))
-    accepted = _merge(kept, read, one_reads, held) \
-        if verdict.ok or granted else kept
-    verdict = _with_baseline(verdict, accepted)
+    moved = _merge(kept, read, one_reads, accepted_here) if verdict.ok else kept
+    verdict = _with_baseline(verdict, moved)
     return verdict
 
 
@@ -536,15 +548,18 @@ def _with_baseline(verdict, baseline):
     return Report(verdict.ok, verdict.project_id, verdict.refused,
                   verdict.granted, verdict.optional, verdict.counted,
                   verdict.read, baseline, verdict.tries, verdict.refs,
-                  verdict.recorded, verdict.baseline_of_run)
+                  verdict.recorded, verdict.baseline_of_run,
+                  verdict.grants_of_run)
 
 
-def _merge(kept, read, one_reads, held=()):
-    """The baseline after an accepted run: per ref and setting (ruling B1).
+def _merge(kept, read, one_reads, accepted=()):
+    """The baseline moves by exactly two ways (the lead's D1).
 
-    A ref or a setting that was not read in this run keeps its entry; an entry
-    moves only when this run read that very ref and setting and accepted it —
-    present as wanted, or accepted by a second typed owner act.
+    A setting that has **no entry** gets one, in a run that is ok; and an owner's
+    *accept* for exactly this setting and value replaces its entry. Nothing else
+    moves an entry: a setting already in the baseline is either at its accepted
+    value (ok) or drifted (refused), and a covered drift is covered for that run
+    alone. A ref or a setting not read this time keeps what it had.
     """
     merged = {ref: {name: list(pair) for name, pair in entries.items()}
               for ref, entries in kept.items()}
@@ -557,14 +572,14 @@ def _merge(kept, read, one_reads, held=()):
             names = stated_names(one.kind)
         rows = read.get(one.ref) or {}
         for name in names:
-            if (one.ref, name) in held:
-                # a grant covered this value for now: it is not the baseline
-                continue
             pair = rows.get(name)
             if not pair:
                 continue
-            if pair[0] == "present" and not no_effect(name, pair[1]):
-                merged.setdefault(one.ref, {})[name] = list(pair)
+            present = pair[0] == "present" and not no_effect(name, pair[1])
+            if (one.ref, name) in accepted or (
+                    present and name not in merged.get(one.ref, {})):
+                if present:
+                    merged.setdefault(one.ref, {})[name] = list(pair)
     return merged
 
 
@@ -644,13 +659,17 @@ def _why(one, name, declared, baseline, observed):
                                        "transition is restricted"})
     was = (baseline.get(one.ref) or {}).get(name)
     if isinstance(was, (list, tuple)) and len(was) == 2 and was[0] == "present" \
-            and value_key(name, was[1]) != value_key(name, view.value):
-        return _refusal(name, "drifted", one, view,
-                        detail={"was": was[1],
-                                "why": "changed since the last accepted read "
-                                       "(MRG-4): the last accepted value is the "
-                                       "baseline until it returns, a grant names "
-                                       "it, or an accept makes this one"})
+            and normalised_value(name, was[1]) \
+            != normalised_value(name, view.value):
+        refusal = _refusal(name, "drifted", one, view,
+                           detail={"was": was[1],
+                                   "why": "changed since the last accepted read "
+                                          "(MRG-4): the last accepted value is "
+                                          "the baseline until it returns, a "
+                                          "grant covers this value, or an "
+                                          "accept makes it the baseline"})
+        refusal.detail.update(scopes_for(refusal))
+        return refusal
     return None
 
 
@@ -658,10 +677,8 @@ def _covered(grants, why):
     """A live typed owner act for this exact value: a cover, or an accept."""
     if grants is None:
         return None
-    key = value_key(why.setting, why.value)
     for kind_of_grant in (ACCEPT, COVER):
-        scope = "%s:%s:%s@%s" % (kind_of_grant, why.ref or "tracker",
-                                 why.setting, key)
+        scope = scope_of(kind_of_grant, why.ref, why.setting, why.value)
         try:
             grant = grants.require_grant(scope)
         except ifc.InterfaceRefused:
@@ -711,11 +728,13 @@ def _optional(one_reads, declared, observed):
 
 # -- the baseline event --------------------------------------------------------
 
-def baseline_of(store, project_id):
+def baseline_of(store, project_id, grants=None):
     """The last verdict's baseline and its event id, read before any read.
 
-    A ledger with no entry for the project is a first read; an entry that cannot
-    be read is refused (ruling B3).
+    A ledger with no event of this kind for the project is a first read, and only
+    that is (rulings B3, D4). An entry that cannot be read is refused with the
+    event named — and one owner act frees it: an accept whose scope is
+    `baseline:<event id>` starts a new baseline, so nothing is stuck for ever.
     """
     _text("baseline_of", "project_id", project_id)
     try:
@@ -734,11 +753,34 @@ def baseline_of(store, project_id):
         _refuse("baseline_of", ifc.SCHEMA_REFUSED,
                 "the last verdict's payload is not an object: the baseline "
                 "cannot be read")
-    kept = payload.get("baseline", {})
-    if not isinstance(kept, dict):
-        _refuse("baseline_of", ifc.SCHEMA_REFUSED,
-                "the last verdict's baseline is not an object")
-    return _baseline(kept), last.event_id
+    readable = isinstance(payload, dict) and isinstance(
+        payload.get("baseline"), dict)
+    if readable:
+        try:
+            return _baseline(payload["baseline"]), last.event_id
+        except ifc.InterfaceRefused:
+            readable = False
+    if _baseline_accepted(grants, last.event_id):
+        # one owner act starts a new baseline; the unreadable entry stays in the
+        # ledger as what it was
+        return {}, last.event_id
+    _refuse("baseline_of", ifc.SCHEMA_REFUSED,
+            "the last verdict (%s) carries no baseline a reader can use: an "
+            "entry that cannot be read is not a first read. An owner's accept "
+            "for the scope %r starts a new one" % (last.event_id,
+                                                   "baseline:" + last.event_id))
+
+
+def _baseline_accepted(grants, event_id):
+    """Is there an owner accept for `baseline:<event id>`? (D4)"""
+    if grants is None or not event_id:
+        return False
+    try:
+        return grants.require_grant("baseline:" + event_id) is not None
+    except ifc.InterfaceRefused:
+        return False
+    except Exception:                                 # noqa: BLE001
+        return False
 
 
 def record(store, report, *, at, request_id=""):
@@ -752,7 +794,8 @@ def record(store, report, *, at, request_id=""):
     _text("record", "at", at)
     conn = store.connection()
     with store.unit(conn):
-        current, last_id = baseline_of(store, report.project_id)
+        current, last_id = baseline_of(store, report.project_id,
+                                       report.grants_of_run)
         if _plain(current) != _plain(report.baseline_of_run):
             _refuse("record", ifc.STALE_REVISION,
                     "the baseline moved while the settings were read (%s): this "
@@ -790,15 +833,15 @@ def refuse_or_run(store, host, tracker, config, *, integration=(),
     if not isinstance(config, dict):
         _refuse("refuse_or_run", ifc.ARGUMENT_MISSING,
                 "the project config is required")
-    validated = _validated(config)
+    validated = project_config.validate(config)
     project = validated["project_id"]
-    done = declared_done(config, validated)
-    kept, event_id = baseline_of(store, project)
+    done = declared_done(validated)
+    kept, event_id = baseline_of(store, project, grants)
     refs = governed_refs(validated, integration=integration)
     one_reads = reads(host, tracker, refs, tries=tries, wait=wait, sleep=sleep)
     report = judge(one_reads, not_wanted=not_wanted, baseline=kept,
                    grants=grants, project_id=project, done=done)
-    report = _carried(report, kept)
+    report = _carried(report, kept, grants)
     at = _utc(clock)
     written = record(store, report, at=at,
                      request_id="settings-" + project)
@@ -816,16 +859,17 @@ def refuse_or_run(store, host, tracker, config, *, integration=(),
     raise refusal
 
 
-def _carried(report, kept):
+def _carried(report, kept, grants=None):
     return Report(report.ok, report.project_id, report.refused, report.granted,
                   report.optional, report.counted, report.read, report.baseline,
-                  report.tries, report.refs, report.recorded, kept)
+                  report.tries, report.refs, report.recorded, kept, grants)
 
 
 def _recorded(report, event_id):
     return Report(report.ok, report.project_id, report.refused, report.granted,
                   report.optional, report.counted, report.read, report.baseline,
-                  report.tries, report.refs, event_id, report.baseline_of_run)
+                  report.tries, report.refs, event_id, report.baseline_of_run,
+                  report.grants_of_run)
 
 
 def _utc(clock):

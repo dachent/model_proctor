@@ -54,6 +54,7 @@ import hmac
 import importlib.util
 import json
 import os
+import secrets
 import sys
 import time
 from dataclasses import dataclass
@@ -84,6 +85,15 @@ MAX_TTL_S = 7 * 24 * 3600
 # The event that spends an assignment, and the entity it is recorded on.
 USE_EVENT = "assignment used"
 USE_ENTITY = "assignment_use"
+
+# The event that records a mint, and the constant for "this ticket has no event".
+MINT_EVENT = "assignment minted"
+MINT_ENTITY = "assignment_mint"
+NO_EVENT = "no-ledger-event"
+
+# The field's text is one compact JSON record; anything of this size is not one.
+TEXT_LIMIT = 16 * 1024
+HEX = set("0123456789abcdef")
 
 
 def _refuse(call, code, detail=None):
@@ -138,6 +148,16 @@ def _finite(call, name, value):
     return moment
 
 
+def _hex64(value, call, name):
+    """A 64-digit lower-case hex digest, before anything compares it (D6)."""
+    if not isinstance(value, str) or len(value) != 64 \
+            or any(character not in HEX for character in value):
+        _refuse(call, ifc.GRANT_MISSING,
+                "%s is not a 64-digit lower-case hex digest: not a signature "
+                "this governor wrote" % name)
+    return value
+
+
 def _sign(key, body):
     return hmac.new(key.encode("utf-8"), _canonical(body).encode("utf-8"),
                     hashlib.sha256).hexdigest()
@@ -153,9 +173,11 @@ def identity(ticket_key, locator, digest, nonce):
 class Expected:
     """What a verification is against — every field required, none optional.
 
-    `not_before` is the newest ledger event of the ticket the caller read (an
-    empty string when the ticket has none): a clock that is before it went back
-    and is refused (lead ruling A3).
+    `not_before` is `newest_event_at(store, ticket)` and `minted_nonce` is
+    `newest_nonce(store, ticket, lane)`: both are named by the caller, both are
+    required, and `NO_EVENT` is the one value for "there is none yet". A clock
+    before `not_before` went back and is refused; a nonce that is not the newest
+    minted one is an older assignment and is refused (D5, D8).
     """
     ticket_key: str
     lane: str
@@ -163,7 +185,8 @@ class Expected:
     plan_locator: str
     plan_digest: str
     now: float
-    not_before: str = ""
+    not_before: str
+    minted_nonce: str
 
 
 @dataclass(frozen=True)
@@ -210,6 +233,16 @@ class Written:
     detail: str = ""
 
 
+# The marks a real verification carries, and nothing else does (D3): the object
+# is made here, in `verify()`, and only its presence in this set is believed --
+# never a class name any caller can write.
+_MARKS = set()
+
+
+class _Mark(object):
+    """One verification's mark: an object nobody outside this module holds."""
+
+
 @dataclass(frozen=True)
 class Verified:
     """An assignment that verified against what was expected of it."""
@@ -222,11 +255,13 @@ class Verified:
     nonce: str
     intent_key: str
     version: str
+    issued_at: str
     expires_at: str
     text: str
+    mark: object = None
 
 
-def mint(binding, *, ticket_key, lane, run_id, request_id, nonce, key,
+def mint(store, binding, *, ticket_key, lane, run_id, request_id, nonce, key,
          ttl_s=DEFAULT_TTL_S, clock=None):
     """Sign one assignment over a plan binding that was read back.
 
@@ -256,11 +291,113 @@ def mint(binding, *, ticket_key, lane, run_id, request_id, nonce, key,
             "run_id": run_id, "locator": binding.locator,
             "digest": binding.digest, "nonce": nonce, "issued_at": issued,
             "expires_at": expires, "intent_key": "bvh:" + assignment_id}
-    return Assignment(signature=_sign(key, body), assignment_id=assignment_id,
-                      request_id=request_id, ticket_key=ticket_key, lane=lane,
-                      run_id=run_id, locator=binding.locator,
-                      digest=binding.digest, nonce=nonce, issued_at=issued,
-                      expires_at=expires, intent_key=body["intent_key"])
+    one = Assignment(signature=_sign(key, body), assignment_id=assignment_id,
+                     request_id=request_id, ticket_key=ticket_key, lane=lane,
+                     run_id=run_id, locator=binding.locator,
+                     digest=binding.digest, nonce=nonce, issued_at=issued,
+                     expires_at=expires, intent_key=body["intent_key"])
+    if store is not None:
+        _minted(store, one, at=issued)
+    return one
+
+
+def _minted(store, one, *, at):
+    """The mint is a ledger event, so the newest nonce is a fact (D8)."""
+    event_id = "assignment-minted-" + hashlib.sha256(
+        one.nonce.encode("utf-8")).hexdigest()[:24]
+    payload = {"schema": SCHEMA, "ticket_key": one.ticket_key, "lane": one.lane,
+               "run_id": one.run_id, "nonce": one.nonce,
+               "assignment_id": one.assignment_id, "locator": one.locator,
+               "digest": one.digest, "cause": MINT_EVENT}
+    conn = store.connection()
+    with store.unit(conn):
+        store.append(conn, ifc.Event(
+            event_id=event_id, kind="decision", entity_type=MINT_ENTITY,
+            entity_id=one.assignment_id, at=at, actor="governor",
+            actor_role="governor", ticket_key=one.ticket_key,
+            run_id=one.run_id, evidence_hash=one.digest, payload=payload),
+            store.current_revision(conn, MINT_ENTITY, one.assignment_id))
+    return event_id
+
+
+def newest_event_at(store, ticket_key):
+    """The ticket's newest ledger event, in the ledger's own spelling (D5).
+
+    `NO_EVENT` is the one named value for "this ticket has no event", so a caller
+    never invents a timestamp for it.
+    """
+    _text("newest_event_at", "ticket_key", ticket_key)
+    newest = ""
+    for entity_type in ("ticket", "run", "assignment", "assignment_use",
+                        "assignment_mint"):
+        try:
+            rows = store.events(entity_type, ticket_key)
+        except ifc.InterfaceRefused:
+            raise
+        except Exception as exc:                      # noqa: BLE001
+            _refuse("newest_event_at", ifc.SCHEMA_REFUSED,
+                    "the ledger cannot answer for %s (%s)"
+                    % (ticket_key, type(exc).__name__))
+        for row in rows:
+            if row.ticket_key != ticket_key and entity_type != "ticket":
+                continue
+            if row.at and row.at > newest:
+                newest = row.at
+    if not newest:
+        return NO_EVENT
+    return newest
+
+
+def newest_nonce(store, ticket_key, lane):
+    """The newest minted nonce for this ticket and lane, or NO_EVENT (D8)."""
+    _text("newest_nonce", "ticket_key", ticket_key)
+    _text("newest_nonce", "lane", lane)
+    entity = _newest_entity(store, ticket_key, lane)
+    if not entity:
+        return NO_EVENT
+    try:
+        rows = store.events(MINT_ENTITY, entity)
+    except ifc.InterfaceRefused:
+        raise
+    except Exception as exc:                          # noqa: BLE001
+        _refuse("newest_nonce", ifc.SCHEMA_REFUSED,
+                "the ledger cannot answer for %s (%s)"
+                % (ticket_key, type(exc).__name__))
+    if not rows:
+        return NO_EVENT
+    last = rows[-1]
+    payload = last.payload or {}
+    if payload.get("ticket_key") != ticket_key or payload.get("lane") != lane:
+        return NO_EVENT
+    return str(payload.get("nonce") or NO_EVENT)
+
+
+def _newest_entity(store, ticket_key, lane):
+    """The assignment id whose mint is the newest for this ticket and lane."""
+    newest, found = "", ""
+    for entity_id in _mint_entities(store, ticket_key, lane):
+        rows = store.events(MINT_ENTITY, entity_id)
+        for row in rows:
+            payload = row.payload or {}
+            if payload.get("ticket_key") != ticket_key \
+                    or payload.get("lane") != lane:
+                continue
+            if row.at and row.at >= newest:
+                newest, found = row.at, entity_id
+    return found
+
+
+def _mint_entities(store, ticket_key, lane):
+    conn = store.connection()
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT entity_id FROM events WHERE entity_type=?",
+            (MINT_ENTITY,)).fetchall()
+    except Exception as exc:                          # noqa: BLE001
+        _refuse("newest_nonce", ifc.SCHEMA_REFUSED,
+                "the ledger cannot answer for %s (%s)"
+                % (ticket_key, type(exc).__name__))
+    return [row[0] for row in rows]
 
 
 def parse(text, key):
@@ -271,11 +408,18 @@ def parse(text, key):
     """
     _text("parse", "text", text)
     _text("parse", "key", key)
+    if len(text) > TEXT_LIMIT:
+        _refuse("parse", ifc.GRANT_MISSING,
+                "the field holds %d characters: not one assignment (the limit "
+                "is %d)" % (len(text), TEXT_LIMIT))
     try:
         body = json.loads(text)
     except ValueError:
         _refuse("parse", ifc.GRANT_MISSING,
                 "the field does not hold an assignment: not JSON")
+    except RecursionError:
+        _refuse("parse", ifc.GRANT_MISSING,
+                "the field nests too deeply to read: not an assignment")
     if not isinstance(body, dict) or body.get("schema") != SCHEMA:
         _refuse("parse", ifc.GRANT_MISSING,
                 "the field does not hold an %s" % SCHEMA)
@@ -284,6 +428,7 @@ def parse(text, key):
         _refuse("parse", ifc.GRANT_MISSING,
                 "the text in the field carries no signature: not an assignment "
                 "this governor minted")
+    _hex64(signature, "parse", "the field's signature")
     fields = {}
     for name in ("assignment_id", "request_id", "ticket_key", "lane", "run_id",
                  "locator", "digest", "nonce", "issued_at", "expires_at",
@@ -417,9 +562,8 @@ def _check_expected(expected):
     for name in ("ticket_key", "lane", "run_id", "plan_locator", "plan_digest"):
         _text("verify", name, getattr(expected, name))
     _finite("verify", "now", expected.now)
-    if not isinstance(expected.not_before, str):
-        _refuse("verify", ifc.ARGUMENT_MISSING,
-                "not_before is a timestamp or an empty string")
+    for name in ("not_before", "minted_nonce"):
+        _text("verify", name, getattr(expected, name))
     return expected
 
 
@@ -458,6 +602,12 @@ def verify(adapter, expected, *, key, field=FIELD):
         _refuse("verify", ifc.VERSION_CONFLICT,
                 "%s binds plan digest %r, not the current plan digest %r"
                 % (one.assignment_id, one.digest, expected.plan_digest))
+    if expected.minted_nonce != NO_EVENT and one.nonce != expected.minted_nonce:
+        _refuse("verify", ifc.GRANT_MISSING,
+                "%s carries nonce %r, and the newest minted for %s on %s is %r: "
+                "it is an older assignment"
+                % (one.assignment_id, one.nonce, expected.ticket_key,
+                   expected.lane, expected.minted_nonce))
     moment = _finite("verify", "now", expected.now)
     issued, expires = parse_time(one.issued_at), parse_time(one.expires_at)
     if moment < issued:
@@ -468,28 +618,58 @@ def verify(adapter, expected, *, key, field=FIELD):
     if moment >= expires:
         _refuse("verify", ifc.GRANT_EXPIRED,
                 "%s expired at %s" % (one.assignment_id, one.expires_at))
-    if expected.not_before:
-        if moment < parse_time(expected.not_before):
-            _refuse("verify", ifc.SCHEMA_REFUSED,
-                    "the clock (%s) is before the ticket's newest ledger event "
-                    "(%s): it went back" % (format_time(moment),
-                                            expected.not_before))
+    if expected.not_before != NO_EVENT \
+            and moment < parse_time(expected.not_before):
+        _refuse("verify", ifc.SCHEMA_REFUSED,
+                "the clock (%s) is before the ticket's newest ledger event "
+                "(%s): it went back" % (format_time(moment),
+                                        expected.not_before))
+    mark = _Mark()
+    _MARKS.add(id(mark))
     return Verified(one.assignment_id, one.ticket_key, one.lane, one.run_id,
                     one.locator, one.digest, one.nonce, one.intent_key,
-                    getattr(current, "version", "") or "", one.expires_at, text)
+                    getattr(current, "version", "") or "", one.issued_at,
+                    one.expires_at, text, mark)
 
 
-def use(ledger, conn, one, *, project_id, run_id, at):
-    """Spend an assignment once, in the caller's unit that starts the run.
+def use(ledger, conn, verified, *, project_id, run_id, ticket_key, lane, at,
+        now=None):
+    """Spend one **verified** assignment, in the unit that starts the run (D3).
 
-    The event's id comes from the nonce alone, so a second use is the same id
-    whatever project, run or request it names: the ledger refuses it
-    (`duplicate_event`), and this call names the assignment when it does.
+    Only what `verify()` made is accepted: its mark is one object this module
+    holds and no caller can write, so a Verified built by hand, or by another
+    process, is refused. The ticket, the run and the lane must be the ones being
+    started, and the expiry is checked again here — a run that started late does
+    not use an assignment that has since expired.
     """
-    _check(one, "use")
+    if not isinstance(verified, Verified) or verified.mark is None \
+            or id(verified.mark) not in _MARKS:
+        _refuse("use", ifc.GRANT_MISSING,
+                "a Verified from verify() is required: an assignment that was "
+                "never verified cannot be used")
     _text("use", "project_id", project_id)
     _text("use", "run_id", run_id)
+    _text("use", "ticket_key", ticket_key)
+    _text("use", "lane", lane)
     _text("use", "at", at)
+    for name, want in (("ticket_key", ticket_key), ("run_id", run_id),
+                       ("lane", lane)):
+        if getattr(verified, name) != want:
+            _refuse("use", ifc.GRANT_MISSING,
+                    "%s verified for %s %r, not %r: that is another start"
+                    % (verified.assignment_id, name, getattr(verified, name),
+                       want))
+    moment = _finite("use", "now", now if now is not None else time.time())
+    if moment >= parse_time(verified.expires_at):
+        _refuse("use", ifc.GRANT_EXPIRED,
+                "%s expired at %s before the run started"
+                % (verified.assignment_id, verified.expires_at))
+    one = Assignment(assignment_id=verified.assignment_id, request_id="",
+                     ticket_key=verified.ticket_key, lane=verified.lane,
+                     run_id=verified.run_id, locator=verified.locator,
+                     digest=verified.digest, nonce=verified.nonce,
+                     issued_at=verified.issued_at, expires_at=verified.expires_at,
+                     signature="", intent_key=verified.intent_key)
     event_id = "assignment-used-" + hashlib.sha256(
         one.nonce.encode("utf-8")).hexdigest()[:24]
     entity = one.assignment_id
@@ -554,7 +734,7 @@ class _Binding(object):
     digest = "0" * 64
 
 
-def probe(adapter, ticket_key, *, lane, key, field=FIELD, store=None):
+def probe(adapter, ticket_key, *, lane, field=FIELD, store=None):
     """Mint, write, verify, then use twice — one adapter, one assignment.
 
     The rule under test: a written assignment verifies from the field, and a
@@ -564,12 +744,13 @@ def probe(adapter, ticket_key, *, lane, key, field=FIELD, store=None):
     """
     _text("probe", "ticket_key", ticket_key)
     _text("probe", "lane", lane)
-    _text("probe", "key", key)
     _text("probe", "field", field)
+    # the control makes its own key: no secret ever reaches an argument (D7)
+    key = secrets.token_hex(32)
     now = time.time()
-    one = mint(_Binding(), ticket_key=ticket_key, lane=lane, run_id="run-probe",
-               request_id="req-probe", nonce="nonce-probe", key=key,
-               ttl_s=600, clock=lambda: now)
+    one = mint(None, _Binding(), ticket_key=ticket_key, lane=lane,
+               run_id="run-probe", request_id="req-probe",
+               nonce="nonce-probe", key=key, ttl_s=600, clock=lambda: now)
     text = one.text()
     base = read_field(adapter, ticket_key, field)
     expected = "" if base is None else getattr(base, "version", "")
@@ -578,17 +759,21 @@ def probe(adapter, ticket_key, *, lane, key, field=FIELD, store=None):
     if getattr(written, "value", None) != text:
         _refuse("probe", ifc.VERSION_CONFLICT,
                 "%s: the field does not hold what was written" % OVERWRITTEN)
-    verify(adapter, Expected(ticket_key=ticket_key, lane=lane,
-                             run_id="run-probe",
-                             plan_locator=_Binding.locator,
-                             plan_digest=_Binding.digest, now=now),
-           key=key, field=field)
+    checked = verify(adapter, Expected(ticket_key=ticket_key, lane=lane,
+                                       run_id="run-probe",
+                                       plan_locator=_Binding.locator,
+                                       plan_digest=_Binding.digest, now=now,
+                                       not_before=NO_EVENT,
+                                       minted_nonce="nonce-probe"),
+                     key=key, field=field)
     used = _MemoryLedger()
-    first = use(used, used.connection(), one, project_id="proj-probe",
-                run_id="run-probe", at=format_time(now))
+    first = use(used, used.connection(), checked, project_id="proj-probe",
+                run_id="run-probe", ticket_key=ticket_key, lane=lane,
+                at=format_time(now), now=now)
     try:
-        use(used, used.connection(), one, project_id="proj-other",
-            run_id="run-other", at=format_time(now))
+        use(used, used.connection(), checked, project_id="proj-other",
+            run_id="run-probe", ticket_key=ticket_key, lane=lane,
+            at=format_time(now), now=now)
     except ifc.InterfaceRefused as exc:
         if exc.code != ifc.DUPLICATE_EVENT:
             _refuse("probe", exc.code, exc.detail)
@@ -627,13 +812,11 @@ def main(argv=None):
     parser.add_argument("--probe", required=True, metavar="TICKET")
     parser.add_argument("--tracker", required=True, metavar="FILE:CLASS")
     parser.add_argument("--lane", required=True)
-    parser.add_argument("--key", required=True,
-                        help="the signer, from kvget at run time")
     parser.add_argument("--field", default=FIELD, metavar="NAME")
     args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
     try:
         report = probe(_load(args.tracker), args.probe, lane=args.lane,
-                       key=args.key, field=args.field)
+                       field=args.field)
     except ifc.InterfaceRefused as exc:
         print(json.dumps({"ok": False, "code": exc.code, "call": exc.call,
                           "detail": exc.detail}, indent=2, sort_keys=True))

@@ -154,17 +154,35 @@ class FakeFields(object):
 
 def expected(**over):
     fields = dict(ticket_key=TICKET, lane=LANE, run_id=RUN,
-                  plan_locator=LOCATOR, plan_digest=DIGEST, now=NOW + 30)
+                  plan_locator=LOCATOR, plan_digest=DIGEST, now=NOW + 30,
+                  not_before=assignment.NO_EVENT, minted_nonce=NONCE)
     fields.update(over)
     return assignment.Expected(**fields)
 
 
-def minted(**over):
+def minted(store=None, **over):
     fields = dict(binding=Binding(), ticket_key=TICKET, lane=LANE, run_id=RUN,
                   request_id="req-0001", nonce=NONCE, key=KEY, ttl_s=600,
                   clock=lambda: NOW)
     fields.update(over)
-    return assignment.mint(**fields)
+    return assignment.mint(store, **fields)
+
+
+_TEMPLATE = []
+
+
+def template_db():
+    """One migrated store per process; a test copies it instead of building it."""
+    if not _TEMPLATE:
+        root = Path(tempfile.mkdtemp(prefix="asgt-"))
+        conn = state_schema.open_control(root / "control.db", create=True)
+        (root / "incidents.json").write_text(
+            json.dumps({"schema": "bvh.incidents/v1", "incidents": []}),
+            encoding="utf-8")
+        incidents_migrate.import_json(conn)
+        conn.close()
+        _TEMPLATE.append(root / "control.db")
+    return _TEMPLATE[0]
 
 
 class _Store(unittest.TestCase):
@@ -173,12 +191,11 @@ class _Store(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="asgw-"))
         self.addCleanup(shutil.rmtree, self.root, True)
-        conn = state_schema.open_control(self.root / "control.db", create=True)
-        (self.root / "incidents.json").write_text(
-            json.dumps({"schema": "bvh.incidents/v1", "incidents": []}),
-            encoding="utf-8")
-        incidents_migrate.import_json(conn)
-        conn.close()
+        origin = template_db()
+        for name in ("control.db", "control.db-wal", "control.db-shm"):
+            if (origin.parent / name).exists():
+                shutil.copyfile(str(origin.parent / name),
+                                str(self.root / name))
         self.db = self.root / "control.db"
         self.ledger = ledger_module.Ledger.open(self.db)
         self.addCleanup(self.ledger.close)
@@ -258,7 +275,7 @@ class Mint(unittest.TestCase):
 
 class Write(_Store):
     def test_one_field_write_over_the_version_read(self):
-        one = minted()
+        one = minted(self.ledger)
         first = assignment.write(self.writer, self.adapter, one, now=NOW + 30)
         self.assertEqual(first.state, "confirmed")
         self.assertEqual(first.read_back, one.text())
@@ -267,6 +284,8 @@ class Write(_Store):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["key"], one.intent_key)
         self.assertEqual(rows[0]["kind"], assignment.FIELD_WRITE)
+        # the run the write names is the assignment's own, not a caller's default
+        self.assertEqual(rows[0]["run_id"], one.run_id)
 
     def test_a_write_over_the_version_it_read_keeps_another_edit_visible(self):
         # nobody's value is destroyed: a version that moved between the read and
@@ -281,13 +300,14 @@ class Write(_Store):
         moving = Moving()
         adapter = self.gate.gated_tracker(moving)
         with self.assertRaises(ifc.InterfaceRefused) as caught:
-            assignment.write(self.writer, adapter, minted(), now=NOW + 30)
+            assignment.write(self.writer, adapter, minted(self.ledger),
+                             now=NOW + 30)
         self.assertIn(caught.exception.code,
                       (ifc.VERSION_CONFLICT, ifc.ADAPTER_UNKNOWN))
         self.assertEqual(moving.fields[(TICKET, FIELD)][0], "someone else")
 
     def test_the_same_assignment_twice_is_one_intent(self):
-        one = minted()
+        one = minted(self.ledger)
         first = assignment.write(self.writer, self.adapter, one, now=NOW + 30)
         again = assignment.write(self.writer, self.adapter, one, now=NOW + 30)
         self.assertEqual(again.intent_key, first.intent_key)
@@ -295,9 +315,19 @@ class Write(_Store):
         self.assertEqual(len(self.tracker.fields), 1)
 
     def test_a_second_body_under_a_spent_key_is_refused(self):
-        first = minted()
+        # a spent nonce cannot be minted again (D8's event), and a second body
+        # under the assignment's key is refused by the writer
+        first = minted(self.ledger)
         assignment.write(self.writer, self.adapter, first, now=NOW + 30)
-        other = minted(clock=lambda: NOW + 5)
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            minted(self.ledger, clock=lambda: NOW + 5)
+        self.assertEqual(caught.exception.code, ifc.DUPLICATE_EVENT)
+        # a re-mint of the spent nonce under another request is still the same
+        # nonce, so the mint event is the same one (D8)
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            minted(self.ledger, request_id="req-0002", clock=lambda: NOW + 6)
+        self.assertEqual(caught.exception.code, ifc.DUPLICATE_EVENT)
+        other = minted(None, clock=lambda: NOW + 5)
         self.assertEqual(other.intent_key, first.intent_key)
         self.assertNotEqual(other.text(), first.text())
         with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
@@ -307,13 +337,14 @@ class Write(_Store):
     def test_an_overwritten_assignment_is_not_ours(self):
         self.tracker.replace_after_write = True
         with self.assertRaises(ifc.InterfaceRefused) as caught:
-            assignment.write(self.writer, self.adapter, minted(), now=NOW + 30)
+            assignment.write(self.writer, self.adapter, minted(self.ledger),
+                             now=NOW + 30)
         self.assertEqual(caught.exception.code, ifc.VERSION_CONFLICT)
         self.assertIn(assignment.OVERWRITTEN, str(caught.exception))
 
     def test_an_expired_assignment_is_not_written(self):
         with self.assertRaises(ifc.InterfaceRefused) as caught:
-            assignment.write(self.writer, self.adapter, minted(),
+            assignment.write(self.writer, self.adapter, minted(self.ledger),
                              now=NOW + 601)
         self.assertEqual(caught.exception.code, ifc.GRANT_EXPIRED)
         self.assertEqual(self.tracker.fields, {})
@@ -329,7 +360,7 @@ class Write(_Store):
 
         with self.assertRaises(ifc.InterfaceRefused) as caught:
             assignment.write(self.writer, self.gate.gated_tracker(Deaf()),
-                             minted(), now=NOW + 30)
+                             minted(self.ledger), now=NOW + 30)
         self.assertEqual(caught.exception.code, ifc.ADAPTER_UNKNOWN)
         self.assertIn("not settled", str(caught.exception))
 
@@ -340,20 +371,27 @@ class Write(_Store):
 
         with self.assertRaises(ifc.InterfaceRefused) as caught:
             assignment.write(self.writer, self.gate.gated_tracker(NoVersion()),
-                             minted(), now=NOW + 30)
+                             minted(self.ledger), now=NOW + 30)
         self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED)
         self.assertIn("version", str(caught.exception))
 
 
 class Verify(_Store):
     def written(self, one=None, **over):
-        one = one or minted()
+        one = one or minted(self.ledger)
         assignment.write(self.writer, self.adapter, one, now=NOW + 30)
         return one
 
+    def expected_here(self, **over):
+        fields = dict(not_before=assignment.newest_event_at(self.ledger, TICKET),
+                      minted_nonce=assignment.newest_nonce(self.ledger, TICKET,
+                                                           LANE))
+        fields.update(over)
+        return expected(**fields)
+
     def test_the_assignment_on_the_field_verifies(self):
         one = self.written()
-        checked = assignment.verify(self.adapter, expected(), key=KEY)
+        checked = assignment.verify(self.adapter, self.expected_here(), key=KEY)
         self.assertEqual(checked.assignment_id, one.assignment_id)
         self.assertEqual(checked.run_id, RUN)
         self.assertEqual(checked.text, one.text())
@@ -365,47 +403,51 @@ class Verify(_Store):
         other = minted(nonce="nonce-0002", key=KEY + "-other")
         self.tracker.fields[(TICKET, FIELD)] = (other.text(), "v-other")
         with self.assertRaises(ifc.InterfaceRefused) as caught:
-            assignment.verify(self.adapter, expected(), key=KEY)
+            assignment.verify(self.adapter, self.expected_here(), key=KEY)
         self.assertEqual(caught.exception.code, ifc.GRANT_MISSING)
         self.assertIn("signature", str(caught.exception))
 
     def test_an_older_assignment_is_refused(self):
         self.written()
         with self.assertRaises(ifc.InterfaceRefused) as caught:
-            assignment.verify(self.adapter, expected(run_id="run-0002"), key=KEY)
+            assignment.verify(self.adapter, self.expected_here(
+                run_id="run-0002"), key=KEY)
         self.assertEqual(caught.exception.code, ifc.GRANT_MISSING)
         self.assertIn("run_id", str(caught.exception))
         with self.assertRaises(ifc.InterfaceRefused) as caught:
-            assignment.verify(self.adapter, expected(ticket_key="PROJ-2"),
-                              key=KEY)
+            assignment.verify(self.adapter, self.expected_here(
+                ticket_key="PROJ-2"), key=KEY)
         self.assertEqual(caught.exception.code, ifc.GRANT_MISSING)
         with self.assertRaises(ifc.InterfaceRefused) as caught:
-            assignment.verify(self.adapter, expected(lane="s1/other"), key=KEY)
+            assignment.verify(self.adapter, self.expected_here(
+                lane="s1/other"), key=KEY)
         self.assertEqual(caught.exception.code, ifc.GRANT_MISSING)
 
     def test_a_moved_plan_is_refused_in_locator_and_digest(self):
         self.written()
         with self.assertRaises(ifc.InterfaceRefused) as caught:
-            assignment.verify(self.adapter, expected(plan_locator="comment:2"),
-                              key=KEY)
+            assignment.verify(self.adapter, self.expected_here(
+                plan_locator="comment:2"), key=KEY)
         self.assertEqual(caught.exception.code, ifc.VERSION_CONFLICT)
         self.assertIn("locator", str(caught.exception))
         with self.assertRaises(ifc.InterfaceRefused) as caught:
-            assignment.verify(self.adapter, expected(plan_digest="e" * 64),
-                              key=KEY)
+            assignment.verify(self.adapter, self.expected_here(
+                plan_digest="e" * 64), key=KEY)
         self.assertEqual(caught.exception.code, ifc.VERSION_CONFLICT)
         self.assertIn("digest", str(caught.exception))
 
     def test_a_clock_that_went_back_is_refused(self):
         self.written()
         with self.assertRaises(ifc.InterfaceRefused) as caught:
-            assignment.verify(self.adapter, expected(now=NOW - 10), key=KEY)
+            assignment.verify(self.adapter, self.expected_here(now=NOW - 10),
+                              key=KEY)
         self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED)
         self.assertIn("issued", str(caught.exception))
         with self.assertRaises(ifc.InterfaceRefused) as caught:
             assignment.verify(self.adapter,
-                              expected(now=NOW + 1,
-                                       not_before="2026-12-24T00:00:00"),
+                              self.expected_here(
+                                  now=NOW + 1,
+                                  not_before="2026-12-24T00:00:00"),
                               key=KEY)
         self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED)
         self.assertIn("went back", str(caught.exception))
@@ -413,46 +455,103 @@ class Verify(_Store):
     def test_an_expired_assignment_is_refused(self):
         self.written()
         with self.assertRaises(ifc.InterfaceRefused) as caught:
-            assignment.verify(self.adapter, expected(now=NOW + 600), key=KEY)
+            assignment.verify(self.adapter, self.expected_here(now=NOW + 600),
+                              key=KEY)
         self.assertEqual(caught.exception.code, ifc.GRANT_EXPIRED)
+
+    def test_an_older_minted_nonce_is_refused(self):
+        # D8: the newest minted nonce for this ticket and lane is the one that
+        # may be running
+        one = minted(self.ledger)
+        assignment.write(self.writer, self.adapter, one, now=NOW + 30)
+        newer = minted(self.ledger, nonce="nonce-0002", clock=lambda: NOW + 1)
+        self.assertEqual(newer.intent_key == one.intent_key, False)
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            assignment.verify(self.adapter, self.expected_here(), key=KEY)
+        self.assertEqual(caught.exception.code, ifc.GRANT_MISSING)
+        self.assertIn("older assignment", str(caught.exception))
 
     def test_a_field_that_holds_nothing_is_refused(self):
         with self.assertRaises(ifc.InterfaceRefused) as caught:
-            assignment.verify(self.adapter, expected(), key=KEY)
+            assignment.verify(self.adapter, self.expected_here(), key=KEY)
         self.assertEqual(caught.exception.code, ifc.GRANT_MISSING)
         self.assertIn("holds nothing", str(caught.exception))
+
+    def test_a_signature_that_is_not_hex_is_refused(self):
+        one = minted(self.ledger)
+        text = json.loads(one.text())
+        text["signature"] = "z" * 64
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            assignment.parse(json.dumps(text), KEY)
+        self.assertEqual(caught.exception.code, ifc.GRANT_MISSING)
+        self.assertIn("hex", str(caught.exception))
+
+    def test_a_text_over_the_limit_is_refused(self):
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            assignment.parse("x" * (assignment.TEXT_LIMIT + 1), KEY)
+        self.assertEqual(caught.exception.code, ifc.GRANT_MISSING)
+        self.assertIn("limit", str(caught.exception))
+
+    def test_a_text_that_nests_too_deeply_is_refused(self):
+        # under the 16 KB ceiling, and deeper than the parser may recurse
+        deep = "[" * 4000 + "]" * 4000
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            assignment.parse(deep, KEY)
+        self.assertEqual(caught.exception.code, ifc.GRANT_MISSING)
+
+    def test_not_before_is_required(self):
+        one = self.written()
+        for over in ({"not_before": ""}, {"minted_nonce": ""}):
+            with self.assertRaises(ifc.InterfaceRefused) as caught:
+                assignment.verify(self.adapter, self.expected_here(**over),
+                                  key=KEY)
+            self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+            self.assertIn(list(over)[0], str(caught.exception))
 
     def test_a_nan_now_is_refused(self):
         self.written()
         with self.assertRaises(ifc.InterfaceRefused) as caught:
-            assignment.verify(self.adapter, expected(now=float("nan")), key=KEY)
+            assignment.verify(self.adapter, self.expected_here(now=float("nan")),
+                              key=KEY)
         self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
 
     def test_nothing_about_the_expectation_is_optional(self):
         for over in ({"ticket_key": ""}, {"lane": ""}, {"run_id": ""},
                      {"plan_locator": ""}, {"plan_digest": ""}):
             with self.assertRaises(ifc.InterfaceRefused) as caught:
-                assignment.verify(self.adapter, expected(**over), key=KEY)
+                assignment.verify(self.adapter, self.expected_here(**over),
+                                  key=KEY)
             self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
 
 
 class Use(_Store):
-    def used(self, one, **over):
-        fields = dict(project_id="proj-fixture", run_id=RUN,
-                      at="2026-12-24T00:00:00")
+    def checked(self, one=None, **over):
+        one = one or minted(self.ledger)
+        assignment.write(self.writer, self.adapter, one, now=NOW + 30)
+        fields = dict(ticket_key=TICKET, lane=LANE, run_id=RUN,
+                      plan_locator=LOCATOR, plan_digest=DIGEST, now=NOW + 30,
+                      not_before=assignment.newest_event_at(self.ledger, TICKET),
+                      minted_nonce=one.nonce)
         fields.update(over)
-        return assignment.use(self.ledger, self.ledger.connection(), one,
+        return (one, assignment.verify(self.adapter,
+                                       assignment.Expected(**fields), key=KEY))
+
+    def used(self, verified, **over):
+        fields = dict(project_id="proj-fixture", run_id=RUN,
+                      ticket_key=TICKET, lane=LANE, at="2026-12-24T00:00:00",
+                      now=NOW + 30)
+        fields.update(over)
+        return assignment.use(self.ledger, self.ledger.connection(), verified,
                               **fields)
 
     def test_one_use_ever(self):
-        one = minted()
-        row = self.used(one)
+        one, checked = self.checked()
+        row = self.used(checked)
         self.assertEqual(row["event_id"], "assignment-used-" + hashlib.sha256(
             NONCE.encode("utf-8")).hexdigest()[:24])
-        for over in ({}, {"project_id": "proj-other"},
-                     {"run_id": "run-other"}):
+        for over in ({}, {"project_id": "proj-other"}):
             with self.assertRaises(ifc.InterfaceRefused) as caught:
-                self.used(one, **over)
+                self.used(checked, **over)
             self.assertEqual(caught.exception.code, ifc.DUPLICATE_EVENT)
             self.assertIn(one.assignment_id, str(caught.exception))
         rows = self.ledger.events(assignment.USE_ENTITY, one.assignment_id)
@@ -460,10 +559,44 @@ class Use(_Store):
         self.assertEqual(rows[0].payload["run_id"], RUN)
 
     def test_a_use_without_a_subject_is_refused(self):
-        for over in ({"project_id": ""}, {"run_id": ""}, {"at": ""}):
+        one, checked = self.checked()
+        for over in ({"project_id": ""}, {"run_id": ""}, {"at": ""},
+                     {"ticket_key": ""}, {"lane": ""}):
             with self.assertRaises(ifc.InterfaceRefused) as caught:
-                self.used(minted(), **over)
+                self.used(checked, **over)
             self.assertEqual(caught.exception.code, ifc.ARGUMENT_MISSING)
+
+    def test_a_verified_that_nobody_made_is_refused(self):
+        # D3: the mark is an object this module holds; a Verified built by hand,
+        # or a plain record, never spends an assignment
+        one = minted(self.ledger)
+        hand_made = assignment.Verified(one.assignment_id, TICKET, LANE, RUN,
+                                        LOCATOR, DIGEST, NONCE, one.intent_key,
+                                        "v1", one.issued_at, one.expires_at,
+                                        one.text(), None)
+        for value in (hand_made, one, None):
+            with self.assertRaises(ifc.InterfaceRefused) as caught:
+                self.used(value)
+            self.assertEqual(caught.exception.code, ifc.GRANT_MISSING)
+        self.assertEqual(self.ledger.events(assignment.USE_ENTITY,
+                                            one.assignment_id), [])
+
+    def test_a_use_for_another_run_or_ticket_is_refused(self):
+        one, checked = self.checked()
+        for over in ({"run_id": "run-other"}, {"ticket_key": "PROJ-2"},
+                     {"lane": "s1/other"}):
+            with self.assertRaises(ifc.InterfaceRefused) as caught:
+                self.used(checked, **over)
+            self.assertEqual(caught.exception.code, ifc.GRANT_MISSING)
+            self.assertIn("another start", str(caught.exception))
+
+    def test_an_assignment_that_expires_before_the_run_is_refused(self):
+        one, checked = self.checked()
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.used(checked, now=NOW + 600)
+        self.assertEqual(caught.exception.code, ifc.GRANT_EXPIRED)
+        self.assertEqual(self.ledger.events(assignment.USE_ENTITY,
+                                            one.assignment_id), [])
 
 
 class Unmanaged(unittest.TestCase):
@@ -630,9 +763,9 @@ class Cli(unittest.TestCase):
         return str(path) + ":Probe"
 
     def run_cli(self, spec):
+        # D7: no key on the command line; the control makes its own
         return subprocess.run([sys.executable, str(CLI), "--probe", TICKET,
-                               "--tracker", spec, "--lane", LANE,
-                               "--key", KEY],
+                               "--tracker", spec, "--lane", LANE],
                               capture_output=True, text=True, timeout=120,
                               cwd=str(self.tmp))
 
@@ -655,7 +788,7 @@ class Cli(unittest.TestCase):
         done = subprocess.run(
             [sys.executable, "core/assignment.py", "--probe", TICKET,
              "--tracker", "core/tests/fakes/fake_tracker.py:FakeTracker",
-             "--lane", LANE, "--key", KEY],
+             "--lane", LANE],
             capture_output=True, text=True, timeout=120, cwd=str(ROOT))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 

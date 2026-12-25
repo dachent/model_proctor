@@ -22,9 +22,7 @@
           "--tracker",
           "{tree}/accepting.py:AcceptsReplay",
           "--lane",
-          "s1/pln-d",
-          "--key",
-          "not-a-real-key"
+          "s1/pln-d"
         ],
         "expect_exit": 1,
         "expect_code": "version_conflict"
@@ -37,14 +35,12 @@
           "--tracker",
           "{repo}/core/tests/fakes/fake_tracker.py:FakeTracker",
           "--lane",
-          "s1/pln-d",
-          "--key",
-          "not-a-real-key"
+          "s1/pln-d"
         ],
         "expect_exit": 0
       },
       "acceptance_test": "core/tests/test_assignment.py::Cli::test_an_adapter_that_keeps_another_value_is_refused",
-      "note": "PLN-4: a field write reads its version, writes over it and reads the field back; an adapter that keeps another value is refused version_conflict ('landed and overwritten'), and the shipped fake passes the same entry point through mint, write, verify and a second use"
+      "note": "PLN-4: a field write reads its version, writes over it and reads the field back; an adapter that keeps another value is refused version_conflict ('landed and overwritten'), and the shipped fake passes the same entry point through mint, write, verify and a second use. The control makes its own key: none is on the command line (D7)."
     }
   ]
 }

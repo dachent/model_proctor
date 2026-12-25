@@ -34,24 +34,39 @@ nothing else (ruling A1).
     `version_conflict` with its name. An expired assignment is refused before
     anything is sent (A3), and a write that is not confirmed refuses
     `adapter_unknown` naming the intent — no settling of this module's own.
-  * **Verified from the field, now** (A2): `verify(adapter, expected, key=...)`
-    with `Expected(ticket, lane, run, plan locator, plan digest, now,
-    not_before)` — nothing optional. It reads the field, parses the text, checks
-    the signature, then the ticket, the lane, the run, the locator *and* the
-    digest, then the times: `issued <= now < expires`, finite, and a clock before
-    the ticket's newest ledger event is refused (A3). `not_before` is what the
-    caller read from the ledger; the module needs no store to verify.
-  * **Used once, ever** (A4): `use(ledger, conn, assignment, ...)` writes the
+  * **Verified from the field, now** (A2, D5, D8): `verify(adapter, expected,
+    key=...)` with `Expected(ticket, lane, run, plan locator, plan digest, now,
+    not_before, minted_nonce)` — nothing optional, and no default. It reads the
+    field, parses the text (16 KB at most; a signature that is not 64 lower-case
+    hex and a text that nests too deeply are typed refusals), checks the
+    signature, then the ticket, the lane, the run, the locator *and* the digest,
+    then the times: `issued <= now < expires`, finite, and a clock before
+    `not_before` is refused. `not_before` is `newest_event_at(store, ticket)` and
+    `minted_nonce` is `newest_nonce(store, ticket, lane)`, two readers here that
+    answer in the ledger's own spelling; `NO_EVENT` is the one named value for
+    "there is none yet". A nonce that is not the newest minted one for the ticket
+    and lane is an older assignment and is refused (D8).
+  * **Minted once, and recorded** (D8): `mint()` writes an `assignment minted`
+    event whose id comes from the nonce, so minting a spent nonce again is
+    `duplicate_event` and the newest nonce is a ledger fact.
+  * **Used once, ever** (A4, D3): `use(ledger, conn, verified, ...)` takes only
+    the `Verified` that `verify()` made — its mark is one object this module holds
+    and no caller can write — and the ticket, the run and the lane must be the
+    ones being started; the expiry is checked again there. It writes the
     `assignment used` event whose id comes from the nonce alone, in the caller's
-    unit that starts the run; a second use is refused whatever project, run or
+    unit that starts the run, so a second use is refused whatever project, run or
     request it names.
 
-The signing key is an argument for the call: the governor reads it with `kvget`
-(the name is S7a's to fix) and passes it; nothing here reads, stores or logs it.
+**The signing key** reaches the governor through `kvget` on its standard input,
+or in memory, and never by argument, environment variable or file: a key on a
+command line is readable by every local process and kept by shells and process
+logs (D7). The name it has in the vault and who fetches it are S7a's to fix; this
+module only ever holds it as a call argument and never reads, stores or logs it.
 
 **The control** drives all four: `python core/assignment.py --probe <ticket>
---tracker <file.py:Class> --lane <lane> --key <key>` mints, writes, verifies and
-uses twice against one adapter. Its seed is an adapter that keeps another value
+--tracker <file.py:Class> --lane <lane>` mints, writes, verifies and uses twice
+against one adapter, and makes its own key in the process (`secrets`), so the
+control carries no secret at all. Its seed is an adapter that keeps another value
 (`version_conflict`), its twin the shipped fake.
 
 **Not shipped, and named so:** the plan's "the worker process gets no tracker
@@ -84,23 +99,37 @@ The platform's `done_statuses` must be exactly the config's
 `tracker.statuses.done`, compared as a set; a difference is refused and named
 (the lead's ticket ruling of 2026-12-24).
 
-A setting stated `present` with nothing or with zero behind it (`required_checks:
-""`, `required: 0`) is `absent`, not present. `done_statuses` is compared as a
-set, so its order is not a change.
+A counted setting stated `present` with **no text** behind it (`required_checks:
+""`) is `absent`, not present; every other text — `required: 0`, `none` — is the
+platform's own answer and is read as one (D9: guessing at free text was wrong
+more often than right, so `absent` is the adapter's word for a rule with nothing
+behind it). `done_statuses` is compared as a set, so its order is not a change.
 
 **The five reasons, counted apart** (R-S2-3): `absent`, `not_wanted`,
 `unreadable`, `drifted`, `unknown`, each a field of each refusal and a count in
 `counted`. A configured ref whose read fails is refused with its state `unknown`.
 
-**The baseline** is kept per project, per ref and per setting (B1): a ref left
-out of a run keeps its entry, and an entry moves only by an accepted read of that
-very ref and setting. A refused run moves nothing. The ways out of a drift are
-the setting's return to the baseline, a live typed owner grant naming that exact
-value (`settings:<ref>:<setting>@<value>`, which covers the run and moves
-nothing, so the refusal returns when the grant ends), or a second typed owner
-act, an *accept* (`settings.accept:<ref>:<setting>@<value>`), which makes the new
-value the baseline — for a loosening or a tightening alike. A first read exists
-only when the store has no entry; an entry that cannot be read is refused.
+**The baseline moves by exactly two ways** (D1): a setting that has **no
+entry** gets one, in a run that is ok; and an owner's *accept* for exactly that
+setting and value replaces its entry. Nothing else moves an entry — a setting
+already in the baseline is either at its accepted value or drifted, a covered
+drift is covered for that run alone, and a refused run moves nothing. A ref or a
+setting not read this time keeps what it had (B1).
+
+**A grant names the value by its digest** (D2): `scope_of()` is the one function,
+and the scope text is `settings:<ref>:<setting>@<digest>` for a cover and
+`settings.accept:<ref>:<setting>@<digest>` for an accept, where the digest is the
+first sixteen hex digits of the sha-256 of the **normalised** value (a
+`done_statuses` list as a sorted set). The value itself would make a scope the
+register must refuse: it takes no control character, no non-ASCII character and
+no double blank, so a status list over several lines could never be granted. The
+refusal prints both exact scope texts, ready to copy, with the old value and the
+new one.
+
+**A first read exists only when the ledger holds no event of this kind for the
+project** (D4). An entry whose baseline cannot be read is refused with its event
+named; one owner act frees it — an accept whose scope is `baseline:<event id>`
+starts a new baseline — so nothing is stuck for ever.
 
 **Reads and the record** (B4): the settings are read with no lock held, then one
 short unit re-compares the baseline event and appends the verdict, so a second
