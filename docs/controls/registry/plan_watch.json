@@ -44,14 +44,14 @@
       ],
       "seed": {
         "files": {
-          "resume.json": "{\n  \"ticket\": {\"key\": \"PROJ-1\"},\n  \"run\": {\"id\": \"RUN-1\", \"plan_digest\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"paused_for_plan_digest\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"},\n  \"owner_source_id\": \"\"\n}\n"
+          "resume.json": "{\n  \"ticket\": {\"key\": \"PROJ-1\"},\n  \"run\": {\"id\": \"RUN-1\", \"plan_digest\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"paused_for_plan_digest\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"},\n  \"current\": {\"locator\": \"comment:proj-1-v2\", \"digest\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"version\": \"v2\"},\n  \"owner_source_id\": \"\"\n}\n"
         },
         "expect_exit": 1,
         "expect_code": "plan_pause_owner_only"
       },
       "twin": {
         "files": {
-          "resume.json": "{\n  \"ticket\": {\"key\": \"PROJ-1\"},\n  \"run\": {\"id\": \"RUN-1\", \"plan_digest\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"paused_for_plan_digest\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"},\n  \"owner_source_id\": \"github:comment:7\",\n  \"rulings\": [{\"id\": \"RU-1\", \"source_id\": \"github:comment:7\", \"text\": \"PLAN PROJ-1 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}]\n}\n"
+          "resume.json": "{\n  \"ticket\": {\"key\": \"PROJ-1\"},\n  \"run\": {\"id\": \"RUN-1\", \"plan_digest\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"paused_for_plan_digest\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"},\n  \"current\": {\"locator\": \"comment:proj-1-v2\", \"digest\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"version\": \"v2\"},\n  \"owner_source_id\": \"github:comment:7\",\n  \"rulings\": [{\"id\": \"RU-1\", \"source_id\": \"github:comment:7\", \"text\": \"PLAN PROJ-1 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}]\n}\n"
         },
         "expect_exit": 0
       },

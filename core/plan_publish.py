@@ -166,6 +166,71 @@ def _owner_go(conn, source):
     return row is not None
 
 
+def settle_open(adapter, store, ticket, body, config, *, lane, run_id=None,
+                at=""):
+    """P4's repair: settle this ticket's open publish intents, write nothing.
+
+    The home already holds our text (a kill after the write, a lost reply): the
+    writer's look-up settles the intent it left, and the caller records what the
+    home holds. No second write is made — `send` with a doubt state goes to
+    `settle`, and the call is never entered.
+    """
+    conn = store.connection()
+    path = _db_path(conn)
+    open_ones = plan_home.open_publish_intents(conn, ticket)
+    if not open_ones or path is None:
+        return []
+    config = _config(config, "settle_open")
+    gate = gate_module.OutboundGate(conn=conn, lane=lane,
+                                    policy=config["data_policy"])
+    gated = gate.gated_tracker(adapter)
+    writer = remote_writes.RemoteWriter(
+        path, lane=lane, policy=config["data_policy"],
+        repo=config["code"]["repo"])
+    view = ifc.PlanView(locator="", digest=plan_home.digest_of(body),
+                        version="", body=body)
+    out = []
+
+    def call(watched, key):
+        return watched.publish_plan(ticket, view, "", key)
+
+    try:
+        for one in open_ones:
+            outcome = writer.send(gated, call, kind=KIND, target=ticket,
+                                  body=body, key=one["key"], ticket_key=ticket,
+                                  run_id=run_id)
+            out.append(outcome.result.outcome if outcome.result is not None
+                       else "no_result")
+    finally:
+        writer.close()
+    return out
+
+
+def _settled_absent(conn, key):
+    row = conn.execute(
+        "SELECT r.outcome FROM remote_write_intents i LEFT JOIN "
+        "remote_write_results r ON r.intent_id = i.intent_id WHERE i.key=?",
+        (key,)).fetchone()
+    return row is not None and (row["outcome"] or "") == "NOT_FOUND"
+
+
+def _attempt_key(conn, base_key):
+    """A key a fresh attempt may use: the base one, or its next attempt.
+
+    One write per key is the rule, and a lookup settled a key as absent (a kill
+    before the write reached the tracker) must not stop the honest retry: that
+    attempt gets its own key, and the old one stays as the record it is.
+    """
+    if not _settled_absent(conn, base_key):
+        return base_key
+    for attempt in range(2, 10):
+        key = "%s-r%d" % (base_key, attempt)
+        if conn.execute("SELECT 1 FROM remote_write_intents WHERE key=?",
+                        (key,)).fetchone() is None:
+            return key
+    return base_key
+
+
 def publishable(config, body, *, ticket=None, generated=False, owner_go=None,
                 conn=None):
     """Whether this project may publish this plan text at all (before a write)."""
@@ -191,11 +256,17 @@ def publishable(config, body, *, ticket=None, generated=False, owner_go=None,
                           "the project refuses to publish (%s)" % hit,
                           call="publishable")
     if generated and not config["publish"].get("auto_publish_generated"):
-        if conn is None or not _owner_go(conn, owner_go):
+        # P7/L3: the go is the owner's line for exactly this text — `PLAN
+        # <KEY> <digest>` — never any older ruling about something else
+        act = plan_home.owner_act(conn, owner_go) if conn is not None else None
+        digest = plan_home.digest_of(body)
+        if act is None or act[0] != ticket or act[1] != digest:
             raise PlanRefused(
                 "plan_publish_refused", "a generated plan is published only "
-                "with publish.auto_publish_generated or the owner's recorded "
-                "go (A11); neither is here", call="publishable")
+                "with publish.auto_publish_generated or the owner's line %r; "
+                "neither is here (the go found: %r)"
+                % (plan_home.owner_line(ticket or "<ticket>", digest), act),
+                call="publishable")
     return True
 
 
@@ -288,15 +359,8 @@ def publish(adapter, store, ticket, body, config, *, lane, base_version,
                    "nothing was written"
                    % (side, home.locator if home is not None else None,
                       home.version if home is not None else None))
-    if home is not None and home.version != base_version:
-        return Publication(CONFLICT, ticket_key=ticket, body=body,
-                           version=base_version,
-                           detail="the home moved since the plan was made: it "
-                                  "is at %r, the plan was made on %r; nothing "
-                                  "was written" % (home.version, base_version))
-
     new_version = version or next_version(base_version)
-    intent_key = _intent_key(ticket, digest, base_version)
+    intent_key = _attempt_key(conn, _intent_key(ticket, digest, base_version))
     # The tracker gives the published plan its own locator (the interface's
     # words, and finding 13 of the review): an outbound view carries none, and
     # the read-back below is where the locator comes from.
@@ -325,7 +389,9 @@ def publish(adapter, store, ticket, body, config, *, lane, base_version,
 
     # P4: the publish starts with its own intent. Our text is already in the
     # home (a kill after the write, a lost read-back, a retry): settle that
-    # intent and record it, never write a second time.
+    # intent and record it, never write a second time. This is checked before
+    # the version, because after a kill the home is a version ahead of the base
+    # the publish was made on and that is exactly the case to repair.
     if home is not None and side == plan_home.OURS \
             and plan_home.same_text(home.body, body):
         open_ones = plan_home.open_publish_intents(conn, ticket, body)
@@ -338,6 +404,13 @@ def publish(adapter, store, ticket, body, config, *, lane, base_version,
             intent_key = outcome.intent.key
         return _record_it(store, conn, ticket, home, body, new_version,
                           intent_key, at, sent=bool(open_ones))
+
+    if home is not None and home.version != base_version:
+        return Publication(CONFLICT, ticket_key=ticket, body=body,
+                           version=base_version,
+                           detail="the home moved since the plan was made: it "
+                                  "is at %r, the plan was made on %r; nothing "
+                                  "was written" % (home.version, base_version))
 
     based_on = plan_home.current(conn, ticket)
     outcome = writer.send(gated, call, kind=KIND, target=ticket, body=body,

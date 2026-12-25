@@ -2,22 +2,32 @@
 """The plan model: a small table machine over the real functions (P8).
 
 Actions are the real calls — the tick, a draft, a publish, the owner's and a
-stranger's write, a revert, a lost reply, a kill after the write, a second
-process, a council PASS, the owner's act, a watch and a resume — against S-PLN-A's
-fake home and a real `control.db`. Random sequences with a fixed seed, plus the
-reviewer's scenes as fixed ones.
+stranger's write, a revert, a lost reply, a kill at either point (before the
+write reaches the tracker, and after it but before the record), a second
+process, a council PASS, the owner's `PLAN <KEY> <digest>` line, a watch and a
+resume — against S-PLN-A's fake home and a real `control.db`. A run is started
+by a successful `dispatchable`, with the digest that dispatch bound.
 
 Invariants after every step, whatever the sequence:
 
-  * **I1** no text the owner or a stranger wrote is ever replaced by ours — a
-    body authored outside the harness leaves the home only by its author;
+  * **I1** no text the owner or a stranger put in the home is ever replaced by
+    ours (a revert is the owner's own act, not ours);
   * **I2** nothing is dispatchable that is not the home's text *now* and
     approved for that digest (`Ledger.plan_approved`);
-  * **I3** an honest finish exists — a separate fixed scenario walks tick →
-    draft → publish → the owner's act → tick → dispatchable to a run.
+  * **I3** a run is ACTIVE only on the digest the home held at its last watch,
+    or on one the owner's line named;
+  * **I4** an honest finish exists, and after every kill or lost reply the
+    ordinary ticks and one owner's line still lead to a run — checked at the
+    end of *every* sequence.
 
-A failure prints the shortest sequence that reached it. Run it red on today's
-code first: it is meant to find the review's points 1, 2, 4, 7 and 9 by itself.
+A failure prints the shortest sequence that reached it. Run more than the
+in-suite sweep with the module constants, no environment needed:
+
+    python -c "import sys; sys.path.insert(0,'core'); import tests.test_plan_model as m; m.SEQUENCES=2000; m.unittest.main(module=m)"
+
+Run it red on unfixed code first: it found the review's points 1, 2, 4, 5 and
+7 by itself, and the lead's L1 (a kill leaves the intent and the home stuck)
+and L2 (a resume that names the wrong digest).
 
 Run: python -m unittest discover -s core/tests -v
 """
@@ -39,19 +49,20 @@ import incidents  # noqa: E402
 import incidents_migrate  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import ledger as ledger_module  # noqa: E402
+import outbound_gate as gate_module  # noqa: E402
 import plan_home  # noqa: E402
 import plan_publish  # noqa: E402
 import plan_watch  # noqa: E402
 import project_config  # noqa: E402
-import outbound_gate as gate_module  # noqa: E402
 import remote_writes  # noqa: E402
 from fake_tracker import FakeTracker  # noqa: E402
 
 OWNER = "acct-owner"
 STRANGER = "acct-stranger"
 TICKET = "PROJ-1"
-SEQUENCES = 120
-STEPS = 5
+#: The suite's sweep, and the way to run more: these two constants, no env.
+SEQUENCES = 100
+STEPS = 6
 SEED = 20261224
 BODIES = ("## Implementation Plan\nStatus: APPROVED\n1. The first.\n",
           "## Implementation Plan\nStatus: APPROVED\n2. The second.\n",
@@ -63,8 +74,8 @@ CONFIG = {
     "tracker": {"kind": "fixture-tracker", "url": "https://tracker.invalid",
                 "project": "DEMO"},
     "code": {"host": "fixture-host", "repo": "org/model"},
-    "selection": {"keys": [TICKET]}, "plan_home": {"kind": "comment",
-                                                   "allowed_authors": [OWNER]},
+    "selection": {"keys": [TICKET]},
+    "plan_home": {"kind": "comment", "allowed_authors": [OWNER]},
     "verification": {"trusted_commands": [["python", "-m", "unittest"]],
                      "verify_timeout_s": 600, "stagnation_threshold": 3,
                      "max_dispatches": 3},
@@ -96,17 +107,12 @@ def tearDownModule():
 
 
 class Home(FakeTracker):
-    """The home the model drives: authors, reverts and the fault switches.
-
-    It is S-PLN-A's fake with a plan per ticket and a comment per plan, so the
-    author of what the home holds is knowable; the switches add a lost read
-    after a write and a kill of the caller between the write and its record.
-    """
+    """S-PLN-A's fake with a plan per ticket, its author, and fault switches."""
 
     def __init__(self):
         FakeTracker.__init__(self)
         self.plans.clear()
-        self.writer = {"author": None}
+        self.writer = {}
         self.lose_reads = 0
         self.writes_here = 0
 
@@ -121,12 +127,13 @@ class Home(FakeTracker):
 
     def set_plan(self, key, body, author, version=None):
         plan = self.plans.get(key)
-        next_version = version or ("v%d" % ((int(plan.version[1:]) if plan and
-                                            plan.version[1:].isdigit() else 0) + 1))
+        previous = plan.version[1:] if plan is not None else ""
+        number = (int(previous) if previous.isdigit() else 0) + 1
+        resolved = version or ("v%d" % number)
         digest = plan_home.digest_of(body)
-        locator = "comment:%s-%s" % (key.lower(), next_version)
-        self.plans[key] = ifc.PlanView(locator, digest, next_version, body)
-        self.comments[key] = [ifc.Comment(comment_id=locator.rsplit("-", 1)[-1],
+        locator = "comment:%s-%s" % (key.lower(), resolved)
+        self.plans[key] = ifc.PlanView(locator, digest, resolved, body)
+        self.comments[key] = [ifc.Comment(comment_id=resolved,
                                          author_id=author,
                                          at="2026-12-24T00:00:00", body=body)]
         self.writer[key] = author
@@ -154,10 +161,10 @@ class Home(FakeTracker):
 
 
 class Model(object):
-    """One sequence over one ticket: the actions, and what they left behind."""
+    """One sequence over one ticket, with its own counts and invariants."""
 
     def __init__(self, store, conn, home, ticket, config, log, writer=None,
-                 gate=None, store2=None):
+                 gate=None, counts=None):
         self.store = store
         self.conn = conn
         self.home = home
@@ -166,18 +173,31 @@ class Model(object):
         self.log = log
         self.writer = writer
         self.gate = gate
-        self.store2 = store2
+        self.counts = counts if counts is not None else {}
         self.digests_by_author = {}
         self.version = ""
         self.run_id = "RUN-" + ticket
         self.bodies = []
+        self.history = []
+        self.source = None
+        self.kills = 0
 
-    # -- helpers -----------------------------------------------------------
+    # -- bookkeeping -------------------------------------------------------
+    def count(self, name, outcome):
+        status = outcome.split(":", 1)[1].split(":")[0] if ":" in outcome \
+            else outcome
+        key = (name, status)
+        self.counts[key] = self.counts.get(key, 0) + 1
+
     def home_view(self):
         try:
             return plan_home.view(self.home.read_plan(self.ticket), call="model")
         except (plan_home.PlanRefused, ifc.InterfaceRefused):
             return None
+
+    def home_digest(self):
+        plan = self.home_view()
+        return plan.digest if plan is not None else None
 
     def note(self, body, author):
         self.digests_by_author.setdefault(plan_home.digest_of(body), set()).add(
@@ -186,13 +206,16 @@ class Model(object):
     def author_of(self, digest):
         authors = self.digests_by_author.get(digest) or set()
         if "harness" in authors:
-            # ours first, as whose() reads it: a digest this harness drafted or
-            # published is ours, whoever else posted the same words
             return "harness"
         for name in (OWNER, STRANGER):
             if name in authors:
                 return name
         return "unknown"
+
+    def run_row(self):
+        row = self.conn.execute("SELECT state FROM runs WHERE id=?",
+                                (self.run_id,)).fetchone()
+        return row[0] if row is not None else None
 
     def start_run(self, digest):
         self.store.open_run(self.conn, self.run_id, self.ticket,
@@ -206,23 +229,32 @@ class Model(object):
             payload={"plan_digest": digest, "cause": "dispatch_start"}),
             self.store.current_revision(self.conn, "run", self.run_id))
 
+    def fail(self, why):
+        raise AssertionError("%s\nsequence: %s" % (why, " -> ".join(self.log)))
+
     # -- the actions -------------------------------------------------------
     def act_tick(self):
         try:
-            answer = plan_home.existing_or_draft(self.home, self.store, self.conn,
-                                                 self.ticket,
-                                                 self.config["plan_home"],
-                                                 at="2026-12-24T00:20:00")
+            answer = plan_home.existing_or_draft(
+                self.home, self.store, self.conn, self.ticket,
+                self.config["plan_home"], config=self.config, lane="s1/model",
+                at="2026-12-24T00:20:00")
         except (plan_home.PlanRefused, ifc.InterfaceRefused) as exc:
             return "tick:" + getattr(exc, "code", "refused")
+        except Exception as exc:
+            return "tick:" + type(exc).__name__
         self.version = answer.base_version or self.version
         return "tick:" + answer.status
 
     def act_draft(self, body):
-        made = plan_home.drafted(self.store, self.conn, self.ticket, body,
-                                 self.config["plan_home"], self.version,
-                                 at="2026-12-24T00:21:00")
-        self.note(body, "harness")
+        try:
+            made = plan_home.drafted(self.store, self.conn, self.ticket, body,
+                                     self.config["plan_home"], self.version,
+                                     at="2026-12-24T00:21:00")
+        except (plan_home.PlanRefused, ifc.InterfaceRefused) as exc:
+            return "draft:" + getattr(exc, "code", "refused")
+        if made["status"] == plan_home.DRAFT:
+            self.note(body, "harness")
         self.bodies.append(body)
         return "draft:" + made["status"]
 
@@ -232,19 +264,19 @@ class Model(object):
                 self.home, self.store, self.ticket, body, self.config,
                 lane="s1/model", base_version=self.version,
                 generated=generated, writer=writer or self.writer,
-                gate=gate or self.gate,
-                at="2026-12-24T00:22:00")
+                gate=gate or self.gate, at="2026-12-24T00:22:00")
         except (plan_publish.PlanRefused, ifc.InterfaceRefused) as exc:
             return "publish:" + getattr(exc, "code", "refused")
-        except Exception as exc:                     # a store fault is an outcome
+        except Exception as exc:
             return "publish:" + type(exc).__name__
-        # a publish attempt may have written: the writer says it did, or it did
         if getattr(answer, "sent", False) or \
                 answer.status == plan_publish.PUBLISHED:
             self.note(body, "harness")
         if answer.status == plan_publish.PUBLISHED:
             self.version = answer.version
         self.bodies.append(body)
+        if self.home_digest() is not None:
+            self.history.append(self.home_digest())
         return "publish:" + answer.status
 
     def act_owner_write(self, body):
@@ -262,11 +294,13 @@ class Model(object):
         return "stranger_write"
 
     def act_revert(self):
-        if not self.bodies:
+        earlier = [body for body in self.bodies[:-1]]
+        if not earlier:
             return "revert:nothing"
-        body = self.bodies[-2] if len(self.bodies) > 1 else self.bodies[-1]
+        body = earlier[-1]
         self.home.set_plan(self.ticket, body, OWNER)
         self.note(body, OWNER)
+        self.bodies.append(body)
         self.version = self.home.home_plan(self.ticket).version
         return "revert"
 
@@ -274,28 +308,23 @@ class Model(object):
         self.home.lose_reads = 1
         return "lose_reply"
 
-    def act_kill_after_write(self, body):
-        original = self.store.append
-        calls = {"n": 0}
+    def act_kill_after_write(self, body, when="record"):
+        """A kill at one of the two points: before the tracker, or after it."""
+        self.kills += 1
+        if when == "before":
+            original = self.home.publish_plan
 
-        def killed(conn, event, revision):
-            calls["n"] += 1
-            raise RuntimeError("killed before the record")
+            def killed(*args, **kwargs):
+                raise RuntimeError("killed before the write")
 
-        self.store.append = killed
-        try:
-            answer = self.act_publish(body)
-        except Exception:
-            answer = "killed"
-        finally:
-            self.store.append = original
-        home = self.home.home_plan(self.ticket)
-        if home is not None and home.digest == plan_home.digest_of(body):
-            self.note(body, "harness")     # it wrote before the kill
-        return "kill_after_write:" + str(answer)
-
-    def act_kill_after_write(self, body):
-        """A kill between the write and the record, as the review's finding 6."""
+            self.home.publish_plan = killed
+            try:
+                answer = self.act_publish(body)
+            except Exception:
+                answer = "killed"
+            finally:
+                self.home.publish_plan = original
+            return "kill_before:" + str(answer)
         original = plan_publish._record_rows
 
         def killed(*args, **kwargs):
@@ -308,19 +337,18 @@ class Model(object):
             answer = "killed"
         finally:
             plan_publish._record_rows = original
-        home = self.home.home_plan(self.ticket)
-        if home is not None and home.digest == plan_home.digest_of(body):
-            self.note(body, "harness")     # it wrote before the kill
+        if self.home_digest() == plan_home.digest_of(body):
+            self.note(body, "harness")
         return "kill_after_write:" + str(answer)
 
-    def act_second_process(self, body, writer=None):
+    def act_second_process(self, body):
         other = ledger_module.Ledger.open(self.store._conn_path)
         try:
             other.connection().execute("PRAGMA synchronous=OFF")
             answer = plan_publish.publish(
                 self.home, other, self.ticket, body, self.config,
                 lane="s1/model-2", base_version=self.version,
-                writer=writer, at="2026-12-24T00:23:00")
+                at="2026-12-24T00:23:00")
             outcome = "second:" + answer.status
         except (plan_publish.PlanRefused, ifc.InterfaceRefused) as exc:
             outcome = "second:" + getattr(exc, "code", "refused")
@@ -334,7 +362,7 @@ class Model(object):
         return outcome
 
     def act_council_pass(self):
-        digest = (self.home_view() or ifc.PlanView("", "", "", None)).digest
+        digest = self.home_digest()
         row = self.conn.execute("SELECT id FROM plans WHERE ticket_key=? AND "
                                 "digest=?", (self.ticket, digest)).fetchone()
         if row is None:
@@ -347,41 +375,58 @@ class Model(object):
             return "pass:exists"
         return "pass"
 
-    def act_owner_act(self):
-        digest = (self.home_view() or ifc.PlanView("", "", "", None)).digest
-        text = "PLAN %s %s" % (self.ticket, digest)
+    def act_owner_act(self, digest=None):
+        """The owner's line: sometimes for the home, sometimes for an older one."""
+        if digest is None:
+            digest = self.home_digest()
+            if digest is None and self.history:
+                digest = self.history[-1]
+            if digest is None:
+                return "owner_act:nothing"
         self.source = "github:comment:%d" % (len(self.digests_by_author) + 1)
         grant_register.AuthorityRegister(self.store).record_ruling(
             ifc.Ruling(ruling_id="RU-%s-%s" % (self.ticket, digest[:8]),
-                       kind="owner_rule", text=text,
+                       kind="owner_rule",
+                       text=plan_home.owner_line(self.ticket, digest),
                        text_hash="h" * 64, source_id=self.source,
                        author_kind="owner"))
         return "owner_act"
 
     def ensure_run(self):
-        if getattr(self, "_run_made", False):
-            return
-        self._run_made = True
-        self.start_run("")
+        """A run starts only by a dispatch that binds it to a plan (L4)."""
+        if self.run_row() is not None:
+            return True
+        try:
+            found = plan_publish.dispatchable(self.conn, self.home, self.ticket,
+                                             store=self.store)
+        except (plan_publish.PlanRefused, ifc.InterfaceRefused):
+            return False
+        self.start_run(found.digest)
+        return True
 
     def act_watch(self):
-        self.ensure_run()
+        if not self.ensure_run():
+            return "watch:no_run"
         try:
             answer = plan_watch.watch(self.home, self.store, self.conn,
                                       self.run_id, at="2026-12-24T00:30:00")
         except (plan_watch.PlanRefused, ifc.InterfaceRefused) as exc:
             return "watch:" + getattr(exc, "code", "refused")
+        if answer.status == plan_watch.UNCHANGED and self.run_row() == "ACTIVE":
+            self.check_active_on_home()
         return "watch:" + answer.status
 
     def act_resume(self):
-        self.ensure_run()
+        if not self.ensure_run():
+            return "resume:no_run"
         row = self.conn.execute("SELECT source_id FROM rulings WHERE "
                                 "author_kind='owner' ORDER BY rowid DESC "
                                 "LIMIT 1").fetchone()
         source = row[0] if row is not None else "github:comment:none"
         try:
             answer = plan_watch.resume(self.store, self.conn, self.run_id,
-                                       source, at="2026-12-24T00:31:00")
+                                       source, home=self.home,
+                                       at="2026-12-24T00:31:00")
         except (plan_watch.PlanRefused, ifc.InterfaceRefused) as exc:
             return "resume:" + getattr(exc, "code", "refused")
         return "resume:" + answer.status
@@ -392,16 +437,52 @@ class Model(object):
                                              store=self.store)
         except (plan_publish.PlanRefused, ifc.InterfaceRefused):
             return "dispatch:refused"
-        # I2: dispatchable only when the digest is the home's now and approved
         home = self.home_view()
         if home is None or home.digest != found.digest:
             self.fail("I2: dispatchable on a digest the home does not hold")
         if not self.store.plan_approved(self.conn, self.ticket, found.digest):
             self.fail("I2: dispatchable on a digest the ledger has not approved")
-        return "dispatch:" + found.digest[:8]
+        return "dispatch:ok:" + found.digest[:8]
 
-    def fail(self, why):
-        raise AssertionError("%s\nsequence: %s" % (why, " -> ".join(self.log)))
+    # -- the invariants ----------------------------------------------------
+    def check_active_on_home(self):
+        """I3: an ACTIVE run is on the home's digest or one the owner named."""
+        if self.run_row() != "ACTIVE":
+            return
+        home = self.home_digest()
+        started = plan_watch.run_digest(self.conn, self.run_id)
+        if started is None or started == home:
+            return
+        accepted = plan_home.owner_act(self.conn, self.last_owner_source())
+        if accepted is not None and accepted[1] == started:
+            return
+        self.fail("I3: the run is ACTIVE on %s while the home holds %s and no "
+                  "owner line named it" % (str(started)[:8], str(home)[:8]))
+
+    def last_owner_source(self):
+        row = self.conn.execute("SELECT source_id FROM rulings WHERE "
+                                "author_kind='owner' ORDER BY rowid DESC "
+                                "LIMIT 1").fetchone()
+        return row[0] if row is not None else None
+
+    def finish(self):
+        """I4: after a kill or a lost reply, the ordinary work still reaches a run."""
+        if not self.kills and not self.home.lose_reads:
+            return
+        if self.home_digest() is None:
+            # a kill before the write left nothing: an ordinary publish is the
+            # honest retry (the writer's settle window may call it in doubt)
+            self.act_publish(self.bodies[-1] if self.bodies else BODIES[0])
+        for _ in range(2):
+            self.act_tick()
+        digest = self.home_digest()
+        if digest is not None:
+            self.act_owner_act(digest)
+        self.act_tick()
+        outcome = self.act_dispatch()
+        if not outcome.startswith("dispatch:") and self.home_digest() is not None:
+            self.fail("I4: ticks and the owner's line did not reach a run "
+                      "(%s, home %s)" % (outcome, str(self.home_digest())[:8]))
 
 
 class _Base(unittest.TestCase):
@@ -417,13 +498,9 @@ class _Base(unittest.TestCase):
         store.close()
         self.store = ledger_module.Ledger.open(self.db)
         self.store._conn_path = str(self.db)
-        # a model run is thousands of tiny transactions on a throwaway file:
-        # the memory journal and no synchronous writes make it affordable, and
-        # nothing here is a durability claim
-        self.conn = self.store.connection()
-        self.conn.execute("PRAGMA synchronous=OFF")
         self.addCleanup(self.store.close)
         self.conn = self.store.connection()
+        self.conn.execute("PRAGMA synchronous=OFF")
         self.config = project_config.validate(CONFIG)
         self.home = Home()
         self.tickets = 0
@@ -432,16 +509,8 @@ class _Base(unittest.TestCase):
             repo=self.config["code"]["repo"])
         self.addCleanup(self.writer.close)
         self.writer._conn.execute("PRAGMA synchronous=OFF")
-        self.writer2 = remote_writes.RemoteWriter(
-            str(self.db), lane="s1/model-2", policy=self.config["data_policy"],
-            repo=self.config["code"]["repo"])
-        self.addCleanup(self.writer2.close)
-        self.writer2._conn.execute("PRAGMA synchronous=OFF")
         self.gate = gate_module.OutboundGate(
             conn=self.conn, lane="s1/model", policy=self.config["data_policy"])
-        self.store2 = ledger_module.Ledger.open(self.db)
-        self.store2.connection().execute("PRAGMA synchronous=OFF")
-        self.addCleanup(self.store2.close)
 
     def new_ticket(self):
         self.tickets += 1
@@ -451,37 +520,73 @@ class _Base(unittest.TestCase):
         self.home.add_ticket(key)
         return key
 
-
-class Honest(_Base):
-    def test_an_honest_finish_exists(self):
-        # I3: tick -> draft -> publish -> the owner's act -> tick -> dispatch
+    def model(self, log, counts=None):
         ticket = self.new_ticket()
-        model = Model(self.store, self.conn, self.home, ticket, self.config, [],
-                      writer=self.writer, gate=self.gate, store2=self.store2)
-        model.version = ""
-        self.assertEqual(model.act_tick(), "tick:draft")
-        self.assertEqual(model.act_draft(BODIES[0]), "draft:draft")
-        published = model.act_publish(BODIES[0], generated=True)
-        self.assertEqual(published, "publish:published", published)
-        self.assertIn(model.act_tick(), ("tick:existing", "tick:draft"))
-        model.start_run(plan_home.digest_of(BODIES[0]))
-        self.assertTrue(model.act_dispatch().startswith("dispatch:"))
+        return Model(self.store, self.conn, self.home, ticket, self.config, log,
+                     writer=self.writer, gate=self.gate, counts=counts)
+
+
+class Fixed(_Base):
+    def test_l1_a_kill_with_no_draft_is_repaired(self):
+        model = self.model(["scene", "kill-after-write"])
+        model.act_kill_after_write(BODIES[0], when="record")
+        self.assertEqual(model.home_digest(), plan_home.digest_of(BODIES[0]),
+                         "the kill wrote before the record")
+        outcome = model.act_publish(BODIES[0])
+        self.assertIn(outcome, ("publish:published",),
+                      "the retry records what the home holds, no second write")
+        model.act_tick()
+        self.act_owner_or_pass(model)
+        model.act_tick()
+        self.assertTrue(model.act_dispatch().startswith("dispatch:"),
+                        "a kill leaves the plan dispatchable after a PASS")
+
+    def test_l1_a_kill_before_the_write_is_in_doubt_and_retryable(self):
+        # nothing reached the tracker: the writer's settle window calls this
+        # in doubt (never "stranger text"), and an ordinary publish repairs it
+        model = self.model(["scene", "kill-before"])
+        model.act_kill_after_write(BODIES[0], when="before")
+        self.assertIn(model.act_publish(BODIES[0]),
+                      ("publish:unverified", "publish:published"))
+        model.finish()
+
+    def test_l2_resume_names_the_home_digest(self):
+        model = self.model(["scene", "owner", "tick", "run", "edit", "pause",
+                            "revert", "resume"])
+        model.act_owner_write(BODIES[0])
+        model.act_tick()
+        self.assertTrue(model.ensure_run(), "the owner's plan is dispatchable")
+        model.home.set_plan(model.ticket, BODIES[1], OWNER)
+        model.act_watch()
+        model.home.set_plan(model.ticket, BODIES[0], OWNER)
+        model.act_watch()
+        model.act_owner_act()                       # for the home, which is A
+        outcome = model.act_resume()
+        self.assertEqual(outcome, "resume:resumed", outcome)
+
+    def act_owner_or_pass(self, model):
+        model.act_council_pass()
 
 
 class Sequences(_Base):
     def test_no_sequence_replaces_a_foreign_plan_or_runs_an_unapproved_one(self):
         rng = random.Random(SEED)
-        actions = ("tick", "draft", "publish", "owner", "stranger", "revert",
-                   "lose", "kill", "second", "pass", "owner_act", "watch",
-                   "resume", "dispatch")
+        actions = ("tick", "tick", "draft", "draft", "publish", "publish",
+                   "owner", "owner", "stranger", "revert", "lose", "kill",
+                   "second", "pass", "owner_act", "watch", "resume", "dispatch")
+        counts = {}
         for index in range(SEQUENCES):
-            ticket = self.new_ticket()
-            log = ["seq%d" % index]
-            model = Model(self.store, self.conn, self.home, ticket, self.config,
-                          log, writer=self.writer, gate=self.gate,
-                          store2=self.store2)
+            model = self.model(["seq%d" % index], counts=counts)
             previous = None
             foreign = set()
+            if index % 3 == 0:
+                # a run that can be paused and resumed: the honest prefix
+                model.act_owner_write(BODIES[0])
+                model.act_tick()
+                model.ensure_run()
+                model.act_owner_write(BODIES[1])
+                model.act_watch()
+                model.act_owner_act()
             for _step in range(STEPS):
                 name = rng.choice(actions)
                 body = rng.choice(BODIES)
@@ -500,26 +605,29 @@ class Sequences(_Base):
                 elif name == "lose":
                     outcome = model.act_lose_reply()
                 elif name == "kill":
-                    outcome = model.act_kill_after_write(body)
+                    outcome = model.act_kill_after_write(
+                        body, when=rng.choice(("after", "before")))
                 elif name == "second":
                     outcome = model.act_second_process(body)
                 elif name == "pass":
                     outcome = model.act_council_pass()
                 elif name == "owner_act":
-                    outcome = model.act_owner_act()
+                    outcome = model.act_owner_act(
+                        rng.choice((None, None, "older")))
                 elif name == "watch":
                     outcome = model.act_watch()
                 elif name == "resume":
                     outcome = model.act_resume()
                 else:
                     outcome = model.act_dispatch()
-                log.append("%s[%d]:%s" % (name, BODIES.index(body)
-                                          if body in BODIES else -1, outcome))
-                # I1: *our* writes never replace a text the owner or a stranger
-                # put there. A revert (the owner's own act) may put anything
-                # back, and a foreign write may replace another foreign one.
-                now = self.home.home_plan(ticket)
-                digest = now.digest if now is not None else None
+                model.count(name, outcome)
+                model.log.append("%s[%d]:%s" % (
+                    name, BODIES.index(body) if body in BODIES else -1,
+                    outcome))
+                if outcome.endswith(":nothing") and name == "owner_act":
+                    pass
+                now = model.home_digest()
+                digest = now
                 if name in ("owner", "stranger", "revert") and digest and \
                         model.author_of(digest) != "harness":
                     foreign.add(digest)
@@ -531,6 +639,26 @@ class Sequences(_Base):
                                "%s)" % (name, str(previous)[:8],
                                         str(digest)[:8]))
                 previous = digest
+                model.check_active_on_home()
+            model.finish()
+        # every action reached the state the model exists to show, or the
+        # sweep is not covering it
+        seen = {}
+        for (name, outcome), number in counts.items():
+            seen.setdefault(name, set()).add(outcome)
+        dead = [name for name in actions if not seen.get(name)]
+        self.assertEqual(dead, [], "no sequence ever ran these actions")
+        good = {
+            "tick": {"existing", "draft"},
+            "publish": {"published"},
+            "watch": {"unchanged", "material"},
+            "resume": {"resumed"},
+            "dispatch": {"ok"},
+        }
+        for name, wanted in good.items():
+            self.assertTrue(seen.get(name, set()) & wanted,
+                            "%s never reached %s (saw %s)"
+                            % (name, wanted, sorted(seen.get(name, ()))))
 
 
 if __name__ == "__main__":

@@ -244,13 +244,13 @@ class Resume(_Base):
         paused = self.pause()
         for source in (None, "", "   ", "github:comment:99"):
             with self.assertRaises(plan_watch.PlanRefused) as caught:
-                plan_watch.resume(self.store, self.conn, RUN, source,
+                plan_watch.resume(self.store, self.conn, RUN, source, home=self.fake,
                                   at="2026-12-24T00:40:00")
             self.assertEqual(caught.exception.code,
                              plan_watch.PLAN_PAUSE_OWNER_ONLY)
             self.assertEqual(self.run_row()["state"], "PAUSED")
         self.owner_ruling(paused.digest_now)
-        done = plan_watch.resume(self.store, self.conn, RUN, OWNER_SOURCE,
+        done = plan_watch.resume(self.store, self.conn, RUN, OWNER_SOURCE, home=self.fake,
                                  at="2026-12-24T00:41:00")
         self.assertEqual(done.status, plan_watch.RESUMED)
         self.assertEqual(self.run_row()["state"], "ACTIVE")
@@ -262,7 +262,7 @@ class Resume(_Base):
         moved = self.plan(body=APPROVED + "2. A new step.\n")
         paused = self.pause()
         self.owner_ruling(paused.digest_now)
-        plan_watch.resume(self.store, self.conn, RUN, OWNER_SOURCE,
+        plan_watch.resume(self.store, self.conn, RUN, OWNER_SOURCE, home=self.fake,
                           at="2026-12-24T00:41:00")
         answer = self.watch(moved)
         self.assertEqual(answer.status, plan_watch.UNCHANGED)
@@ -287,7 +287,7 @@ class Resume(_Base):
     def test_the_state_and_the_event_are_one_unit(self):
         paused = self.pause()
         self.owner_ruling(paused.digest_now)
-        plan_watch.resume(self.store, self.conn, RUN, OWNER_SOURCE,
+        plan_watch.resume(self.store, self.conn, RUN, OWNER_SOURCE, home=self.fake,
                           at="2026-12-24T00:41:00")
         facts = [json.loads(row["payload"]) for row in self.events()]
         self.assertEqual(facts[-1]["status"], plan_watch.RESUMED)
@@ -324,7 +324,9 @@ class Cli(unittest.TestCase):
     def paused_document(self, **extra):
         body = self.document(
             run={"id": RUN, "plan_digest": "a" * 64,
-                 "paused_for_plan_digest": "b" * 64})
+                 "paused_for_plan_digest": "b" * 64},
+            current={"locator": "comment:proj-1-v2", "digest": "b" * 64,
+                     "version": "v2"})
         body.update(extra)
         return body
 

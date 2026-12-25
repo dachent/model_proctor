@@ -359,8 +359,14 @@ def watch(adapter, store, conn, run_id, *, at="", home=None):
     return answer
 
 
-def resume(store, conn, run_id, owner_source_id, *, at=""):
-    """End *that* plan pause — the owner's act names the ticket and the digest."""
+def resume(store, conn, run_id, owner_source_id, *, home=None, at=""):
+    """End *that* plan pause — the only line that counts names the home's digest.
+
+    L2: the home is read here, and the owner's act must name the digest the home
+    holds **now**. A line for the digest of yesterday is refused (an edit
+    between the line and the act, or a revert the line predates), and the
+    refusal prints the line that would work. A removed plan is never accepted.
+    """
     if not isinstance(run_id, str) or not run_id.strip():
         raise ifc.InterfaceRefused(INTERFACE, "resume", ifc.ARGUMENT_MISSING,
                                    "a run id")
@@ -371,23 +377,33 @@ def resume(store, conn, run_id, owner_source_id, *, at=""):
         raise PlanRefused("plan_watch_refused", "the run %r has no open plan "
                           "pause; only a pause this module made is ended by "
                           "resume" % (run_id,), call="resume")
-    accepted = pause.get("digest_now")
+    if home is None:
+        raise ifc.InterfaceRefused(INTERFACE, "resume", ifc.ARGUMENT_MISSING,
+                                   "the home, read now: only its digest can be "
+                                   "accepted")
+    try:
+        view = plan_home.view(home.read_plan(run["ticket_key"]), call="resume")
+    except plan_home.PlanRefused as exc:
+        raise PlanRefused("plan_watch_refused", "the home cannot be read (%s), "
+                          "so no digest can be accepted" % exc.detail,
+                          call="resume") from None
+    accepted = view.digest if view is not None else None
     if accepted is None:
         raise PlanRefused("plan_watch_refused", "the plan was removed, and a "
                           "removed plan cannot be accepted; a plan must be "
                           "published before the run goes on", call="resume")
+    required = plan_home.owner_line(run["ticket_key"], accepted)
     if not isinstance(owner_source_id, str) or not owner_source_id.strip():
         raise PlanRefused("plan_pause_owner_only", "a pause ends only by the "
                           "owner's act: the resume names the owner channel's "
-                          "source id, and %r is not one" % (owner_source_id,),
-                          call="resume")
+                          "source id, and %r is not one; the line is %r"
+                          % (owner_source_id, required), call="resume")
     act = plan_home.owner_act(conn, owner_source_id)
     if act is None or act[0] != run["ticket_key"] or act[1] != accepted:
         raise PlanRefused("plan_pause_owner_only", "the authority register does "
-                          "not hold the owner's `PLAN %s %s` line from %r; the "
-                          "act names the ticket and the digest it accepts"
-                          % (run["ticket_key"], accepted, owner_source_id),
-                          call="resume")
+                          "not hold the owner's %r from %r (it holds %r); only "
+                          "the home's digest now can be accepted"
+                          % (required, owner_source_id, act), call="resume")
     own_pause = run["state"] == PAUSED and _plan_cause_holds(
         _last_run_payload(conn, run_id))
     with store.unit(conn):
@@ -587,6 +603,8 @@ def main(argv=None):
             if args.resume is not None:
                 answer = resume(store, conn, run_id,
                                 document.get("owner_source_id"),
+                                home=_DocumentHome(_document_plan(
+                                    document.get("current"))),
                                 at="2026-12-24T00:30:00")
             else:
                 home = _DocumentHome(_document_plan(document.get("current")))

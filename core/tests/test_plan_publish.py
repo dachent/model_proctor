@@ -373,11 +373,25 @@ class Config(_Base):
     def test_a_generated_plan_with_the_owners_go_publishes(self):
         grant_register.AuthorityRegister(self.store).record_ruling(
             ifc.Ruling(ruling_id="RU-1", kind="owner_rule",
-                       text="publish the generated plan", text_hash="h" * 64,
+                       text=plan_home.owner_line(TICKET,
+                                                 plan_home.digest_of(DRAFTED)),
+                       text_hash="h" * 64,
                        source_id="github:comment:7", author_kind="owner"))
         answer = self.publish(body=DRAFTED, generated=True,
                               owner_go="github:comment:7")
         self.assertEqual(answer.status, plan_publish.PUBLISHED, answer.detail)
+
+    def test_an_older_ruling_is_not_the_go_for_a_generated_plan(self):
+        grant_register.AuthorityRegister(self.store).record_ruling(
+            ifc.Ruling(ruling_id="RU-1", kind="owner_rule",
+                       text="an older word about something else",
+                       text_hash="h" * 64,
+                       source_id="github:comment:1", author_kind="owner"))
+        with self.assertRaises(plan_publish.PlanRefused) as caught:
+            self.publish(body=DRAFTED, generated=True,
+                         owner_go="github:comment:1")
+        self.assertIn("PLAN", caught.exception.detail)
+        self.assertEqual(self.fake.plans, {})
 
     def test_a_wrong_shaped_config_is_one_typed_refusal(self):
         for config in ({}, {"data_policy": None},

@@ -246,7 +246,9 @@ def whose(view, facts):
 
       * **EMPTY** — no plan (`view` is None, the planless answer);
       * **OURS** — the view's digest is the digest of a draft or a publish
-        intent of this ledger (`facts["ours"]`);
+        intent of this ledger (`facts["ours"]`), or it begins with the digest a
+        publish intent's key carries (`facts["ours_prefixes"]`): a write whose
+        reply was lost is still our text;
       * **OWNER** — the author's account id is one the project names in
         `plan_home.allowed_authors` (absent or empty means nobody) and is not
         the harness's own account (`facts["harness_account"]`);
@@ -258,8 +260,12 @@ def whose(view, facts):
     if view is None:
         return EMPTY
     digest = getattr(view, "digest", None)
-    if isinstance(digest, str) and digest and digest in (facts.get("ours") or ()):
-        return OURS
+    if isinstance(digest, str) and digest:
+        if digest in (facts.get("ours") or ()):
+            return OURS
+        for prefix in facts.get("ours_prefixes") or ():
+            if prefix and digest.startswith(prefix):
+                return OURS
     author = facts.get("author")
     allowed = tuple(facts.get("allowed") or ())
     own = facts.get("harness_account")
@@ -267,6 +273,32 @@ def whose(view, facts):
         if not (isinstance(own, str) and own and author == own):
             return OWNER
     return STRANGER
+
+
+#: The intent key a publish writes: `bvh:publish-<KEY>-<digest12>-<base>`.
+PUBLISH_KEY = "bvh:publish-%s-%s-%s"
+
+
+def intent_digest_prefix(key, ticket):
+    """The digest prefix a publish intent's key carries, or None."""
+    head = "bvh:publish-%s-" % ticket
+    if not isinstance(key, str) or not key.startswith(head):
+        return None
+    rest = key[len(head):]
+    part = rest.split("-", 1)[0]
+    return part if part and all(c in "0123456789abcdef" for c in part) else None
+
+
+def our_prefixes(conn, ticket):
+    """The digest prefixes of this ticket's publish intents (P1's OURS leg)."""
+    out = set()
+    for row in conn.execute(
+            "SELECT key FROM remote_write_intents WHERE kind='plan_publish' "
+            "AND ticket_key=?", (ticket,)).fetchall():
+        part = intent_digest_prefix(row[0], ticket)
+        if part:
+            out.add(part)
+    return out
 
 
 def our_digests(conn, ticket, body=None):
@@ -289,6 +321,7 @@ def facts_for(conn, ticket, home, view, author, harness_account=None,
               body=None):
     """The facts `whose()` reads, built from the ledger and the project's home."""
     return {"ours": our_digests(conn, ticket, body),
+            "ours_prefixes": our_prefixes(conn, ticket),
             "allowed": tuple((home or {}).get("allowed_authors") or ()),
             "author": author, "harness_account": harness_account}
 
@@ -487,8 +520,11 @@ def _plan_row(conn, ticket, digest):
                         (ticket, digest)).fetchone()
 
 
-def existing_or_draft(adapter, store, conn, ticket, home, *, at=""):
-    """The plan to work from: an owner plan as-is, or a request to draft one."""
+def existing_or_draft(adapter, store, conn, ticket, home, *, config=None,
+                      lane=None, at=""):
+    """The plan to work from: an owner plan as-is, a draft request, or — when
+    the home already holds our text after a kill or a lost reply — that text,
+    settled and recorded (P4)."""
     if not isinstance(ticket, str) or not ticket.strip():
         raise ifc.InterfaceRefused(INTERFACE, "existing_or_draft",
                                    ifc.ARGUMENT_MISSING, "a ticket key")
@@ -540,6 +576,14 @@ def existing_or_draft(adapter, store, conn, ticket, home, *, at=""):
         digest_source = "read_back"
         cause = "harness_plan_consumed"
         author_source = "harness"
+        if config is not None and open_publish_intents(conn, ticket,
+                                                       plan.body):
+            # P4 by the tick too: settle our own intent and record it, never a
+            # second write
+            import plan_publish                      # noqa: PLC0415 - a cycle
+            plan_publish.settle_open(adapter, store, ticket, plan.body, config,
+                                     lane=lane or "governor",
+                                     at=at)
 
     made = _plan_row(conn, ticket, plan.digest)
     with store.unit(conn):
