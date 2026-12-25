@@ -134,6 +134,43 @@ def acts_in(comment, *, author_id=None):
     return found
 
 
+def acts_in_text(text):
+    """The acts of a bare text, as if the owner had written it (a ticket's own body)."""
+    return acts_in(type("Bare", (), {"author_id": "text", "body": text,
+                                     "comment_id": "text", "at": "",
+                                     "key": None})(), author_id="text")
+
+
+def go_keys_in_text(text):
+    """The keys a whole `GO <KEY>` act line names."""
+    return [act.ticket for act in acts_in_text(text) if act.kind == "GO"]
+
+
+_GO_WORD = re.compile(r"\bgo\b[\s:\"'-]{0,8}(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)"
+                      r"|(?P<key2>[A-Za-z][A-Za-z0-9_]*-\d+)[\s\"']{0,3}\bgo\b",
+                      re.IGNORECASE)
+_DO_NOT_START = re.compile(r"\b(?:do not|don't|must not|never)\s+start\s+"
+                           r"([A-Za-z][A-Za-z0-9_]*-\d+)", re.IGNORECASE)
+
+
+def go_mentions_in_text(text):
+    """Every step id a line calls a go in some other shape, and never a whole act."""
+    whole = {act.ticket for act in acts_in_text(text) if act.kind == "GO"}
+    found = []
+    for line in (text or "").splitlines():
+        for match in _GO_WORD.finditer(line):
+            token = match.group("key") or match.group("key2")
+            if token and token not in whole and token not in found:
+                found.append(token)
+    return found
+
+
+def holds_in_text(text):
+    """The step ids the owner holds with "do not start"."""
+    return sorted({match.group(1) for match in
+                   _DO_NOT_START.finditer(text or "")})
+
+
 def acts_of(comments, *, author_id):
     """Every act of a ticket's comments by that one account, oldest comment first."""
     found = []

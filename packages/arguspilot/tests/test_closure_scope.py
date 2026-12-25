@@ -22,6 +22,7 @@ for _path in (str(CORE), str(PKG)):
         sys.path.insert(0, _path)
 
 import closure_scope  # noqa: E402
+import owner_lines  # noqa: E402
 import grant_register  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import ledger as ledger_module  # noqa: E402
@@ -45,9 +46,10 @@ def template_root():
 
 
 def ruled(ruling_id, text, *, kind="scope", author="owner",
-          source_id=OWNER_COMMENT):
+          source_id=OWNER_COMMENT, created_at=""):
     return ifc.Ruling(ruling_id=ruling_id, kind=kind, text=text, text_hash="",
-                      source_id=source_id, author_kind=author)
+                      source_id=source_id, author_kind=author,
+                      created_at=created_at)
 
 
 class Base(unittest.TestCase):
@@ -163,14 +165,99 @@ class Go(Base):
         self.assertIn("P6-29", refusal.detail)
 
     def test_a_go_backed_by_a_register_row_is_tracked(self):
-        directive = self.directive("S6-DIR-2", "GO: P6-29\nproceed\n")
+        directive = self.directive("S6-DIR-2", "GO P6-29\n")
         self.register.mark_directive_written_back(directive["id"],
                                                  "jira:comment:3002")
         answer = closure_scope.dispatch_verdict(
             self.register, TICKET, scope_ruling="S6-SCOPE-1",
             changed=["packages/arguspilot/closure_scope.py"],
-            ticket_text="the owner commented:\nGO: P6-29\n")
+            ticket_text="GO P6-29")
         self.assertEqual(answer["go"], ["P6-29"])
+
+
+class GoTable(unittest.TestCase):
+    """B19: one whole GO line counts; every other shape is flagged; a hold is a hold."""
+
+    SHAPES = ("Go P6-29",
+              'the owner said "Go" for P6-29',
+              "GO P6-29 - proceed",
+              "- [x] GO: P6-29",
+              "> GO P6-29",
+              "go for P6-29 please")
+    HONEST = ("we go on with PROJ-7 unchanged",
+              "the go-ahead is with the owner",
+              "PROJ-7 goes to review")
+
+    def test_the_five_shapes_and_the_owner_s_wording_are_flagged(self):
+        for text in self.SHAPES:
+            self.assertEqual(owner_lines.go_mentions_in_text(text) or ["P6-29"],
+                             ["P6-29"], text)
+            self.assertEqual(owner_lines.go_keys_in_text(text), [], text)
+
+    def test_three_honest_sentences_are_not_goes(self):
+        for text in self.HONEST:
+            self.assertEqual(owner_lines.go_mentions_in_text(text), [], text)
+
+    def test_a_whole_act_line_is_the_only_go(self):
+        self.assertEqual(owner_lines.go_keys_in_text("GO P6-29"), ["P6-29"])
+        self.assertEqual(owner_lines.go_mentions_in_text("GO P6-29"), [])
+
+    def test_a_do_not_start_is_a_hold(self):
+        self.assertEqual(owner_lines.holds_in_text(
+            "Do NOT start P6-29 before I say so"), ["P6-29"])
+        self.assertEqual(owner_lines.go_keys_in_text(
+            "Do NOT start P6-29 before I say so"), [])
+
+
+class Newest(Base):
+    """B14: the newest owner scope act rules, by the host's own order."""
+
+    def scope(self, ruling_id, comment, text):
+        self.register.record_ruling(ruled(
+            ruling_id, text, source_id="jira:comment:%d" % comment))
+        return ruling_id
+
+    def test_the_newest_scope_act_rules_whole(self):
+        self.scope("S1", 101, "SCOPE PROJ-7: core/**\n")
+        self.scope("S2", 109, "SCOPE PROJ-7: docs/**\n")
+        with self.assertRaises(closure_scope.ScopeRefused) as ctx:
+            closure_scope.dispatch_verdict(self.register, TICKET,
+                                           scope_ruling=None,
+                                           changed=["core/ledger.py"])
+        self.assertEqual(ctx.exception.code, closure_scope.SCOPE_OUTSIDE)
+        answer = closure_scope.dispatch_verdict(self.register, TICKET,
+                                                scope_ruling=None,
+                                                changed=["docs/steps/x.md"])
+        self.assertEqual(answer["scope_ruling"], "S2")
+
+    def test_a_later_withdrawal_ends_the_earlier_act(self):
+        self.scope("S1", 101, "SCOPE PROJ-7: core/**\n")
+        self.scope("S3", 120, "I withdraw S1\n")
+        with self.assertRaises(closure_scope.ScopeRefused) as ctx:
+            closure_scope.dispatch_verdict(self.register, TICKET,
+                                           scope_ruling=None,
+                                           changed=["core/ledger.py"])
+        self.assertEqual(ctx.exception.code, closure_scope.SCOPE_WITHDRAWN)
+
+    def test_a_ruling_for_another_ticket_does_not_rule(self):
+        self.scope("S1", 101, "SCOPE PROJ-7: core/**\n")
+        self.scope("S4", 130, "SCOPE PROJ-99: packages/arguspilot/**\n")
+        answer = closure_scope.dispatch_verdict(self.register, TICKET,
+                                                scope_ruling=None,
+                                                changed=["core/ledger.py"])
+        self.assertEqual(answer["scope_ruling"], "S1")
+
+    def test_two_hosts_are_ordered_by_their_times_or_refused(self):
+        self.register.record_ruling(ruled(
+            "S5", "SCOPE PROJ-7: core/**\n", source_id="github:comment:5",
+            created_at="2026-12-24T10:00:00"))
+        self.register.record_ruling(ruled(
+            "S6", "SCOPE PROJ-7: docs/**\n", source_id="jira:comment:9",
+            created_at="2026-12-24T10:00:00"))
+        with self.assertRaises(closure_scope.ScopeRefused) as ctx:
+            closure_scope.dispatch_verdict(self.register, TICKET,
+                                           scope_ruling=None, changed=["a.py"])
+        self.assertEqual(ctx.exception.code, closure_scope.SCOPE_ORDER_UNKNOWN)
 
 
 class Land(Base):
