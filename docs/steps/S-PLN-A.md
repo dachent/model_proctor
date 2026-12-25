@@ -13,13 +13,13 @@ the common rules `briefs/s2-common.txt`. Branch `step/S-PLN-A` cut from
 
 | addition | why (plan row) |
 |---|---|
-| `TrackerAdapter.set_field(key, field, value, intent_key) -> Delivery` | PLN-4: one named ticket field written once per intent key; a key spent on another write is `DUPLICATE_EVENT`, so a replayed assignment is refused rather than applied twice |
+| `TrackerAdapter.read_field(key, field) -> FieldView(value, version)` and `set_field(key, field, value, expected_version, intent_key) -> Delivery` | PLN-4: the field holds the value exactly over the version that was read; another version is `VERSION_CONFLICT` and nothing is written; the key lives in a note comment written after the field; one key spent on another write is `DUPLICATE_EVENT` |
 | `TrackerAdapter.read_settings() -> List[SettingView]` | CFG-2 / MRG-4: the tracker conditions as the tracker states them — `done_statuses` (`present`, one status per line) and one `owner_only:<status>` `present` per named status, because one name for the whole done category hides a transition nobody restricted; a rule with no effect (zero approvals, an empty list) is `absent`, not `present` (lead rulings of 2026-12-24) |
 | `CodeHost.read_settings(ref) -> List[SettingView]` | CFG-2 / MRG-4: one ref's branch restrictions, on `main`, `integration/*` and every configured `release/*` |
 | `SettingView(name, state, value)`, `SETTING_STATES` | R22: `present` / `absent` / `unknown`, where `unknown` (readable, outcome not shown) is neither of the other two and refuses dispatch at CFG-2 |
 | `read_plan` (text) | PLN-2: a home that was read and holds no plan is an **answer** — `PlanView(locator="", digest="", version=<the first publish's expected_version>, body=None)` — and every refusal means "not known" (no draft, no dispatch); an unknown ticket stays `ADAPTER_UNKNOWN`, a half-empty view is a refusal |
 | `RunView.started_at: Optional[str] = None` | MRG-1: the host's own start time, UTC with `Z`; `None` is "the host does not say" and a consumer that needs an order refuses; two runs of one commit keep the host's order |
-| `REMOTE_WRITE_KINDS` += `field_write`, `KIND_TABLE` row, `CONTROL_VERSION` 3 | LED-4: a field write is a remote write; the tracker answers `Found(kind="field")` and no comment listing decides; the intent table's closed `CHECK` is widened by a rebuild migration (create `_new`, copy, drop, rename, re-run the objects) — a v2 store is migrated by `upgrade_with_copy` with every row kept, or refused `upgrade_required` |
+| `REMOTE_WRITE_KINDS` += `field_write`, `KIND_TABLE` row, `CONTROL_VERSION` 3 and 4 (the intent's expected version and value) | LED-4: a field write is a remote write; the tracker answers `Found(kind="field")` whose hash is the field's current value, and the listing (the note) decides; the intent table's closed `CHECK` is widened by a rebuild migration (create `_new`, copy, drop, rename, re-run the objects) — a v2 store is migrated by `upgrade_with_copy` with every row kept, or refused `upgrade_required` |
 | `publish_plan` (text) | PLN-3: the tracker gives a published plan **its own locator**; an outbound `PlanView` may carry `locator=""` and the read-back still names one, so a published plan never reads as an empty home |
 
 `core/contract_suite.py` (the shared suite, so every adapter is checked the same
@@ -69,7 +69,7 @@ definitions that moved: `interface:TrackerAdapter`, `refusals:TrackerAdapter`,
 | file | what it is |
 |---|---|
 | `core/conformance.py` | the shipped entry point: `--interface <Name> --adapter <path>:<Attr>`, one JSON answer, exit 0/1. Three refusals: `argument_missing`, `adapter_unknown`, `adapter_refused` |
-| `core/tests/fakes/fake_tracker.py` | the test-only `TrackerAdapter`: five tickets, three ready over two pages of two, a cyclic pair, three conditions one of them `unknown`, a field write one per intent key |
+| `core/tests/fakes/fake_tracker.py` | the test-only `TrackerAdapter`: seven tickets (four open, three finished in a run longer than the page), a cyclic pair, an unreadable link, one value per ticket and field, conditions with one `unknown` |
 | `core/tests/fakes/fake_code_host.py` | the test-only `CodeHost`: branches with ancestry, PRs, merges and approvals pinned, a run, and restrictions for `main`, `integration/s1` and `release/1.0` |
 | `core/tests/test_fake_adapters.py` | the fake passes the suite through `core/conformance.py`, and the entry point's three refusals |
 | `core/tests/test_no_fake_import.py` | no product module imports the fakes (a static walk, with a self-check) |
@@ -124,7 +124,7 @@ fail it, and the honest ones that pass (the bench, the strict double, the fake).
 | row (plan 5 / 5.1) | test | red without it |
 |---|---|---|
 | 5.1 R092, D3, D13 (TRK-2) — the fake passes the suite | `test_fake_adapters.py::Suite::test_the_fake_passes_every_case` | the fake answers permissively or lacks a method: `check_interface` fails on a success call or a scenario |
-| TRK-1 complete pagination, cycle refused (the suite's half) | `test_fake_adapters.py::Pagination::test_every_page_is_read_until_an_empty_one`, `::test_the_server_caps_the_page_size_and_a_short_page_is_not_the_end`, `test_contract_suite.py::ReadinessSettingsAndReplayTest::test_an_adapter_that_ignores_page_fails`, `::test_a_page_that_adds_nothing_new_fails`, `::test_a_read_that_never_ends_fails` | a reader that treats a short page as the end loses `PROJ-8`; a page repeated, a page with nothing new or a read that never ends is not caught; a cycle member is offered |
+| TRK-1 the board and its paging (the suite's half) | `test_fake_adapters.py::Board` (4), `::Cycle`; `test_contract_suite.py::ReadinessSettingsAndReplayTest` (`FirstPage`, `SamePage`, `Stale`, `Endless`, `PagesFirst`, `NoGap`) | a reader that treats a short page as the end loses a key; a page repeated, a page with nothing new, a read that never ends, or a filter after the paging each fail |
 | CFG-2's read surface (R22) | `test_fake_adapters.py::Settings::test_a_setting_whose_outcome_is_not_shown_reads_unknown`, `::test_a_ref_the_host_does_not_know_is_refused_not_unfettered` | the reference answers every ref, or reports `unknown` as `present` |
 | PLN-4's replay (the suite's half) | `test_fake_adapters.py::FieldWrite::test_a_replayed_assignment_is_refused_and_the_first_is_found` | the same intent key writes twice |
 | STO-6/STO-7 on the new write | `test_outbound_gate.py` sweeps (`TRACKER_WRITES` now includes `set_field`) | the proxy calls the inner adapter without `check_write`: the `set_field` subtests of the write sweep, the raw-text sweep and the argument sweep fail |
