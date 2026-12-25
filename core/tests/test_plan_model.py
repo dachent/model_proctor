@@ -376,16 +376,21 @@ class Model(object):
         return "pass"
 
     def act_owner_act(self, digest=None):
-        """The owner's line: sometimes for the home, sometimes for an older one."""
+        """The owner's line: sometimes for the home, sometimes for an older one.
+
+        Each act is its own comment: a fresh source id and ruling id (L5), or
+        two acts would share one source and a resume would read an older line.
+        """
         if digest is None:
             digest = self.home_digest()
             if digest is None and self.history:
                 digest = self.history[-1]
             if digest is None:
                 return "owner_act:nothing"
-        self.source = "github:comment:%d" % (len(self.digests_by_author) + 1)
+        self.acts = getattr(self, "acts", 0) + 1
+        self.source = "github:comment:%d" % (900 + self.acts)
         grant_register.AuthorityRegister(self.store).record_ruling(
-            ifc.Ruling(ruling_id="RU-%s-%s" % (self.ticket, digest[:8]),
+            ifc.Ruling(ruling_id="RU-%s-%d" % (self.ticket, self.acts),
                        kind="owner_rule",
                        text=plan_home.owner_line(self.ticket, digest),
                        text_hash="h" * 64, source_id=self.source,
@@ -465,24 +470,29 @@ class Model(object):
                                 "LIMIT 1").fetchone()
         return row[0] if row is not None else None
 
-    def finish(self):
-        """I4: after a kill or a lost reply, the ordinary work still reaches a run."""
-        if not self.kills and not self.home.lose_reads:
-            return
+    def check_reaches_a_run(self):
+        """I4: the ordinary work reaches a run — ticks, the owner's line, a tick.
+
+        Run after *every* sequence, not only after a fault (L5): the check it
+        replaces asked for `dispatch:` and accepted `dispatch:refused` too, so
+        it could never fail.
+        """
         if self.home_digest() is None:
-            # a kill before the write left nothing: an ordinary publish is the
-            # honest retry (the writer's settle window may call it in doubt)
             self.act_publish(self.bodies[-1] if self.bodies else BODIES[0])
         for _ in range(2):
             self.act_tick()
         digest = self.home_digest()
         if digest is not None:
             self.act_owner_act(digest)
-        self.act_tick()
+            self.act_tick()
         outcome = self.act_dispatch()
-        if not outcome.startswith("dispatch:") and self.home_digest() is not None:
-            self.fail("I4: ticks and the owner's line did not reach a run "
-                      "(%s, home %s)" % (outcome, str(self.home_digest())[:8]))
+        if self.home_digest() is not None and not outcome.startswith("dispatch:ok:"):
+            self.fail("I4: ticks and one owner's line did not reach a run (%s, "
+                      "home %s)" % (outcome, str(self.home_digest())[:8]))
+
+    def finish(self):
+        """The fault cases first, then the same check every sequence gets."""
+        self.check_reaches_a_run()
 
 
 class _Base(unittest.TestCase):
@@ -527,6 +537,9 @@ class _Base(unittest.TestCase):
 
 
 class Fixed(_Base):
+    def act_owner_or_pass(self, model):
+        model.act_council_pass()
+
     def test_l1_a_kill_with_no_draft_is_repaired(self):
         model = self.model(["scene", "kill-after-write"])
         model.act_kill_after_write(BODIES[0], when="record")
@@ -538,7 +551,7 @@ class Fixed(_Base):
         model.act_tick()
         self.act_owner_or_pass(model)
         model.act_tick()
-        self.assertTrue(model.act_dispatch().startswith("dispatch:"),
+        self.assertTrue(model.act_dispatch().startswith("dispatch:ok:"),
                         "a kill leaves the plan dispatchable after a PASS")
 
     def test_l1_a_kill_before_the_write_is_in_doubt_and_retryable(self):
@@ -564,8 +577,49 @@ class Fixed(_Base):
         outcome = model.act_resume()
         self.assertEqual(outcome, "resume:resumed", outcome)
 
-    def act_owner_or_pass(self, model):
-        model.act_council_pass()
+    def test_l6_an_owner_line_endorses_a_strangers_text(self):
+        """L6: the line for exactly the home's digest makes that text actionable."""
+        model = self.model(["scene", "stranger", "owner-line"])
+        model.act_stranger_write(BODIES[3])
+        model.act_tick()
+        model.act_owner_act()                       # the line for the home
+        outcome = model.act_tick()
+        self.assertEqual(outcome, "tick:existing", outcome)
+        self.assertEqual(model.act_dispatch()[:11], "dispatch:ok",
+                         "the endorsed text is dispatchable")
+        self.assertEqual(self.home.home_plan(model.ticket).digest,
+                         plan_home.digest_of(BODIES[3]),
+                         "the stranger's text was never overwritten")
+
+    def test_l6_a_line_for_another_digest_or_a_quote_does_nothing(self):
+        model = self.model(["scene", "stranger", "wrong-lines"])
+        model.act_stranger_write(BODIES[3])
+        # a line for another digest
+        model.act_owner_act(plan_home.digest_of(BODIES[0]))
+        self.assertEqual(model.act_tick(), "tick:plan_not_actionable")
+        # a line that is quoted
+        grant_register.AuthorityRegister(self.store).record_ruling(
+            ifc.Ruling(ruling_id="RU-quoted", kind="owner_rule",
+                       text='> PLAN %s %s' % (model.ticket,
+                                              plan_home.digest_of(BODIES[3])),
+                       text_hash="h" * 64, source_id="github:comment:991",
+                       author_kind="owner"))
+        self.assertEqual(model.act_tick(), "tick:plan_not_actionable")
+        # a line written by somebody who is not the owner
+        grant_register.AuthorityRegister(self.store).record_ruling(
+            ifc.Ruling(ruling_id="RU-relay", kind="owner_rule",
+                       text=plan_home.owner_line(model.ticket,
+                                                 plan_home.digest_of(BODIES[3])),
+                       text_hash="h" * 64, source_id="github:comment:992",
+                       author_kind="relay"))
+        self.assertEqual(model.act_tick(), "tick:plan_not_actionable")
+        # one changed byte ends the acceptance
+        model.act_owner_act()
+        self.assertEqual(model.act_tick(), "tick:existing")
+        model.home.set_plan(model.ticket,
+                            BODIES[3].replace("stranger's", "stranger's, edited"),
+                            STRANGER)
+        self.assertEqual(model.act_tick(), "tick:plan_not_actionable")
 
 
 class Sequences(_Base):
@@ -641,6 +695,9 @@ class Sequences(_Base):
                 previous = digest
                 model.check_active_on_home()
             model.finish()
+            self.assertEqual(model.home_digest() is None or
+                             plan_home.current(self.conn, model.ticket) is not None,
+                             True)
         # every action reached the state the model exists to show, or the
         # sweep is not covering it
         seen = {}

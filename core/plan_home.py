@@ -341,7 +341,7 @@ def open_publish_intents(conn, ticket, body=None):
 
 # -- the owner's act, as a line (P7) --------------------------------------
 
-OWNER_LINE = re.compile(r"(?im)^[ \t>*\-]*PLAN[ \t]+([A-Za-z0-9][A-Za-z0-9._-]*)"
+OWNER_LINE = re.compile(r"(?im)^[ \t*\-]*PLAN[ \t]+([A-Za-z0-9][A-Za-z0-9._-]*)"
                         r"[ \t]+([0-9a-f]{64})[ \t]*$")
 
 
@@ -355,16 +355,45 @@ def owner_act(conn, source_id):
 
     The register holds the line (`rulings.text`), and only a ruling the
     register knows as owner-authored counts; the last such line that parses
-    wins, so one act names one ticket and one digest.
+    wins, so one act names one ticket and one digest. A quoted line is not the
+    owner's act (a quote is somebody writing about a line), and neither is a
+    line inside quotes.
     """
     if not isinstance(source_id, str) or not source_id.strip():
         return None
     for row in conn.execute(
             "SELECT text FROM rulings WHERE source_id=? AND "
             "author_kind='owner' ORDER BY rowid DESC", (source_id,)).fetchall():
-        match = OWNER_LINE.search(row[0] or "")
-        if match is not None:
-            return match.group(1), match.group(2)
+        text = row[0] or ""
+        match = OWNER_LINE.search(text)
+        if match is None:
+            continue
+        line = match.group(0)
+        if '"' in line or "'" in line:
+            continue
+        return match.group(1), match.group(2)
+    return None
+
+
+def owner_endorsement(conn, ticket, digest):
+    """The source id of the owner's line for exactly this digest, or None.
+
+    The ruling of 2026-12-24 (L6): the owner's line for the digest the home
+    holds **now** makes that text actionable — whoever wrote it. The text stays
+    its author's; one changed byte ends the acceptance.
+    """
+    if not isinstance(ticket, str) or not isinstance(digest, str):
+        return None
+    for row in conn.execute(
+            "SELECT source_id, text FROM rulings WHERE author_kind='owner' "
+            "ORDER BY rowid DESC").fetchall():
+        text = row[1] or ""
+        for match in OWNER_LINE.finditer(text):
+            line = match.group(0)
+            if '"' in line or "'" in line:
+                continue
+            if match.group(1) == ticket and match.group(2) == digest:
+                return row[0]
     return None
 
 
@@ -559,12 +588,43 @@ def existing_or_draft(adapter, store, conn, ticket, home, *, config=None,
     facts = facts_for(conn, ticket, home, plan, author, body=plan.body)
     side = whose(plan, facts)
     if side == STRANGER:
-        raise PlanRefused(
-            "plan_not_actionable", "the plan in the home (%r) is not the "
-            "owner's: the author %r is not one the project names in "
-            "plan_home.allowed_authors, and it is not a text this harness "
-            "drafted or published" % (plan.locator, author),
-            call="existing_or_draft")
+        endorsed = owner_endorsement(conn, ticket, plan.digest)
+        if endorsed is None:
+            raise PlanRefused(
+                "plan_not_actionable", "the plan in the home (%r) is not the "
+                "owner's: the author %r is not one the project names in "
+                "plan_home.allowed_authors, it is not a text this harness "
+                "drafted or published, and the owner has not written the line "
+                "%r" % (plan.locator, author,
+                        owner_line(ticket, plan.digest)),
+                call="existing_or_draft")
+        # L6: the owner's line for exactly this digest makes the text
+        # actionable. It stays its author's text — the row keeps the home's
+        # author as the source of what stands there, and the line as the
+        # approval — and one changed byte ends the acceptance.
+        with store.unit(conn):
+            made = _plan_row(conn, ticket, plan.digest)
+            if made is None:
+                store.record_plan(
+                    conn, _plan_id(ticket, plan.digest), ticket, plan.locator,
+                    plan.digest, state="VERIFIED",
+                    digest_source="owner_plan", owner_source_id=endorsed,
+                    at=at)
+            fact, created = record_current(
+                store, conn, ticket, digest=plan.digest,
+                locator=plan.locator, version=plan.version,
+                author_source=author or "unknown", cause="owner_endorsed",
+                at=at)
+        return Resolution(EXISTING, ticket=row, plan=plan, digest=plan.digest,
+                          locator=plan.locator, version=plan.version,
+                          author=author, author_source=author or "unknown",
+                          event_id=_event_id("current", ticket,
+                                             "%s|%s|%s" % (plan.digest,
+                                                           plan.locator,
+                                                           plan.version)),
+                          recorded=created, plan_id=_plan_id(ticket,
+                                                             plan.digest),
+                          base_version=plan.version)
     if side == OWNER:
         actionable(plan, home, author)
         source = author
