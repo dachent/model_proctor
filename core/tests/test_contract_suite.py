@@ -1591,6 +1591,36 @@ class ReadinessSettingsAndReplayTest(unittest.TestCase):
                       scenarios)
 
 
+class SentencesTest(unittest.TestCase):
+    """S1: every numbered sentence of the adapter text has one scenario, and back."""
+
+    def numbers_in_the_text(self):
+        import re
+        text = (ROOT / "core" / "interfaces.py").read_text(encoding="utf-8")
+        return {"T" + one for one in re.findall(r"\[T(\d+)\]", text)}
+
+    def test_every_number_in_the_text_has_a_scenario(self):
+        numbered = self.numbers_in_the_text()
+        self.assertTrue(numbered, "the adapter text carries no numbers")
+        self.assertEqual(numbered, set(suite.SENTENCES),
+                         "a number in the text has no scenario, or a scenario "
+                         "has no number in the text")
+
+    def test_every_number_names_a_scenario_that_exists(self):
+        names = {scenario.name for scenario in suite.SCENARIOS}
+        for number, name in sorted(suite.SENTENCES.items()):
+            with self.subTest(number=number):
+                self.assertIn(name, names, f"{number} names a scenario that is "
+                                           "not in the suite")
+
+    def test_every_number_names_a_wrong_adapter_in_the_step_document(self):
+        doc = (ROOT / "docs" / "steps" / "S-PLN-A.md").read_text(encoding="utf-8")
+        for number in sorted(suite.SENTENCES):
+            with self.subTest(number=number):
+                self.assertIn(number, doc, f"{number} has no wrong adapter in "
+                                           "the step document")
+
+
 class StubModeTest(unittest.TestCase):
     def test_every_stub_refuses_in_stub_mode(self):
         suite.check_all_stubs(_Inner())

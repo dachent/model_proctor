@@ -1330,14 +1330,7 @@ def _scenario_assignment_replay(impl):
     if after.value != value:
         raise ContractError(f"the field holds {after.value!r} after {value!r} was "
                             "written: the field holds the value exactly")
-    found = None
-    for _attempt in range(3):
-        try:
-            found = impl.lookup_by_key("bvh:suite-assign-1")
-            break
-        except ifc.InterfaceRefused as exc:
-            if exc.code != ifc.KEY_LOOKUP_MISSING:
-                raise
+    found = _found(impl, "bvh:suite-assign-1")
     if not isinstance(found, ifc.Found) or found.kind != "field":
         raise ContractError(f"the field write is not found as kind 'field': "
                             f"{found!r}")
@@ -1693,6 +1686,22 @@ def _scenario_merge_is_pinned(impl):
     if not isinstance(merged, str) or not merged:
         raise ContractError(f"merge returned {merged!r}")
 
+
+# One sentence of an adapter's text, one number, one scenario (review2 S1). The
+# text carries the number; this table says which scenario runs it, and
+# `core/tests/test_contract_suite.py` compares the two lists both ways. Each
+# number's wrong adapter is listed in docs/steps/S-PLN-A.md.
+SENTENCES = {
+    "T1": "every page of the board is offered, nothing judged",
+    "T2": "every page of the board is offered, nothing judged",
+    "T3": "every page of the board is offered, nothing judged",
+    "T4": "dependencies point one way, and an unreadable link is not free",
+    "T5": "a replayed field write is refused",
+    "T6": "a replayed field write is refused",
+    "T7": "the tracker conditions are read with their state",
+    "T8": "the branch restrictions are read with their state",
+    "T9": "a run states its time, and two runs keep their order",
+}
 
 SCENARIOS: Tuple[Scenario, ...] = (
     Scenario("StateService", "a request needs its ticket's revision",

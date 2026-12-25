@@ -92,6 +92,28 @@ class Suite(unittest.TestCase):
             self.assertIn(ref, host().contract_seed()["host_settings"])
 
 
+class HonestTwin(unittest.TestCase):
+    """Review2 S6: the adapter the suite once refused passes it, and is shipped."""
+
+    def test_the_honest_twin_passes_the_whole_suite(self):
+        summary = conformance.conform(
+            "TrackerAdapter",
+            conformance.load_adapter(str(FAKES / "honest_tracker.py")
+                                     + ":HonestTracker"))
+        self.assertEqual(summary["scenarios"], 7)
+
+    def test_the_honest_twin_keeps_the_behaviours_that_were_refused(self):
+        fake = conformance.load_adapter(
+            str(FAKES / "honest_tracker.py") + ":HonestTracker")()
+        self.assertGreaterEqual(fake.contract_seed()["settle_seconds"], 0.3,
+                                "the late search needs a window")
+        token = fake.read_plan("PROJ-1").version
+        fake.publish_plan("PROJ-1", ifc.PlanView("", "d9", token),
+                          token, "bvh:h-plan")
+        self.assertTrue(fake.read_plan("PROJ-1").version.startswith("etag-"),
+                        "the token is the platform's own")
+
+
 class Board(unittest.TestCase):
     def test_every_page_of_the_board_is_read_until_an_empty_one(self):
         fake = tracker()

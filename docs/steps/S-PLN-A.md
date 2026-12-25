@@ -75,6 +75,26 @@ definitions that moved: `interface:TrackerAdapter`, `refusals:TrackerAdapter`,
 | `core/tests/test_no_fake_import.py` | no product module imports the fakes (a static walk, with a self-check) |
 | `docs/controls/registry/conformance.json` | `ctl-conformance-adapter-passes`: a refusing adapter is refused with its code, the shipped fake passes the same entry point |
 
+### The numbered sentences (review2 S1)
+
+`core/interfaces.py` numbers the sentences an adapter owes, and `SENTENCES` in
+`core/contract_suite.py` maps each number to the one scenario that runs it;
+`test_contract_suite.py::SentencesTest` compares the two lists both ways. Each
+number's wrong adapter is named here, and each is a test in
+`ReadinessSettingsAndReplayTest`.
+
+| Number | The sentence | The wrong adapter that must be red |
+|---|---|---|
+| T1 | the adapter offers the board and judges nothing | `JudgesOpen` |
+| T2 | the filter runs before the paging; no page before the last is empty | `PagesFirst` |
+| T3 | one call is one page, and an empty page ends the read | `SamePage`, `Stale`, `Endless` |
+| T4 | dependencies are the blockers; an unreadable link is not "free" | `Reversed`, `AnotherKey`, `Free` |
+| T5 | the write's key lives in a note comment written after the field | `Applies` (no note, and writes twice) |
+| T6 | `Found(kind="field").body_hash` is the hash of the current value | `KeyHashed` |
+| T7 | the done category is named status by status | `HalfRestricted`, `OneName` |
+| T8 | a pattern answers the weakest, and no effect is `absent` | `Strongest`, `ZeroPresent` |
+| T9 | a run states its own time, parsed, or `None` | `Local`, `Nonsense`, `TwoTimes` |
+
 ## Each sentence of a method's text, its scenario, and its twins
 
 What the suite does not hold is not in the text as a rule (review1's principle).
