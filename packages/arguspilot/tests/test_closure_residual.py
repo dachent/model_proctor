@@ -102,6 +102,17 @@ def git(where, *args):
 _TEMPLATE = {}
 
 
+def own_user(repo, email="dev@example.invalid"):
+    """A fixture repository's own user, in its own config.
+
+    The runner has no git identity, so every repository this file builds carries
+    one (the lead's repair); nothing here depends on the caller's git config.
+    """
+    git(repo, "config", "user.email", email)
+    git(repo, "config", "user.name", "dev")
+    return repo
+
+
 def git_template():
     """One bare origin and one pushed worktree per process; copied per test."""
     if "dir" in _TEMPLATE:
@@ -115,9 +126,9 @@ def git_template():
                    check=True, timeout=120)
     subprocess.run(["git", "init", "-q", "-b", "main", str(work)],
                    check=True, timeout=120)
+    own_user(work)
     git(work, "remote", "add", "origin", str(origin))
-    git(work, "-c", "user.email=lane@example.invalid", "-c", "user.name=lane",
-        "commit", "-q", "-m", "the lane's commit", "--allow-empty")
+    git(work, "commit", "-q", "-m", "the lane's commit", "--allow-empty")
     git(work, "push", "-q", "-u", "origin", "main")
     return directory
 
@@ -843,8 +854,7 @@ class Merged(Base):
         work = self.repo
         (work / "work.txt").write_text("work\n", encoding="utf-8")
         git(work, "add", "work.txt")
-        git(work, "-c", "user.email=l@example.invalid", "-c", "user.name=l",
-            "commit", "-q", "-m", "work")
+        git(work, "commit", "-q", "-m", "work")
         git(work, "checkout", "-q", "-b", BRANCH)
         head = git(work, "rev-parse", "HEAD")
         git(work, "push", "-q", "-u", "origin", BRANCH)
@@ -857,10 +867,10 @@ class Merged(Base):
         platform = self.dir / "platform"
         subprocess.run(["git", "clone", "-q", url, str(platform)], check=True,
                        capture_output=True, timeout=120)
+        own_user(platform, "platform@example.invalid")
         if target != "main":
             git(platform, "checkout", "-q", "-b", target, "origin/main")
-        git(platform, "-c", "user.email=p@example.invalid",
-            "-c", "user.name=p", "merge", "-q", "--no-ff", "-m", "merge",
+        git(platform, "merge", "-q", "--no-ff", "-m", "merge",
             "origin/" + BRANCH)
         git(platform, "push", "-q", "origin", target)
         landed = git(platform, "rev-parse", "HEAD")
@@ -899,8 +909,7 @@ class Merged(Base):
         landed = self.merge_on_the_platform("main", False)
         (self.repo / "more.txt").write_text("more\n", encoding="utf-8")
         git(self.repo, "add", "more.txt")
-        git(self.repo, "-c", "user.email=l@example.invalid",
-            "-c", "user.name=l", "commit", "-q", "-m", "more")
+        git(self.repo, "commit", "-q", "-m", "more")
         git(self.repo, "push", "-q", "origin", BRANCH)
         result = self.closed(landed)
         self.assertFalse(result.usable)
