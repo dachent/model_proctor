@@ -78,9 +78,13 @@ NOT_COMPARED = "content not compared"
 
 # The one table: per write kind of the frozen vocabulary, the `Found.kind` the
 # remote reports and whether the comment listing decides (duplicates). A page, a
-# prompt and an anchor post are comments on the tracker (plan 4.3 "Pages: a
-# comment that mentions you"); a custody export lands in the custody store and
-# reports its own kind. A kind the table does not know cannot confirm.
+# status write and a prompt are comments on the tracker (plan 4.3 "Pages: a
+# comment that mentions you"), so their listing decides: a transition can land
+# while the search does not show it yet, and a listing that stayed empty would
+# let the writer call it absent and send it twice — `status_write` reads the
+# ticket's state as well, for the same reason. A custody export lands in the
+# custody store and reports its own kind. A kind the table does not know cannot
+# confirm.
 KIND_TABLE = {
     #  kind              tracker                 code host               listing
     "comment": (("comment",), ("comment",), True),
@@ -90,7 +94,8 @@ KIND_TABLE = {
     "prompt": (("comment",), ("comment",), True),
     "approval": (("approval",), ("approval",), False),
     "push": (("branch",), ("branch",), False),
-    "status_write": (("transition",), ("check",), False),
+    "status_write": (("transition",), ("check",), True),
+    "field_write": (("field",), ("field",), True),
     "anchor_post": (("comment",), ("comment",), True),
     "custody_export": (("custody",), ("custody",), False),
     "page": (("comment",), ("comment",), True),
@@ -171,6 +176,8 @@ class Intent(NamedTuple):
     body_ref: Optional[str]
     created_by: str
     created_at: str
+    expected_version: Optional[str] = None
+    intended_value: Optional[str] = None
 
 
 class Result(NamedTuple):
@@ -266,6 +273,14 @@ def body_with_key(body, key, placement="comment:last-line"):
     return body.rstrip("\n") + ("\n" if body.strip() else "") + key
 
 
+def _field_name(intent):
+    """The field a field write wrote: `key_placement` is `field:<name>` for it."""
+    placement = str(getattr(intent, "key_placement", "") or "")
+    if not placement.startswith("field:"):
+        return None
+    return placement[len("field:"):] or None
+
+
 def body_hash(text):
     return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
 
@@ -330,6 +345,8 @@ class RemoteWriter:
             raise RemoteWriteRefused("start", ifc.ARGUMENT_MISSING,
                                      "a write takes the lease with its own "
                                      "process in the list")
+        # the state a status write meant to set, so its settle can read it back
+        self._intended_state = None
 
     # -- lifecycle ---------------------------------------------------------
     def close(self):
@@ -384,7 +401,9 @@ class RemoteWriter:
                       ticket_key=row["ticket_key"], run_id=row["run_id"],
                       body_hash=row["body_hash"], body_ref=row["body_ref"],
                       created_by=row["created_by"],
-                      created_at=row["created_at"])
+                      created_at=row["created_at"],
+                      expected_version=row["expected_version"],
+                      intended_value=row["intended_value"])
 
     @staticmethod
     def _result(row):
@@ -515,7 +534,8 @@ class RemoteWriter:
 
     # -- the key and the attempt -------------------------------------------
     def begin(self, adapter, kind, target, body="", key=None, ticket_key=None,
-              run_id=None, key_placement="comment:last-line", created_by=None):
+              run_id=None, key_placement="comment:last-line", created_by=None,
+              expected_version=None, intended=None, state_before=None):
         self._require_gated(adapter, "begin")
         if kind not in KINDS:
             raise RemoteWriteRefused("begin", ifc.ARGUMENT_MISSING,
@@ -529,13 +549,35 @@ class RemoteWriter:
                                          f"a key is {KEY_PREFIX}<intent id>")
         intent_id = key[len(KEY_PREFIX):] if key else "rw-" + uuid.uuid4().hex
         key = key or KEY_PREFIX + intent_id
+        # A field write's body is the value alone: the key lives in a note
+        # comment the tracker posts after the field, and the object the lookup
+        # answers carries the hash of the field's current value — never of the
+        # value with the key line on it.
+        hashed = (body_hash(body) if kind == "field_write"
+                  else body_hash(body_with_key(body, key, key_placement)))
+        # What the write stands on, stored with it (review2 W1): the version it
+        # was read at, and the state (a status write) or value digest (a field
+        # write) it means to set. A resend reads these from the row; nobody
+        # re-reads the version for a retry.
+        stand_version = (None if expected_version is None
+                         else _text(expected_version, "begin",
+                                    "expected_version", allow_empty=True))
+        if stand_version is None and state_before is not None:
+            # a status write stands on the state it read before the send: the
+            # column holds it, so a resend (a restarted process included) decides
+            # exactly as the first send did (review2 W4)
+            stand_version = _text(state_before, "begin", "state_before",
+                                  allow_empty=True)
+        stand_value = (intended if intended is not None
+                       else (body_hash(body) if kind == "field_write"
+                             else (body if kind == "status_write" else None)))
         candidate = Intent(
             intent_id=intent_id, key=key, kind=kind, state="INTENDED",
             target=target, key_placement=key_placement, ticket_key=ticket_key,
-            run_id=run_id, body_hash=body_hash(body_with_key(
-                body, key, key_placement)), body_ref=None,
+            run_id=run_id, body_hash=hashed, body_ref=None,
             created_by=_text(created_by or self.created_by, "begin",
-                             "created_by"), created_at=self._now())
+                             "created_by"), created_at=self._now(),
+            expected_version=stand_version, intended_value=stand_value)
         with self._writing("begin") as conn:
             stored = conn.execute(
                 "SELECT * FROM remote_write_intents WHERE key=?",
@@ -552,9 +594,21 @@ class RemoteWriter:
                         f"the key {key} carries another write (kind "
                         f"{held.kind!r}, target {held.target!r}); nothing is "
                         f"sent")
+                if (expected_version is not None
+                        and held.expected_version != stand_version):
+                    raise RemoteWriteRefused(
+                        "begin", ifc.DUPLICATE_EVENT,
+                        f"the key {key} stands on version "
+                        f"{held.expected_version!r}, and this call hands in "
+                        f"{stand_version!r}: a write is not re-based by "
+                        f"reading again, and nothing is sent")
                 if held.state == "CONFIRMED":
                     return held, "confirmed", result
                 if held.state == "INTENDED" and result is None:
+                    if self._listing(adapter, held, poll=True):
+                        # the key is on the ticket and the row was never claimed:
+                        # the write landed, and nothing is sent again (W5)
+                        return held, "landed", result
                     return held, "retry", None
                 if (held.state in OPEN_STATES and result is not None
                         and result.outcome == "NOT_FOUND"):
@@ -564,13 +618,16 @@ class RemoteWriter:
                 conn.execute(
                     "INSERT INTO remote_write_intents(intent_id, key, kind, "
                     "state, target, key_placement, ticket_key, run_id, "
-                    "body_hash, body_ref, created_by, created_at) "
-                    "VALUES(?, ?, ?, 'INTENDED', ?, ?, ?, ?, ?, NULL, ?, ?)",
+                    "body_hash, body_ref, created_by, created_at, "
+                    "expected_version, intended_value) "
+                    "VALUES(?, ?, ?, 'INTENDED', ?, ?, ?, ?, ?, NULL, ?, ?, ?, "
+                    "?)",
                     (candidate.intent_id, candidate.key, candidate.kind,
                      candidate.target, candidate.key_placement,
                      candidate.ticket_key, candidate.run_id,
                      candidate.body_hash, candidate.created_by,
-                     candidate.created_at))
+                     candidate.created_at, candidate.expected_version,
+                     candidate.intended_value))
             except sqlite3.IntegrityError as exc:
                 raise RemoteWriteRefused(
                     "begin", ifc.REQUEST_INVALID,
@@ -711,12 +768,56 @@ class RemoteWriter:
             return gate.gated_code_host(_Probe(inner, entered)), entered
         return gate.gated_tracker(_Probe(inner, entered)), entered
 
-    def _listing(self, adapter, intent):
+    def _ticket_state(self, adapter, intent):
+        """The state the intent's ticket reads back, or None when unreadable.
+
+        One read, never a guess: a ticket that cannot be read is doubt about the
+        transition, and an adapter that is not the tracker (a code host, whose
+        status write is a check) has no ticket to read.
+        """
+        reader = getattr(adapter, "read_ticket", None)
+        if not callable(reader):
+            return None
+        try:
+            return getattr(reader(intent.target), "state", None)
+        except Exception:
+            return None
+
+    LOOKUP_WINDOW = 2.0
+
+    def _listing(self, adapter, intent, poll=False):
+        """The objects that carry this intent's key, polled within the window.
+
+        A listing can lag a write as its search can (review2 S4), so `look_at`
+        polls both inside **one** bounded window — the writer's `LOOKUP_WINDOW`,
+        never its settle window (that one is for a lost write, not for a read).
+        """
+        if not poll:
+            return self._listing_once(adapter, intent)
+        # the window is measured on the writer's own clock (a test injects a
+        # fake one), in a few bounded polls: a listing that lags a moment is
+        # read again, a listing that is absent stays absent
+        deadline = self._clock() + self.LOOKUP_WINDOW
+        gap = min(0.1, self.LOOKUP_WINDOW / 4)
+        answer = self._listing_once(adapter, intent)
+        for _attempt in range(20):
+            if answer or self._clock() >= deadline:
+                break
+            self._sleep(gap)
+            answer = self._listing_once(adapter, intent)
+        return answer
+
+    def _listing_once(self, adapter, intent):
         _kinds, uses_listing = _expected(intent.kind, adapter)
         if not uses_listing:
             return []
         reader = getattr(adapter, "read_comments", None)
         if not callable(reader):
+            # a code host's status write is a check, not a comment: there is no
+            # listing to read, and its lookup is the whole evidence. A tracker
+            # that cannot list is a fault, and reads as doubt.
+            if isinstance(adapter, outbound_gate.GatedCodeHost):
+                return []
             return None
         try:
             comments = reader(intent.target)
@@ -728,7 +829,7 @@ class RemoteWriter:
         return [comment for comment in comments
                 if getattr(comment, "key", None) == intent.key]
 
-    def look_at(self, adapter, intent, demand_target=False):
+    def look_at(self, adapter, intent, demand_target=False, state=None):
         """What the tracker says about this intent's key: one reading, one rule.
 
         `settle` (after a write) and `send` (before one, in a restored store) ask
@@ -740,13 +841,22 @@ class RemoteWriter:
         that answers missing (and a listing that does not show the key) is an
         absence.
 
+        `state` is the state a `status_write` meant to set. A transition can land
+        while neither the lookup nor the listing shows it yet, and "absent" there
+        would send it a second time: a ticket that already reads back in that
+        state is doubt, never absence, and one that reads another state is doubt
+        too (the transition did not land). Without `state` the reading is the one
+        it always was.
+
         `demand_target` is the one rule a restored store's `send` adds: a listing
         that does not show the key while the lookup finds it somewhere is an
         object on another ticket, and a send for this target settles nothing
         (`settle` keeps the behaviour it always had there).
         """
         expected, uses_listing = _expected(intent.kind, adapter)
-        listing = self._listing(adapter, intent)
+        listing = self._listing(adapter, intent,
+                                poll=(state is not None
+                                      or intent.kind in ("field_write",)))
         if uses_listing and listing is None:
             return Reading("doubt", None, False, "the listing failed")
         if listing is not None and len(listing) > 1:
@@ -754,6 +864,7 @@ class RemoteWriter:
                            f"{len(listing)} objects carry {intent.key}: "
                            f"duplicate, so delete all but one on the tracker, "
                            f"then reconcile")
+        reads = self._ticket_state(adapter, intent) if state is not None else None
         try:
             found = adapter.lookup_by_key(intent.key)
         except ifc.InterfaceRefused as exc:
@@ -762,6 +873,21 @@ class RemoteWriter:
                     return Reading("doubt", None, False,
                                    "the listing shows it, the lookup does not "
                                    "yet")
+                if state is not None and reads == state:
+                    return Reading("doubt", None, False,
+                                   f"the ticket already reads {state!r} while "
+                                   f"neither the lookup nor the listing shows "
+                                   f"the key yet: the write landed, and nothing "
+                                   f"is sent again")
+                if state is not None and reads != intent.expected_version:
+                    # neither the state it stood on nor the one it meant: the
+                    # transition may have landed and been moved on, and a resend
+                    # would be a second one (review2 W4)
+                    return Reading("doubt", None, False,
+                                   f"the ticket reads {reads!r}, neither the "
+                                   f"state before ({intent.expected_version!r}) "
+                                   f"nor the intended one ({state!r}): in doubt, "
+                                   f"never absent, nothing is sent again")
                 return Reading("absent", None, False, "not found")
             return Reading("doubt", None, False,
                            f"the lookup answered {exc.code}")
@@ -780,11 +906,11 @@ class RemoteWriter:
                            f"the object stands on another ticket: the listing of "
                            f"{intent.target} does not show it")
         digest = getattr(found, "body_hash", None)
+        if digest and digest != intent.body_hash:
+            return Reading("doubt", None, False, "the content differs")
         if not digest:
             return Reading("found", found, False,
                            "the content hash was not read")
-        if digest != intent.body_hash:
-            return Reading("doubt", None, False, "the content differs")
         return Reading("found", found, True, "")
 
     def _attempted(self, stored):
@@ -818,7 +944,7 @@ class RemoteWriter:
             ) from None
         return marker.get("state") not in (None, "none")
 
-    def settle(self, adapter, intent, lease):
+    def settle(self, adapter, intent, lease, state=None):
         """One intent, one lookup: LANDED/CONFIRMED, NOT_FOUND, or doubt.
 
         Two questions, not one (r8 a3): the **target** is demanded unless this
@@ -826,6 +952,8 @@ class RemoteWriter:
         (a lookup by key cannot say which ticket an object stands on after a
         restore); the **content hash** is demanded only when no attempt is
         marked, because without one nothing tells this write from another.
+        `state` is the state a `status_write` meant to set, so a transition that
+        landed while the search does not show it yet is doubt, never absence.
         """
         self._require_gated(adapter, "settle")
         stored = self.intent(intent.intent_id)
@@ -836,10 +964,31 @@ class RemoteWriter:
             return WriteOutcome(stored, self.result(stored.intent_id), False,
                                 "already confirmed")
         current = self.result(stored.intent_id)
+        if stored.kind == "field_write":
+            settled = self._field_settle(adapter, stored, current)
+            if settled is not None:
+                return settled
         attempted = self._attempted(stored)
+        # the state the write meant to set comes from the row, so a reconcile
+        # decides exactly as the send did (review2 W4)
+        intended = (stored.intended_value
+                    if stored.kind == "status_write" else state)
         reading = self.look_at(
             adapter, stored,
-            demand_target=not attempted or self._holds_restore("settle"))
+            demand_target=not attempted or self._holds_restore("settle"),
+            state=intended)
+        if stored.kind == "field_write" and reading.verdict == "doubt" \
+                and reading.why == "the content differs":
+            # The field holds another value. If the note comment is there, ours
+            # landed and somebody else has overwritten it since: a settled end,
+            # never sent again. Without the note it is someone else's write, and
+            # the settle window decides NOT_FOUND — the next send then runs into
+            # the expected version, so nobody's value is destroyed either way.
+            if self._listing(adapter, stored):
+                return self._overwritten(stored, current)
+            _kinds, uses_listing = _expected(stored.kind, adapter)
+            return self._not_found(adapter, stored, lease, current,
+                                   uses_listing)
         if reading.verdict == "doubt":
             return self._doubt(stored, f"{reading.why}: in doubt, never "
                                        f"confirmed", current)
@@ -847,6 +996,7 @@ class RemoteWriter:
             _kinds, uses_listing = _expected(stored.kind, adapter)
             return self._not_found(adapter, stored, lease, current,
                                    uses_listing)
+        self._ensure_note(adapter, stored)
         if not attempted and not reading.compared:
             return self._doubt(
                 stored, "the object is there but its content hash was not read, "
@@ -950,6 +1100,138 @@ class RemoteWriter:
                 return True
         return False
 
+    def _field_settle(self, adapter, stored, current):
+        """A field write settles by reading the field **first** (review2 W2).
+
+        The field holds what this write meant (`intended_value` is the value's
+        digest) = LANDED, whether or not the note is there yet; the note is a
+        separate, later write and its absence says nothing about the value. The
+        field holds another value and its version has moved = a settled end:
+        LANDED AND OVERWRITTEN when our note is on the ticket, NOT_LANDED_CONFLICT
+        when it is not, naming the version found — and nothing is sent again.
+        Only "the version is still the expected one and the value is not ours"
+        leaves the lookup, the listing and the settle window to decide, which is
+        the one case a resend may write.
+        """
+        field = _field_name(stored)
+        if not field:
+            return None
+        try:
+            view = adapter.read_field(stored.target, field)
+        except Exception:
+            return None        # the lookup decides, and doubt if it cannot
+        value = getattr(view, "value", None)
+        version = getattr(view, "version", None)
+        ours = value is not None and body_hash(value) == stored.intended_value
+        if ours:
+            self._ensure_note(adapter, stored)
+            found = ifc.Found(stored.key,
+                              "field:%s:%s" % (stored.target, field), "field",
+                              body_hash=body_hash(value))
+            return self._land(stored, found, current,
+                              "the field holds the value this write meant")
+        if stored.expected_version is not None \
+                and version != stored.expected_version:
+            if self._listing(adapter, stored):
+                return self._settled_end(stored, current, "overwritten",
+                                     "LANDED AND OVERWRITTEN: the note is on "
+                                     "the ticket and the field holds another "
+                                     f"value (version {version!r}): nothing is "
+                                     "sent again")
+            return self._settled_end(
+                stored, current, "not_landed_conflict:%s" % (version,),
+                "NOT_LANDED_CONFLICT: the field moved from "
+                f"{stored.expected_version!r} to {version!r} without the value "
+                "this write meant, and without a note of ours: nothing is sent "
+                "again, and nobody's value was destroyed")
+        return None
+
+    def _ensure_note(self, adapter, stored):
+        """A write found LANDED without its note gets the note, once (review2 W2).
+
+        A field write's value and a status write's state are the evidence; the key
+        lives in a note comment written **after** them, and a process or a reply
+        that died between the two leaves the write without its note. The writer
+        posts it here — through the gate, under the intent's own key, once — and a
+        settle that finds the note already there posts none, so a kill between the
+        note and the row costs nothing.
+        """
+        if stored.kind not in ("field_write", "status_write"):
+            return
+        try:
+            if self._listing(adapter, stored, poll=True):
+                return
+            adapter.comment(stored.target,
+                            "the %s for %s" % (stored.kind.replace("_", " "),
+                                               stored.key),
+                            stored.key)
+        except Exception:
+            # the note is not the write: a failure here is no doubt about the
+            # value, and the next settle tries again (the listing decides)
+            return
+
+    def _settled_end(self, stored, current, read_back, why):
+        """A settled end that is not a landing: CONFIRMED, and never sent again.
+
+        A conflict is **not** a landing (review2 A8): its row's outcome is
+        `NOT_LANDED_CONFLICT`, so a reader who asks "landed?" is not told yes by a
+        row whose `read_back` says the field moved without our value.
+        """
+        outcome = ("NOT_LANDED_CONFLICT"
+                   if str(read_back).startswith("not_landed_conflict")
+                   else "LANDED")
+        return self._overwritten(stored, current, read_back=read_back, why=why,
+                                 outcome=outcome)
+
+    def _overwritten(self, stored, current, read_back="overwritten", why=None,
+                     outcome="LANDED"):
+        """LANDED AND OVERWRITTEN: the write landed, and another value stands now.
+
+        The key's note is on the ticket, so the write happened; the field holds
+        somebody else's value, so writing again would destroy it. The intent is
+        CONFIRMED with a LANDED row whose `read_back` says `overwritten`: a
+        settled end, and `send` returns it instead of sending anything.
+        """
+        with self._writing("settle") as conn:
+            row = conn.execute("SELECT state FROM remote_write_intents WHERE "
+                               "intent_id=?", (stored.intent_id,)).fetchone()
+            if row is None:
+                raise RemoteWriteRefused("settle", ifc.ARGUMENT_MISSING,
+                                         "the intent row is gone")
+            if row["state"] == "CONFIRMED":
+                return WriteOutcome(stored._replace(state="CONFIRMED"),
+                                    self.result(stored.intent_id), False,
+                                    "already confirmed")
+            if current is None:
+                conn.execute(
+                    "INSERT INTO remote_write_results(intent_id, outcome, "
+                    "read_back, body_hash, written_at, confirmed_at, "
+                    "reconcile_seq) VALUES(?, ?, ?, ?, ?, ?, 0)",
+                    (stored.intent_id, outcome, read_back, stored.body_hash,
+                     self._now(), self._now()))
+            else:
+                conn.execute(
+                    "UPDATE remote_write_results SET outcome=?, "
+                    "read_back=?, body_hash=?, written_at=COALESCE(written_at, "
+                    "?), confirmed_at=? WHERE intent_id=?",
+                    (outcome, read_back, stored.body_hash, self._now(),
+                     self._now(), stored.intent_id))
+            cursor = conn.execute(
+                "UPDATE remote_write_intents SET state='CONFIRMED' WHERE "
+                "intent_id=? AND state IN ('INTENDED', 'WRITTEN', "
+                "'OUTCOME_UNKNOWN')", (stored.intent_id,))
+            if cursor.rowcount != 1:
+                raise RemoteWriteRefused("settle", ifc.ILLEGAL_TRANSITION,
+                                         "the intent moved under the "
+                                         "confirmation")
+            landed = self._result(conn.execute(
+                "SELECT * FROM remote_write_results WHERE intent_id=?",
+                (stored.intent_id,)).fetchone())
+        return WriteOutcome(stored._replace(state="CONFIRMED"), landed, False,
+                            why or ("LANDED AND OVERWRITTEN: the key is on the "
+                                    "ticket and the field holds another value; "
+                                    "nothing is sent again"))
+
     def _not_found(self, adapter, stored, lease, current,
                    uses_listing=False):
         if self._lease_process_lives(stored):
@@ -1036,7 +1318,7 @@ class RemoteWriter:
 
     def send(self, adapter, call, *, kind, target, body="", key=None,
              ticket_key=None, run_id=None, key_placement="comment:last-line",
-             ttl_seconds=60):
+             ttl_seconds=60, expected_version=None):
         """One write. Withdraw only on the gate's own refusal before entry;
         every other failure is doubt, and after entry this never raises.
 
@@ -1049,6 +1331,24 @@ class RemoteWriter:
         if not callable(call):
             raise RemoteWriteRefused("send", ifc.ARGUMENT_MISSING,
                                      "the call is not callable")
+        if kind == "field_write" and expected_version is None:
+            raise RemoteWriteRefused(
+                "send", ifc.ARGUMENT_MISSING,
+                "a field write stands on the version it read: pass "
+                "expected_version, or nothing is begun and nothing is sent")
+        # a status write's body is the state it sets: its settle reads the
+        # ticket back, so a transition that landed while the search lags is
+        # never called absent and never sent twice
+        intended = (body if kind == "status_write"
+                    and isinstance(adapter, outbound_gate.GatedTrackerAdapter)
+                    else None)
+        stand_version = (expected_version if kind == "field_write" else None)
+        before = None
+        if intended is not None:
+            try:
+                before = getattr(adapter.read_ticket(target), "state", None)
+            except Exception:
+                before = None
         if isinstance(ttl_seconds, bool) or not isinstance(
                 ttl_seconds, (int, float)) or not math.isfinite(
                     float(ttl_seconds)) or ttl_seconds <= 0:
@@ -1067,12 +1367,15 @@ class RemoteWriter:
                 intent, mode, result = self.begin(
                     adapter, kind, target, body=body, key=key,
                     ticket_key=ticket_key, run_id=run_id,
-                    key_placement=key_placement)
+                    key_placement=key_placement,
+                    expected_version=stand_version, intended=intended,
+                    state_before=before)
                 if mode == "confirmed":
                     return WriteOutcome(intent, result, False,
                                         "already confirmed; the stored result")
-                if mode == "doubt":
-                    return self.settle(adapter, intent, lease)
+                if mode in ("doubt", "landed"):
+                    return self.settle(adapter, intent, lease,
+                                       state=intended)
                 if restored_after is not None and mode in ("new", "retry"):
                     looked = self._settle_from_lookup(adapter, intent, lease,
                                                       mode)
@@ -1096,13 +1399,15 @@ class RemoteWriter:
                                             f"{type(exc).__name__}: in doubt")
                         raise
                     return self._after(intent, lease, adapter,
-                                       raised=type(exc).__name__)
+                                       raised=type(exc).__name__,
+                                       state=intended)
                 if not entered:
                     return self._doubt(
                         intent, "the call returned without entering the "
                                 "watched adapter: it may have used another, so "
                                 "this is in doubt")
-                return self._after(intent, lease, adapter)
+                return self._after(intent, lease, adapter,
+                                   state=intended)
             finally:
                 self._held_owner = None
 
@@ -1130,7 +1435,7 @@ class RemoteWriter:
         return self._doubt(intent, f"{reading.why} ({mode}): in doubt, nothing "
                                    f"is sent", stored)
 
-    def _after(self, intent, lease, adapter, raised=None):
+    def _after(self, intent, lease, adapter, raised=None, state=None):
         """The call returned: mark it, then the lookup decides — never raise."""
         note = f" (the call raised {raised})" if raised else ""
         try:
@@ -1139,7 +1444,7 @@ class RemoteWriter:
             return self._doubt(intent, f"the return mark could not be written "
                                        f"({exc.code}): in doubt")
         try:
-            outcome = self.settle(adapter, intent, lease)
+            outcome = self.settle(adapter, intent, lease, state=state)
         except Exception as exc:
             return self._doubt(intent, f"settling failed "
                                        f"({type(exc).__name__}): in doubt")

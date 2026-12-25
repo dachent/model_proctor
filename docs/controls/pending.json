@@ -3528,6 +3528,39 @@
       ],
       "acceptance_test": "packages/arguspilot/tests/test_replay_outputs.py::Refusals::test_every_refusal_names_its_rule",
       "reason": "two of the codes are seeded live (corpus_missing, outputs_unwritable); the rest need a corpus, a detector module or a folder the seed cannot build, and are shown by tests"
+    },
+    {
+      "id": "ctl-conformance-entry-point",
+      "requirement": "TRK-2",
+      "module": "core/conformance.py",
+      "owner_step": "S-PLN",
+      "codes": [
+        "adapter_refused"
+      ],
+      "acceptance_test": "core/tests/test_fake_adapters.py::Refusals::test_an_adapter_that_fails_the_suite_is_refused",
+      "reason": "the conformance entry point refuses an adapter that fails the frozen suite; the module ships a CLI and registry row of its own, and this row names the code a caller can meet"
+    },
+    {
+      "id": "ctl-conformance-adapter-unreadable",
+      "requirement": "TRK-2",
+      "module": "core/conformance.py",
+      "owner_step": "S-PLN",
+      "codes": [
+        "adapter_unknown"
+      ],
+      "acceptance_test": "core/tests/test_fake_adapters.py::Refusals::test_a_file_that_is_not_there_is_adapter_unknown",
+      "reason": "an adapter spec that cannot be imported or names no callable is one typed refusal, never a traceback"
+    },
+    {
+      "id": "ctl-conformance-spec-invalid",
+      "requirement": "TRK-2",
+      "module": "core/conformance.py",
+      "owner_step": "S-PLN",
+      "codes": [
+        "argument_missing"
+      ],
+      "acceptance_test": "core/tests/test_fake_adapters.py::Refusals::test_a_spec_with_no_attribute_is_argument_missing",
+      "reason": "a spec without a path or an attribute, and a name that is not a frozen interface, are argument_missing"
     }
   ]
 }

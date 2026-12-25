@@ -1,0 +1,11 @@
+{
+  "at": "2026-12-24T19:11:44",
+  "consumer_tests": [],
+  "definitions": {
+    "suite:contract": "9a101bc4ebd52bbcb8ac36ee14f7b068b9ffc954bfc117a20a28159f08839a8e"
+  },
+  "hash": "12e1c6bf41e160419c118e7be8458ce4306955a4e591d02373bfa726f6e4b513",
+  "lead": "lead session, 2026-12-24 (field_write, locator rulings)",
+  "reason": "S-PLN-A: the field write's suite scenario, and a published plan names its locator",
+  "removed": []
+}
