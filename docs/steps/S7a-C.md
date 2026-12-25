@@ -64,7 +64,11 @@ everything the manifest names, which is the check itself), the folder walk for
 extra files 10.1 s. Before P7 the same install took 155 s (the export and the
 manifest each hashed the whole tree again). `Lib/test`, `Lib/idlelib`,
 `Lib/tkinter`, `Lib/turtledemo` and `Lib/ensurepip` are left out of the copy: the
-tick runs without them (the start test proves it).
+tick runs without them (the start test proves it). With the **real** lock the same install
+takes 138 s and 158 s on a busy machine, of which **116 s and 132 s are the lock itself** (one
+PowerShell pass over 3,160 targets plus the three attempts); the 77 s above is the install with a
+proven lock whose ACL pass is stubbed, which is what the tests beside the one shipped-flag case
+use. A real upgrade pays the lock again for the new release.
 
 The **task definition** names `"<release>/runtime/python.exe" -B
 "<release>/packages/arguspilot/gov/tick.py" --config "<release>/config.json"
