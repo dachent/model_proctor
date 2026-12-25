@@ -99,7 +99,8 @@
         "run_differs",
         "schema_refused",
         "sprint_missing",
-        "verdict_differs"
+        "verdict_differs",
+        "invalid_waiver"
       ],
       "acceptance_test": "core/tests/test_ab_refusals.py::Store::test_verdict_differs_a_used_id_with_another_content",
       "reason": "no seed: it reads a repository and the host's runs; its codes are shown by tests",
@@ -2331,6 +2332,28 @@
       ],
       "acceptance_test": "core/tests/test_replay_suite.py::Manifest::test_a_manifest_written_where_a_directory_is_refuses",
       "reason": "plan 4.3 S7a: the path that ships this control refuses manifest_unwritable through replay_suite.py; the module itself is a library or a check CLI that prints no code a seed could name"
+    },
+    {
+      "id": "ctl-replay-suite-sidecar-invalid",
+      "requirement": "AB-1",
+      "module": "core/replay_suite.py",
+      "owner_step": "S10",
+      "codes": [
+        "sidecar_invalid"
+      ],
+      "acceptance_test": "core/tests/test_replay_suite.py::Sidecars::test_a_sidecar_of_another_shape_refuses_the_case",
+      "reason": "a sidecar beside the corpus is read once and hashed, so the document a detector is given is the one the output names; a broken one refuses the case by name (ruling G5)"
+    },
+    {
+      "id": "ctl-replay-suite-sidecar-unreadable",
+      "requirement": "AB-1",
+      "module": "core/replay_suite.py",
+      "owner_step": "S10",
+      "codes": [
+        "sidecar_unreadable"
+      ],
+      "acceptance_test": "core/tests/test_replay_suite.py::Sidecars::test_a_sidecar_of_another_shape_refuses_the_case",
+      "reason": "a sidecar beside the corpus is read once and hashed, so the document a detector is given is the one the output names; a broken one refuses the case by name (ruling G5)"
     },
     {
       "id": "ctl-resume-argument-missing",
