@@ -252,7 +252,11 @@ class FakeCodeHost:
         return self._pr_number
 
     def pr_state(self, number):
-        """The PR as the host reads it now: its refs' current heads, its approvals."""
+        """The PR as the host reads it now: heads, approvals and settings of now.
+
+        A merged PR is **frozen**: its heads and approvals are the ones the merge
+        was made on, and a later push moves nothing that was merged.
+        """
         if not number:
             raise ifc.InterfaceRefused("CodeHost", "pr_state",
                                        ifc.ARGUMENT_MISSING)
@@ -260,6 +264,8 @@ class FakeCodeHost:
         if stored is None:
             raise ifc.InterfaceRefused("CodeHost", "pr_state",
                                        ifc.ADAPTER_UNKNOWN, number)
+        if stored.state == "merged":
+            return stored
         head = self.refs.get(stored.head_ref, stored.head_sha)
         base = self.refs.get(stored.base_ref, stored.base_sha)
         approved = self.approvals.get(number, {})
@@ -328,8 +334,10 @@ class FakeCodeHost:
             raise ifc.InterfaceRefused("CodeHost", "approve", ifc.HEAD_MOVED,
                                        f"expected {expected_head}, "
                                        f"found {view.head_sha}")
-        self.approvals.setdefault(number, {}).setdefault(
-            expected_head, []).append("governor")
+        approved = self.approvals.setdefault(number, {}).setdefault(
+            expected_head, [])
+        if "governor" not in approved:
+            approved.append("governor")
         self.keys[intent_key] = ifc.Found(intent_key, f"approval-{number}",
                                           "approval")
         return ifc.Delivery("read_back", key=intent_key,
@@ -357,11 +365,12 @@ class FakeCodeHost:
         return self.keys[intent_key]
 
     def list_prs(self, base_ref):
+        """The open PRs on a base, each read as the host holds it **now**."""
         if not base_ref:
             raise ifc.InterfaceRefused("CodeHost", "list_prs",
                                        ifc.ARGUMENT_MISSING)
-        return [view for view in self.prs.values()
-                if view.base_ref == base_ref and view.state == "open"]
+        return [self.pr_state(number) for number, view in sorted(self.prs.items())
+                if view.base_ref == base_ref]
 
     def read_pr_comments(self, number):
         self.pr_state(number)
@@ -406,7 +415,10 @@ class FakeCodeHost:
         rank = {"absent": 0, "unknown": 1, "present": 2}
         out = []
         for name in sorted(names):
-            states = [stated[name][0] for stated in matching if name in stated]
+            # a matching ref that does not state the setting counts as `absent`:
+            # a rule that one branch under the pattern lacks is no rule for it
+            states = [stated[name][0] if name in stated else "absent"
+                      for stated in matching]
             if name in future:
                 states.append(future[name])
             weakest = min(states, key=lambda state: rank.get(state, 1))

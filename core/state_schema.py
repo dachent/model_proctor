@@ -367,7 +367,7 @@ class Migration(NamedTuple):
     statements: tuple
 
 
-CONTROL_VERSION = 3
+CONTROL_VERSION = 4
 TRACE_VERSION = 1
 
 
@@ -1860,6 +1860,15 @@ def objects_naming(table, migrations=None):
     return tuple(out)
 
 
+# The write's own expectation, stored with the intent (review2 W1): the version
+# it stands on and the state or value digest it means to set. A resend reads them
+# from the row, so nobody re-reads the version for a retry and nobody can hand in
+# a different one for the same key.
+_INTENT_EXPECTATIONS = (
+    "ALTER TABLE remote_write_intents ADD COLUMN expected_version TEXT",
+    "ALTER TABLE remote_write_intents ADD COLUMN intended_value TEXT",
+)
+
 _INITIAL = (Migration(1, "initial", _INITIAL_CONTROL),)
 
 
@@ -1902,7 +1911,8 @@ _FIELD_WRITES = (
 
 CONTROL_MIGRATIONS = (Migration(1, "initial", _INITIAL_CONTROL),
                       Migration(2, "usage keys", _USAGE_KEYS),
-                      Migration(3, "field writes", _FIELD_WRITES))
+                      Migration(3, "field writes", _FIELD_WRITES),
+                      Migration(4, "intent expectations", _INTENT_EXPECTATIONS))
 TRACE_MIGRATIONS = (Migration(TRACE_VERSION, "initial", _INITIAL_TRACE),)
 
 # What each requirement needs from the store. A caller that cannot find one of
