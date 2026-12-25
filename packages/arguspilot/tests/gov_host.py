@@ -35,7 +35,8 @@ class _Capture:
 
     protocol_version = "HTTP/1.1"
 
-    def __init__(self, headers):
+    def __init__(self, method, headers):
+        self.command = method
         self.headers = headers
         self.status = 0
         self.sent = []
@@ -109,7 +110,7 @@ class InProcessHost(fake_host.FakeHost):
         if name == "prompt" and match.get("session_id"):
             self.prompts_sent.append((match["session_id"],
                                       match.get("prompt_id")))
-        capture = _Capture(headers or {})
+        capture = _Capture(method, headers or {})
         try:
             self._dispatch(capture, name, match, row, body, query, bearer)
         except fake_host._Drop:
