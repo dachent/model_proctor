@@ -270,6 +270,10 @@ class SceneTransport:
         self._fail("settings")
         return [dict(row) for row in self.scene.get("settings") or ()]
 
+    def history(self, key):
+        self._fail("history")
+        return [dict(row) for row in self._ticket(key).get("history") or ()]
+
     def read_field(self, key, field):
         self._fail("read_field")
         return dict(self._ticket(key).get("fields") or {}).get(field)
@@ -296,6 +300,10 @@ class SceneTransport:
         ticket = self._ticket(key)
         self.writes.append(("transition", key, state))
         if ticket.get("keep_state") is None:
+            ticket.setdefault("history", []).append(
+                {"field": "status", "from": ticket.get("state"), "to": state,
+                 "by": self.scene.get("bot", "agent"),
+                 "at_ms": self.scene.get("now_ms", 0)})
             ticket["state"] = state
             ticket["revision"] = int(ticket.get("revision") or 0) + 1
         self._lost("transition")
@@ -324,6 +332,7 @@ class JiraTrackerAdapter:
                 "accepted only while ARGUS_SELFTEST carries this module's own "
                 "token (C0)")
         self._transport = transport
+        self._bot = (getattr(transport, "scene", {}) or {}).get("bot", "agent")
         self._blocks = blocks_link(blocks_link_config)
         self._done = _statuses(done_statuses)
 
@@ -537,11 +546,12 @@ class JiraTrackerAdapter:
         if kind == "transition":
             key, state = _transition_of(note)
             held = self.read_ticket(key)
-            if held.state != state:
+            if held.state != state and not self._we_moved_it(key, state):
                 raise ifc.InterfaceRefused(
                     INTERFACE, "lookup_by_key", ifc.ADAPTER_UNKNOWN,
-                    "the note for %s is on %s but the status is %r, not %r: begun, "
-                    "not done" % (intent_key, key, held.state, state))
+                    "the note for %s is on %s but the status is %r, not %r, and the "
+                    "history does not show our change: begun, not done"
+                    % (intent_key, key, held.state, state))
             return ifc.Found(key=intent_key, remote_id=remote_id, kind=kind,
                              body_hash=_digest(body))
         if kind == "field":
@@ -551,6 +561,17 @@ class JiraTrackerAdapter:
                              body_hash=_digest(current.value or ""))
         return ifc.Found(key=intent_key, remote_id=remote_id, kind=kind,
                          body_hash=_digest(body))
+
+    def _we_moved_it(self, key, state):
+        """Did our own account move this ticket to `state`, before a person moved it on?"""
+        for row in self._history(key):
+            if _text(row.get("field")).lower() != "status":
+                continue
+            if _text(row.get("to")) != state:
+                continue
+            if _text(row.get("by")) == self._bot:
+                return True
+        return False
 
     def read_settings(self):
         try:
@@ -591,7 +612,13 @@ class JiraTrackerAdapter:
         return self._post(key, note, intent_key, "comment")
 
     def transition(self, key, state, source_id, intent_key):
-        """The status first, the note after, then the state read back."""
+        """Read the state, write it, read it back, then -- only then -- the note.
+
+        Our note is found by its whole key, never by the text it happens to carry,
+        so a note of another write is never taken for ours. A read-back that shows
+        the change did not land leaves no note and may be written again; a change
+        that landed and whose note is missing gets only the note.
+        """
         self._require_write_args(key, intent_key)
         if not _text(source_id).strip():
             raise ifc.InterfaceRefused(INTERFACE, "transition",
@@ -603,24 +630,61 @@ class JiraTrackerAdapter:
                 % (state, list(schema.TICKET_STATES)))
         note = transition_note(key, state, source_id)
         ticket = self.read_ticket(key)
-        moved = ticket.state == state
-        if not moved:
+        ours_before = ticket.state != state and self._we_moved_it(key, state)
+        if ticket.state != state and not ours_before:
             try:
                 self._transport.transition(key, state)
             except Exception as exc:
                 raise _refused("transition", ifc.ADAPTER_REFUSED, exc, key) from None
-        existing = [one for one in self._notes(key)
-                    if one["kind"] == "transition" and one["note"] == note]
-        if existing:
-            remote_id = existing[-1]["id"]
-        else:
+            held = self.read_ticket(key)
+            if held.state != state:
+                return ifc.Delivery(
+                    "mismatch", key=intent_key, read_back=held.state,
+                    mismatch="the change did not land: the state reads %r, not %r, "
+                             "and no note is posted" % (held.state, state))
+        remote_id = self._note_with_key(key, intent_key)
+        if remote_id is None:
             remote_id = self._post(key, note, intent_key, "transition").remote_id
         held = self.read_ticket(key)
         return ifc.Delivery("read_back", key=intent_key, remote_id=remote_id,
                             read_back=held.state,
                             mismatch=None if held.state == state else
-                            "the platform answered and the state reads %r, not %r"
-                            % (held.state, state))
+                            "the state was changed after this write: it reads %r"
+                            % (held.state,))
+
+    def _note_with_key(self, key, intent_key):
+        """The id of the ticket's own comment carrying this whole key, or None."""
+        for row in self._listing_of(key):
+            if intent_key_in(_body_of(row)) == intent_key:
+                return _comment_id(row.get("id"))
+        return None
+
+    def _listing_of(self, key):
+        rows = _listing(self._transport.comments(key))
+        if rows is None:
+            raise ifc.InterfaceRefused(INTERFACE, "read_comments",
+                                       ifc.ADAPTER_UNKNOWN,
+                                       "the comments answer for %s is not a listing"
+                                       % key)
+        return rows
+
+    def _history(self, key):
+        """The ticket's change history, oldest first, or ADAPTER_UNKNOWN."""
+        reader = getattr(self._transport, "history", None)
+        if not callable(reader):
+            raise ifc.InterfaceRefused(
+                INTERFACE, "lookup_by_key", ifc.ADAPTER_UNKNOWN,
+                "the platform answers no change history for %s, so who changed it "
+                "last is not known" % key)
+        try:
+            rows = reader(key)
+        except Exception as exc:
+            raise _refused("lookup_by_key", ifc.ADAPTER_UNKNOWN, exc, key) from None
+        if not isinstance(rows, list):
+            raise ifc.InterfaceRefused(
+                INTERFACE, "lookup_by_key", ifc.ADAPTER_UNKNOWN,
+                "the change history of %s is not a listing" % key)
+        return [dict(row) for row in rows if isinstance(row, dict)]
 
     def publish_plan(self, key, plan, expected_version, intent_key):
         """Publish the plan into its home over the version that was read."""

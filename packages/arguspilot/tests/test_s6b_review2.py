@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""S6-B review 2: the probes, as tests -- M2/M3 first, then the rest.
+
+Copied from the reviewer's kit (`review/s6b2-tmp/p/{h,e,a,b,r,m}.py`), with the
+copy's path assertion and its 45-second loop replaced by a fixed budget: small
+seeds, constants for more.
+
+Run: python -m unittest discover -s packages/arguspilot/tests -v
+"""
+import collections
+import json
+import os
+import random
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve()
+REPO = HERE.parents[3]
+CORE = REPO / "core"
+PKG = REPO / "packages" / "arguspilot"
+for _path in (str(CORE), str(CORE / "tests"), str(PKG), str(PKG / "tests")):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+import interfaces as ifc  # noqa: E402
+import jira_adapter as ja  # noqa: E402
+import remote_writes as rw  # noqa: E402
+import test_transition_wrapper as tw  # noqa: E402
+
+R = "ab" * 32
+OWN = {"accountId": "owner-account-1"}
+DONE = {"id": "1001", "author": OWN, "body": "DONE PROJ-7 " + R,
+        "created": "2026-12-20T09:00:00"}
+
+
+class Kill(BaseException):
+    pass
+
+
+class F(ja.SceneTransport):
+    """A platform stand-in whose calls can fail before or after they land, or die."""
+
+    def __init__(self, scene):
+        super().__init__(scene)
+        self.faults = {}
+        self.hook = None
+
+    def _w(self, name, fn):
+        queue = self.faults.get(name)
+        mode = queue.pop(0) if queue else None
+        if mode == "before":
+            raise RuntimeError("down")
+        if mode == "kill_before":
+            raise KeyboardInterrupt()
+        result = fn()
+        if self.hook:
+            self.hook(name)
+        if mode == "after":
+            raise RuntimeError("lost")
+        if mode == "kill_after":
+            raise KeyboardInterrupt()
+        return result
+
+    def transition(self, key, state):
+        def go():
+            if self.scene.get("not_offered"):
+                raise RuntimeError("not offered")
+            return ja.SceneTransport.transition(self, key, state)
+        return self._w("transition", go)
+
+    def comment(self, key, body):
+        return self._w("comment", lambda: ja.SceneTransport.comment(self, key, body))
+
+    def view(self, key):
+        return self._w("view", lambda: ja.SceneTransport.view(self, key))
+
+    def comments(self, key):
+        return self._w("comments", lambda: ja.SceneTransport.comments(self, key))
+
+    def search(self, jql):
+        return self._w("search", lambda: ja.SceneTransport.search(self, jql))
+
+
+def mk(scene=None, transport=None):
+    rw._CALLS.clear()
+    rw._LEFTOVERS.clear()
+    document = {"key": "PROJ-7", "state": "INTEGRATE", "revision": 3,
+                "fields": {}, "links": [], "comments": [dict(DONE)]}
+    document.update(scene or {})
+    chosen = transport or F
+    stand = chosen(document)
+    adapter = ja.JiraTrackerAdapter(transport=stand)
+    project = tw.Project(Path(tempfile.mkdtemp(prefix="bvh-s6b-r2-")) / "x",
+                         adapter)
+    return document, stand, adapter, project
+
+
+def step(project, adapter, call):
+    try:
+        return project, call(project)
+    except KeyboardInterrupt:
+        project.close()
+        rw._CALLS.clear()
+        rw._LEFTOVERS.clear()
+        now = project.clock.now
+        fresh = tw.Project(project.root, adapter, fresh=False)
+        fresh.clock.now = now
+        return fresh, "KILLED"
+    except ifc.InterfaceRefused:
+        return project, "REFUSED"
+
+
+def notes(scene, key):
+    return sum(1 for one in scene["comments"]
+               if (one.get("body") or "").splitlines()[-1] == key)
+
+
+def writes(transport):
+    return [one[0] for one in transport.writes]
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        saved = os.environ.get(ja.selftest_gate.ENV)
+        os.environ[ja.selftest_gate.ENV] = ja.selftest_token()
+        self.addCleanup(self._restore, saved)
+
+    @staticmethod
+    def _restore(saved):
+        if saved is None:
+            os.environ.pop(ja.selftest_gate.ENV, None)
+        else:
+            os.environ[ja.selftest_gate.ENV] = saved
+
+    def out(self, result):
+        return result if isinstance(result, str) else result.state
+
+    def retired(self, project, transport, count=6, key="bvh:i-1", gap=300):
+        seen = []
+        for _index in range(count):
+            outcome = project.wrapper.transition(
+                "PROJ-7", "DONE", source_id="jira:comment:1001",
+                intent_key=key, record_hash=R)
+            seen.append(outcome.state + ("*" if outcome.sent else ""))
+            project.clock.now += gap
+        return seen
+
+    def tearDown(self):
+        pass
+
+
+class Order(Base):
+    """M2: a lost reply, a kill, and a person's change, one after the other."""
+
+    def test_a_lost_reply_settles_on_one_note_and_one_change(self):
+        scene, stand, adapter, project = mk()
+        self.addCleanup(project.close)
+        stand.faults["comment"] = ["after"]
+        first = project.wrapper.transition("PROJ-7", "DONE",
+                                          source_id="jira:comment:1001",
+                                          intent_key="bvh:i-1", record_hash=R)
+        self.assertNotEqual(first.state, "NOT_CONFIRMED", first.why)
+        project.clock.now += 300
+        self.retired(project, stand, 3)
+        self.assertEqual(writes(stand).count("transition"), 1)
+        self.assertEqual(notes(scene, "bvh:i-1"), 1)
+        self.assertEqual(scene["state"], "DONE")
+
+    def test_killed_after_the_write_settles_on_restart(self):
+        scene, stand, adapter, project = mk()
+        self.addCleanup(project.close)
+        stand.faults["comment"] = ["kill_after"]
+        project, outcome = step(project, adapter,
+                               lambda p: p.wrapper.transition(
+                                   "PROJ-7", "DONE",
+                                   source_id="jira:comment:1001",
+                                   intent_key="bvh:i-1", record_hash=R))
+        self.addCleanup(project.close)
+        self.assertEqual(outcome, "KILLED")
+        project.clock.now += 300
+        self.retired(project, stand, 3)
+        self.assertEqual(writes(stand).count("transition"), 1)
+        self.assertEqual(notes(scene, "bvh:i-1"), 1)
+
+    def test_a_change_that_did_not_land_leaves_no_note_and_may_be_written_again(self):
+        scene, stand, adapter, project = mk({"keep_state": True})
+        self.addCleanup(project.close)
+        seen = self.retired(project, stand, 4)
+        self.assertTrue(all(one != "CONFIRMED" for one in seen), seen)
+        self.assertEqual(notes(scene, "bvh:i-1"), 0)
+        scene["keep_state"] = None
+        self.retired(project, stand, 4)
+        self.assertEqual(scene["state"], "DONE")
+        self.assertEqual(notes(scene, "bvh:i-1"), 1)
+
+    def test_a_person_who_moves_it_after_our_change_ends_the_call(self):
+        scene, stand, adapter, project = mk()
+        self.addCleanup(project.close)
+
+        def person(name):
+            if name == "comment":
+                scene["state"] = "CODING"
+        stand.hook = person
+        seen = self.retired(project, stand, 5)
+        self.assertFalse(any(one.startswith("IN_DOUBT") for one in seen), seen)
+        self.assertEqual(writes(stand).count("transition"), 1)
+        self.assertEqual(notes(scene, "bvh:i-1"), 1)
+
+    def test_a_person_reopening_before_the_note_is_settled_not_repeated(self):
+        scene, stand, adapter, project = mk()
+        self.addCleanup(project.close)
+        stand.faults["comment"] = ["before"]
+        project.wrapper.transition("PROJ-7", "DONE", source_id="jira:comment:1001",
+                                   intent_key="bvh:i-1", record_hash=R)
+        scene["state"] = "CODING"
+        project.clock.now += 300
+        seen = self.retired(project, stand, 5)
+        self.assertEqual(writes(stand).count("transition"), 1, (seen, writes(stand)))
+        self.assertEqual(notes(scene, "bvh:i-1"), 1)
+
+
+class Random(Base):
+    """M10: the fuzz test -- fixed seeds, person edits, kills, at both points."""
+
+    def test_the_invariants_hold_over_fixed_seeds(self):
+        bad = collections.Counter()
+        for seed in range(12):
+            rng = random.Random(seed)
+            person = rng.random() < 0.3
+            scene, stand, adapter, project = mk({
+                "lag_search": rng.random() < 0.4,
+                "keep_state": rng.choice([None, None, True])})
+            key = "bvh:i-1"
+            kept = scene.get("keep_state") is not None
+            try:
+                for _round in range(rng.randint(1, 3)):
+                    for name in ("transition", "comment", "view", "comments",
+                                 "search"):
+                        stand.faults[name] = [
+                            rng.choice([None, None, None, "before", "after",
+                                        "kill_before", "kill_after"])
+                            for _ in range(rng.randint(0, 2))]
+                    project, outcome = step(project, adapter,
+                                            lambda p: p.wrapper.transition(
+                                                "PROJ-7", "DONE",
+                                                source_id="jira:comment:1001",
+                                                intent_key=key, record_hash=R))
+                    if isinstance(outcome, str):
+                        scene["keep_state"] = None
+                        continue
+                    if outcome.state == "CONFIRMED" and scene["state"] != "DONE":
+                        bad["confirmed_but_not_on_ticket"] += 1
+                    project.clock.now += rng.choice([1, 60, 200])
+                    if person and rng.random() < 0.5:
+                        scene["state"] = rng.choice(["CODING", "INTEGRATE"])
+                stand.faults = {}
+                scene["lag_search"] = False
+                scene["keep_state"] = None
+                last = None
+                for _try in range(10):
+                    project, last = step(project, adapter,
+                                         lambda p: p.wrapper.transition(
+                                             "PROJ-7", "DONE",
+                                             source_id="jira:comment:1001",
+                                             intent_key=key, record_hash=R))
+                    project.clock.now += 200
+                    if not isinstance(last, str) and last.state != "IN_DOUBT":
+                        break
+                if not kept and not isinstance(last, str) \
+                        and last.state == "IN_DOUBT":
+                    bad["never_ends"] += 1
+                if not isinstance(last, str) and last.state == "CONFIRMED" \
+                        and scene["state"] != "DONE":
+                    bad["false_confirm"] += 1
+                if notes(scene, key) > 1:
+                    bad["two_notes"] += 1
+                if writes(stand).count("transition") > 1 and not kept:
+                    bad["two_transitions"] += 1
+            finally:
+                project.close()
+                shutil.rmtree(project.root.parent, ignore_errors=True)
+        self.assertEqual(dict(bad), {}, dict(bad))
+
+
+if __name__ == "__main__":
+    unittest.main()
