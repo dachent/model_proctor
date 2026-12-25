@@ -28,6 +28,8 @@ class Table(unittest.TestCase):
                                        "data": "shared_drive",
                                        "undo_hours": "<=2"})
         self.assertEqual(result["tier"], "T2")
+        self.assertEqual(result["computed"], "T2")
+        self.assertEqual(result["rows"]["data"], "T2")
         self.assertEqual(result["reasons"], [])
 
     def test_unknown_value_is_t3_for_that_row(self):
