@@ -16,14 +16,14 @@
       ],
       "seed": {
         "files": {
-          "graph.json": "{\n  \"schema\": \"bvh.readiness/v1\",\n  \"kind\": \"fixture\",\n  \"statuses\": {\n    \"workable\": [\n      \"CODING\"\n    ],\n    \"done\": [\n      \"DONE\"\n    ],\n    \"held\": []\n  },\n  \"selection\": {\n    \"epic\": \"E-1\"\n  },\n  \"tickets\": [\n    {\n      \"key\": \"DEMO-1\",\n      \"state\": \"BLOCKED\",\n      \"dependencies\": []\n    },\n    {\n      \"key\": \"DEMO-2\",\n      \"state\": \"CODING\",\n      \"dependencies\": [\n        \"DEMO-1\"\n      ]\n    }\n  ],\n  \"pages\": 1,\n  \"board_reads\": 2\n}\n"
+          "graph.json": "{\n  \"schema\": \"bvh.readiness/v1\",\n  \"kind\": \"fixture\",\n  \"statuses\": {\n    \"workable\": [\n      \"CODING\"\n    ],\n    \"done\": [\n      \"DONE\"\n    ],\n    \"held\": []\n  },\n  \"selection\": {\n    \"epic\": \"E-1\"\n  },\n  \"tickets\": [\n    {\n      \"key\": \"DEMO-1\",\n      \"state\": \"BLOCKED\",\n      \"dependencies\": []\n    },\n    {\n      \"key\": \"DEMO-2\",\n      \"state\": \"CODING\",\n      \"dependencies\": [\n        \"DEMO-1\"\n      ]\n    }\n  ],\n  \"offboard\": {},\n  \"selected\": {},\n  \"faults\": [],\n  \"pages\": 1,\n  \"board_reads\": 2,\n  \"digest\": \"e31fdacb72672e2d32e8696a5e3ac1a50a6476e4d81fa5587fa4aa630a7b5eef\"\n}\n"
         },
         "expect_exit": 3,
         "expect_code": "no_ready_work"
       },
       "twin": {
         "files": {
-          "graph.json": "{\n  \"schema\": \"bvh.readiness/v1\",\n  \"kind\": \"fixture\",\n  \"statuses\": {\n    \"workable\": [\n      \"CODING\"\n    ],\n    \"done\": [\n      \"DONE\"\n    ],\n    \"held\": []\n  },\n  \"selection\": {\n    \"epic\": \"E-1\"\n  },\n  \"tickets\": [\n    {\n      \"key\": \"DEMO-1\",\n      \"state\": \"CODING\",\n      \"dependencies\": []\n    },\n    {\n      \"key\": \"DEMO-2\",\n      \"state\": \"CODING\",\n      \"dependencies\": [\n        \"DEMO-1\"\n      ]\n    }\n  ],\n  \"pages\": 1,\n  \"board_reads\": 2\n}\n"
+          "graph.json": "{\n  \"schema\": \"bvh.readiness/v1\",\n  \"kind\": \"fixture\",\n  \"statuses\": {\n    \"workable\": [\n      \"CODING\"\n    ],\n    \"done\": [\n      \"DONE\"\n    ],\n    \"held\": []\n  },\n  \"selection\": {\n    \"epic\": \"E-1\"\n  },\n  \"tickets\": [\n    {\n      \"key\": \"DEMO-1\",\n      \"state\": \"CODING\",\n      \"dependencies\": []\n    },\n    {\n      \"key\": \"DEMO-2\",\n      \"state\": \"CODING\",\n      \"dependencies\": [\n        \"DEMO-1\"\n      ]\n    }\n  ],\n  \"offboard\": {},\n  \"selected\": {},\n  \"faults\": [],\n  \"pages\": 1,\n  \"board_reads\": 2,\n  \"digest\": \"558437e76275ffbf6f2e18efc8e7ef0fb62939f3f45e1ec2d9dc3d9f38d64c5c\"\n}\n"
         },
         "expect_exit": 0
       },

@@ -40,6 +40,7 @@ import math
 import os
 import re
 import sys
+import types
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
@@ -87,16 +88,21 @@ KEY_PATTERNS = {
 }
 
 NAME_PATTERN = re.compile(r"[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*")
-AUTHOR_PATTERN = re.compile(r"[a-z][a-z0-9]*(?:[._@-][a-z0-9]+)*")
+AUTHOR_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@-]*")
 URL_PATTERN = re.compile(r"https?://[^/@\s:]+(?::[0-9]+)?(?:/[^\s@]*)?")
 REPO_PATTERN = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+ZERO_WIDTH = re.compile("[\u200b\u200c\u200d\u2060\ufeff]")
 # A query or an argument that carries a credential by its name (R10).
-SECRET_ARG = re.compile(r"(?i)(?:^|[?&;\s])"
-                        r"(?:token|api[_-]?key|access[_-]?token|password|passwd|"
-                        r"secret|client[_-]?secret|bearer)\s*[=:]\s*\S+")
-SECRET_FLAG = re.compile(r"(?i)--(?:password|passwd|token|api[_-]?key|secret)"
-                         r"(?:=|\s+)\S+")
+# R10/Q5: the words a flag or a NAME=value that carries a credential has in it.
+SECRET_WORDS = ("password", "passwd", "secret", "token", "api-key", "api_key",
+                "apikey", "access-key", "access_key", "credential", "auth")
+# A URL query name that carries a credential: one closed list.
+SECRET_QUERY = ("token", "private_token", "access_token", "auth", "sig",
+                "signature", "key", "api_key", "apikey", "x-amz-signature")
+SECRET_FLAG = re.compile(r"(?i)--([A-Za-z0-9_\-]+)(?:=|\s+)(\S+)")
+SECRET_ENV = re.compile(r"(?:^|[^A-Za-z0-9_])([A-Za-z0-9_]+)=(\S+)")
+SECRET_URL = re.compile(r"[?&]([A-Za-z0-9_\-]+)=([^&\s]+)")
 
 # A24/R2: the link names this harness knows and the direction each carries for
 # the adapter. `inward` means "the linked key must be complete first" already;
@@ -120,9 +126,34 @@ POLICY_KEYS = ("verify_timeout_s", "stagnation_threshold", "max_dispatches")
 
 
 class Validated(dict):
-    """A config this module validated. Only `validate` and `load` make one."""
+    """A config this module validated, frozen in depth.
+
+    Every mapping is read-only and every list a tuple, so a caller that changes
+    it by accident gets an error instead of a config that means two things (Q4).
+    """
 
     __slots__ = ()
+
+    def _read_only(self, *args, **kwargs):
+        raise TypeError("a validated config is read-only")
+
+    __setitem__ = _read_only
+    __delitem__ = _read_only
+    update = _read_only
+    pop = _read_only
+    popitem = _read_only
+    clear = _read_only
+    setdefault = _read_only
+
+
+def _frozen(value):
+    """Deep-freeze a config: read-only mappings and tuples all the way down."""
+    if isinstance(value, dict):
+        return types.MappingProxyType({key: _frozen(item)
+                                       for key, item in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(_frozen(item) for item in value)
+    return value
 
 
 def _shape(call, detail):
@@ -171,9 +202,9 @@ def _object(value, where):
 def _keys(value, allowed, where):
     unknown = sorted(set(value) - set(allowed))
     if unknown:
-        named = [one for one in (_printable(item) for item in unknown) if one]
-        _shape(where, "unknown key: %s (known: %s)"
-               % (named or "one that cannot be printed", sorted(allowed)))
+        # Q5: a path made of known key names, and never the unknown key's text
+        _shape(where, "unknown key at %s (known: %s)"
+               % (where, sorted(allowed)))
     return value
 
 
@@ -242,27 +273,87 @@ def _text_sweep(config):
     an id, a status or a ref cannot make one thing look like two.
     """
     for path, text in _texts(config, "", []):
+        where = path or "config"
         if CONTROL.search(text):
-            _shape(path or "config", "carries a control character")
+            _shape(where, "carries a control character")
+        if ZERO_WIDTH.search(text):
+            _shape(where, "carries a zero-width character")
         if any(0xD800 <= ord(char) <= 0xDFFF for char in text):
-            _shape(path or "config", "carries a lone surrogate")
+            _shape(where, "carries a lone surrogate")
+        if text != text.strip():
+            _shape(where, "carries a leading or trailing space")
     return config
+
+
+def _user_info(text):
+    """A URL with user info: `://` then something with a ':' before any '/'.
+
+    An "@" in a path is not user info (review 3's honest case).
+    """
+    for match in re.finditer(r"://", text):
+        rest = text[match.end():]
+        cut = rest.find("/")
+        authority = rest if cut < 0 else rest[:cut]
+        if "@" in authority and ":" in authority.split("@")[0]:
+            return True
+    return False
+
+
+def _credential_shaped(text):
+    """A flag, a NAME=value, an Authorization header or a curl -u, by its name."""
+    for match in SECRET_FLAG.finditer(text):
+        name, value = match.group(1).lower(), match.group(2)
+        if any(word in name for word in SECRET_WORDS) and                 not name.endswith("-file") and value.strip():
+            return True
+    for match in SECRET_ENV.finditer(text):
+        name, value = match.group(1).lower(), match.group(2)
+        if any(word in name for word in SECRET_WORDS) and value.strip():
+            return True
+    if re.search(r"(?i)(?:^|[^A-Za-z])authorization\s*:", text):
+        return True
+    if re.search(r"(?i)(?:^|[^A-Za-z])bearer\s+\S+", text):
+        return True
+    if re.search(r"(?:^|\s)-u\s+[^:\s]+:\S+", text):
+        return True
+    for match in SECRET_URL.finditer(text):
+        if match.group(1).lower() in SECRET_QUERY and match.group(2).strip():
+            return True
+    return False
 
 
 def secrets_check(config):
-    """Refuse a credential anywhere in the config; the value is never repeated."""
+    """Refuse a credential anywhere in the config; the value is never repeated.
+
+    Q5: values and keys alike, by a path of known key names and indexes only.
+    """
     for path, text in _texts(config, "", []):
         where = path or "config"
-        if "@" in text and "://" in text:
-            _shape(where, "carries credentials in a URL: refused, and not "
-                          "repeated here")
-        if SECRET_ARG.search(text) or SECRET_FLAG.search(text):
-            _shape(where, "carries a credential-shaped value or argument: "
-                          "refused, and not repeated here")
+        if _user_info(text):
+            _shape(where, "carries credentials in a URL")
+        if _credential_shaped(text):
+            _shape(where, "carries a credential-shaped argument")
         if scan_engine.scan_text(text).findings:
-            _shape(where, "matches a secret pattern: refused, and not repeated "
-                          "here")
+            _shape(where, "matches a secret pattern")
+    for path in _key_paths(config, "", []):
+        where = path or "config"
+        if scan_engine.scan_text(path).findings or _credential_shaped(path):
+            _shape("config", "a key at a path that carries a secret-shaped name")
     return config
+
+
+def _key_paths(value, path, out):
+    """Every key of the document, as its path (Q5: keys are checked too)."""
+    if isinstance(value, dict):
+        for key in value:
+            child = "%s.%s" % (path, key) if path else str(key)
+            if not isinstance(key, str) or CONTROL.search(key) or ZERO_WIDTH.search(key):
+                _shape(path or "config", "a key is not a name")
+            out.append(child)
+            _key_paths(value[key], child, out)
+    elif isinstance(value, list):
+        for position, item in enumerate(value):
+            _key_paths(item, "%s[%d]" % (path, position), out)
+    return out
 
 
 # -- sections ---------------------------------------------------------------
@@ -372,10 +463,10 @@ def _selection(config):
             _shape("selection.keys", "names a key twice")
         for key in keys:
             if not key_ok(kind, key):
-                safe = _printable(key)
-                _shape("selection.keys",
-                       "is not a key of a %r tracker%s"
-                       % (kind, "" if safe is None else ": %r" % (safe,)))
+                # R5 allows a safely printable key; anything else is the path
+                shape = _printable(key)
+                _shape("selection.keys", "is not a key of a %r tracker%s"
+                       % (kind, "" if shape is None else ": %r" % (shape,)))
     else:
         _text(selection[named[0]], "selection." + named[0])
     return selection
@@ -435,14 +526,19 @@ def _verification(config):
             _shape("verification.trusted_commands",
                    "each entry is a non-empty argv list")
         for part in argv:
-            if not isinstance(part, str) or not part:
+            if not isinstance(part, str):
                 _shape("verification.trusted_commands",
-                       "argv items are non-empty strings")
+                       "argv items are strings")
             if CONTROL.search(part):
                 _shape("verification.trusted_commands",
                        "an argv item carries a control character")
-        if not [part for part in argv if part.strip()]:
-            _shape("verification.trusted_commands", "the first item is empty")
+        if not argv[0].strip():
+            # R9/notes: the first item is not blank; a later empty one is legal
+            _shape("verification.trusted_commands", "the first item is blank")
+        if _credential_shaped(" ".join(argv)):
+            # `--password value` as two items is the usual argv form of a flag
+            _shape("verification.trusted_commands",
+                   "carries a credential-shaped argument")
     verification.update(_floors(verification, "verification"))
     if "lanes" in verification:
         lanes = _text_list(verification["lanes"], "verification.lanes")
@@ -524,10 +620,8 @@ def _settings(config):
         _shape("settings.release_refs", "must be a list of ref names")
     for ref in refs:
         if not _ref_ok(ref):
-            safe = _printable(ref)
             _shape("settings.release_refs",
-                   "is not refs/heads/<name> with at most one trailing star%s"
-                   % ("" if safe is None else ": %r" % (safe,)))
+                   "is not refs/heads/<name> with at most one trailing star")
     if len(set(refs)) != len(refs):
         _shape("settings.release_refs", "names a ref twice")
     settings["release_refs"] = list(refs)
@@ -553,9 +647,13 @@ def _policy(config, verification, stated_verification=None):
 
 
 def validate(config):
-    """Validate one project config; return a `Validated` with defaults applied."""
+    """Validate one project config; return a frozen `Validated`.
+
+    Always checks, also what looks validated: a `Validated` handed back in is
+    validated again (Q4).
+    """
     if isinstance(config, Validated):
-        return config
+        config = {key: _thaw(item) for key, item in config.items()}
     config = copy.deepcopy(_object(config, "config"))
     # R5 and R10: the whole file is swept for control characters and for
     # credentials before any section looks at its own part
@@ -587,13 +685,24 @@ def validate(config):
                "the data_policy opens no 'plan' surface, so nothing could be "
                "published")
 
-    normalised = Validated(copy.deepcopy(config))
+    normalised = copy.deepcopy(config)
     normalised.update({"schema": SCHEMA, "project_id": project_id,
                        "tracker": tracker, "code": code, "selection": selection,
                        "plan_home": plan_home, "verification": verification,
                        "publish": publish, "settings": settings,
                        "policy": policy, "data_policy": data_policy})
-    return normalised
+    return Validated(_frozen(normalised))
+
+
+def _thaw(value):
+    """A frozen config back to plain values, so validate can read it again."""
+    if isinstance(value, types.MappingProxyType):
+        return {key: _thaw(item) for key, item in value.items()}
+    if isinstance(value, dict):
+        return {key: _thaw(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return [_thaw(item) for item in value]
+    return value
 
 
 def load(path, is_windows=None):
@@ -683,7 +792,7 @@ def main(argv=None):
         print(json.dumps({"ok": False, "code": exc.code,
                           "field": exc.call, "detail": exc.detail}, indent=2))
         return 2
-    report = dict(config)
+    report = _thaw(config)
     report["ok"] = True
     print(json.dumps(report, indent=2, sort_keys=True))
     return 0

@@ -98,9 +98,21 @@ class ValidatedType(_Base):
         self.assertIsInstance(self.accepted(valid()), project_config.Validated)
         self.assertNotIsInstance(valid(), project_config.Validated)
 
-    def test_a_validated_config_is_returned_as_it_is(self):
+    def test_a_validated_config_handed_back_is_checked_again(self):
+        # Q4: what looks validated is validated, not taken on trust
         once = self.accepted(valid())
-        self.assertIs(self.accepted(once), once)
+        again = self.accepted(once)
+        self.assertEqual(again, once)
+        self.assertIsInstance(again, project_config.Validated)
+
+    def test_a_validated_config_is_frozen_in_depth(self):
+        once = self.accepted(valid())
+        with self.assertRaises(TypeError):
+            once["project_id"] = "other"
+        with self.assertRaises(TypeError):
+            once["tracker"]["statuses"]["workable"] = ("X",)
+        with self.assertRaises(TypeError):
+            once["tracker"]["statuses"]["workable"] += ("X",)
 
     def test_validate_does_not_change_the_caller_s_object(self):
         config = valid()
@@ -127,7 +139,7 @@ class Statuses(_Base):
     def test_held_may_be_empty(self):
         config = valid()
         config["tracker"]["statuses"]["held"] = []
-        self.assertEqual(self.accepted(config)["tracker"]["statuses"]["held"], [])
+        self.assertEqual(self.accepted(config)["tracker"]["statuses"]["held"], ())
 
     def test_a_text_in_two_lists_is_refused(self):
         config = valid()
@@ -177,7 +189,7 @@ class KeyShapes(_Base):
                 config["tracker"]["kind"] = kind
                 config["selection"] = {"keys": [key]}
                 self.assertEqual(self.accepted(config)["selection"]["keys"],
-                                 [key])
+                                 (key,))
 
     def test_a_key_of_another_shape_is_refused_and_named_safely(self):
         cases = (("fixture", "a-1"), ("jira", "AB-12345678901"),
@@ -363,7 +375,7 @@ class Schema(_Base):
             with self.subTest(section=name):
                 config = valid()
                 change(config)
-                self.assertIn(name, str(self.refused(config)))
+                self.assertIn("unknown key at", str(self.refused(config)))
 
     def test_an_unknown_key_in_the_publish_policy_is_refused(self):
         config = valid()
@@ -382,10 +394,12 @@ class Schema(_Base):
 
 
 class Names(_Base):
-    def test_an_id_with_spaces_is_refused(self):
-        config = valid()
-        config["project_id"] = " proj-fixture "
-        self.assertIn("not a name", str(self.refused(config)))
+    def test_an_id_with_outer_spaces_is_refused(self):
+        for value in (" proj-fixture", "proj-fixture "):
+            with self.subTest(value=value):
+                config = valid()
+                config["project_id"] = value
+                self.assertIn("project_id", str(self.refused(config)))
 
     def test_an_id_in_capitals_is_refused(self):
         config = valid()
@@ -404,8 +418,12 @@ class Names(_Base):
 
     def test_an_author_with_a_space_is_refused(self):
         config = valid()
-        config["plan_home"]["allowed_authors"] = ["Owner Name "]
-        self.assertIn("author name", str(self.refused(config)))
+        config["plan_home"]["allowed_authors"] = ["OwnerName"]
+        self.assertEqual(self.accepted(config)["plan_home"]["allowed_authors"],
+                         ("OwnerName",))
+        config = valid()
+        config["plan_home"]["allowed_authors"] = ["Owner Name"]
+        self.assertIn("allowed_authors", str(self.refused(config)))
 
     def test_no_authors_means_nobody(self):
         for home in ({"kind": "comment"}, {"kind": "comment",
@@ -444,7 +462,7 @@ class Commands(_Base):
                 config = valid()
                 config["verification"]["trusted_commands"] = [argv]
                 self.assertEqual(self.accepted(config)["verification"]
-                                 ["trusted_commands"], [argv])
+                                 ["trusted_commands"], (tuple(argv),))
 
     def test_a_control_character_in_argv_is_refused(self):
         config = valid()
@@ -563,7 +581,7 @@ class Policy(_Base):
     def test_the_config_and_the_engine_agree(self):
         config = self.accepted(valid())
         self.assertIsInstance(
-            scan_engine.validate_policy(dict(config["data_policy"])), dict)
+            scan_engine.validate_policy(config["data_policy"]), dict)
 
 
 class Publish(_Base):
@@ -600,7 +618,7 @@ class Settings(_Base):
                 config = valid()
                 config["settings"]["release_refs"] = [ref]
                 self.assertEqual(self.accepted(config)["settings"]
-                                 ["release_refs"], [ref])
+                                 ["release_refs"], (ref,))
 
     def test_a_short_or_malformed_ref_is_refused(self):
         for ref in ("release/*", "refs/tags/*", "refs/tags/main", "refs/heads/a b",
@@ -618,7 +636,7 @@ class Settings(_Base):
     def test_an_empty_list_states_there_are_none(self):
         config = valid()
         config["settings"]["release_refs"] = []
-        self.assertEqual(self.accepted(config)["settings"]["release_refs"], [])
+        self.assertEqual(self.accepted(config)["settings"]["release_refs"], ())
 
 
 class WrongShape(_Base):
@@ -786,6 +804,188 @@ def _rmtree(path):
     import shutil
     shutil.rmtree(path, ignore_errors=True)
 
+
+
+class SecretTable(unittest.TestCase):
+    """Q5: one table of honest and secret rows, both through the CLI."""
+
+    HONEST = (
+        ("an @ in a path", "code", "default_branch",
+         "https://r.invalid/@scope"),
+        ("a token file flag", "verification", "trusted_commands",
+         [["make", "--token-file=notes.txt"]]),
+        ("a password file flag", "verification", "trusted_commands",
+         [["make", "--password-file", "notes.txt"]]),
+        ("an author address", "code", "default_branch", "me@example.invalid"),
+        ("a sha256", "code", "default_branch",
+         "sha256:" + "a" * 64),
+    )
+    SECRET = (
+        ("a two-item password flag", "verification", "trusted_commands",
+         [["make", "--password", "hunter2secret"]]),
+        ("a two-item token flag", "verification", "trusted_commands",
+         [["make", "--token", "hunter2secret"]]),
+        ("a client secret flag", "verification", "trusted_commands",
+         [["make", "--client-secret=hunter2secret"]]),
+        ("an access token flag", "verification", "trusted_commands",
+         [["make", "--access-token=hunter2secret"]]),
+        ("a DB_PASSWORD", "verification", "trusted_commands",
+         [["make", "DB_PASSWORD=hunter2secret"]]),
+        ("a GITHUB_TOKEN", "verification", "trusted_commands",
+         [["make", "GITHUB_TOKEN=hunter2secret"]]),
+        ("an Authorization header", "verification", "trusted_commands",
+         [["make", "Authorization: Bearer hunter2secret"]]),
+        ("a curl -u", "verification", "trusted_commands",
+         [["curl", "-u", "bob:hunter2secret", "https://host"]]),
+        ("a private_token query", "tracker", "url",
+         "https://host/api?private_token=hunter2secret"),
+        ("an auth query", "tracker", "url",
+         "https://host/api?auth=hunter2secret"),
+        ("a sig query", "tracker", "url",
+         "https://host/api?sig=hunter2secret"),
+        ("an X-Amz-Signature", "tracker", "url",
+         "https://host/api?X-Amz-Signature=hunter2secret"),
+        ("a token value", "code", "default_branch", "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"),
+    )
+
+    def write(self, config):
+        folder = Path(tempfile.mkdtemp(prefix="pc-"))
+        self.addCleanup(_rmtree, folder)
+        path = folder / "config.json"
+        path.write_text(json.dumps(config), encoding="utf-8")
+        done = subprocess.run([sys.executable, str(CLI), "--config",
+                               "config.json"], capture_output=True, text=True,
+                              timeout=120, cwd=str(folder))
+        return done
+
+    def place(self, config, section, key, value):
+        if section == "code" and key == "default_branch":
+            config["code"]["default_branch"] = value
+        elif section == "tracker" and key == "url":
+            config["tracker"]["url"] = value
+        elif section == "tracker" and key == "project":
+            config["tracker"]["project"] = value
+        else:
+            config["verification"][key] = value
+        return config
+
+    def test_the_honest_rows_pass_through_the_cli(self):
+        for name, section, key, value in self.HONEST:
+            with self.subTest(row=name):
+                done = self.write(self.place(valid(), section, key, value))
+                self.assertEqual(done.returncode, 0, name + done.stdout +
+                                 done.stderr)
+                self.assertNotIn("Traceback", done.stderr)
+
+    def test_the_secret_rows_are_refused_and_the_value_never_printed(self):
+        for name, section, key, value in self.SECRET:
+            with self.subTest(row=name):
+                done = self.write(self.place(valid(), section, key, value))
+                self.assertEqual(done.returncode, 2, name + done.stdout)
+                self.assertNotIn("hunter2secret", done.stdout + done.stderr)
+                self.assertNotIn("A1b2C3d4", done.stdout + done.stderr)
+                self.assertNotIn("bob", done.stdout)
+
+    def test_a_secret_used_as_a_key_is_refused_and_not_printed(self):
+        config = valid()
+        secret = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+        config["code"][secret] = "x"
+        done = self.write(config)
+        self.assertEqual(done.returncode, 2, done.stdout)
+        self.assertNotIn(secret, done.stdout + done.stderr)
+
+
+class SpaceTable(unittest.TestCase):
+    """Q6: outer spaces, control and zero-width characters, in every field."""
+
+    FIELDS = ("project_id", "tracker.url", "tracker.project", "code.host",
+              "code.repo", "code.default_branch", "tracker.statuses.done",
+              "plan_home.allowed_authors", "verification.trusted_commands",
+              "settings.release_refs", "data_policy.allow")
+
+    def place(self, config, path, wire):
+        if path == "data_policy.allow":
+            config["data_policy"]["allow"] = [wire]
+            return config
+        if path == "tracker.statuses.done":
+            config["tracker"]["statuses"]["done"] = [wire]
+            return config
+        if path == "plan_home.allowed_authors":
+            config["plan_home"]["allowed_authors"] = [wire]
+            return config
+        if path == "verification.trusted_commands":
+            config["verification"]["trusted_commands"] = [[wire]]
+            return config
+        if path == "settings.release_refs":
+            config["settings"]["release_refs"] = [wire]
+            return config
+        target = config
+        parts = path.split(".")
+        for step in parts[:-1]:
+            target = target[step]
+        target[parts[-1]] = wire
+        return config
+
+    def test_an_outer_space_is_refused_in_every_field(self):
+        for path in self.FIELDS:
+            for wire in (" value", "value "):
+                with self.subTest(field=path, wire=wire):
+                    config = self.place(valid(), path, wire)
+                    with self.assertRaises(ifc.InterfaceRefused):
+                        project_config.validate(config)
+
+    def test_a_zero_width_character_is_refused_in_every_field(self):
+        for path in self.FIELDS:
+            with self.subTest(field=path):
+                config = self.place(valid(), path, "val\u200bue")
+                with self.assertRaises(ifc.InterfaceRefused):
+                    project_config.validate(config)
+
+    def test_a_control_character_is_refused_in_every_field(self):
+        for path in self.FIELDS:
+            with self.subTest(field=path):
+                config = self.place(valid(), path, "val\x07ue")
+                with self.assertRaises(ifc.InterfaceRefused):
+                    project_config.validate(config)
+
+
+class ThirdConfig(unittest.TestCase):
+    """Q4, and the notes of the third recheck."""
+
+    def test_a_forged_validated_value_is_checked_again(self):
+        forged = project_config.Validated({
+            "schema": "bvh.project-config/v1", "project_id": "proj-fixture"})
+        with self.assertRaises(ifc.InterfaceRefused):
+            project_config.validate(forged)
+
+    def test_a_forged_validated_bad_shape_is_refused(self):
+        # Q4: what looks validated is validated; a project may call BLOCKED a
+        # workable word, but the shape still has to be one
+        config = valid()
+        config["tracker"]["statuses"] = []
+        forged = project_config.Validated(config)
+        with self.assertRaises(ifc.InterfaceRefused):
+            project_config.validate(forged)
+
+    def test_a_blank_first_argv_item_is_refused_and_a_later_empty_one_is_not(self):
+        for argv in ([" ", "make"], ["", "make"]):
+            with self.subTest(argv=argv):
+                config = valid()
+                config["verification"]["trusted_commands"] = [argv]
+                with self.assertRaises(ifc.InterfaceRefused):
+                    project_config.validate(config)
+        config = valid()
+        config["verification"]["trusted_commands"] = [["pytest", "-m", ""]]
+        self.assertEqual(project_config.validate(config)["verification"]
+                         ["trusted_commands"], (("pytest", "-m", ""),))
+
+    def test_an_account_id_may_hold_capitals_and_digits(self):
+        for author in ("Owner1", "team_lead", "a.b@c", "12345"):
+            with self.subTest(author=author):
+                config = valid()
+                config["plan_home"]["allowed_authors"] = [author]
+                self.assertEqual(project_config.validate(config)["plan_home"]
+                                 ["allowed_authors"], (author,))
 
 if __name__ == "__main__":
     unittest.main()

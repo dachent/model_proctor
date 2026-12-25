@@ -32,6 +32,7 @@ Stdlib only, Python 3.10.
 import json
 import os
 import re
+from collections.abc import Mapping
 
 SCHEMA = "bvh.scan/v1"
 ENGINES = ("secret-engine/v1",)
@@ -305,7 +306,7 @@ def scan_env(environ, allow=None, allow_markers=None):
 
 def validate_policy(policy):
     """Validate a project's `data_policy`; raise PolicyRefused with the reason."""
-    if not isinstance(policy, dict):
+    if not isinstance(policy, Mapping):
         raise PolicyRefused(f"{POLICY_REFUSED}: policy_not_object")
     # The scan name is checked first: a policy naming a scan that is not wired
     # is the refusal that matters, whatever else the object carries (S1a's
@@ -325,7 +326,7 @@ def validate_policy(policy):
     if not isinstance(policy["fail_closed"], bool):
         raise PolicyRefused(f"{POLICY_REFUSED}: fail_closed_not_boolean")
     allow = policy.get("allow", [])
-    if not isinstance(allow, list):
+    if not isinstance(allow, (list, tuple)):
         raise PolicyRefused(f"{POLICY_REFUSED}: allow_not_list")
     for entry in allow:
         if not isinstance(entry, str):
@@ -341,13 +342,13 @@ def validate_policy(policy):
             # A pattern that matches nothing at all allows every finding.
             raise PolicyRefused(f"{POLICY_REFUSED}: bad_allow_matches_empty: {entry!r}")
     markers = policy.get("allow_markers", [])
-    if not isinstance(markers, list):
+    if not isinstance(markers, (list, tuple)):
         raise PolicyRefused(f"{POLICY_REFUSED}: bad_allow_markers")
     for marker in markers:
         if not isinstance(marker, str) or len(marker) < 2:
             raise PolicyRefused(f"{POLICY_REFUSED}: bad_allow_markers: {marker!r}")
     sets = policy.get("pattern_sets", ["default"])
-    if not isinstance(sets, list) or any(
+    if not isinstance(sets, (list, tuple)) or any(
             not isinstance(name, str) or name not in PATTERN_SETS
             for name in sets):
         # a dict or a list here used to reach a set membership test and raise;
@@ -370,7 +371,7 @@ def _validate_publish(publish):
     """
     if publish is None:
         return {"surfaces": [], "targets": []}
-    if not isinstance(publish, dict):
+    if not isinstance(publish, Mapping):
         raise PolicyRefused(f"{POLICY_REFUSED}: publish_not_object")
     unknown = sorted(set(publish) - set(PUBLISH_KEYS))
     if unknown:
@@ -378,7 +379,7 @@ def _validate_publish(publish):
             f"{POLICY_REFUSED}: bad_publish: unknown key {unknown}; "
             f"known: {list(PUBLISH_KEYS)}")
     surfaces = publish.get("surfaces", [])
-    if not isinstance(surfaces, list):
+    if not isinstance(surfaces, (list, tuple)):
         raise PolicyRefused(f"{POLICY_REFUSED}: bad_publish: surfaces_not_list")
     for surface in surfaces:
         if not isinstance(surface, str) or surface not in PUBLISH_SURFACES:
@@ -390,7 +391,7 @@ def _validate_publish(publish):
     if len(set(surfaces)) != len(surfaces):
         raise PolicyRefused(f"{POLICY_REFUSED}: bad_publish: duplicate_surface")
     targets = publish.get("targets", [])
-    if not isinstance(targets, list):
+    if not isinstance(targets, (list, tuple)):
         raise PolicyRefused(f"{POLICY_REFUSED}: bad_publish: targets_not_list")
     for target in targets:
         if not isinstance(target, str) or not target.strip():
