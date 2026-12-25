@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
-"""The workflow's own calls: the four-output producer, where it must be (W1).
+"""The workflow's own calls: where they must be, and what must not disarm them.
 
-The sprint A/B's four replay outputs are written by one command of the candidate
-tree, and an arm's report is hashed over them. So the command has to be there
-*before* the join reads the folder, and its exit has to stop the job: a folder
-of an older run, or of no run, is a mix the compare cannot see.
+Three rules live in `.github/workflows` and nowhere else:
 
-These tests read `.github/workflows/*.yml` as text. The repository has no YAML
-parser and none is added (core/rule_register.py's reader is the one exception,
-for its own keyed rules), so the reader here is deliberately small: job keys at
-two spaces, steps at six, a step's body until the next step.
+  * **W1** the four replay outputs are produced before every join, in the arm-B
+    step of ci.yml and in each arm-A run, and a failing producer fails the job;
+  * **W3** ci.yml judges the sprint's pre-registration (its manifest, its spec
+    and, when there is one, its collected record) before the B run starts, and
+    each of the gate's exits 1, 2 and 3 stops the job;
+  * **W4** arm A is two workflow files, so one push starts two runs and the
+    repeat is not the reference under another name.
+
+These tests read the files as text. The repository has no YAML parser and none
+is added (`core/rule_register.py` has its own strict reader for the rules it
+keys), so the reader here is deliberately small: job keys at two spaces, steps
+at six, a step's body until the next step. `GuardIsLoadBearing` then runs the
+same checks over weakened copies -- a call removed, moved behind the join, a
+`continue-on-error`, a `|| true` -- and each one must be caught, so the guard is
+proved every time it runs rather than once in a log.
 
 Run: python -m unittest discover -s scripts/tests -v
 """
@@ -31,21 +39,26 @@ GATE = "packages/arguspilot/ab_verdict.py gate"
 
 #: Arm A is one push and two runs: one workflow file each (W4).
 ARM_A = (("ab-arm-a.yml", "reference"), ("ab-arm-a-repeat.yml", "repeat"))
+GATE_STEP = "A/B gate: the sprint's pre-registration, before the B run starts (AB-1)"
+ARM_B_STEP = "One report for arm B, when this tree carries the sprint's manifest"
+DONE_STEP = "Keep the A/B gate's brief, also when it stops the job"
 
 
-def read(path):
-    """{job: [(name, body_lines)]} for one workflow file, from its text alone."""
-    lines = Path(path).read_text(encoding="utf-8").splitlines()
-    jobs, job, step, seen_jobs = {}, None, None, False
-    for line in lines:
+# ---------------------------------------------------------------------------
+# the reader: jobs of a workflow file, and the steps inside them
+
+
+def jobs_of(text):
+    """{job: [(name, body_lines)]} from a workflow's text."""
+    jobs, job, step, seen = {}, None, None, False
+    for line in text.splitlines():
         if re.match(r"^jobs:\s*$", line):
-            seen_jobs = True
+            seen = True
             continue
-        if re.match(r"^[A-Za-z0-9_\"'-]", line) and not line.startswith(" "):
-            seen_jobs = False if not re.match(r"^jobs:", line) else seen_jobs
-            job = step = None
+        if line[:1] not in (" ", "", "#") and not re.match(r"^jobs:", line):
+            seen, job, step = False, None, None
             continue
-        if not seen_jobs:
+        if not seen:
             continue
         found = re.match(r"^  ([A-Za-z0-9_.-]+):\s*$", line)
         if found:
@@ -67,7 +80,8 @@ def read(path):
             continue
         if step is not None:
             step[1].append(line)
-    return {name: [(title, body) for title, body in steps] for name, steps in jobs.items()}
+    return {name: [(name_of(body, title), body) for title, body in steps]
+            for name, steps in jobs.items()}
 
 
 def name_of(body_lines, current):
@@ -81,166 +95,184 @@ def name_of(body_lines, current):
     return ""
 
 
-def step(workflow, job, title):
-    """(name, body_lines) of the step named `title` in `job`."""
-    jobs = read(WORKFLOWS / workflow)
+def read(path):
+    return jobs_of(Path(path).read_text(encoding="utf-8"))
+
+
+def titles(jobs, job):
+    return [name for name, _body in jobs.get(job) or []]
+
+
+def step_in(jobs, workflow, job, title):
+    """The body of the step named `title`; a missing job or step is one message."""
     if job not in jobs:
         raise AssertionError("%s has no job %r; it has %s"
                              % (workflow, job, sorted(jobs)))
     for name, body in jobs[job]:
-        if name_of(body, name) == title:
-            return name, body
+        if name == title:
+            return body
     raise AssertionError("%s/%s has no step %r; it has %s"
-                         % (workflow, job, title,
-                            [name_of(body, name) for name, body in jobs[job]]))
+                         % (workflow, job, title, titles(jobs, job)))
 
 
 def line_of(body, needle):
-    """The index of the first line holding `needle`, or -1."""
     for index, line in enumerate(body):
         if needle in line:
             return index
     return -1
 
 
+# ---------------------------------------------------------------------------
+# the checks, as functions, so a weakened copy can be held to them too
+
+
+def producer_problems(jobs, workflow, job, title, base_corpus=False):
+    """What W1 finds missing in one arm's join step; [] when it is whole."""
+    body = step_in(jobs, workflow, job, title)
+    text = "\n".join(body)
+    produced, joined = line_of(body, PRODUCER), line_of(body, JOIN)
+    problems = []
+    if produced < 0:
+        problems.append("%s/%s does not call the four-output producer"
+                        % (workflow, job))
+        return problems
+    if joined < 0:
+        problems.append("%s/%s does not join a report" % (workflow, job))
+        return problems
+    if "continue-on-error" in text:
+        problems.append("%s/%s may not let a failure pass" % (workflow, job))
+    if "|| true" in text:
+        problems.append("%s/%s may not swallow the producer's exit"
+                        % (workflow, job))
+    if produced > joined:
+        problems.append("%s/%s calls the producer after the join: the join hashes "
+                        "a folder the producer has not written" % (workflow, job))
+    following = "\n".join(body[produced:produced + 3])
+    if not re.search(r"if \(\$LASTEXITCODE -ne 0\) \{ exit 1 \}", following):
+        problems.append("%s/%s runs the producer with no exit guard after it"
+                        % (workflow, job))
+    if base_corpus:
+        before = "\n".join(body[max(0, produced - 2):produced + 3])
+        if "$env:AB_BASE_DIR" not in before:
+            problems.append("%s/%s does not choose the corpus by the base tree"
+                            % (workflow, job))
+    return problems
+
+
+def gate_problems(jobs):
+    """What W3 finds missing before the B run; [] when the step is whole."""
+    problems = []
+    if "suites" not in jobs:
+        return ["ci.yml has no suites job"]
+    names = titles(jobs, "suites")
+    for wanted in (GATE_STEP, "Suite matrix", ARM_B_STEP, DONE_STEP):
+        if wanted not in names:
+            problems.append("ci.yml/suites has no step %r; it has %s"
+                            % (wanted, names))
+    if problems:
+        return problems
+    if not names.index(GATE_STEP) < names.index("Suite matrix"):
+        problems.append("the gate runs after the B run has been spent")
+    if not names.index(GATE_STEP) < names.index(ARM_B_STEP):
+        problems.append("the gate runs after the arm B join")
+    body = step_in(jobs, "ci.yml", "suites", GATE_STEP)
+    text = "\n".join(body)
+    if "continue-on-error" in text:
+        problems.append("the gate step may not let a failure pass")
+    if "|| true" in text:
+        problems.append("the gate step may not swallow an exit")
+    for needle, guard in (
+            (SPRINT_MANIFEST, r"if \(\$LASTEXITCODE -ne 0\) \{ .*exit 1 \}"),
+            (AB_SPEC, r"if \(\$LASTEXITCODE -ne 0\) \{ .*exit 1 \}"),
+            (GATE, r"if \(\$LASTEXITCODE -ne 0\) \{ .*exit \$LASTEXITCODE \}")):
+        at = line_of(body, needle)
+        if at < 0:
+            problems.append("the gate step never calls %s" % needle)
+            continue
+        if "|| true" in body[at]:
+            problems.append("%s is called behind `|| true`" % needle)
+        if not re.search(guard, "\n".join(body[at:at + 3])):
+            problems.append("%s is called without its exit stopping the job"
+                            % needle)
+    if "--stage before_b" not in text:
+        problems.append("the spec is not asked at --stage before_b")
+    if "--brief-out" not in text:
+        problems.append("the gate's brief is not written")
+    kept = [(name, body) for name, body in jobs["suites"]
+            if "ab-gate/" in "\n".join(body) and "upload-artifact" in "\n".join(body)]
+    if not kept:
+        problems.append("no step keeps the gate's brief")
+    else:
+        name, keep = kept[0]
+        if names.index(name) < names.index(GATE_STEP):
+            problems.append("the brief is kept before the gate writes it")
+        if "if: always()" not in "\n".join(keep):
+            problems.append("the brief is kept only on success")
+    return problems
+
+
+def two_run_problems(files):
+    """W4: two files, one job each, one push, two names, read-only."""
+    problems, names, jobs_ids = [], [], []
+    for workflow, job in files:
+        path = WORKFLOWS / workflow
+        if not path.is_file():
+            problems.append("%s is not there" % workflow)
+            continue
+        text = path.read_text(encoding="utf-8")
+        if 'branches: ["ab/arm-a/**"]' not in text:
+            problems.append("%s does not start on an ab/arm-a push" % workflow)
+        if "contents: read" not in text:
+            problems.append("%s asks for more than read" % workflow)
+        title = [line for line in text.splitlines() if line.startswith("name:")]
+        if not title:
+            problems.append("%s has no workflow name" % workflow)
+        else:
+            names.append(title[0])
+        found = read(path)
+        if len(found) != 1:
+            problems.append("%s holds %s jobs: one run is one file, one job"
+                            % (workflow, sorted(found)))
+        if job not in found:
+            problems.append("%s has no job %r" % (workflow, job))
+        else:
+            jobs_ids.append(job)
+    if len(set(names)) != 2:
+        problems.append("the two runs share one workflow name: %s" % names)
+    if len(set(jobs_ids)) != 2:
+        problems.append("the two runs share one job id: %s" % jobs_ids)
+    return problems
+
+
+# ---------------------------------------------------------------------------
+# W1: the producer
+
+
 class ProducerBeforeJoin(unittest.TestCase):
     """W1: the producer is called, before the join, and its exit stops the job."""
 
-    def check(self, workflow, job, title, base_corpus=False):
-        _name, body = step(workflow, job, title)
-        text = "\n".join(body)
-        produced = line_of(body, PRODUCER)
-        joined = line_of(body, JOIN)
-        self.assertGreaterEqual(produced, 0,
-                                "%s/%s does not call the four-output producer"
-                                % (workflow, job))
-        self.assertGreaterEqual(joined, 0,
-                                "%s/%s does not join a report" % (workflow, job))
-        self.assertLess(produced, joined,
-                        "%s/%s calls the producer after the join: the join hashes "
-                        "a folder the producer has not written" % (workflow, job))
-        self.assertNotIn("continue-on-error", text,
-                         "%s/%s may not let a failure pass" % (workflow, job))
-        self.assertNotIn("|| true", text,
-                         "%s/%s may not swallow the producer's exit" % (workflow, job))
-        following = "\n".join(body[produced:produced + 3])
-        self.assertRegex(following, r"if \(\$LASTEXITCODE -ne 0\) \{ exit 1 \}",
-                         "%s/%s runs the producer with no exit guard after it"
-                         % (workflow, job))
-        if base_corpus:
-            before = "\n".join(body[max(0, produced - 2):produced + 3])
-            self.assertIn("$env:AB_BASE_DIR", before,
-                          "%s/%s does not choose the corpus by the base tree"
-                          % (workflow, job))
-
     def test_ci_joins_arm_b_over_the_four_outputs(self):
-        self.check("ci.yml", "suites",
-                   "One report for arm B, when this tree carries the sprint's manifest")
+        self.assertEqual(producer_problems(read(WORKFLOWS / "ci.yml"), "ci.yml",
+                                           "suites", ARM_B_STEP), [])
 
     def test_each_arm_a_run_joins_over_the_four_outputs(self):
         for workflow, job in ARM_A:
-            self.check(workflow, job, "One report for this arm", base_corpus=True)
+            with self.subTest(workflow=workflow):
+                self.assertEqual(producer_problems(read(WORKFLOWS / workflow),
+                                                   workflow, job,
+                                                   "One report for this arm",
+                                                   base_corpus=True), [])
 
 
-class TwoRunsFromOnePush(unittest.TestCase):
-    """W4: the repeat is its own run, so the compare's three runs are three runs.
-
-    Sprint 1's compare said NOT_MEASURED `repeat_is_reference`: one push started
-    one workflow file, and its two jobs wrote one `run_id` and one attempt, so
-    the repeat was the reference under another name. The host makes one run per
-    workflow file per push, so the arm is two files -- one push, two runs, two
-    run ids, no button and no wider permission.
-    """
-
-    def test_one_push_starts_two_runs_and_neither_is_the_other(self):
-        names, jobs = [], []
-        for workflow, job in ARM_A:
-            text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
-            self.assertIn('branches: ["ab/arm-a/**"]', text,
-                          "%s does not start on an ab/arm-a push" % workflow)
-            self.assertIn("contents: read", text,
-                          "%s asks for more than read" % workflow)
-            title = [line for line in text.splitlines() if line.startswith("name:")]
-            self.assertTrue(title, "%s has no workflow name" % workflow)
-            names.append(title[0])
-            found = read(WORKFLOWS / workflow)
-            self.assertEqual(len(found), 1,
-                             "%s holds %s jobs: one run is one file, one job"
-                             % (workflow, sorted(found)))
-            jobs.append(job)
-            self.assertIn(job, found)
-        self.assertEqual(len(set(names)), 2, "the two runs are one workflow: %s" % names)
-        self.assertEqual(len(set(jobs)), 2, jobs)
-
-    def test_the_two_reports_name_their_own_host_run(self):
-        for workflow, job in ARM_A:
-            _name, body = step(workflow, job, "One report for this arm")
-            text = "\n".join(body)
-            self.assertIn("--run-id ${{ github.run_id }}", text,
-                          "%s does not name the host's own run" % workflow)
-            self.assertIn("--attempt ${{ github.run_attempt }}", text,
-                          "%s does not name the host's own attempt" % workflow)
+# ---------------------------------------------------------------------------
+# W3: the gate before the B run
 
 
 class SprintGateBeforeB(unittest.TestCase):
-    """W3: the sprint's manifest, spec and gate are judged before the B run starts."""
+    """W3: the sprint's manifest, spec and record are judged before the B run."""
 
-    STEP = "A/B gate: the sprint's pre-registration, before the B run starts (AB-1)"
-
-    def steps(self):
-        return read(WORKFLOWS / "ci.yml")["suites"]
-
-    def titles(self):
-        return [name_of(body, name) for name, body in self.steps()]
-
-    def body(self, title):
-        for name, lines in self.steps():
-            if name_of(lines, name) == title:
-                return lines
-        raise AssertionError("ci.yml has no step %r; it has %s" % (title, self.titles()))
-
-    def test_the_gate_is_judged_before_the_b_run_starts(self):
-        titles = self.titles()
-        self.assertIn(self.STEP, titles,
-                      "ci.yml has no pre-B gate step; it has %s" % titles)
-        self.assertLess(titles.index(self.STEP), titles.index("Suite matrix"),
-                        "the gate runs after the B run has been spent")
-        joined = [one for one in titles if one.startswith("One report for arm B")]
-        self.assertTrue(joined, titles)
-        self.assertLess(titles.index(self.STEP), titles.index(joined[0]),
-                        "the gate runs after the arm B join")
-
-    def test_each_call_stops_the_job_and_none_is_swallowed(self):
-        body = self.body(self.STEP)
-        text = "\n".join(body)
-        self.assertNotIn("continue-on-error", text)
-        self.assertNotIn("|| true", text)
-        for needle, guard in (
-                (SPRINT_MANIFEST, r"if \(\$LASTEXITCODE -ne 0\) \{ .*exit 1 \}"),
-                (AB_SPEC, r"if \(\$LASTEXITCODE -ne 0\) \{ .*exit 1 \}"),
-                (GATE, r"if \(\$LASTEXITCODE -ne 0\) \{ .*exit \$LASTEXITCODE \}")):
-            with self.subTest(call=needle):
-                at = line_of(body, needle)
-                self.assertGreaterEqual(at, 0, "the step never calls %s" % needle)
-                self.assertNotIn("|| true", body[at])
-                following = "\n".join(body[at:at + 3])
-                self.assertRegex(following, guard,
-                                 "%s is called without its exit stopping the job"
-                                 % needle)
-        self.assertIn("--stage before_b", text)
-        self.assertIn("--brief-out", text)
-
-    def test_the_brief_is_kept_even_when_the_gate_stops(self):
-        steps = self.steps()
-        titles = [name_of(body, name) for name, body in steps]
-        after = titles[titles.index(self.STEP):]
-        kept = [(name_of(body, name), body) for name, body in steps
-                if "ab-gate/" in "\n".join(body) and "upload-artifact" in "\n".join(body)]
-        self.assertTrue(kept, "no step keeps the gate's brief: %s" % titles)
-        name, body = kept[0]
-        self.assertIn(name, after, "the brief is kept before the gate writes it")
-        self.assertIn("if: always()", "\n".join(body),
-                      "the brief is kept only on success")
+    def test_the_pre_registration_is_whole_before_the_b_run(self):
+        self.assertEqual(gate_problems(read(WORKFLOWS / "ci.yml")), [])
 
     def test_the_pointer_names_a_sprint_whose_manifest_exists(self):
         pointer = json.loads((ROOT / POINTER).read_text(encoding="utf-8"))
@@ -248,6 +280,141 @@ class SprintGateBeforeB(unittest.TestCase):
         self.assertTrue(sprint, pointer)
         self.assertTrue((ROOT / "evals" / "ab" / sprint / "manifest.json").is_file(),
                         "evals/ab/%s/manifest.json is not there" % sprint)
+
+
+# ---------------------------------------------------------------------------
+# W4: two runs from one push
+
+
+class TwoRunsFromOnePush(unittest.TestCase):
+    """W4: the repeat is its own run, so the compare's three runs are three runs."""
+
+    def test_one_push_starts_two_runs(self):
+        self.assertEqual(two_run_problems(ARM_A), [])
+
+    def test_the_two_reports_name_their_own_host_run(self):
+        for workflow, job in ARM_A:
+            with self.subTest(workflow=workflow):
+                _name, body = [(name, body) for name, body in
+                               read(WORKFLOWS / workflow)[job]
+                               if name == "One report for this arm"][0]
+                text = "\n".join(body)
+                self.assertIn("--run-id ${{ github.run_id }}", text)
+                self.assertIn("--attempt ${{ github.run_attempt }}", text)
+
+
+# ---------------------------------------------------------------------------
+# W5: the guard itself, over weakened copies
+
+
+def _without(line_marker, text, count=1):
+    """`text` with the first line holding `line_marker` and its guard removed."""
+    lines = text.splitlines()
+    at = [index for index, line in enumerate(lines) if line_marker in line][0]
+    return "\n".join(lines[:at] + lines[at + count:])
+
+
+def _after_join(text):
+    """The producer's call and guard moved behind the join in the same step."""
+    lines = text.splitlines()
+    at = [index for index, line in enumerate(lines) if PRODUCER in line][0]
+    moved = lines[at:at + 2]
+    lines = lines[:at] + lines[at + 2:]
+    join = [index for index, line in enumerate(lines) if JOIN in line][0]
+    return "\n".join(lines[:join + 1] + moved + lines[join + 1:])
+
+
+def _step_spans(lines, indent="      "):
+    """(start, end) of every step block at `indent`; end is exclusive."""
+    starts = [index for index, line in enumerate(lines)
+              if line.startswith(indent + "- ")]
+    return [(start, starts[number + 1] if number + 1 < len(starts) else len(lines))
+            for number, start in enumerate(starts)]
+
+
+def _move_step_after(text, moved, anchor):
+    """One step block moved behind another one's block."""
+    lines = text.splitlines()
+    spans = _step_spans(lines)
+    where = {}
+    for start, end in spans:
+        name = name_of([line.strip() for line in lines[start:end]], "")
+        for line in lines[start:end]:
+            found = re.match(r"^      - name:\s*(.*)$", line)
+            if found:
+                name = found.group(1).strip().strip("\"'")
+                break
+        where[name] = (start, end)
+    start, end = where[moved]
+    block = lines[start:end]
+    rest = lines[:start] + lines[end:]
+    anchor_at = [index for index, line in enumerate(rest)
+                 if anchor in line][0]
+    # after the anchor step: the next step start, else the next job key
+    following = [index for index, line in enumerate(rest)
+                 if index > anchor_at and re.match(r"^      - ", line)]
+    at = following[0] if following else len(rest)
+    return "\n".join(rest[:at] + block + rest[at:])
+
+
+class GuardIsLoadBearing(unittest.TestCase):
+    """W5: every weakening of a W1 or W3 call is caught by the checks above.
+
+    Each case takes the file as it is, weakens one thing, and asks the same
+    function the real test asks. A guard that still passes a weakened workflow is
+    not a guard, and this fails here rather than on the runner.
+    """
+
+    def weakenings(self, text, title):
+        yield "removed", _without(PRODUCER, text, 2)
+        yield "moved behind the join", _after_join(text)
+        yield "continue-on-error", text.replace(
+            "      - name: %s\n" % title,
+            "      - name: %s\n        continue-on-error: true\n" % title, 1)
+        yield "|| true", text.replace(
+            PRODUCER, PRODUCER + " || true", 1)
+
+    def test_each_weakening_of_the_producer_is_caught(self):
+        cases = [("ci.yml", "suites", ARM_B_STEP, False)]
+        cases += [(workflow, job, "One report for this arm", True)
+                  for workflow, job in ARM_A]
+        for workflow, job, title, base in cases:
+            text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
+            self.assertEqual(producer_problems(jobs_of(text), workflow, job, title,
+                                               base_corpus=base), [],
+                             "%s is not whole to begin with" % workflow)
+            for why, weakened in self.weakenings(text, title):
+                with self.subTest(workflow=workflow, weakening=why):
+                    self.assertTrue(
+                        producer_problems(jobs_of(weakened), workflow, job, title,
+                                          base_corpus=base),
+                        "%s with the producer %s still passes the guard"
+                        % (workflow, why))
+
+    def test_each_weakening_of_the_gate_is_caught(self):
+        text = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+        self.assertEqual(gate_problems(jobs_of(text)), [])
+        weakenings = {
+            "the spec call removed": _without(AB_SPEC, text, 2),
+            "the gate call removed": _without(GATE, text, 2),
+            "the manifest call removed": _without(SPRINT_MANIFEST, text, 2),
+            "the gate step moved behind the join": _move_step_after(
+                text, GATE_STEP, ARM_B_STEP),
+            "the gate step moved behind the B run": _move_step_after(
+                text, GATE_STEP, "Suite matrix"),
+            "continue-on-error on the gate step": text.replace(
+                "      - name: \"%s\"\n" % GATE_STEP,
+                "      - name: \"%s\"\n        continue-on-error: true\n" % GATE_STEP, 1),
+            "|| true on the gate call": text.replace(
+                GATE, GATE + " || true", 1),
+            "the brief kept only on success": text.replace(
+                "      - name: %s\n        if: always()\n" % DONE_STEP,
+                "      - name: %s\n" % DONE_STEP, 1),
+        }
+        for why, weakened in weakenings.items():
+            with self.subTest(weakening=why):
+                self.assertTrue(gate_problems(jobs_of(weakened)),
+                                "ci.yml with %s still passes the guard" % why)
 
 
 if __name__ == "__main__":
