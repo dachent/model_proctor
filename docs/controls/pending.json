@@ -3,6 +3,130 @@
   "note": "Every control of a merged step that is not live, and every control the plan names that no step has built yet. A row is resolved by registering the control, never by deleting it.",
   "controls": [
     {
+      "id": "ctl-plan-1-3-close-untracked",
+      "requirement": "STO-1",
+      "module": null,
+      "owner_step": "S6",
+      "acceptance_test": null,
+      "reason": "plan 1.3: close fails on untracked output. Not built; plan 4.3 S6 has the closure record and the residual check",
+      "codes": [],
+      "raises": "a typed exception named in its reason"
+    },
+    {
+      "id": "ctl-plan-1-3-commit-denylist",
+      "requirement": "STO-1",
+      "module": null,
+      "owner_step": "S5",
+      "acceptance_test": null,
+      "reason": "plan 1.3, files in wrong place: a machine-local denylist at commit. Not built; plan 4.3 S5 ships the pre-push manifest, the command a commit passes through",
+      "codes": [],
+      "raises": "a typed exception named in its reason"
+    },
+    {
+      "id": "ctl-plan-1-3-duplicate-ticket",
+      "requirement": "LED-4",
+      "module": null,
+      "owner_step": "S9",
+      "acceptance_test": null,
+      "reason": "plan 1.3, remote and cloud: a ticket de-dup check. Not built; plan 4.3 S9 has the tracker view",
+      "codes": [],
+      "raises": "a typed exception named in its reason"
+    },
+    {
+      "id": "ctl-plan-1-3-tags-only-harness",
+      "requirement": "MRG-4",
+      "module": null,
+      "owner_step": "S5",
+      "acceptance_test": null,
+      "reason": "plan 1.3, worktrees, branches, tags: tags only by the harness. Not built; plan 4.3 S5 has the governor bar and MRG-4 drift",
+      "codes": [],
+      "raises": "a typed exception named in its reason"
+    },
+    {
+      "id": "ctl-plan-1-3-tracker-content-filter",
+      "requirement": "STO-4",
+      "module": null,
+      "owner_step": "S9",
+      "acceptance_test": null,
+      "reason": "plan 1.3: a content filter for tracker writes. Not built; plan 4.3 S9 has the ask and tracker renderers, and S10 the publish path",
+      "codes": [],
+      "raises": "a typed exception named in its reason"
+    },
+    {
+      "id": "ctl-ab-cli",
+      "requirement": "AB-1",
+      "module": "core/ab_cli.py",
+      "owner_step": "S11-inc",
+      "codes": [
+        "record_invalid",
+        "store_missing",
+        "waiver_invalid"
+      ],
+      "acceptance_test": "core/tests/test_ab_refusals.py::CommandLine::test_store_missing_a_path_that_is_not_a_store",
+      "reason": "no seed: it reads a repository and the host's runs; its codes are shown by tests",
+      "code_tests": {
+        "store_missing": "core/tests/test_ab_refusals.py::CommandLine::test_store_missing_a_path_that_is_not_a_store",
+        "waiver_invalid": "core/tests/test_ab_refusals.py::CommandLine::test_waiver_invalid_a_waiver_argument_without_a_source",
+        "record_invalid": "core/tests/test_ab_refusals.py::CommandLine::test_waiver_invalid_a_waiver_argument_without_a_source"
+      }
+    },
+    {
+      "id": "ctl-ab-git-half",
+      "requirement": "AB-1",
+      "module": "core/ab_git.py",
+      "owner_step": "S11-inc",
+      "codes": [
+        "baseline_invalid",
+        "baseline_missing",
+        "declaration_invalid",
+        "derived_invalid",
+        "empty_range",
+        "git_failed",
+        "manifest_invalid",
+        "manifest_missing",
+        "pinned_summary_invalid",
+        "spec_invalid"
+      ],
+      "acceptance_test": "core/tests/test_ab_refusals.py::GitHalf::test_manifest_missing_no_manifest_at_either_end",
+      "reason": "no seed: it reads a repository and the host's runs; its codes are shown by tests",
+      "code_tests": {
+        "spec_invalid": "core/tests/test_ab_refusals.py::GitHalf::test_spec_invalid_a_ref_with_a_line_break",
+        "git_failed": "core/tests/test_ab_refusals.py::GitHalf::test_git_failed_a_folder_that_is_not_a_repository",
+        "empty_range": "core/tests/test_ab_refusals.py::GitHalf::test_empty_range_base_and_head_are_one_commit",
+        "manifest_missing": "core/tests/test_ab_refusals.py::GitHalf::test_manifest_missing_no_manifest_at_either_end",
+        "manifest_invalid": "core/tests/test_ab_refusals.py::GitHalf::test_manifest_invalid_a_manifest_without_a_suite",
+        "baseline_missing": "core/tests/test_ab_refusals.py::GitHalf::test_baseline_missing_a_head_without_one",
+        "baseline_invalid": "core/tests/test_ab_refusals.py::GitHalf::test_baseline_invalid_a_baseline_that_is_not_an_object",
+        "derived_invalid": "core/tests/test_ab_refusals.py::GitHalf::test_derived_invalid_a_derived_list_that_is_not_json",
+        "declaration_invalid": "core/tests/test_ab_refusals.py::GitHalf::test_declaration_invalid_a_row_without_a_test",
+        "pinned_summary_invalid": "core/tests/test_ab_refusals.py::GitHalf::test_pinned_summary_invalid_a_summary_without_its_lists"
+      }
+    },
+    {
+      "id": "ctl-ab-store",
+      "requirement": "AB-1",
+      "module": "core/ab_store.py",
+      "owner_step": "S11-inc",
+      "codes": [
+        "alias_run_missing",
+        "lock_held",
+        "run_differs",
+        "schema_refused",
+        "sprint_missing",
+        "verdict_differs"
+      ],
+      "acceptance_test": "core/tests/test_ab_refusals.py::Store::test_verdict_differs_a_used_id_with_another_content",
+      "reason": "no seed: it reads a repository and the host's runs; its codes are shown by tests",
+      "code_tests": {
+        "sprint_missing": "core/tests/test_ab_refusals.py::Store::test_sprint_missing_a_record_without_a_sprint",
+        "verdict_differs": "core/tests/test_ab_refusals.py::Store::test_verdict_differs_a_used_id_with_another_content",
+        "run_differs": "core/tests/test_ab_refusals.py::Store::test_run_differs_a_used_run_id_with_another_tree",
+        "alias_run_missing": "core/tests/test_ab_refusals.py::Store::test_alias_run_missing_an_alias_of_a_run_that_was_never_stored",
+        "lock_held": "core/tests/test_ab_refusals.py::Store::test_lock_held_another_writer_holds_the_store",
+        "schema_refused": "core/tests/test_ab_refusals.py::Store::test_schema_refused_a_connection_that_cannot_begin"
+      }
+    },
+    {
       "id": "ctl-anchor-adapter-unknown",
       "requirement": "LED-1",
       "module": "core/anchor.py",
@@ -26,17 +150,6 @@
       ],
       "acceptance_test": "core/tests/test_anchor.py::Body::test_the_configured_account_is_required",
       "reason": "plan 4.3 S7a: the path that ships this control refuses argument_missing, lock_held, request_invalid, schema_refused through core/anchor.py; the module is a library and its refusal is the code the row names"
-    },
-    {
-      "id": "ctl-aut-1-grants",
-      "requirement": "AUT-1",
-      "module": "core/grant_register.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_grant_register.py::Source::test_a_hold_whose_scope_moved_is_refused_before_the_filter",
-      "reason": "plan 4.3 S7a: the governor evaluates hold predicates each tick (AUT-1); a hold whose scope moved is refused before the caller's filter, and the register is a library with no shipped CLI",
-      "codes": [
-        "schema_refused"
-      ]
     },
     {
       "id": "ctl-backup-backup-altered",
@@ -276,6 +389,16 @@
       ]
     },
     {
+      "id": "ctl-s2-if-contract-suite",
+      "requirement": "S2-IF",
+      "module": "core/contract_suite.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_contract_suite.py::StubModeTest::test_every_stub_refuses_in_stub_mode",
+      "codes": [],
+      "raises": "InterfaceRefused",
+      "reason": "plan 4.3 S7a: the governor runs the suite against every adapter it loads; a stub that returns where it must raise is refused by InterfaceRefused, and the suite has no CLI of its own"
+    },
+    {
       "id": "ctl-control-registry-base-unreadable",
       "module": "core/control_registry.py",
       "owner_step": "S4",
@@ -340,48 +463,6 @@
       ],
       "acceptance_test": "core/tests/test_control_registry.py::MissingFiles::test_a_tree_without_a_registry_folder_is_refused",
       "reason": "plan 4.3 S4: the path that ships this control refuses registry_dir_missing through control_registry.py; the module itself is a library or a check CLI that prints no code a seed could name"
-    },
-    {
-      "id": "ctl-count-floor",
-      "requirement": "S0",
-      "module": "scripts/check_baseline.py",
-      "owner_step": "S4",
-      "acceptance_test": "scripts/tests/test_check_baseline.py::CompareTest::test_fewer_tests_fails",
-      "codes": [],
-      "raises": "exit status",
-      "reason": "the suite floor: a run below the committed count, or one that gains a skip or runs nothing, fails. The CLI prints the violated suite and exits 1 with no refusal code; its file is one the pinned check owns"
-    },
-    {
-      "id": "ctl-count-tests-count-undecidable",
-      "requirement": "CTL-1",
-      "module": "scripts/count_tests.py",
-      "owner_step": "S4",
-      "codes": [
-        "count_undecidable"
-      ],
-      "acceptance_test": "scripts/tests/test_count_tests.py::Table::test_the_review_odd_cases",
-      "reason": "plan 4.3 S4 (CTL-1, the count floor): the command is shipped by S-CNT, which is no step of the plan, so the row names S4, the step that runs the counter as a control; a test file the loader cannot decide is refused by name, never counted"
-    },
-    {
-      "id": "ctl-count-tests-suite-unlisted",
-      "requirement": "CTL-1",
-      "module": "scripts/count_tests.py",
-      "owner_step": "S4",
-      "codes": [
-        "suite_unlisted"
-      ],
-      "acceptance_test": "scripts/tests/test_count_tests.py::Controlled::test_an_unlisted_suite_is_refused_on_write",
-      "reason": "plan 4.3 S4 (CTL-1, the count floor): shipped by S-CNT, run by S4; a test directory the baseline does not list is refused on --write, so a new suite cannot enter the count unnoticed"
-    },
-    {
-      "id": "ctl-ctl-4-host-gate",
-      "requirement": "CTL-4",
-      "module": "harnesses/kimi-code/hooks/proctor_advancement_gate.ps1",
-      "owner_step": "S7a",
-      "acceptance_test": "harnesses/kimi-code/loop/tests/test_loop.py::HookTestCase::test_installed_gate_returns_a_decision",
-      "codes": [],
-      "raises": "exit status",
-      "reason": "the plan's S7a row does not name this hook: the link is mine \u2014 the hook is what the per-lane durable session host of 4.3 S7a runs before a spawn. It refuses by exit status, not a code, and is not a python CLI"
     },
     {
       "id": "ctl-definitional-adjudication-open",
@@ -562,14 +643,15 @@
       "reason": "plan 4.3 S4: the path that ships this control refuses records_none through gate_calibration.py; the module itself is a library or a check CLI that prints no code a seed could name"
     },
     {
-      "id": "ctl-gov-6-floor",
-      "requirement": "GOV-6",
-      "module": "core/quota.py",
+      "id": "ctl-aut-1-grants",
+      "requirement": "AUT-1",
+      "module": "core/grant_register.py",
       "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_quota.py::TickTest::test_free_space_below_the_floor_pauses_in_one_tick",
-      "codes": [],
-      "raises": "QuotaRefused",
-      "reason": "plan 4.3 S7a: the free-space floor stops dispatch in the governor's tick; the quota module refuses by QuotaRefused, a typed exception with a code-free message a seed cannot name"
+      "acceptance_test": "core/tests/test_grant_register.py::Source::test_a_hold_whose_scope_moved_is_refused_before_the_filter",
+      "reason": "plan 4.3 S7a: the governor evaluates hold predicates each tick (AUT-1); a hold whose scope moved is refused before the caller's filter, and the register is a library with no shipped CLI",
+      "codes": [
+        "schema_refused"
+      ]
     },
     {
       "id": "ctl-grant-register-adjudication-open",
@@ -581,32 +663,6 @@
       ],
       "acceptance_test": "core/tests/test_grant_register.py::Definitional::test_a_conditional_ruling_stays_open_until_its_condition",
       "reason": "plan 4.3 S7a: the path that ships this control refuses adjudication_open through grant_register.py; the module itself is a library or a check CLI that prints no code a seed could name"
-    },
-    {
-      "id": "ctl-grant-register-restore-held",
-      "module": "core/grant_register.py",
-      "owner_step": "S7a",
-      "requirement": "AUT-1",
-      "codes": [
-        "grant_missing",
-        "grant_consumed",
-        "request_invalid"
-      ],
-      "acceptance_test": "core/tests/test_restore.py::Restore::test_the_whole_way_after_a_restore",
-      "reason": "plan 4.3 S2 R11 / S7a: while a restore is unaccepted the register hands out no usable grant, and consume_grant and require_grant are refused grant_missing (the code the frozen interface names for them; the text still says which restore); a record from a held source, from a source that is no owner ruling after the restore, or from a pin after a restore is refused grant_consumed (it could already be spent; the texts keep the ways out); decide_grant refuses anything but active|revoked (request_invalid). The governor path that calls them is S7a's"
-    },
-    {
-      "id": "ctl-remote-writes-adopt",
-      "module": "core/remote_writes.py",
-      "owner_step": "S7a",
-      "requirement": "LED-4",
-      "codes": [
-        "adapter_unknown",
-        "duplicate_event",
-        "key_lookup_missing"
-      ],
-      "acceptance_test": "core/tests/test_restore.py::Shared::test_adopt_refuses_a_key_with_no_object_two_objects_or_a_row",
-      "reason": "plan 4.3 S2 R11 / S7a: adopt is the way out of a restore that removed an intent row. It refuses a key with no object (key_lookup_missing), two objects (duplicate_event) and an object whose hash was not read or a listing that failed (adapter_unknown). The governor path that offers it is S7a's"
     },
     {
       "id": "ctl-grant-register-duplicate-event",
@@ -721,6 +777,19 @@
       "reason": "plan 4.3 S7a: the path that ships this control refuses predicate_expression_refused through grant_register.py; the module itself is a library or a check CLI that prints no code a seed could name"
     },
     {
+      "id": "ctl-grant-register-restore-held",
+      "module": "core/grant_register.py",
+      "owner_step": "S7a",
+      "requirement": "AUT-1",
+      "codes": [
+        "grant_missing",
+        "grant_consumed",
+        "request_invalid"
+      ],
+      "acceptance_test": "core/tests/test_restore.py::Restore::test_the_whole_way_after_a_restore",
+      "reason": "plan 4.3 S2 R11 / S7a: while a restore is unaccepted the register hands out no usable grant, and consume_grant and require_grant are refused grant_missing (the code the frozen interface names for them; the text still says which restore); a record from a held source, from a source that is no owner ruling after the restore, or from a pin after a restore is refused grant_consumed (it could already be spent; the texts keep the ways out); decide_grant refuses anything but active|revoked (request_invalid). The governor path that calls them is S7a's"
+    },
+    {
       "id": "ctl-grant-register-transcript-is-not-an-approval",
       "module": "core/grant_register.py",
       "owner_step": "S7a",
@@ -752,6 +821,159 @@
       ],
       "acceptance_test": "core/tests/test_hooks_check.py::Cli::test_the_cli_refuses_one_probe_flag",
       "reason": "plan 4.3 S4: the path that ships this control refuses probe_flag_missing through hooks_check.py; the module itself is a library or a check CLI that prints no code a seed could name"
+    },
+    {
+      "id": "ctl-host-log-log-empty",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_an_empty_log_refuses",
+      "reason": "The log's own refusal: one reader, core/host_log.py, raises it for the capture and the coverage; the file is the only thing that refuses.",
+      "codes": [
+        "log_empty"
+      ]
+    },
+    {
+      "id": "ctl-host-log-log-locked",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_locked_log_is_lock_held",
+      "reason": "The log's own refusal: one reader, core/host_log.py, raises it for the capture and the coverage; the file is the only thing that refuses.",
+      "codes": [
+        "log_locked"
+      ]
+    },
+    {
+      "id": "ctl-host-log-log-missing",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_missing_log_refuses",
+      "reason": "The log's own refusal: one reader, core/host_log.py, raises it for the capture and the coverage; the file is the only thing that refuses.",
+      "codes": [
+        "log_missing"
+      ]
+    },
+    {
+      "id": "ctl-host-log-log-refused",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_log_reached_through_a_junction_is_refused",
+      "reason": "The log's own refusal: one reader, core/host_log.py, raises it for the capture and the coverage; the file is the only thing that refuses.",
+      "codes": [
+        "log_refused"
+      ]
+    },
+    {
+      "id": "ctl-host-log-log-truncated",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_half_last_line_is_read_to_its_last_full_line",
+      "reason": "The log's own refusal: one reader, core/host_log.py, raises it for the capture and the coverage; the file is the only thing that refuses.",
+      "codes": [
+        "log_truncated"
+      ]
+    },
+    {
+      "id": "ctl-host-log-log-unreadable",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_record_that_is_not_an_object_refuses",
+      "reason": "The log's own refusal: one reader, core/host_log.py, raises it for the capture and the coverage; the file is the only thing that refuses.",
+      "codes": [
+        "log_unreadable"
+      ]
+    },
+    {
+      "id": "ctl-owner-coverage-log-empty",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_an_empty_log_refuses",
+      "reason": "The log's own refusal moved to the one reader, core/host_log.py, which the capture and the coverage both use; the row is kept so the control is not dropped, and the code is raised there.",
+      "codes": [
+        "log_empty"
+      ]
+    },
+    {
+      "id": "ctl-owner-coverage-log-missing",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_missing_log_refuses",
+      "reason": "The log's own refusal moved to the one reader, core/host_log.py, which the capture and the coverage both use; the row is kept so the control is not dropped, and the code is raised there.",
+      "codes": [
+        "log_missing"
+      ]
+    },
+    {
+      "id": "ctl-owner-coverage-log-refused",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_log_reached_through_a_junction_is_refused",
+      "reason": "The log's own refusal moved to the one reader, core/host_log.py, which the capture and the coverage both use; the row is kept so the control is not dropped, and the code is raised there.",
+      "codes": [
+        "log_refused"
+      ]
+    },
+    {
+      "id": "ctl-owner-coverage-log-unreadable",
+      "requirement": "LED-6",
+      "module": "core/host_log.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_record_that_is_not_an_object_refuses",
+      "reason": "The log's own refusal moved to the one reader, core/host_log.py, which the capture and the coverage both use; the row is kept so the control is not dropped, and the code is raised there.",
+      "codes": [
+        "log_unreadable"
+      ]
+    },
+    {
+      "id": "ctl-incidents-text-invalid",
+      "requirement": "STO-4",
+      "module": "core/incidents.py",
+      "owner_step": "S7a",
+      "codes": [
+        "incident_text_invalid"
+      ],
+      "acceptance_test": "core/tests/test_incidents.py::TextTest::test_a_lone_surrogate_is_refused_before_anything_is_written",
+      "reason": "plan 4.3 S7a: a lane, a target or a session that holds a lone surrogate cannot be encoded as UTF-8 and an empty or missing lane or target names nothing, so the hit is refused as incident_text_invalid before anything is written, whichever marker is in force"
+    },
+    {
+      "id": "ctl-sto-4-incidents",
+      "requirement": "STO-4",
+      "module": "core/incidents.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_incidents.py::IncidentLifecycleTest::test_custody_for_the_blocked_lane_is_refused",
+      "codes": [],
+      "raises": "LaneBlocked",
+      "reason": "plan 4.3 S7a: the incident blocks custody on the governor's path; the refusal is LaneBlocked, a typed exception with a message and no code"
+    },
+    {
+      "id": "ctl-incidents-migrate-import-store-unreadable",
+      "module": "core/incidents_migrate.py",
+      "owner_step": "S7a",
+      "requirement": "STO-3",
+      "codes": [
+        "import_store_unreadable"
+      ],
+      "acceptance_test": "core/tests/test_incidents_migrate.py::Import::test_a_store_without_its_incident_source_is_not_read_as_empty",
+      "reason": "plan 4.3 S7a: the path that ships this control refuses import_store_unreadable through incidents_migrate.py; the module itself is a library or a check CLI that prints no code a seed could name"
+    },
+    {
+      "id": "ctl-incidents-migrate-plumbing",
+      "module": "core/incidents_migrate.py",
+      "owner_step": "S7a",
+      "requirement": "STO-3",
+      "codes": [
+        "lock_held"
+      ],
+      "acceptance_test": "core/tests/test_incidents_migrate.py::Atomicity::test_a_locked_store_refuses_the_import",
+      "reason": "plan 4.3 S7a: the path that ships this control refuses lock_held through incidents_migrate.py; the module itself is a library or a check CLI that prints no code a seed could name"
     },
     {
       "id": "ctl-incident-import-row-invalid",
@@ -818,50 +1040,6 @@
       "codes": [
         "import_source_unreadable"
       ]
-    },
-    {
-      "id": "ctl-incidents-migrate-import-store-unreadable",
-      "module": "core/incidents_migrate.py",
-      "owner_step": "S7a",
-      "requirement": "STO-3",
-      "codes": [
-        "import_store_unreadable"
-      ],
-      "acceptance_test": "core/tests/test_incidents_migrate.py::Import::test_a_store_without_its_incident_source_is_not_read_as_empty",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses import_store_unreadable through incidents_migrate.py; the module itself is a library or a check CLI that prints no code a seed could name"
-    },
-    {
-      "id": "ctl-incidents-text-invalid",
-      "requirement": "STO-4",
-      "module": "core/incidents.py",
-      "owner_step": "S7a",
-      "codes": [
-        "incident_text_invalid"
-      ],
-      "acceptance_test": "core/tests/test_incidents.py::TextTest::test_a_lone_surrogate_is_refused_before_anything_is_written",
-      "reason": "plan 4.3 S7a: a lane, a target or a session that holds a lone surrogate cannot be encoded as UTF-8 and an empty or missing lane or target names nothing, so the hit is refused as incident_text_invalid before anything is written, whichever marker is in force"
-    },
-    {
-      "id": "ctl-incidents-store-lock-held",
-      "module": "core/incidents_store.py",
-      "owner_step": "S7a",
-      "requirement": "STO-4",
-      "codes": [
-        "lock_held"
-      ],
-      "acceptance_test": "core/tests/test_incidents.py::MarkerTest::test_a_locked_store_refuses_the_writer_and_a_gate_reads_the_store",
-      "reason": "plan 4.3 S7a: the incident store's two writers refuse a store another writer holds past the busy timeout with the interface's own lock_held, and nothing is written to either store; the module is a library and its refusal is the code the row names"
-    },
-    {
-      "id": "ctl-incidents-migrate-plumbing",
-      "module": "core/incidents_migrate.py",
-      "owner_step": "S7a",
-      "requirement": "STO-3",
-      "codes": [
-        "lock_held"
-      ],
-      "acceptance_test": "core/tests/test_incidents_migrate.py::Atomicity::test_a_locked_store_refuses_the_import",
-      "reason": "plan 4.3 S7a: the path that ships this control refuses lock_held through incidents_migrate.py; the module itself is a library or a check CLI that prints no code a seed could name"
     },
     {
       "id": "ctl-incidents-store-import-count-invalid",
@@ -983,6 +1161,27 @@
       ],
       "acceptance_test": "core/tests/test_incidents_store.py::SourceFidelityTest::test_a_non_utf8_source_refuses",
       "reason": "plan 4.3 S7a: the path that ships this control refuses import_source_unreadable through incidents_store.py; the module itself is a library or a check CLI that prints no code a seed could name"
+    },
+    {
+      "id": "ctl-incidents-store-lock-held",
+      "module": "core/incidents_store.py",
+      "owner_step": "S7a",
+      "requirement": "STO-4",
+      "codes": [
+        "lock_held"
+      ],
+      "acceptance_test": "core/tests/test_incidents.py::MarkerTest::test_a_locked_store_refuses_the_writer_and_a_gate_reads_the_store",
+      "reason": "plan 4.3 S7a: the incident store's two writers refuse a store another writer holds past the busy timeout with the interface's own lock_held, and nothing is written to either store; the module is a library and its refusal is the code the row names"
+    },
+    {
+      "id": "ctl-sto-4-incident-store",
+      "requirement": "STO-4",
+      "module": "core/incidents_store.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_incidents_store.py::MigratedTest::test_custody_for_a_blocked_lane_is_refused",
+      "codes": [],
+      "raises": "StoreUnreadable",
+      "reason": "plan 4.3 S7a: the incident store refuses custody for a lane an incident blocks, on the governor's path; the store refuses by StoreUnreadable where it cannot read, with a message and no code"
     },
     {
       "id": "ctl-interface-freeze-freeze-exists",
@@ -1150,6 +1349,16 @@
       "reason": "plan 4.3 S7a: the path that ships this control refuses part_not_utf8 through interface_freeze.py; the module itself is a library or a check CLI that prints no code a seed could name"
     },
     {
+      "id": "ctl-s2-if-closed-codes",
+      "requirement": "S2-IF",
+      "module": "core/interfaces.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_interfaces.py::DocumentationTest::test_a_code_outside_the_list_cannot_be_raised",
+      "codes": [],
+      "raises": "ValueError",
+      "reason": "the closed code list refuses a code it does not hold with ValueError at construction; the module's CLI only prints the list, and the refusal ships through the adapters the governor runs (plan 4.3 S7a)"
+    },
+    {
       "id": "ctl-lease-store-lease-child-alive",
       "module": "core/lease_store.py",
       "owner_step": "S7a",
@@ -1239,6 +1448,17 @@
       "reason": "plan 4.3 S7a: the path that ships this control refuses argument_missing, lock_held through lease_store.py; the module itself is a library or a check CLI that prints no code a seed could name"
     },
     {
+      "id": "ctl-sto-2-leases",
+      "requirement": "STO-2",
+      "module": "core/lease_store.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_lease_store.py::RemoteWrite::test_a_second_holder_is_refused",
+      "reason": "plan 4.3 S7a: leases are taken by the governor's dispatch; the module is a library",
+      "codes": [
+        "lease_held"
+      ]
+    },
+    {
       "id": "ctl-led-1-revision",
       "requirement": "LED-1",
       "module": "core/ledger.py",
@@ -1247,50 +1467,6 @@
       "reason": "plan 4.3 S7a: the governor is the only writer of the ledger; the module is a library with no shipped CLI",
       "codes": [
         "stale_revision"
-      ]
-    },
-    {
-      "id": "ctl-led-1-schema-version",
-      "requirement": "LED-1",
-      "module": "core/state_schema.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_state_schema.py::VersionTest::test_a_newer_file_refuses_to_open",
-      "reason": "plan 4.3 S7a: a governor of another schema version refuses to start; the file is frozen at S2-IF, so no CONTROLS marker can be added to it",
-      "codes": [
-        "schema_newer"
-      ]
-    },
-    {
-      "id": "ctl-led-2-state-service",
-      "requirement": "LED-2",
-      "module": "core/state_service.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_state_service.py::EnvelopeTest::test_a_request_carrying_a_negative_revision_is_a_stale_request",
-      "reason": "plan 4.3 S7a: the state service refuses a request whose register revision is negative \u2014 one the register never had \u2014 as a stale request before the governor acts; the comparison with the current revision is the governor's, which is why this stays pending. The service is a library with no check CLI",
-      "codes": [
-        "stale_revision"
-      ]
-    },
-    {
-      "id": "ctl-led-3-receipts",
-      "requirement": "LED-3",
-      "module": "core/receipt_store.py",
-      "owner_step": "S5",
-      "acceptance_test": "core/tests/test_receipt_store.py::Tree::test_a_receipt_for_another_tree_is_rejected",
-      "reason": "plan 4.3 S5: the governor bar reads receipts and refuses one from another tree; the store is a library",
-      "codes": [
-        "receipt_tree_mismatch"
-      ]
-    },
-    {
-      "id": "ctl-led-4-remote-writes",
-      "requirement": "LED-4",
-      "module": "core/remote_writes.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_remote_writes.py::SameKeyTest::test_another_target_under_one_key_is_refused",
-      "reason": "plan 4.3 S7a: every remote write the governor makes carries an intent row and a result; the module is a library",
-      "codes": [
-        "request_id_reused"
       ]
     },
     {
@@ -1340,6 +1516,31 @@
       "reason": "plan 4.3 S7a: the path that ships this control refuses stale_revision through core/ledger.py; the module is a library and its refusal is the code the row names"
     },
     {
+      "id": "ctl-loop-clear-is-the-owners",
+      "requirement": "LED-1",
+      "module": "core/loop_state.py",
+      "owner_step": "S7a",
+      "codes": [
+        "policy_refused"
+      ],
+      "acceptance_test": "core/tests/test_loop_state.py::Job0AndGateTest::test_a_worker_or_the_governor_may_not_clear",
+      "reason": "plan 3.1/R20: one Windows login, so the role in the request and the path rule are the control, and a direct write is possible; the refusal runs only where a governor answers"
+    },
+    {
+      "id": "ctl-loop-state-store-refusals",
+      "requirement": "LED-1",
+      "module": "core/loop_state.py",
+      "owner_step": "S7a",
+      "codes": [
+        "argument_missing",
+        "lock_held",
+        "request_invalid",
+        "schema_refused"
+      ],
+      "acceptance_test": "core/tests/test_loop_state.py::ModeTest::test_a_root_without_a_marker_is_files_mode",
+      "reason": "plan 4.3 S7a: the governor's tick is the production caller of StateCommands with the loop's handlers; until it lands the handlers are a library whose store, argument, request and import-busy refusals have tests and no shipped entry point"
+    },
+    {
       "id": "ctl-outbound-gate-plumbing",
       "module": "core/outbound_gate.py",
       "owner_step": "S5",
@@ -1349,6 +1550,224 @@
       ],
       "acceptance_test": "core/tests/test_outbound_gate.py::GatedContractTest::test_the_busy_store_is_refused_with_the_interfaces_code",
       "reason": "plan 4.3 S5: the path that ships this control refuses lock_held through outbound_gate.py; the module itself is a library or a check CLI that prints no code a seed could name"
+    },
+    {
+      "id": "ctl-sto-6-outbound-gate",
+      "requirement": "STO-6",
+      "module": "core/outbound_gate.py",
+      "owner_step": "S5",
+      "acceptance_test": "core/tests/test_outbound_gate.py::Policy::test_a_fail_closed_policy_blocks_and_a_permitting_one_passes",
+      "codes": [],
+      "raises": "OutboundGateRefused",
+      "reason": "plan 4.3 S5: the remote gate is the bar's, where a write is approved or refused before it leaves; the gate refuses by OutboundGateRefused, and its codes are the policy's, not a CLI's"
+    },
+    {
+      "id": "ctl-sto-6-outbound-stub",
+      "requirement": "STO-6",
+      "module": "core/outbound_scan.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_outbound_scan.py::StubTest::test_stub_refuses_every_write",
+      "codes": [],
+      "raises": "OutboundRefused",
+      "reason": "plan 4.3 S7a: the stub was S1a's fail-closed seam; it refuses every write by OutboundRefused, and the engine that replaces it ships behind the governor's adapters"
+    },
+    {
+      "id": "ctl-owner-count-argument-missing",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Pass::test_a_session_without_an_id_refuses",
+      "reason": "LED-6 R8: a pass entry with no session id refuses; a session is never guessed from a path.",
+      "codes": [
+        "argument_missing"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-copy-changed",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Pass::test_a_replaced_custody_copy_is_named",
+      "reason": "B6: the pass hashes the custody file again; a file that does not hash to its recorded row is named, so the pass never counts a replaced copy.",
+      "codes": [
+        "copy_changed"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-custody-copy-exists",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Custody::test_other_bytes_at_the_digest_name_are_not_overwritten",
+      "reason": "STO-1 custody is append-only: other bytes at the destination are refused, never overwritten, and the existing copy stays as it was.",
+      "codes": [
+        "custody_copy_exists"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-custody-folder-changed",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Folder::test_a_close_into_another_folder_is_refused_by_name",
+      "reason": "Point 2: the custody folder of a session is recorded in control.db before its first file; a close into another folder refuses by name and names the folder in force, so no file ever lands where the pass does not look.",
+      "codes": [
+        "custody_folder_changed"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-custody-unwritable",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Custody::test_a_destination_that_cannot_take_the_bytes_is_named",
+      "reason": "STO-1: a custody destination that cannot take the bytes is named, so a failed copy never reads as a completed one.",
+      "codes": [
+        "custody_unwritable"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-lock-held",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Store::test_a_locked_control_store_is_lock_held",
+      "reason": "plan 4.3 S7a: a busy control store is lock_held when the count row is written, so a copy is never reported as counted.",
+      "codes": [
+        "lock_held"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-log-changed-during-copy",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Custody::test_a_log_that_changes_while_it_is_copied_is_named",
+      "reason": "LED-6 R9 (custody): a log that moves under the copy is named, so the custody file is never a mix of two lengths presented as one hash.",
+      "codes": [
+        "log_changed_during_copy"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-log-empty",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Inputs::test_an_empty_log_refuses",
+      "reason": "LED-6 R9: an empty log is not zero owner messages; it refuses, so the pass cannot call it matched.",
+      "codes": [
+        "log_empty"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-log-locked",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Inputs::test_a_locked_log_is_lock_held",
+      "reason": "LED-6 R9 (custody item 5): a locked log is lock_locked's named answer; it is not read as empty and not counted as zero.",
+      "codes": [
+        "log_locked"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-log-missing",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Inputs::test_a_missing_log_refuses",
+      "reason": "LED-6 R9: the count is an independent reader; a log that is not there refuses rather than counting zero. S11-inc renders the pass it feeds.",
+      "codes": [
+        "log_missing"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-log-refused",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Inputs::test_a_log_reached_through_a_junction_is_refused",
+      "reason": "LED-6 R9: the oracle refuses a log reached through a reparse point, so it never counts another session's messages.",
+      "codes": [
+        "log_refused"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-log-rewritten",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Custody::test_a_rewritten_log_is_named_and_both_copies_stay",
+      "reason": "B7: the newest custody copy must be a prefix of the new bytes; a log rewritten inside names both copies and keeps them, rather than a shrink.",
+      "codes": [
+        "log_rewritten"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-log-truncated",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Inputs::test_a_half_last_line_is_named_not_counted",
+      "reason": "LED-6 R9 (custody item 5): a half last line is truncated, so the count does not silently miss the message it holds.",
+      "codes": [
+        "log_truncated"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-log-unreadable",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Inputs::test_a_line_that_is_not_json_refuses",
+      "reason": "LED-6 R9: a line that is not JSON refuses with its line number; the oracle never skips what it cannot read.",
+      "codes": [
+        "log_unreadable"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-request-id-reused",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Custody::test_the_same_bytes_under_another_custody_root_are_refused",
+      "reason": "LED-6 R9: one copy of one byte string has one row; the same hash under another custody root is request_id_reused, not a second record.",
+      "codes": [
+        "request_id_reused"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-request-invalid",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Pass::test_a_lane_input_that_is_not_an_object_refuses",
+      "reason": "LED-6 R8: a lane input is an object naming its session and ids; anything else is request_invalid, so no coverage is inferred from nothing.",
+      "codes": [
+        "request_invalid"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-request-not-bound",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Store::test_a_session_that_is_not_imported_is_not_bound",
+      "reason": "SES-1 R21: a custody row hangs from an imported session (S2-P01); a session the register does not hold is request_not_bound.",
+      "codes": [
+        "request_not_bound"
+      ]
+    },
+    {
+      "id": "ctl-owner-count-schema-refused",
+      "requirement": "LED-6",
+      "module": "core/owner_count.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_count.py::Store::test_a_control_store_that_is_not_a_control_store_refuses",
+      "reason": "plan 4.3 S7a: a control store of the wrong shape refuses; a missing count table never reads as no mismatch.",
+      "codes": [
+        "schema_refused"
+      ]
     },
     {
       "id": "ctl-owner-coverage-record-invalid",
@@ -1395,54 +1814,90 @@
       "reason": "plan 4.3 S9: a session spec without a log cannot be measured; the module refuses with CoverageRefused, spec_invalid"
     },
     {
-      "id": "ctl-plan-1-3-close-untracked",
+      "id": "ctl-owner-input-argument-missing",
+      "requirement": "LED-6",
+      "module": "core/owner_input.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Store::test_a_closed_connection_refuses",
+      "reason": "plan 4.3 S7a: a closed connection refuses before anything is read, so no capture silently succeeds against no store.",
+      "codes": [
+        "argument_missing"
+      ]
+    },
+    {
+      "id": "ctl-owner-input-lock-held",
+      "requirement": "LED-6",
+      "module": "core/owner_input.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Store::test_a_locked_store_is_lock_held",
+      "reason": "plan 4.3 S7a: a busy trace store is lock_held (the retryable refusal), not a lost message.",
+      "codes": [
+        "lock_held"
+      ]
+    },
+    {
+      "id": "ctl-owner-input-request-id-reused",
+      "requirement": "LED-6",
+      "module": "core/owner_input.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Repeat::test_another_session_is_refused",
+      "reason": "B9: a message id belongs to one session; a row stored for another session refuses, and a stored row is never rewritten with another session or hash.",
+      "codes": [
+        "request_id_reused"
+      ]
+    },
+    {
+      "id": "ctl-owner-input-request-invalid",
+      "requirement": "LED-6",
+      "module": "core/owner_input.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Attribution::test_a_recorded_prompt_is_idempotent_then_refused_with_other_text",
+      "reason": "SES-1: a governor prompt is kind prompt or steer; another word is a request_invalid, so a notice cannot enter the prompt record.",
+      "codes": [
+        "request_invalid"
+      ]
+    },
+    {
+      "id": "ctl-owner-input-request-not-bound",
+      "requirement": "LED-6",
+      "module": "core/owner_input.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Attribution::test_mark_unread_names_an_unknown_id",
+      "reason": "LED-6 R8: an unread reason hangs from a message of that session; an id the session does not hold is request_not_bound, not a stored reason.",
+      "codes": [
+        "request_not_bound"
+      ]
+    },
+    {
+      "id": "ctl-owner-input-schema-refused",
+      "requirement": "LED-6",
+      "module": "core/owner_input.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_owner_input.py::Store::test_a_control_store_is_not_a_trace_store",
+      "reason": "plan 4.3 S7a: a connection that is not a session trace store refuses schema_refused; it is never written into as if it were one.",
+      "codes": [
+        "schema_refused"
+      ]
+    },
+    {
+      "id": "ctl-sto-1-write-allowlist",
       "requirement": "STO-1",
-      "module": null,
-      "owner_step": "S6",
-      "acceptance_test": null,
-      "reason": "plan 1.3: close fails on untracked output. Not built; plan 4.3 S6 has the closure record and the residual check",
+      "module": "core/paths.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_paths.py::PathResolveTest::test_out_of_root_write_is_refused",
       "codes": [],
-      "raises": "a typed exception named in its reason"
+      "raises": "PathRefused",
+      "reason": "plan 4.3 S7a: the governor's dispatch is the shipped path an agent write takes; the resolver refuses by PathRefused, and `--probe` records refused-or-possible rather than a code"
     },
     {
-      "id": "ctl-plan-1-3-commit-denylist",
-      "requirement": "STO-1",
-      "module": null,
-      "owner_step": "S5",
-      "acceptance_test": null,
-      "reason": "plan 1.3, files in wrong place: a machine-local denylist at commit. Not built; plan 4.3 S5 ships the pre-push manifest, the command a commit passes through",
+      "id": "ctl-sto-3-custody-writes",
+      "requirement": "STO-3",
+      "module": "core/paths.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_paths.py::PathResolveTest::test_custody_delete_and_overwrite_refused",
       "codes": [],
-      "raises": "a typed exception named in its reason"
-    },
-    {
-      "id": "ctl-plan-1-3-duplicate-ticket",
-      "requirement": "LED-4",
-      "module": null,
-      "owner_step": "S9",
-      "acceptance_test": null,
-      "reason": "plan 1.3, remote and cloud: a ticket de-dup check. Not built; plan 4.3 S9 has the tracker view",
-      "codes": [],
-      "raises": "a typed exception named in its reason"
-    },
-    {
-      "id": "ctl-plan-1-3-tags-only-harness",
-      "requirement": "MRG-4",
-      "module": null,
-      "owner_step": "S5",
-      "acceptance_test": null,
-      "reason": "plan 1.3, worktrees, branches, tags: tags only by the harness. Not built; plan 4.3 S5 has the governor bar and MRG-4 drift",
-      "codes": [],
-      "raises": "a typed exception named in its reason"
-    },
-    {
-      "id": "ctl-plan-1-3-tracker-content-filter",
-      "requirement": "STO-4",
-      "module": null,
-      "owner_step": "S9",
-      "acceptance_test": null,
-      "reason": "plan 1.3: a content filter for tracker writes. Not built; plan 4.3 S9 has the ask and tracker renderers, and S10 the publish path",
-      "codes": [],
-      "raises": "a typed exception named in its reason"
+      "raises": "PathRefused",
+      "reason": "plan 4.3 S7a: custody writes are refused on the governor's and the state service's write path; a delete or overwrite is PathRefused"
     },
     {
       "id": "ctl-quarantine-document-shape",
@@ -1509,6 +1964,37 @@
       ],
       "acceptance_test": "core/tests/test_quarantine.py::List::test_a_missing_serial_list_is_refused_not_read_as_empty",
       "reason": "plan 4.3 S4: the path that ships this control refuses serial_list_unreadable through quarantine.py; the module itself is a library or a check CLI that prints no code a seed could name"
+    },
+    {
+      "id": "ctl-gov-6-floor",
+      "requirement": "GOV-6",
+      "module": "core/quota.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_quota.py::TickTest::test_free_space_below_the_floor_pauses_in_one_tick",
+      "codes": [],
+      "raises": "QuotaRefused",
+      "reason": "plan 4.3 S7a: the free-space floor stops dispatch in the governor's tick; the quota module refuses by QuotaRefused, a typed exception with a code-free message a seed cannot name"
+    },
+    {
+      "id": "ctl-sto-1-quota",
+      "requirement": "STO-1",
+      "module": "core/quota.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_quota.py::TickTest::test_an_over_quota_class_pauses_in_one_tick",
+      "codes": [],
+      "raises": "QuotaRefused",
+      "reason": "plan 4.3 S7a: the tick that pauses dispatch is the governor's; the quota module refuses by QuotaRefused with a message and no code"
+    },
+    {
+      "id": "ctl-led-3-receipts",
+      "requirement": "LED-3",
+      "module": "core/receipt_store.py",
+      "owner_step": "S5",
+      "acceptance_test": "core/tests/test_receipt_store.py::Tree::test_a_receipt_for_another_tree_is_rejected",
+      "reason": "plan 4.3 S5: the governor bar reads receipts and refuses one from another tree; the store is a library",
+      "codes": [
+        "receipt_tree_mismatch"
+      ]
     },
     {
       "id": "ctl-receipt-exists",
@@ -1621,6 +2107,30 @@
       ],
       "acceptance_test": "core/tests/test_receipt_store.py::Tree::test_a_receipt_for_another_tree_is_rejected",
       "reason": "plan 4.3 S5: the path that ships this control refuses receipt_tree_mismatch through receipt_store.py; the module itself is a library or a check CLI that prints no code a seed could name"
+    },
+    {
+      "id": "ctl-led-4-remote-writes",
+      "requirement": "LED-4",
+      "module": "core/remote_writes.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_remote_writes.py::SameKeyTest::test_another_target_under_one_key_is_refused",
+      "reason": "plan 4.3 S7a: every remote write the governor makes carries an intent row and a result; the module is a library",
+      "codes": [
+        "request_id_reused"
+      ]
+    },
+    {
+      "id": "ctl-remote-writes-adopt",
+      "module": "core/remote_writes.py",
+      "owner_step": "S7a",
+      "requirement": "LED-4",
+      "codes": [
+        "adapter_unknown",
+        "duplicate_event",
+        "key_lookup_missing"
+      ],
+      "acceptance_test": "core/tests/test_restore.py::Shared::test_adopt_refuses_a_key_with_no_object_two_objects_or_a_row",
+      "reason": "plan 4.3 S2 R11 / S7a: adopt is the way out of a restore that removed an intent row. It refuses a key with no object (key_lookup_missing), two objects (duplicate_event) and an object whose hash was not read or a listing that failed (adapter_unknown). The governor path that offers it is S7a's"
     },
     {
       "id": "ctl-remote-writes-illegal-transition",
@@ -1935,54 +2445,34 @@
       "reason": "plan 4.3 S4: the path that ships this control refuses rule_register_shape through rule_register.py; the module itself is a library or a check CLI that prints no code a seed could name"
     },
     {
-      "id": "ctl-run-4-skill-pins",
-      "requirement": "RUN-4",
-      "module": "core/skill_pins.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_skill_pins.py::SeedTest::test_a_drifted_source_is_refused_and_nothing_is_copied",
+      "id": "ctl-sto-1-sandbox",
+      "requirement": "STO-1",
+      "module": "core/sandbox.py",
+      "owner_step": "S10",
+      "acceptance_test": "core/tests/test_sandbox.py::DryRunTest::test_a_remote_write_is_refused_before_the_adapter_runs",
       "codes": [],
-      "raises": "PinRefused",
-      "reason": "plan 4.3 S7a: the child home is seeded at dispatch; a drifted or missing source refuses by PinRefused, a typed exception with a message and no code"
+      "raises": "SandboxRefused",
+      "reason": "plan 4.3 S10: the launch preflight and argv wrappers are the launchers a dry run goes through; the sandbox refuses by SandboxRefused with a message"
     },
     {
-      "id": "ctl-run-4-verifier-env-allowlist",
-      "requirement": "RUN-4",
-      "module": "harnesses/kimi-code/runner/runner.py",
+      "id": "ctl-sto-4-scan-engine",
+      "requirement": "STO-4",
+      "module": "core/scan_engine.py",
       "owner_step": "S7a",
-      "acceptance_test": "harnesses/kimi-code/runner/tests/test_m1_lite.py::A05bVerifierEnvAllowlist::test_an_inherited_variable_does_not_reach_the_verifier",
-      "reason": "plan 4.3 S7a wires the runner and its verifier (RUN-4): the verifier gets an allowlist, not os.environ, but the runner has no check CLI that prints a code a seed could name",
+      "acceptance_test": "core/tests/test_scan_engine.py::FileScanTest::test_one_unreadable_file_fails_the_scan_with_counts",
       "codes": [],
-      "raises": "a typed exception named in its reason"
+      "raises": "PolicyRefused",
+      "reason": "plan 4.3 S7a: the engine runs inside the governor's custody and dispatch checks; an unreadable file fails the scan with counts, refused by PolicyRefused with a message"
     },
     {
-      "id": "ctl-s2-if-closed-codes",
-      "requirement": "S2-IF",
-      "module": "core/interfaces.py",
+      "id": "ctl-sto-6-data-policy",
+      "requirement": "STO-6",
+      "module": "core/scan_engine.py",
       "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_interfaces.py::DocumentationTest::test_a_code_outside_the_list_cannot_be_raised",
+      "acceptance_test": "core/tests/test_data_policy.py::PolicyPairTest::test_fail_closed_policy_blocks",
       "codes": [],
-      "raises": "ValueError",
-      "reason": "the closed code list refuses a code it does not hold with ValueError at construction; the module's CLI only prints the list, and the refusal ships through the adapters the governor runs (plan 4.3 S7a)"
-    },
-    {
-      "id": "ctl-s2-if-contract-suite",
-      "requirement": "S2-IF",
-      "module": "core/contract_suite.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_contract_suite.py::StubModeTest::test_every_stub_refuses_in_stub_mode",
-      "codes": [],
-      "raises": "InterfaceRefused",
-      "reason": "plan 4.3 S7a: the governor runs the suite against every adapter it loads; a stub that returns where it must raise is refused by InterfaceRefused, and the suite has no CLI of its own"
-    },
-    {
-      "id": "ctl-scope-gate",
-      "requirement": "S0",
-      "module": "scripts/scope_gate.sh",
-      "owner_step": "S4",
-      "acceptance_test": "core/tests/test_control_registration.py::ScopeGate::test_it_passes_the_tree_and_refuses_a_planted_string",
-      "reason": "a shell check the scan now sees (it ends `exit $fail`): the gate refuses an org-specific or other-harness string. A registry entry is a python module with a __main__ guard, so the row waits on a wrapper or a code; CI runs it as its step",
-      "codes": [],
-      "raises": "a typed exception named in its reason"
+      "raises": "PolicyRefused",
+      "reason": "plan 4.3 S7a: dispatch refuses a target whose config is invalid (STO-7) and writes are gated there; a failing policy is PolicyRefused"
     },
     {
       "id": "ctl-seed-runner-freeze-shape",
@@ -2051,6 +2541,52 @@
       "reason": "plan 4.3 S7a: the path that ships this control refuses request_invalid through core/session_import.py; the module is a library and its refusal is the code the row names"
     },
     {
+      "id": "ctl-run-4-skill-pins",
+      "requirement": "RUN-4",
+      "module": "core/skill_pins.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_skill_pins.py::SeedTest::test_a_drifted_source_is_refused_and_nothing_is_copied",
+      "codes": [],
+      "raises": "PinRefused",
+      "reason": "plan 4.3 S7a: the child home is seeded at dispatch; a drifted or missing source refuses by PinRefused, a typed exception with a message and no code"
+    },
+    {
+      "id": "ctl-ab-compare",
+      "requirement": "AB-1",
+      "module": "core/sprint_ab.py",
+      "owner_step": "S11-inc",
+      "codes": [
+        "attempt_data_missing",
+        "attempt_disagrees",
+        "host_incomplete",
+        "host_invalid",
+        "pinned_summary_invalid",
+        "pinned_summary_missing",
+        "run_elsewhere",
+        "run_incomplete",
+        "run_invalid",
+        "run_manifest_differs",
+        "spec_invalid",
+        "waiver_invalid"
+      ],
+      "acceptance_test": "core/tests/test_ab_refusals.py::SprintAb::test_spec_invalid_a_spec_without_a_repository",
+      "reason": "no seed: it reads a repository and the host's runs; its codes are shown by tests",
+      "code_tests": {
+        "spec_invalid": "core/tests/test_ab_refusals.py::SprintAb::test_spec_invalid_a_spec_without_a_repository",
+        "run_incomplete": "core/tests/test_ab_refusals.py::SprintAb::test_run_incomplete_a_report_without_a_field",
+        "run_invalid": "core/tests/test_ab_refusals.py::SprintAb::test_run_invalid_a_report_with_an_unknown_result",
+        "run_elsewhere": "core/tests/test_ab_refusals.py::SprintAb::test_run_elsewhere_a_report_of_another_tree",
+        "run_manifest_differs": "core/tests/test_ab_refusals.py::SprintAb::test_run_manifest_differs_a_report_of_another_manifest",
+        "host_invalid": "core/tests/test_ab_refusals.py::SprintAb::test_host_invalid_a_run_file_without_a_list",
+        "host_incomplete": "core/tests/test_ab_refusals.py::SprintAb::test_host_incomplete_a_run_list_that_is_cut_off",
+        "attempt_data_missing": "core/tests/test_ab_refusals.py::SprintAb::test_attempt_data_missing_an_attempt_that_was_not_saved",
+        "attempt_disagrees": "core/tests/test_ab_refusals.py::SprintAb::test_attempt_disagrees_a_saved_attempt_that_is_not_the_list",
+        "pinned_summary_missing": "core/tests/test_ab_refusals.py::SprintAb::test_pinned_summary_missing_no_saved_summary",
+        "pinned_summary_invalid": "core/tests/test_ab_refusals.py::SprintAb::test_pinned_summary_invalid_a_summary_that_is_not_there",
+        "waiver_invalid": "core/tests/test_ab_refusals.py::SprintAb::test_waiver_invalid_a_waiver_row_without_an_item"
+      }
+    },
+    {
       "id": "ctl-state-commands-adapter-unknown",
       "requirement": "LED-2",
       "module": "core/state_commands.py",
@@ -2117,6 +2653,17 @@
       ],
       "acceptance_test": "core/tests/test_state_commands.py::Queue::test_a_bad_file_among_good_ones_does_not_stop_the_tick",
       "reason": "plan 4.3 S7a: the path that ships this control refuses stale_revision through core/state_commands.py; the module is a library and its refusal is the code the row names"
+    },
+    {
+      "id": "ctl-led-1-schema-version",
+      "requirement": "LED-1",
+      "module": "core/state_schema.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_state_schema.py::VersionTest::test_a_newer_file_refuses_to_open",
+      "reason": "plan 4.3 S7a: a governor of another schema version refuses to start; the file is frozen at S2-IF, so no CONTROLS marker can be added to it",
+      "codes": [
+        "schema_newer"
+      ]
     },
     {
       "id": "ctl-state-schema-illegal-transition",
@@ -2240,6 +2787,17 @@
       "reason": "plan 4.3 S7a: the path that ships this control refuses upgrade_required through state_schema.py; the module itself is a library or a check CLI that prints no code a seed could name"
     },
     {
+      "id": "ctl-led-2-state-service",
+      "requirement": "LED-2",
+      "module": "core/state_service.py",
+      "owner_step": "S7a",
+      "acceptance_test": "core/tests/test_state_service.py::EnvelopeTest::test_a_request_carrying_a_negative_revision_is_a_stale_request",
+      "reason": "plan 4.3 S7a: the state service refuses a request whose register revision is negative \u2014 one the register never had \u2014 as a stale request before the governor acts; the comparison with the current revision is the governor's, which is why this stays pending. The service is a library with no check CLI",
+      "codes": [
+        "stale_revision"
+      ]
+    },
+    {
       "id": "ctl-state-service-answer-not-bound",
       "requirement": "LED-2",
       "module": "core/state_service.py",
@@ -2330,36 +2888,6 @@
       "reason": "plan 4.3 S7a: the path that ships this control refuses stale_revision through core/state_service.py; the module is a library and its refusal is the code the row names"
     },
     {
-      "id": "ctl-sto-1-quota",
-      "requirement": "STO-1",
-      "module": "core/quota.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_quota.py::TickTest::test_an_over_quota_class_pauses_in_one_tick",
-      "codes": [],
-      "raises": "QuotaRefused",
-      "reason": "plan 4.3 S7a: the tick that pauses dispatch is the governor's; the quota module refuses by QuotaRefused with a message and no code"
-    },
-    {
-      "id": "ctl-sto-1-release-lock",
-      "requirement": "STO-1",
-      "module": "scripts/lock_release.py",
-      "owner_step": "S7a",
-      "acceptance_test": "scripts/tests/test_lock_release.py::ReleaseLockTest::test_locked_file_is_refused",
-      "reason": "plan 3.5 and 4.3 S7a: the governor's installer runs the release lock; its probe records refused-or-possible (plan 3.1), which is not a code",
-      "codes": [],
-      "raises": "a typed exception named in its reason"
-    },
-    {
-      "id": "ctl-sto-1-sandbox",
-      "requirement": "STO-1",
-      "module": "core/sandbox.py",
-      "owner_step": "S10",
-      "acceptance_test": "core/tests/test_sandbox.py::DryRunTest::test_a_remote_write_is_refused_before_the_adapter_runs",
-      "codes": [],
-      "raises": "SandboxRefused",
-      "reason": "plan 4.3 S10: the launch preflight and argv wrappers are the launchers a dry run goes through; the sandbox refuses by SandboxRefused with a message"
-    },
-    {
       "id": "ctl-sto-1-sweeper",
       "requirement": "STO-1",
       "module": "core/sweeper.py",
@@ -2368,117 +2896,6 @@
       "codes": [],
       "raises": "SweepRefused",
       "reason": "plan 4.3 S7a: the sweep runs in the governor's tick; an undeletable path fails it with a count, refused by SweepRefused with a message"
-    },
-    {
-      "id": "ctl-sto-1-write-allowlist",
-      "requirement": "STO-1",
-      "module": "core/paths.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_paths.py::PathResolveTest::test_out_of_root_write_is_refused",
-      "codes": [],
-      "raises": "PathRefused",
-      "reason": "plan 4.3 S7a: the governor's dispatch is the shipped path an agent write takes; the resolver refuses by PathRefused, and `--probe` records refused-or-possible rather than a code"
-    },
-    {
-      "id": "ctl-sto-2-leases",
-      "requirement": "STO-2",
-      "module": "core/lease_store.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_lease_store.py::RemoteWrite::test_a_second_holder_is_refused",
-      "reason": "plan 4.3 S7a: leases are taken by the governor's dispatch; the module is a library",
-      "codes": [
-        "lease_held"
-      ]
-    },
-    {
-      "id": "ctl-sto-3-custody-writes",
-      "requirement": "STO-3",
-      "module": "core/paths.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_paths.py::PathResolveTest::test_custody_delete_and_overwrite_refused",
-      "codes": [],
-      "raises": "PathRefused",
-      "reason": "plan 4.3 S7a: custody writes are refused on the governor's and the state service's write path; a delete or overwrite is PathRefused"
-    },
-    {
-      "id": "ctl-sto-4-child-home-credentials",
-      "requirement": "STO-4",
-      "module": "harnesses/kimi-code/delegate/delegate.py",
-      "owner_step": "S7a",
-      "acceptance_test": "harnesses/kimi-code/delegate/tests/test_delegate.py::TestCredentialSeed::test_credentials_are_not_copied",
-      "reason": "plan 4.3 S7a seeds the child home at dispatch; operator credentials are left out and the seed records that, but the delegate CLI prints no refusal code for a seed to name",
-      "codes": [],
-      "raises": "a typed exception named in its reason"
-    },
-    {
-      "id": "ctl-sto-4-detached-spec-secret",
-      "requirement": "STO-4",
-      "module": "harnesses/kimi-code/delegate/delegate.py",
-      "owner_step": "S7a",
-      "acceptance_test": "harnesses/kimi-code/delegate/tests/test_delegate.py::TestDetachSpecEnv::test_a_secret_in_the_child_env_refuses_the_detached_dispatch",
-      "reason": "plan 4.3 S7a wires the delegate's dispatch; the child env is scanned before detach_spec.json is written and a hit refuses the dispatch, but the delegate CLI prints no refusal code and a seed cannot enter through it",
-      "codes": [],
-      "raises": "a typed exception named in its reason"
-    },
-    {
-      "id": "ctl-sto-4-incident-store",
-      "requirement": "STO-4",
-      "module": "core/incidents_store.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_incidents_store.py::MigratedTest::test_custody_for_a_blocked_lane_is_refused",
-      "codes": [],
-      "raises": "StoreUnreadable",
-      "reason": "plan 4.3 S7a: the incident store refuses custody for a lane an incident blocks, on the governor's path; the store refuses by StoreUnreadable where it cannot read, with a message and no code"
-    },
-    {
-      "id": "ctl-sto-4-incidents",
-      "requirement": "STO-4",
-      "module": "core/incidents.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_incidents.py::IncidentLifecycleTest::test_custody_for_the_blocked_lane_is_refused",
-      "codes": [],
-      "raises": "LaneBlocked",
-      "reason": "plan 4.3 S7a: the incident blocks custody on the governor's path; the refusal is LaneBlocked, a typed exception with a message and no code"
-    },
-    {
-      "id": "ctl-sto-4-scan-engine",
-      "requirement": "STO-4",
-      "module": "core/scan_engine.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_scan_engine.py::FileScanTest::test_one_unreadable_file_fails_the_scan_with_counts",
-      "codes": [],
-      "raises": "PolicyRefused",
-      "reason": "plan 4.3 S7a: the engine runs inside the governor's custody and dispatch checks; an unreadable file fails the scan with counts, refused by PolicyRefused with a message"
-    },
-    {
-      "id": "ctl-sto-6-data-policy",
-      "requirement": "STO-6",
-      "module": "core/scan_engine.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_data_policy.py::PolicyPairTest::test_fail_closed_policy_blocks",
-      "codes": [],
-      "raises": "PolicyRefused",
-      "reason": "plan 4.3 S7a: dispatch refuses a target whose config is invalid (STO-7) and writes are gated there; a failing policy is PolicyRefused"
-    },
-    {
-      "id": "ctl-sto-6-outbound-gate",
-      "requirement": "STO-6",
-      "module": "core/outbound_gate.py",
-      "owner_step": "S5",
-      "acceptance_test": "core/tests/test_outbound_gate.py::Policy::test_a_fail_closed_policy_blocks_and_a_permitting_one_passes",
-      "codes": [],
-      "raises": "OutboundGateRefused",
-      "reason": "plan 4.3 S5: the remote gate is the bar's, where a write is approved or refused before it leaves; the gate refuses by OutboundGateRefused, and its codes are the policy's, not a CLI's"
-    },
-    {
-      "id": "ctl-sto-6-outbound-stub",
-      "requirement": "STO-6",
-      "module": "core/outbound_scan.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_outbound_scan.py::StubTest::test_stub_refuses_every_write",
-      "codes": [],
-      "raises": "OutboundRefused",
-      "reason": "plan 4.3 S7a: the stub was S1a's fail-closed seam; it refuses every write by OutboundRefused, and the engine that replaces it ships behind the governor's adapters"
     },
     {
       "id": "ctl-traceability-contract-unreadable",
@@ -2693,513 +3110,163 @@
       ]
     },
     {
-      "id": "ctl-owner-input-request-invalid",
-      "requirement": "LED-6",
-      "module": "core/owner_input.py",
+      "id": "ctl-sto-4-child-home-credentials",
+      "requirement": "STO-4",
+      "module": "harnesses/kimi-code/delegate/delegate.py",
       "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_input.py::Attribution::test_a_recorded_prompt_is_idempotent_then_refused_with_other_text",
-      "reason": "SES-1: a governor prompt is kind prompt or steer; another word is a request_invalid, so a notice cannot enter the prompt record.",
-      "codes": [
-        "request_invalid"
-      ]
+      "acceptance_test": "harnesses/kimi-code/delegate/tests/test_delegate.py::TestCredentialSeed::test_credentials_are_not_copied",
+      "reason": "plan 4.3 S7a seeds the child home at dispatch; operator credentials are left out and the seed records that, but the delegate CLI prints no refusal code for a seed to name",
+      "codes": [],
+      "raises": "a typed exception named in its reason"
     },
     {
-      "id": "ctl-owner-input-request-not-bound",
-      "requirement": "LED-6",
-      "module": "core/owner_input.py",
+      "id": "ctl-sto-4-detached-spec-secret",
+      "requirement": "STO-4",
+      "module": "harnesses/kimi-code/delegate/delegate.py",
       "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_input.py::Attribution::test_mark_unread_names_an_unknown_id",
-      "reason": "LED-6 R8: an unread reason hangs from a message of that session; an id the session does not hold is request_not_bound, not a stored reason.",
-      "codes": [
-        "request_not_bound"
-      ]
+      "acceptance_test": "harnesses/kimi-code/delegate/tests/test_delegate.py::TestDetachSpecEnv::test_a_secret_in_the_child_env_refuses_the_detached_dispatch",
+      "reason": "plan 4.3 S7a wires the delegate's dispatch; the child env is scanned before detach_spec.json is written and a hit refuses the dispatch, but the delegate CLI prints no refusal code and a seed cannot enter through it",
+      "codes": [],
+      "raises": "a typed exception named in its reason"
     },
     {
-      "id": "ctl-owner-input-argument-missing",
-      "requirement": "LED-6",
-      "module": "core/owner_input.py",
+      "id": "ctl-ctl-4-host-gate",
+      "requirement": "CTL-4",
+      "module": "harnesses/kimi-code/hooks/proctor_advancement_gate.ps1",
       "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_input.py::Store::test_a_closed_connection_refuses",
-      "reason": "plan 4.3 S7a: a closed connection refuses before anything is read, so no capture silently succeeds against no store.",
-      "codes": [
-        "argument_missing"
-      ]
+      "acceptance_test": "harnesses/kimi-code/loop/tests/test_loop.py::HookTestCase::test_installed_gate_returns_a_decision",
+      "codes": [],
+      "raises": "exit status",
+      "reason": "the plan's S7a row does not name this hook: the link is mine \u2014 the hook is what the per-lane durable session host of 4.3 S7a runs before a spawn. It refuses by exit status, not a code, and is not a python CLI"
     },
     {
-      "id": "ctl-owner-input-lock-held",
-      "requirement": "LED-6",
-      "module": "core/owner_input.py",
+      "id": "ctl-run-4-verifier-env-allowlist",
+      "requirement": "RUN-4",
+      "module": "harnesses/kimi-code/runner/runner.py",
       "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_input.py::Store::test_a_locked_store_is_lock_held",
-      "reason": "plan 4.3 S7a: a busy trace store is lock_held (the retryable refusal), not a lost message.",
-      "codes": [
-        "lock_held"
-      ]
+      "acceptance_test": "harnesses/kimi-code/runner/tests/test_m1_lite.py::A05bVerifierEnvAllowlist::test_an_inherited_variable_does_not_reach_the_verifier",
+      "reason": "plan 4.3 S7a wires the runner and its verifier (RUN-4): the verifier gets an allowlist, not os.environ, but the runner has no check CLI that prints a code a seed could name",
+      "codes": [],
+      "raises": "a typed exception named in its reason"
     },
     {
-      "id": "ctl-owner-input-schema-refused",
-      "requirement": "LED-6",
-      "module": "core/owner_input.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_input.py::Store::test_a_control_store_is_not_a_trace_store",
-      "reason": "plan 4.3 S7a: a connection that is not a session trace store refuses schema_refused; it is never written into as if it were one.",
+      "id": "s6-a-closure-residual",
+      "requirement": "CLO-3",
+      "module": "packages/arguspilot/closure_residual.py",
+      "owner_step": "S6",
+      "acceptance_test": "packages/arguspilot/tests/test_closure_residual.py::Residual::test_an_unowned_residual_refuses_close",
       "codes": [
-        "schema_refused"
-      ]
-    },
-    {
-      "id": "ctl-owner-count-log-missing",
-      "requirement": "LED-6",
-      "module": "core/owner_count.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_count.py::Inputs::test_a_missing_log_refuses",
-      "reason": "LED-6 R9: the count is an independent reader; a log that is not there refuses rather than counting zero. S11-inc renders the pass it feeds.",
-      "codes": [
-        "log_missing"
-      ]
-    },
-    {
-      "id": "ctl-owner-count-log-empty",
-      "requirement": "LED-6",
-      "module": "core/owner_count.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_count.py::Inputs::test_an_empty_log_refuses",
-      "reason": "LED-6 R9: an empty log is not zero owner messages; it refuses, so the pass cannot call it matched.",
-      "codes": [
-        "log_empty"
-      ]
-    },
-    {
-      "id": "ctl-owner-count-log-unreadable",
-      "requirement": "LED-6",
-      "module": "core/owner_count.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_count.py::Inputs::test_a_line_that_is_not_json_refuses",
-      "reason": "LED-6 R9: a line that is not JSON refuses with its line number; the oracle never skips what it cannot read.",
-      "codes": [
-        "log_unreadable"
-      ]
-    },
-    {
-      "id": "ctl-owner-count-log-truncated",
-      "requirement": "LED-6",
-      "module": "core/owner_count.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_count.py::Inputs::test_a_half_last_line_is_named_not_counted",
-      "reason": "LED-6 R9 (custody item 5): a half last line is truncated, so the count does not silently miss the message it holds.",
-      "codes": [
-        "log_truncated"
-      ]
-    },
-    {
-      "id": "ctl-owner-count-log-locked",
-      "requirement": "LED-6",
-      "module": "core/owner_count.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_count.py::Inputs::test_a_locked_log_is_lock_held",
-      "reason": "LED-6 R9 (custody item 5): a locked log is lock_locked's named answer; it is not read as empty and not counted as zero.",
-      "codes": [
-        "log_locked"
-      ]
-    },
-    {
-      "id": "ctl-owner-count-log-refused",
-      "requirement": "LED-6",
-      "module": "core/owner_count.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_count.py::Inputs::test_a_log_reached_through_a_junction_is_refused",
-      "reason": "LED-6 R9: the oracle refuses a log reached through a reparse point, so it never counts another session's messages.",
-      "codes": [
-        "log_refused"
-      ]
-    },
-    {
-      "id": "ctl-owner-count-log-changed-during-copy",
-      "requirement": "LED-6",
-      "module": "core/owner_count.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_count.py::Custody::test_a_log_that_changes_while_it_is_copied_is_named",
-      "reason": "LED-6 R9 (custody): a log that moves under the copy is named, so the custody file is never a mix of two lengths presented as one hash.",
-      "codes": [
-        "log_changed_during_copy"
-      ]
-    },
-    {
-      "id": "ctl-owner-count-custody-copy-exists",
-      "requirement": "LED-6",
-      "module": "core/owner_count.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_count.py::Custody::test_other_bytes_at_the_digest_name_are_not_overwritten",
-      "reason": "STO-1 custody is append-only: other bytes at the destination are refused, never overwritten, and the existing copy stays as it was.",
-      "codes": [
-        "custody_copy_exists"
-      ]
-    },
-    {
-      "id": "ctl-owner-count-custody-unwritable",
-      "requirement": "LED-6",
-      "module": "core/owner_count.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_count.py::Custody::test_a_destination_that_cannot_take_the_bytes_is_named",
-      "reason": "STO-1: a custody destination that cannot take the bytes is named, so a failed copy never reads as a completed one.",
-      "codes": [
-        "custody_unwritable"
-      ]
-    },
-    {
-      "id": "ctl-owner-count-custody-folder-changed",
-      "requirement": "LED-6",
-      "module": "core/owner_count.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_count.py::Folder::test_a_close_into_another_folder_is_refused_by_name",
-      "reason": "Point 2: the custody folder of a session is recorded in control.db before its first file; a close into another folder refuses by name and names the folder in force, so no file ever lands where the pass does not look.",
-      "codes": [
-        "custody_folder_changed"
-      ]
-    },
-    {
-      "id": "ctl-owner-count-request-id-reused",
-      "requirement": "LED-6",
-      "module": "core/owner_count.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_count.py::Custody::test_the_same_bytes_under_another_custody_root_are_refused",
-      "reason": "LED-6 R9: one copy of one byte string has one row; the same hash under another custody root is request_id_reused, not a second record.",
-      "codes": [
-        "request_id_reused"
-      ]
-    },
-    {
-      "id": "ctl-owner-count-request-not-bound",
-      "requirement": "LED-6",
-      "module": "core/owner_count.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_count.py::Store::test_a_session_that_is_not_imported_is_not_bound",
-      "reason": "SES-1 R21: a custody row hangs from an imported session (S2-P01); a session the register does not hold is request_not_bound.",
-      "codes": [
-        "request_not_bound"
-      ]
-    },
-    {
-      "id": "ctl-owner-count-request-invalid",
-      "requirement": "LED-6",
-      "module": "core/owner_count.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_count.py::Pass::test_a_lane_input_that_is_not_an_object_refuses",
-      "reason": "LED-6 R8: a lane input is an object naming its session and ids; anything else is request_invalid, so no coverage is inferred from nothing.",
-      "codes": [
-        "request_invalid"
-      ]
-    },
-    {
-      "id": "ctl-owner-count-argument-missing",
-      "requirement": "LED-6",
-      "module": "core/owner_count.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_count.py::Pass::test_a_session_without_an_id_refuses",
-      "reason": "LED-6 R8: a pass entry with no session id refuses; a session is never guessed from a path.",
-      "codes": [
-        "argument_missing"
-      ]
-    },
-    {
-      "id": "ctl-owner-count-lock-held",
-      "requirement": "LED-6",
-      "module": "core/owner_count.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_count.py::Store::test_a_locked_control_store_is_lock_held",
-      "reason": "plan 4.3 S7a: a busy control store is lock_held when the count row is written, so a copy is never reported as counted.",
-      "codes": [
-        "lock_held"
-      ]
-    },
-    {
-      "id": "ctl-owner-count-schema-refused",
-      "requirement": "LED-6",
-      "module": "core/owner_count.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_count.py::Store::test_a_control_store_that_is_not_a_control_store_refuses",
-      "reason": "plan 4.3 S7a: a control store of the wrong shape refuses; a missing count table never reads as no mismatch.",
-      "codes": [
-        "schema_refused"
-      ]
-    },
-    {
-      "id": "ctl-owner-input-request-id-reused",
-      "requirement": "LED-6",
-      "module": "core/owner_input.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_input.py::Repeat::test_another_session_is_refused",
-      "reason": "B9: a message id belongs to one session; a row stored for another session refuses, and a stored row is never rewritten with another session or hash.",
-      "codes": [
-        "request_id_reused"
-      ]
-    },
-    {
-      "id": "ctl-owner-count-log-rewritten",
-      "requirement": "LED-6",
-      "module": "core/owner_count.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_count.py::Custody::test_a_rewritten_log_is_named_and_both_copies_stay",
-      "reason": "B7: the newest custody copy must be a prefix of the new bytes; a log rewritten inside names both copies and keeps them, rather than a shrink.",
-      "codes": [
-        "log_rewritten"
-      ]
-    },
-    {
-      "id": "ctl-owner-count-copy-changed",
-      "requirement": "LED-6",
-      "module": "core/owner_count.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_count.py::Pass::test_a_replaced_custody_copy_is_named",
-      "reason": "B6: the pass hashes the custody file again; a file that does not hash to its recorded row is named, so the pass never counts a replaced copy.",
-      "codes": [
-        "copy_changed"
-      ]
-    },
-    {
-      "id": "ctl-host-log-log-missing",
-      "requirement": "LED-6",
-      "module": "core/host_log.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_missing_log_refuses",
-      "reason": "The log's own refusal: one reader, core/host_log.py, raises it for the capture and the coverage; the file is the only thing that refuses.",
-      "codes": [
-        "log_missing"
-      ]
-    },
-    {
-      "id": "ctl-host-log-log-empty",
-      "requirement": "LED-6",
-      "module": "core/host_log.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_an_empty_log_refuses",
-      "reason": "The log's own refusal: one reader, core/host_log.py, raises it for the capture and the coverage; the file is the only thing that refuses.",
-      "codes": [
-        "log_empty"
-      ]
-    },
-    {
-      "id": "ctl-host-log-log-unreadable",
-      "requirement": "LED-6",
-      "module": "core/host_log.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_record_that_is_not_an_object_refuses",
-      "reason": "The log's own refusal: one reader, core/host_log.py, raises it for the capture and the coverage; the file is the only thing that refuses.",
-      "codes": [
-        "log_unreadable"
-      ]
-    },
-    {
-      "id": "ctl-host-log-log-truncated",
-      "requirement": "LED-6",
-      "module": "core/host_log.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_half_last_line_is_read_to_its_last_full_line",
-      "reason": "The log's own refusal: one reader, core/host_log.py, raises it for the capture and the coverage; the file is the only thing that refuses.",
-      "codes": [
-        "log_truncated"
-      ]
-    },
-    {
-      "id": "ctl-host-log-log-locked",
-      "requirement": "LED-6",
-      "module": "core/host_log.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_locked_log_is_lock_held",
-      "reason": "The log's own refusal: one reader, core/host_log.py, raises it for the capture and the coverage; the file is the only thing that refuses.",
-      "codes": [
-        "log_locked"
-      ]
-    },
-    {
-      "id": "ctl-host-log-log-refused",
-      "requirement": "LED-6",
-      "module": "core/host_log.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_log_reached_through_a_junction_is_refused",
-      "reason": "The log's own refusal: one reader, core/host_log.py, raises it for the capture and the coverage; the file is the only thing that refuses.",
-      "codes": [
-        "log_refused"
-      ]
-    },
-    {
-      "id": "ctl-owner-coverage-log-empty",
-      "requirement": "LED-6",
-      "module": "core/host_log.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_an_empty_log_refuses",
-      "reason": "The log's own refusal moved to the one reader, core/host_log.py, which the capture and the coverage both use; the row is kept so the control is not dropped, and the code is raised there.",
-      "codes": [
-        "log_empty"
-      ]
-    },
-    {
-      "id": "ctl-owner-coverage-log-missing",
-      "requirement": "LED-6",
-      "module": "core/host_log.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_missing_log_refuses",
-      "reason": "The log's own refusal moved to the one reader, core/host_log.py, which the capture and the coverage both use; the row is kept so the control is not dropped, and the code is raised there.",
-      "codes": [
-        "log_missing"
-      ]
-    },
-    {
-      "id": "ctl-owner-coverage-log-refused",
-      "requirement": "LED-6",
-      "module": "core/host_log.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_log_reached_through_a_junction_is_refused",
-      "reason": "The log's own refusal moved to the one reader, core/host_log.py, which the capture and the coverage both use; the row is kept so the control is not dropped, and the code is raised there.",
-      "codes": [
-        "log_refused"
-      ]
-    },
-    {
-      "id": "ctl-owner-coverage-log-unreadable",
-      "requirement": "LED-6",
-      "module": "core/host_log.py",
-      "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_owner_input.py::Capture::test_a_record_that_is_not_an_object_refuses",
-      "reason": "The log's own refusal moved to the one reader, core/host_log.py, which the capture and the coverage both use; the row is kept so the control is not dropped, and the code is raised there.",
-      "codes": [
-        "log_unreadable"
-      ]
-    },
-    {
-      "id": "ctl-loop-state-store-refusals",
-      "requirement": "LED-1",
-      "module": "core/loop_state.py",
-      "owner_step": "S7a",
-      "codes": [
-        "argument_missing",
-        "lock_held",
-        "request_invalid",
-        "schema_refused"
+        "store_unreadable",
+        "ticket_unknown",
+        "sources_incomplete",
+        "sources_not_given",
+        "residual_unowned",
+        "intent_not_open"
       ],
-      "acceptance_test": "core/tests/test_loop_state.py::ModeTest::test_a_root_without_a_marker_is_files_mode",
-      "reason": "plan 4.3 S7a: the governor's tick is the production caller of StateCommands with the loop's handlers; until it lands the handlers are a library whose store, argument, request and import-busy refusals have tests and no shipped entry point"
+      "reason": "the residual check reads seven stores and two network sources; its refusals are the words this row names and the test above drives them through the shipped entry point"
     },
     {
-      "id": "ctl-loop-clear-is-the-owners",
-      "requirement": "LED-1",
-      "module": "core/loop_state.py",
-      "owner_step": "S7a",
+      "id": "s6-a-closure-store-findings",
+      "requirement": "CLO-3",
+      "module": "packages/arguspilot/closure_store.py",
+      "owner_step": "S6",
+      "acceptance_test": "packages/arguspilot/tests/test_closure_store.py::Findings::test_a_finding_is_opened_and_closed_with_a_reason",
       "codes": [
-        "policy_refused"
+        "finding_exists",
+        "finding_unknown",
+        "finding_closed",
+        "finding_reason_missing"
       ],
-      "acceptance_test": "core/tests/test_loop_state.py::Job0AndGateTest::test_a_worker_or_the_governor_may_not_clear",
-      "reason": "plan 3.1/R20: one Windows login, so the role in the request and the path rule are the control, and a direct write is possible; the refusal runs only where a governor answers"
+      "reason": "the finding record is the same store module; a closed finding carries its reason and a second close is refused, and the code is the one the row names"
     },
     {
-      "id": "ctl-ab-compare",
+      "id": "s6-a-closure-store-record",
+      "requirement": "CLO-1",
+      "module": "packages/arguspilot/closure_store.py",
+      "owner_step": "S6",
+      "acceptance_test": "packages/arguspilot/tests/test_closure_store.py::Record::test_a_stale_revision_writes_nothing",
+      "codes": [
+        "closure_argument_missing",
+        "closure_store_unreadable",
+        "record_stale",
+        "record_unissued",
+        "record_undecodable",
+        "record_incomplete"
+      ],
+      "reason": "the closure record is the store's own module and its shipped CLI reads a control.db; a registry seed's file fixtures cannot build the store these refusals need"
+    },
+    {
+      "id": "s6-a-closure-verdict",
       "requirement": "AB-1",
-      "module": "core/sprint_ab.py",
-      "owner_step": "S11-inc",
+      "module": "packages/arguspilot/closure_verdict.py",
+      "owner_step": "S6",
+      "acceptance_test": "packages/arguspilot/tests/test_closure_verdict.py::Incomplete::test_incomplete_cannot_be_waived",
       "codes": [
-        "attempt_data_missing",
-        "attempt_disagrees",
-        "host_incomplete",
-        "host_invalid",
-        "pinned_summary_invalid",
-        "pinned_summary_missing",
-        "run_elsewhere",
-        "run_incomplete",
-        "run_invalid",
-        "run_manifest_differs",
-        "spec_invalid",
-        "waiver_invalid"
-      ],
-      "acceptance_test": "core/tests/test_ab_refusals.py::SprintAb::test_spec_invalid_a_spec_without_a_repository",
-      "reason": "no seed: it reads a repository and the host's runs; its codes are shown by tests",
-      "code_tests": {
-        "spec_invalid": "core/tests/test_ab_refusals.py::SprintAb::test_spec_invalid_a_spec_without_a_repository",
-        "run_incomplete": "core/tests/test_ab_refusals.py::SprintAb::test_run_incomplete_a_report_without_a_field",
-        "run_invalid": "core/tests/test_ab_refusals.py::SprintAb::test_run_invalid_a_report_with_an_unknown_result",
-        "run_elsewhere": "core/tests/test_ab_refusals.py::SprintAb::test_run_elsewhere_a_report_of_another_tree",
-        "run_manifest_differs": "core/tests/test_ab_refusals.py::SprintAb::test_run_manifest_differs_a_report_of_another_manifest",
-        "host_invalid": "core/tests/test_ab_refusals.py::SprintAb::test_host_invalid_a_run_file_without_a_list",
-        "host_incomplete": "core/tests/test_ab_refusals.py::SprintAb::test_host_incomplete_a_run_list_that_is_cut_off",
-        "attempt_data_missing": "core/tests/test_ab_refusals.py::SprintAb::test_attempt_data_missing_an_attempt_that_was_not_saved",
-        "attempt_disagrees": "core/tests/test_ab_refusals.py::SprintAb::test_attempt_disagrees_a_saved_attempt_that_is_not_the_list",
-        "pinned_summary_missing": "core/tests/test_ab_refusals.py::SprintAb::test_pinned_summary_missing_no_saved_summary",
-        "pinned_summary_invalid": "core/tests/test_ab_refusals.py::SprintAb::test_pinned_summary_invalid_a_summary_that_is_not_there",
-        "waiver_invalid": "core/tests/test_ab_refusals.py::SprintAb::test_waiver_invalid_a_waiver_row_without_an_item"
-      }
-    },
-    {
-      "id": "ctl-ab-git-half",
-      "requirement": "AB-1",
-      "module": "core/ab_git.py",
-      "owner_step": "S11-inc",
-      "codes": [
-        "baseline_invalid",
-        "baseline_missing",
-        "declaration_invalid",
-        "derived_invalid",
-        "empty_range",
-        "git_failed",
-        "manifest_invalid",
+        "store_unreadable",
+        "verdict_missing",
+        "verdict_undecodable",
         "manifest_missing",
-        "pinned_summary_invalid",
-        "spec_invalid"
+        "items_missing",
+        "item_not_compared",
+        "items_all_same",
+        "item_unwaived",
+        "item_undeclared_change",
+        "waiver_not_owner",
+        "incomplete_is_no_verdict"
       ],
-      "acceptance_test": "core/tests/test_ab_refusals.py::GitHalf::test_manifest_missing_no_manifest_at_either_end",
-      "reason": "no seed: it reads a repository and the host's runs; its codes are shown by tests",
-      "code_tests": {
-        "spec_invalid": "core/tests/test_ab_refusals.py::GitHalf::test_spec_invalid_a_ref_with_a_line_break",
-        "git_failed": "core/tests/test_ab_refusals.py::GitHalf::test_git_failed_a_folder_that_is_not_a_repository",
-        "empty_range": "core/tests/test_ab_refusals.py::GitHalf::test_empty_range_base_and_head_are_one_commit",
-        "manifest_missing": "core/tests/test_ab_refusals.py::GitHalf::test_manifest_missing_no_manifest_at_either_end",
-        "manifest_invalid": "core/tests/test_ab_refusals.py::GitHalf::test_manifest_invalid_a_manifest_without_a_suite",
-        "baseline_missing": "core/tests/test_ab_refusals.py::GitHalf::test_baseline_missing_a_head_without_one",
-        "baseline_invalid": "core/tests/test_ab_refusals.py::GitHalf::test_baseline_invalid_a_baseline_that_is_not_an_object",
-        "derived_invalid": "core/tests/test_ab_refusals.py::GitHalf::test_derived_invalid_a_derived_list_that_is_not_json",
-        "declaration_invalid": "core/tests/test_ab_refusals.py::GitHalf::test_declaration_invalid_a_row_without_a_test",
-        "pinned_summary_invalid": "core/tests/test_ab_refusals.py::GitHalf::test_pinned_summary_invalid_a_summary_without_its_lists"
-      }
+      "reason": "the verdict reader answers over a control.db read through the ledger; no seed's files can build the store it refuses from, and the refusals are the words the row names"
     },
     {
-      "id": "ctl-ab-store",
-      "requirement": "AB-1",
-      "module": "core/ab_store.py",
-      "owner_step": "S11-inc",
-      "codes": [
-        "alias_run_missing",
-        "lock_held",
-        "run_differs",
-        "schema_refused",
-        "sprint_missing",
-        "verdict_differs"
-      ],
-      "acceptance_test": "core/tests/test_ab_refusals.py::Store::test_verdict_differs_a_used_id_with_another_content",
-      "reason": "no seed: it reads a repository and the host's runs; its codes are shown by tests",
-      "code_tests": {
-        "sprint_missing": "core/tests/test_ab_refusals.py::Store::test_sprint_missing_a_record_without_a_sprint",
-        "verdict_differs": "core/tests/test_ab_refusals.py::Store::test_verdict_differs_a_used_id_with_another_content",
-        "run_differs": "core/tests/test_ab_refusals.py::Store::test_run_differs_a_used_run_id_with_another_tree",
-        "alias_run_missing": "core/tests/test_ab_refusals.py::Store::test_alias_run_missing_an_alias_of_a_run_that_was_never_stored",
-        "lock_held": "core/tests/test_ab_refusals.py::Store::test_lock_held_another_writer_holds_the_store",
-        "schema_refused": "core/tests/test_ab_refusals.py::Store::test_schema_refused_a_connection_that_cannot_begin"
-      }
+      "id": "ctl-count-floor",
+      "requirement": "S0",
+      "module": "scripts/check_baseline.py",
+      "owner_step": "S4",
+      "acceptance_test": "scripts/tests/test_check_baseline.py::CompareTest::test_fewer_tests_fails",
+      "codes": [],
+      "raises": "exit status",
+      "reason": "the suite floor: a run below the committed count, or one that gains a skip or runs nothing, fails. The CLI prints the violated suite and exits 1 with no refusal code; its file is one the pinned check owns"
     },
     {
-      "id": "ctl-ab-cli",
-      "requirement": "AB-1",
-      "module": "core/ab_cli.py",
-      "owner_step": "S11-inc",
+      "id": "ctl-count-tests-count-undecidable",
+      "requirement": "CTL-1",
+      "module": "scripts/count_tests.py",
+      "owner_step": "S4",
       "codes": [
-        "record_invalid",
-        "store_missing",
-        "waiver_invalid"
+        "count_undecidable"
       ],
-      "acceptance_test": "core/tests/test_ab_refusals.py::CommandLine::test_store_missing_a_path_that_is_not_a_store",
-      "reason": "no seed: it reads a repository and the host's runs; its codes are shown by tests",
-      "code_tests": {
-        "store_missing": "core/tests/test_ab_refusals.py::CommandLine::test_store_missing_a_path_that_is_not_a_store",
-        "waiver_invalid": "core/tests/test_ab_refusals.py::CommandLine::test_waiver_invalid_a_waiver_argument_without_a_source",
-        "record_invalid": "core/tests/test_ab_refusals.py::CommandLine::test_waiver_invalid_a_waiver_argument_without_a_source"
-      }
+      "acceptance_test": "scripts/tests/test_count_tests.py::Table::test_the_review_odd_cases",
+      "reason": "plan 4.3 S4 (CTL-1, the count floor): the command is shipped by S-CNT, which is no step of the plan, so the row names S4, the step that runs the counter as a control; a test file the loader cannot decide is refused by name, never counted"
+    },
+    {
+      "id": "ctl-count-tests-suite-unlisted",
+      "requirement": "CTL-1",
+      "module": "scripts/count_tests.py",
+      "owner_step": "S4",
+      "codes": [
+        "suite_unlisted"
+      ],
+      "acceptance_test": "scripts/tests/test_count_tests.py::Controlled::test_an_unlisted_suite_is_refused_on_write",
+      "reason": "plan 4.3 S4 (CTL-1, the count floor): shipped by S-CNT, run by S4; a test directory the baseline does not list is refused on --write, so a new suite cannot enter the count unnoticed"
+    },
+    {
+      "id": "ctl-sto-1-release-lock",
+      "requirement": "STO-1",
+      "module": "scripts/lock_release.py",
+      "owner_step": "S7a",
+      "acceptance_test": "scripts/tests/test_lock_release.py::ReleaseLockTest::test_locked_file_is_refused",
+      "reason": "plan 3.5 and 4.3 S7a: the governor's installer runs the release lock; its probe records refused-or-possible (plan 3.1), which is not a code",
+      "codes": [],
+      "raises": "a typed exception named in its reason"
+    },
+    {
+      "id": "ctl-scope-gate",
+      "requirement": "S0",
+      "module": "scripts/scope_gate.sh",
+      "owner_step": "S4",
+      "acceptance_test": "core/tests/test_control_registration.py::ScopeGate::test_it_passes_the_tree_and_refuses_a_planted_string",
+      "reason": "a shell check the scan now sees (it ends `exit $fail`): the gate refuses an org-specific or other-harness string. A registry entry is a python module with a __main__ guard, so the row waits on a wrapper or a code; CI runs it as its step",
+      "codes": [],
+      "raises": "a typed exception named in its reason"
     }
   ]
 }
