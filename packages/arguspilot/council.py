@@ -638,14 +638,13 @@ def _chair_from(case, item, final_sha):
 
 
 def _expect(document, record):
-    """A recorded case may state what its own replay must show. The runner
-    counts its rounds and calls; a disagreement is a typed refusal, so a case
-    cannot pass by trusting its own number."""
+    """A replayed case must state what its own replay shows. The runner counts
+    its rounds and calls; a disagreement is a typed refusal, so a case cannot
+    pass by trusting its own number or by leaving the check out."""
     expected = document.get("expected")
-    if expected is None:
-        return
     if not isinstance(expected, dict):
-        _refuse(COUNCIL_REPLAY_MISMATCH, "expected is an object")
+        _refuse(COUNCIL_REPLAY_MISMATCH,
+                "a replayed case states the numbers its replay must show")
     known = {"rounds": record["rounds_run"], "calls": record["calls"],
              "verdict": record["verdict"], "action": record["action"],
              "extra_read": record["extra_read"] is not None}

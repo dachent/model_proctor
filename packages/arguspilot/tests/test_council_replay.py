@@ -174,6 +174,17 @@ class Cli(unittest.TestCase):
         self.assertEqual(json.loads(run.stdout)["code"],
                          "council_replay_mismatch")
 
+    def test_a_case_that_states_no_expected_numbers_is_refused(self):
+        document = load(CLEAN)
+        document.pop("expected")
+        with tempfile.TemporaryDirectory(prefix="council-noexp-") as scratch:
+            path = Path(scratch) / "case.json"
+            path.write_text(json.dumps(document), encoding="utf-8")
+            run = run_module("council.py", "replay", "--case", str(path))
+            self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+            self.assertEqual(json.loads(run.stdout)["code"],
+                             "council_replay_mismatch")
+
 
 if __name__ == "__main__":
     unittest.main()
