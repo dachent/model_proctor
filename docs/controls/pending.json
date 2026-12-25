@@ -3569,6 +3569,28 @@
         "b_run_without_record": "scripts/tests/test_check_sprint_manifest.py::Record::test_a_finished_b_without_its_record_is_refused"
       },
       "reason": "the sprint's own manifest and the B run's record are read from a repository and the code host's runs, so no seed's files make them; the checks are shown by the tests above, one per leg, and the generator-digest control is the registered row of the same module; the lane is S11-s2, whose workflow work the plan runs as S11-inc"
+    },
+    {
+      "id": "ctl-plan-1-3-tags-only-harness",
+      "requirement": "MRG-4",
+      "module": "packages/arguspilot/bar/drift.py",
+      "owner_step": "S11-inc",
+      "codes": [
+        "tag_unrecorded"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_pend_bar_views.py::Drift::test_a_tag_no_harness_record_made_is_tag_unrecorded",
+      "reason": "moved back from live: the check exists (drift.Reader.tags, refused with tag_unrecorded) but no shipped path feeds it. The host interface states no tag list (core/interfaces.py is frozen, no CodeHost method lists tags) and the lease register records a tag lease with no reader that lists them, so the governor's drift read has no tags to compare. Plan line 109 (1.3, the lease register / one branch per ticket) is the mechanism; the read needs an interface version, and S11-inc is the step that carries it"
+    },
+    {
+      "id": "ctl-plan-1-3-duplicate-ticket",
+      "requirement": "LED-4",
+      "module": "packages/arguspilot/views.py",
+      "owner_step": "S6",
+      "codes": [
+        "duplicate_title"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_pend_bar_views.py::Propose::test_a_title_that_normalises_to_an_open_one_is_refused",
+      "reason": "moved back from live: the rule is built (views.propose refuses duplicate_title after normalising) but no shipped path creates a ticket, so nothing calls it. The frozen TrackerAdapter has comment, transition, publish_plan and set_field only, and core/ledger.create_ticket writes the harness's own ticket, not the tracker's. Plan line 422 (S6, the ported tracker module) is where a creation is added; until then the row is pending"
     }
   ]
 }

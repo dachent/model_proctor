@@ -162,5 +162,32 @@ class Gate(SceneCase):
         self.assert_refused("lock_held", dict(GATE_BODY, busy=True), GATE_BODY)
 
 
+class CliScene(unittest.TestCase):
+    """The bar's `receipts` verb keeps the hook's reader; the store's modes are
+    the store's own runner, and every scene removes the folder it made."""
+
+    CLI = os.path.join(REPO, "packages", "arguspilot", "bar", "cli.py")
+
+    def _scene_dirs(self):
+        root = tempfile.gettempdir()
+        return {name for name in os.listdir(root)
+                if name.startswith("bvh-scene-")}
+
+    def test_the_store_modes_go_through_the_store_runner(self):
+        before = self._scene_dirs()
+        tree = tempfile.mkdtemp(prefix="bvh-pend-")
+        with open(os.path.join(tree, "scene.json"), "w",
+                  encoding="utf-8") as handle:
+            json.dump(GOOD, handle)
+        done = subprocess.run(
+            [PYTHON, self.CLI, "receipts", "--scene",
+             os.path.join(tree, "scene.json")],
+            cwd=tree, capture_output=True, text=True, timeout=300)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('"issued"', done.stdout)
+        self.assertEqual(self._scene_dirs() - before, set(),
+                         "a scene left its temporary folder behind")
+
+
 if __name__ == "__main__":
     unittest.main()

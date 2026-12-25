@@ -47,7 +47,7 @@ for _path in (str(_REPO / "core"), str(Path(__file__).resolve().parent)):
 import state_service  # noqa: E402
 
 INTERFACE = "Views"
-CONTROLS = ("ctl-s9-tracker-unreadable", "ctl-plan-1-3-duplicate-ticket")
+CONTROLS = ("ctl-s9-tracker-unreadable",)
 SCHEMA = "bvh.views/1"
 #: A tracker state that is closed: a title may be reused, as the board reads it.
 CLOSED_STATES = ("DONE", "CLOSED", "CANCELLED", "CANCELED", "REJECTED")

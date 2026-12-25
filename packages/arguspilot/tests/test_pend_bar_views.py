@@ -65,6 +65,55 @@ PREPUSH_ARGS = ["prepush", "--root", "tree", "--paths", "paths.json",
                 "--denylist", "list.json"]
 
 
+def _git(folder, *argv):
+    done = subprocess.run(["git", "-C", folder] + list(argv),
+                          capture_output=True, text=True, timeout=120)
+    if done.returncode != 0:
+        raise AssertionError("git %s: %s" % (" ".join(argv), done.stderr))
+    return done.stdout
+
+
+class GitRepo:
+    """A real repository in a temporary folder, with one base commit."""
+
+    def __init__(self):
+        self.folder = tempfile.mkdtemp(prefix="bvh-pend-git-")
+        _git(self.folder, "init", "-q", "-b", "main")
+        _git(self.folder, "config", "user.email", "seed@example.invalid")
+        _git(self.folder, "config", "user.name", "seed")
+        self.write("README.md", "base\n")
+        self.write("secrets/keep.txt", "kept\n")
+        _git(self.folder, "add", "-A")
+        _git(self.folder, "commit", "-q", "-m", "base")
+
+    def write(self, name, text):
+        path = os.path.join(self.folder, name)
+        parent = os.path.dirname(path)
+        if parent and not os.path.isdir(parent):
+            os.makedirs(parent)
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+
+    def prepush_files(self, environ=None):
+        """The manifest, the workflow and a cheap step, as a project ships them."""
+        self.write("docs/ab/manifest.json", json.dumps(MANIFEST_FILE))
+        self.write(".github/workflows/ci.yml", WORKFLOW)
+        self.write(".bvh/prepush.json", json.dumps(PREPUSH_TWIN))
+        self.write("commit-denylist.json", json.dumps({"paths": ["secrets/"]}))
+
+    def run_prepush(self, argv=None):
+        argv = argv or ["prepush", "--root", ".", "--base", "main",
+                        "--denylist", "commit-denylist.json"]
+        done = subprocess.run([PYTHON, MANIFEST] + argv, cwd=self.folder,
+                              capture_output=True, text=True, timeout=300)
+        code = None
+        try:
+            code = json.loads((done.stdout or "").strip()).get("code") or None
+        except ValueError:
+            pass
+        return done.returncode, code, done.stdout or "", done.stderr or ""
+
+
 def prepush_files(paths, steps):
     return {"tree/docs/ab/manifest.json": json.dumps(MANIFEST_FILE),
             "tree/.github/workflows/ci.yml": WORKFLOW,
@@ -95,6 +144,59 @@ class Prepush(unittest.TestCase):
         self.assertEqual(status, 0, out + err)
         self.assertIn('"denylist"', out)
         self.assertIn("absent", out)
+
+    def test_a_list_that_cannot_be_read_is_refused(self):
+        files = prepush_files(["README.md"], PREPUSH_TWIN)
+        files["list.json"] = "{not json"
+        status, code, out, err = run_module(MANIFEST, PREPUSH_ARGS, files)
+        self.assertNotEqual(status, 0, out + err)
+        self.assertEqual(code, "denylist_unread", out + err)
+
+    def test_a_list_with_a_non_string_entry_is_refused(self):
+        files = prepush_files(["README.md"], PREPUSH_TWIN)
+        files["list.json"] = json.dumps({"paths": ["secrets/", 7]})
+        status, code, out, err = run_module(MANIFEST, PREPUSH_ARGS, files)
+        self.assertNotEqual(status, 0, out + err)
+        self.assertEqual(code, "denylist_unread", out + err)
+
+    def test_an_unreadable_paths_file_is_refused(self):
+        files = prepush_files(["README.md"], PREPUSH_TWIN)
+        files["paths.json"] = "{not json"
+        status, code, out, err = run_module(MANIFEST, PREPUSH_ARGS, files)
+        self.assertNotEqual(status, 0, out + err)
+        self.assertEqual(code, "paths_unread", out + err)
+
+
+class PrepushGit(unittest.TestCase):
+    """The added paths the push reads from git itself, against the base."""
+
+    def test_an_added_denied_file_is_commit_denied(self):
+        repo = GitRepo()
+        repo.prepush_files()
+        repo.write("secrets/id_rsa", "a key\n")
+        _git(repo.folder, "add", "secrets/id_rsa")
+        status, code, out, err = repo.run_prepush()
+        self.assertNotEqual(status, 0, out + err)
+        self.assertEqual(code, "commit_denied", out + err)
+
+    def test_a_rename_into_a_denied_folder_is_commit_denied(self):
+        repo = GitRepo()
+        repo.prepush_files()
+        repo.write("notes.txt", "notes\n")
+        _git(repo.folder, "add", "notes.txt")
+        _git(repo.folder, "commit", "-q", "-m", "notes")
+        _git(repo.folder, "mv", "notes.txt", "secrets/notes.txt")
+        status, code, out, err = repo.run_prepush()
+        self.assertNotEqual(status, 0, out + err)
+        self.assertEqual(code, "commit_denied", out + err)
+
+    def test_a_clean_commit_runs_the_plan(self):
+        repo = GitRepo()
+        repo.prepush_files()
+        repo.write("src/app.py", "print('ok')\n")
+        _git(repo.folder, "add", "src/app.py")
+        status, code, out, err = repo.run_prepush()
+        self.assertEqual(status, 0, out + err)
 
 
 SETTINGS = {"refs": {"main": [["required_approvals", "present",

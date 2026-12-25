@@ -956,6 +956,7 @@ def scene(argv=None):
                 pass
             holder.close()
         conn.close()
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 if __name__ == "__main__":

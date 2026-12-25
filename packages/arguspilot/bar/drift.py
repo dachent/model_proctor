@@ -41,8 +41,7 @@ import refusal  # noqa: E402
 
 INTERFACE = "Drift"
 #: The controls this module is the live implementation of (CTL-1).
-CONTROLS = ("ctl-mrg-4-restriction-drift",
-            "ctl-plan-1-3-tags-only-harness")
+CONTROLS = ("ctl-mrg-4-restriction-drift",)
 #: MRG-4: every 10 minutes and on webhook, not every tick (the rate budget).
 INTERVAL_S = 600
 #: R24: a failed read is tried three times within a minute, then once a minute.

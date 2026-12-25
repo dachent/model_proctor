@@ -17,6 +17,7 @@ import ast
 import json
 import os
 import sys
+import shutil
 import tempfile
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -99,6 +100,30 @@ def _text_file(path):
         return handle.read()
 
 
+def _added_paths(args):
+    """The commit's added paths: the file the caller names, or git's own answer."""
+    if not args.paths:
+        return manifest.added_paths(args.root, args.base)
+    try:
+        listed = _read_json(args.paths, "prepush")
+    except (OSError, ValueError):
+        raise manifest.ManifestRefused("paths_unread",
+                                       "%s cannot be read" % args.paths)
+    except refusal.BarRefused as exc:
+        raise manifest.ManifestRefused("paths_unread", str(exc))
+    if isinstance(listed, list):
+        paths = listed
+    elif isinstance(listed, dict) and isinstance(listed.get("paths"), list):
+        paths = listed["paths"]
+    else:
+        raise manifest.ManifestRefused(
+            "paths_unread", "%s is not a list of paths" % args.paths)
+    if any(not isinstance(one, str) or not one for one in paths):
+        raise manifest.ManifestRefused(
+            "paths_unread", "%s holds an entry that is not a path" % args.paths)
+    return tuple(paths)
+
+
 def cmd_prepush(args):
     try:
         body = _text_file(os.path.join(args.root, "docs", "ab", "manifest.json"))
@@ -118,14 +143,20 @@ def cmd_prepush(args):
         _emit({"ok": False, "code": reason.code, "reasons": [reason.as_dict()]})
         return EXIT_REFUSED
     entries, list_state, where = manifest.read_denylist(args.denylist)
-    added = ()
-    if args.paths:
-        try:
-            listed = _read_json(args.paths, "prepush")
-        except refusal.BarRefused:
-            listed = None
-        added = tuple(listed) if isinstance(listed, list) else tuple(
-            (listed or {}).get("paths") or ())
+    if list_state.startswith("unreadable"):
+        reason = refusal.make("denylist_unread", where,
+                              "the machine-local list is there and says %r"
+                              % list_state)
+        _emit({"ok": False, "code": reason.code, "reasons": [reason.as_dict()],
+               "denylist": {"where": where, "state": list_state}})
+        return EXIT_REFUSED
+    try:
+        added = _added_paths(args)
+    except manifest.ManifestRefused as exc:
+        reason = refusal.make("paths_unread", args.paths or args.root, exc)
+        _emit({"ok": False, "code": reason.code, "reasons": [reason.as_dict()],
+               "denylist": {"where": where, "state": list_state or "read"}})
+        return EXIT_REFUSED
     denied = manifest.denied(added, entries)
     problems = [refusal.make("commit_denied", path,
                              "the machine-local list names %r" % entry)
@@ -279,27 +310,25 @@ class _SceneHost:
         return type("P", (), {"head_sha": self.head})()
 
 
-def _receipt_of(row, index):
-    """The store's own builder, so a scene and the store agree on one receipt."""
-    import receipt_store
-    return receipt_store.scene_receipt(row, index)
-
-
 def cmd_receipts(args):
-    """The hook's receipt reader, or the store's own issue, over a scene."""
+    """The hook's receipt reader over a scene; a store mode is the store's own."""
+    import receipt_store
+    body = _read_json(args.scene, "receipts")
+    if not isinstance(body, dict):
+        raise refusal.BarRefused("receipts", ifc.REQUEST_INVALID,
+                                 "the scene is not an object")
+    mode = str(body.get("mode") or "read")
+    if mode != "read" or any(key in body
+                             for key in ("no_store", "issue_null", "busy",
+                                         "no_events")):
+        return receipt_store.scene(["--scene", args.scene])
     import sys as _sys
     _gov = os.path.join(_PKG, "gov")
     if _gov not in _sys.path:
         _sys.path.insert(0, _gov)
     import bar_hook
     import ledger as ledger_module
-    import receipt_store
-    body = _read_json(args.scene, "receipts")
-    if not isinstance(body, dict):
-        raise refusal.BarRefused("receipts", ifc.REQUEST_INVALID,
-                                 "the scene is not an object")
     folder, conn = _temp_store()
-    holder = None
     try:
         conn.execute(
             "INSERT OR IGNORE INTO tickets(key, title, state, opened_at, "
@@ -307,49 +336,6 @@ def cmd_receipts(args):
             ("PROJ-1", "a ticket", "CODING", "2026-12-21T00:00:00",
              "2026-12-21T00:00:00"))
         conn.commit()
-        store = receipt_store.ReceiptStore(ledger_module.Ledger(conn=conn))
-        mode = str(body.get("mode") or "read")
-        if body.get("busy"):
-            import sqlite3
-            holder = sqlite3.connect(os.path.join(folder, "control.db"),
-                                     timeout=0.1, isolation_level=None)
-            holder.execute("BEGIN IMMEDIATE")
-            holder.execute(
-                "INSERT INTO events(id, seq, at, kind, entity_type, entity_id, "
-                "actor, actor_role, revision_before, revision_after, payload, "
-                "prev_hash, chain_hash) VALUES('hold',0,'2026-12-21T00:00:00Z',"
-                "'hold','x','x','s5','governor',0,0,'{}','','')")
-        if body.get("no_events"):
-            conn.execute("DROP TABLE events")
-            conn.commit()
-        if body.get("no_store"):
-            conn.execute("DROP TABLE receipts")
-            conn.commit()
-            try:
-                store.read("R-1")                  # the store's own plumbing check
-            except Exception as exc:               # noqa: BLE001 - one refusal
-                _emit({"ok": False, "code": getattr(exc, "code",
-                                                    "adapter_unknown"),
-                       "detail": str(getattr(exc, "detail", ""))[:200]})
-                return EXIT_REFUSED
-        if body.get("issue_null"):
-            try:
-                store.issue(None)
-            except Exception as exc:               # noqa: BLE001 - one refusal
-                _emit({"ok": False, "code": getattr(exc, "code",
-                                                    "adapter_unknown")})
-                return EXIT_REFUSED
-        if mode == "issue":
-            for index, row in enumerate(body.get("receipts") or (), start=1):
-                try:
-                    store.issue(_receipt_of(row, index))
-                except Exception as exc:           # noqa: BLE001 - one refusal
-                    _emit({"ok": False,
-                           "code": getattr(exc, "code", "adapter_unknown"),
-                           "detail": str(getattr(exc, "detail", ""))[:200]})
-                    return EXIT_REFUSED
-            _emit({"ok": True, "issued": len(body.get("receipts") or ())})
-            return EXIT_OK
         head = str(body.get("head") or "a" * 40)
         scene_host = _SceneHost(head, body.get("tree"))
         reader = bar_hook._receipts_reader({}, conn, conn, scene_host, None)
@@ -366,13 +352,8 @@ def cmd_receipts(args):
         _emit({"ok": True, "receipts": "validated"})
         return EXIT_OK
     finally:
-        if holder is not None:
-            try:
-                holder.execute("ROLLBACK")
-            except Exception:                      # noqa: BLE001
-                pass
-            holder.close()
         conn.close()
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def cmd_drift(args):
@@ -417,6 +398,9 @@ def main(argv=None):
     push.add_argument("--run", dest="execute", action="store_true")
     push.add_argument("--paths", default=None,
                       help="the commit's added paths: a JSON list or {paths: []}")
+    push.add_argument("--base", default=None,
+                      help="the commit's base for git's own path read "
+                           "(default: the upstream, else origin/main)")
     push.add_argument("--denylist", default=None,
                       help="the machine-local list (default: paths.get('state'))")
     push.set_defaults(handler=cmd_prepush)

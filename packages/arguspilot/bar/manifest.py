@@ -161,8 +161,11 @@ def denylist_path(environ=None):
 def read_denylist(path=None, environ=None):
     """The list's entries, and whether a list was there at all.
 
-    A missing list is not a refusal: nothing is denied, and the report says so
-    (`denylist_absent`) rather than passing as if the list had been read.
+    Only a **missing** list is not a refusal: nothing is denied, and the report
+    says so (`absent`) rather than passing as if the list had been read. A list
+    that is there and cannot be read, or whose shape is not a list of paths
+    (an entry that is not a non-empty string included), is `unreadable:*` and
+    the caller refuses: a denylist nobody could read denies nothing on a guess.
     """
     where = path or denylist_path(environ)
     try:
@@ -174,9 +177,66 @@ def read_denylist(path=None, environ=None):
         return (), "unreadable:%s" % type(exc).__name__, str(where)
     if not isinstance(body, dict) or not isinstance(body.get("paths"), list):
         return (), "unreadable:shape", str(where)
-    entries = tuple(one for one in body["paths"]
-                    if isinstance(one, str) and one.strip())
-    return entries, "", str(where)
+    entries = body["paths"]
+    if any(not isinstance(one, str) or not one.strip() for one in entries):
+        return (), "unreadable:shape", str(where)
+    return tuple(one for one in entries), "", str(where)
+
+
+def added_paths(root, base=None):
+    """The paths a push adds against `base`: committed and staged, renames to.
+
+    One `git diff --cached` against the base compares the base with the index,
+    so a committed change and a staged one both count and an unstaged edit does
+    not. `-z --find-renames` keeps a path with a newline intact and reports a
+    rename's **target**, which is the path the commit adds. A git that errors is
+    a refusal: no path is a guess.
+    """
+    base = base or default_base(root)
+    command = ["git", "-C", root, "diff", "--cached", "--name-status", "-z",
+               "--find-renames", "--diff-filter=ACMR", str(base), "--"]
+    try:
+        done = subprocess.run(command, capture_output=True, text=True,
+                              timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ManifestRefused("paths_unread",
+                              "%s: %s" % (type(exc).__name__, exc))
+    if done.returncode != 0:
+        raise ManifestRefused(
+            "paths_unread", "git diff against %s: %s"
+            % (base, (done.stderr or done.stdout or "").strip()[-300:]))
+    fields = (done.stdout or "").split("\0")
+    out, index = [], 0
+    while index < len(fields):
+        status = fields[index].strip()
+        if not status:
+            index += 1
+            continue
+        if status[:1] in ("R", "C"):
+            target = fields[index + 2] if index + 2 < len(fields) else ""
+            out.append(target)
+            index += 3
+            continue
+        path = fields[index + 1] if index + 1 < len(fields) else ""
+        out.append(path)
+        index += 2
+    return tuple(one for one in out if one)
+
+
+def default_base(root):
+    """The base a push compares with: the upstream, else `origin/main`."""
+    for argv in (["rev-parse", "--abbrev-ref", "--symbolic-full-name",
+                  "@{upstream}"], ["rev-parse", "--verify", "origin/main"]):
+        try:
+            done = subprocess.run(["git", "-C", root] + argv,
+                                  capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ManifestRefused("paths_unread",
+                                  "%s: %s" % (type(exc).__name__, exc))
+        if done.returncode == 0 and (done.stdout or "").strip():
+            return done.stdout.strip()
+    raise ManifestRefused(
+        "paths_unread", "the push states no base: no upstream and no origin/main")
 
 
 def _denied_by(rel, entries):

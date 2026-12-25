@@ -69,6 +69,10 @@ MEANINGS = {
     "step_failed": ("rule", "a pre-push step failed"),
     "commit_denied": ("rule", "the commit adds a path on the machine-local "
                               "denylist, which only the owner edits"),
+    "denylist_unread": ("read", "the machine-local denylist is there and cannot "
+                                "be read, so nothing is denied on a guess"),
+    "paths_unread": ("read", "the commit's added paths were not read: not from "
+                             "git, not from the file the caller named"),
     "tag_unrecorded": ("rule", "a tag exists that no harness record made"),
     "duplicate_title": ("rule", "a proposed ticket's title equals an open "
                                 "ticket's, after normalising"),
