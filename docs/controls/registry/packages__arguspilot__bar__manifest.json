@@ -1,0 +1,40 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "packages/arguspilot/bar/manifest.py",
+  "controls": [
+    {
+      "id": "ctl-mrg-2-prepush-version",
+      "requirement": "MRG-2",
+      "owner_step": "S5",
+      "module": "packages/arguspilot/bar/manifest.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/bar/manifest.py",
+        "prepush",
+        "--root",
+        "{tree}",
+        "--run"
+      ],
+      "seed": {
+        "files": {
+          "docs/ab/manifest.json": "{\n  \"schema\": \"bvh.ab.manifest/1\",\n  \"workflows\": [\n    \"CI\"\n  ]\n}",
+          ".github/workflows/ci.yml": "name: CI\non:\n  pull_request:\njobs:\n  suites:\n    runs-on: windows-latest\n    steps:\n      - run: echo ok\n",
+          ".bvh/prepush.json": "{\n  \"schema\": \"bvh.prepush/1\",\n  \"python\": \"3.99\",\n  \"workflows\": {\n    \"CI\": [\n      \".github/workflows/ci.yml\"\n    ]\n  },\n  \"jobs\": [\n    {\n      \"job\": \"CI\",\n      \"name\": \"scope\",\n      \"cost_s\": 1,\n      \"command\": [\n        \"python\",\n        \"-c\",\n        \"pass\"\n      ]\n    }\n  ]\n}"
+        },
+        "expect_exit": 1,
+        "expect_code": "environment_failure"
+      },
+      "twin": {
+        "files": {
+          "docs/ab/manifest.json": "{\n  \"schema\": \"bvh.ab.manifest/1\",\n  \"workflows\": [\n    \"CI\"\n  ]\n}",
+          ".github/workflows/ci.yml": "name: CI\non:\n  pull_request:\njobs:\n  suites:\n    runs-on: windows-latest\n    steps:\n      - run: echo ok\n",
+          ".bvh/prepush.json": "{\n  \"schema\": \"bvh.prepush/1\",\n  \"python\": \"3.10\",\n  \"workflows\": {\n    \"CI\": [\n      \".github/workflows/ci.yml\"\n    ]\n  },\n  \"jobs\": [\n    {\n      \"job\": \"CI\",\n      \"name\": \"scope\",\n      \"cost_s\": 1,\n      \"command\": [\n        \"python\",\n        \"-c\",\n        \"pass\"\n      ]\n    }\n  ]\n}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_bar_manifest.py::Environment::test_another_python_is_an_environment_failure_and_no_code_finding",
+      "note": "the manifest's Python is the project's: another one is an environment failure and no code finding, and the twin under the named interpreter passes"
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "packages/arguspilot/bar/decision.py",
+  "controls": [
+    {
+      "id": "ctl-cfg-2-every-input-read",
+      "requirement": "CFG-2",
+      "owner_step": "S5",
+      "module": "packages/arguspilot/bar/decision.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/bar/decision.py",
+        "check",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\n  \"absent\": [\n    \"diff\"\n  ],\n  \"approvals\": [\n    \"gov-bot\"\n  ],\n  \"author\": \"agent-bot\",\n  \"base_ref\": \"integration/s1\",\n  \"check_authors\": {},\n  \"checks\": [],\n  \"commit_message\": \"a change\",\n  \"contains\": true,\n  \"declared_tier\": \"T2\",\n  \"diff_paths\": [],\n  \"head_ref\": \"topic\",\n  \"manifest\": [\n    \"suites\",\n    \"registry\"\n  ],\n  \"name\": \"no diff was read\",\n  \"pr_body\": \"\",\n  \"pr_title\": \"a change\",\n  \"python\": \"3.10\",\n  \"rulings\": [],\n  \"run\": {\n    \"jobs\": [\n      \"suites:success\",\n      \"registry:success\"\n    ],\n    \"started_at\": \"2026-12-24T10:00:00Z\",\n    \"status\": \"success\"\n  },\n  \"runs\": [],\n  \"settings\": {\n    \"required_approvals\": [\n      \"present\",\n      \"required: 1\"\n    ]\n  },\n  \"steps\": [],\n  \"texts\": [],\n  \"trees\": {}\n}"
+        },
+        "expect_exit": 1,
+        "expect_code": "diff_unread"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\n  \"absent\": [],\n  \"approvals\": [\n    \"gov-bot\"\n  ],\n  \"author\": \"agent-bot\",\n  \"base_ref\": \"integration/s1\",\n  \"check_authors\": {},\n  \"checks\": [],\n  \"commit_message\": \"a change\",\n  \"contains\": true,\n  \"declared_tier\": \"T2\",\n  \"diff_paths\": [],\n  \"head_ref\": \"topic\",\n  \"manifest\": [\n    \"suites\",\n    \"registry\"\n  ],\n  \"name\": \"every input read\",\n  \"pr_body\": \"\",\n  \"pr_title\": \"a change\",\n  \"python\": \"3.10\",\n  \"rulings\": [],\n  \"run\": {\n    \"jobs\": [\n      \"suites:success\",\n      \"registry:success\"\n    ],\n    \"started_at\": \"2026-12-24T10:00:00Z\",\n    \"status\": \"success\"\n  },\n  \"runs\": [],\n  \"settings\": {\n    \"required_approvals\": [\n      \"present\",\n      \"required: 1\"\n    ]\n  },\n  \"steps\": [],\n  \"texts\": [],\n  \"trees\": {}\n}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_bar_suite.py::Suite::test_every_refused_case_has_its_own_reason",
+      "note": "one shipped function reads every input; an input it was not given is a refusal under its own code, and the same scene with all of them read is approved"
+    }
+  ]
+}

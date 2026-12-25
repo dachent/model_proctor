@@ -1,0 +1,63 @@
+{
+  "schema": "bvh.prepush/1",
+  "python": "3.10",
+  "workflows": {
+    "CI": [
+      ".github/workflows/ci.yml"
+    ],
+    "Pinned check": [
+      ".github/workflows/pinned-check.yml"
+    ]
+  },
+  "jobs": [
+    {
+      "job": "CI",
+      "name": "registry",
+      "cost_s": 12,
+      "command": [
+        "python",
+        "core/control_registry.py",
+        "--check"
+      ]
+    },
+    {
+      "job": "CI",
+      "name": "rule_register",
+      "cost_s": 4,
+      "command": [
+        "python",
+        "core/rule_register.py",
+        "--check"
+      ]
+    },
+    {
+      "job": "CI",
+      "name": "freeze",
+      "cost_s": 3,
+      "command": [
+        "python",
+        "core/interface_freeze.py",
+        "--check"
+      ]
+    },
+    {
+      "job": "CI",
+      "name": "placement",
+      "cost_s": 2,
+      "command": [
+        "python",
+        "core/placement.py",
+        "--check"
+      ]
+    },
+    {
+      "job": "CI",
+      "name": "scope",
+      "cost_s": 1,
+      "command": [
+        "bash",
+        "scripts/scope_gate.sh"
+      ]
+    }
+  ]
+}
