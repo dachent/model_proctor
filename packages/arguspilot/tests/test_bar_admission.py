@@ -11,6 +11,7 @@ next unchanged PR; and the harness never merges `main`.
 Run: python -m unittest discover -s packages/arguspilot/tests -v
 """
 import importlib.util
+import dataclasses
 import json
 import sys
 import unittest
@@ -60,6 +61,9 @@ class Bed:
                                         "the sprint", "bvh:admission")
         self.host.trees[HEAD] = TREE
         self.host.trees[BASE] = "tree-main"
+        # the host has computed the merge result, on the head's tree
+        self.host.prs[self.number] = dataclasses.replace(
+            self.host.prs[self.number], merge_sha=HEAD)
 
     def read(self):
         return evidence.read(self.host, self.number)
@@ -149,7 +153,7 @@ class Main(unittest.TestCase):
         bed.host.refs["main"] = "merge-of-sprint-1"
         bed.host.prs[bed.number] = ifc.PrView(
             fake.REPO, bed.number, "integration/s2", HEAD, "main",
-            "merge-of-sprint-1", "agent-bot", "open", True, None, (), ())
+            "merge-of-sprint-1", "agent-bot", "open", True, HEAD, (), ())
         one = admission.check(bed.read(), record(tree=TREE), bed.cfg())
         self.assertTrue(one.approved, one.as_dict())
 

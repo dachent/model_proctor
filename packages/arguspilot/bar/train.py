@@ -21,9 +21,11 @@ import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
+_PKG = os.path.dirname(_HERE)
 _CORE = os.path.join(_REPO, "core")
-if _CORE not in sys.path:
-    sys.path.insert(0, _CORE)
+for _path in (_CORE, _PKG):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
 
 import interfaces as ifc  # noqa: E402
 import merge_train as merge_train_module  # noqa: E402

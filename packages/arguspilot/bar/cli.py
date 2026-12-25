@@ -20,8 +20,9 @@ import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
+_PKG = os.path.dirname(_HERE)
 _CORE = os.path.join(_REPO, "core")
-for _path in (_CORE, _HERE):
+for _path in (_CORE, _PKG, _HERE):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 

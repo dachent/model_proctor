@@ -26,8 +26,9 @@ from typing import NamedTuple
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
+_PKG = os.path.dirname(_HERE)
 _CORE = os.path.join(_REPO, "core")
-for _path in (_CORE, _HERE):
+for _path in (_CORE, _PKG, _HERE):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
@@ -500,8 +501,7 @@ def _twin(scene):
     """The same scene with every fault put right: the build and every input."""
     twin = clean(name=scene.get("name", "") + ", its twin",
                  base_ref=scene.get("base_ref") or BASE_REF)
-    for key in ("head_ref", "author", "manifest", "python", "steps",
-                "commit_message", "pr_title", "pr_body"):
+    for key in ("head_ref", "author", "manifest", "python", "steps"):
         if key in scene:
             twin[key] = scene[key]
     twin["run"] = {"status": "success",
