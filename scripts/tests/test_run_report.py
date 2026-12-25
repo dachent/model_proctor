@@ -783,6 +783,50 @@ class Console(unittest.TestCase):
                                         "tests/test_odd.py::Same.test_\udc80"])
 
 
+class StartedAt(unittest.TestCase):
+    """The one time a report names: when its suite run began, and the earliest of them."""
+
+    def test_a_suite_report_names_its_start_and_join_keeps_the_earliest(self):
+        base = tree({"a/tests/test_same.py": SAME, "b/tests/test_same.py": SAME,
+                     "m.json": json.dumps({"schema": "bvh.ab.manifest/1",
+                                           "suites": ["a/tests", "b/tests"],
+                                           "outputs": ["r.json"]})})
+        reports = Path(tempfile.mkdtemp(prefix="run-report-out-"))
+        seen = {}
+        for suite in ("a/tests", "b/tests"):
+            out = reports / (suite.replace("/", "__") + ".json")
+            outcome = program(["run", "--suite", suite, "--out", str(out)], base,
+                              None, {"GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1"})
+            self.assertEqual(outcome.returncode, 0, outcome.stderr)
+            seen[suite] = report(out)["started_at"]
+            self.assertRegex(seen[suite], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        arm = reports / "arm.json"
+        outcome = program(["join", "--manifest", "m.json", "--suites", str(reports),
+                           "--outputs", ".", "--run-id", "7", "--attempt", "1",
+                           "--sha", "HEAD", "--out", str(arm)], base)
+        self.assertEqual(outcome.returncode, 0, outcome.stdout + outcome.stderr)
+        self.assertEqual(report(arm)["started_at"], min(seen.values()))
+
+    def test_a_suite_report_without_a_start_leaves_the_arm_without_one(self):
+        base = tree({"tests/test_a.py": SAME,
+                     "m.json": json.dumps({"schema": "bvh.ab.manifest/1",
+                                           "suites": ["tests"], "outputs": ["r.json"]})})
+        reports = Path(tempfile.mkdtemp(prefix="run-report-old-"))
+        out = reports / "tests.json"
+        outcome = program(["run", "--suite", "tests", "--out", str(out)], base,
+                          None, {"GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1"})
+        self.assertEqual(outcome.returncode, 0, outcome.stderr)
+        old = report(out)                       # a report of an older tool
+        old.pop("started_at")
+        out.write_text(json.dumps(old), encoding="utf-8")
+        arm = reports / "arm.json"
+        outcome = program(["join", "--manifest", "m.json", "--suites", str(reports),
+                           "--outputs", ".", "--run-id", "7", "--attempt", "1",
+                           "--sha", "HEAD", "--out", str(arm)], base)
+        self.assertEqual(outcome.returncode, 0, outcome.stdout + outcome.stderr)
+        self.assertNotIn("started_at", report(arm))
+
+
 class EqualClassNames(unittest.TestCase):
     def test_two_suites_with_one_class_name_keep_their_own_ids(self):
         base = tree({"a/tests/test_same.py": SAME, "b/tests/test_same.py": SAME,
@@ -896,7 +940,9 @@ class Join(unittest.TestCase):
         document = report(self.case / "rep.json")
         self.assertEqual(list(document), ["run_id", "attempt", "sha", "tree_sha",
                                           "manifest_sha256", "status", "tests",
-                                          "absent", "outputs"])
+                                          "absent", "outputs", "started_at"])
+        self.assertRegex(document["started_at"],
+                         r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         self.assertEqual(document["tests"], {"tests/test_a.py::Same.test_same": "pass"})
         self.assertEqual(document["tree_sha"], self.tree_sha)
         self.assertEqual(document["sha"], self.sha)

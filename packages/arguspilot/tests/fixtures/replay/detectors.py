@@ -27,6 +27,11 @@ def never(window):
     return {"verdict": None, "evidence": {}}
 
 
+def ends_on_import():
+    """A module that ends the process while it is being loaded."""
+    raise SystemExit(0)
+
+
 def ends(window):
     """A detector that ends the whole process, which must not end the run."""
     events = window.get("events") or []

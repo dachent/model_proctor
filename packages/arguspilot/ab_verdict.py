@@ -48,6 +48,7 @@ if str(_CORE) not in sys.path:
     sys.path.insert(0, str(_CORE))
 
 import ab_cli  # noqa: E402
+import replay_suite  # noqa: E402
 import sprint_ab  # noqa: E402
 import state_schema  # noqa: E402
 from sprint_ab import (FAIL, INCOMPLETE, NO_OUTPUT_CHANGE, NOT_MEASURED,  # noqa: E402
@@ -72,21 +73,15 @@ class Refused(RuntimeError):
 
 
 class Gate:
-    """One gate call: the compare's own result and the exit it stands for."""
+    """One gate call: the compare's own result, the files' judgement, and the exit."""
 
-    def __init__(self, result, brief: str, outputs=None):
+    def __init__(self, result, brief: str, outputs=None, code=None):
         self.result = result
         self.brief = brief
         self.verdict = result.verdict
         self.reason = result.reason
-        self.code = EXIT.get(result.verdict, 3)
-        # a verdict beside an output file that says FAIL, or one that is empty,
-        # is not a pass whatever the hashes agree on
         self.outputs = list(outputs or ())
-        if any(one["verdict"] == "FAIL" for one in self.outputs):
-            self.code = 1
-        elif any(one["verdict"] == "empty" for one in self.outputs):
-            self.code = 3 if self.code == 0 else self.code
+        self.code = EXIT.get(result.verdict, 3) if code is None else code
 
     @property
     def good(self) -> bool:
@@ -127,11 +122,11 @@ class Close:
 
 
 def output_lines(record: Dict[str, Any]) -> List[str]:
-    """One line per manifest output path: what each arm's file says it measured.
+    """One line per manifest output: the judgement of each arm's file, and its counts.
 
-    The compare hashes these files; a hash says two files agree, never that a
-    file measured anything. These are the files' own words, or the reason there
-    are none.
+    `replay_suite.judge_output` says what the bytes are worth; the counts are the
+    file's own words about what it measured. Both, because a hash says two files
+    agree and never that a file measured anything.
     """
     if not isinstance(record, dict):
         return ["- the record is not an object: there is no arm to read"]
@@ -142,6 +137,10 @@ def output_lines(record: Dict[str, Any]) -> List[str]:
         return ["- the manifest names no output path"]
     lines = []
     for path in paths:
+        if not replay_suite.is_replay_output(path):
+            lines.append("- `%s`: a plain output, judged by the compare's own rule"
+                         % path)
+            continue
         cells = []
         for arm in ("reference", "candidate"):
             folder = (runs.get(arm) or {}).get("folder")
@@ -149,32 +148,29 @@ def output_lines(record: Dict[str, Any]) -> List[str]:
                 cells.append("%s: no run" % arm)
                 continue
             target = Path(folder) / path
-            if not target.is_file():
+            try:
+                data = target.read_bytes()
+            except OSError:
                 cells.append("%s: absent" % arm)
                 continue
+            state = replay_suite.judge_output(data)
             try:
-                data = json.loads(target.read_text(encoding="utf-8"))
-            except (OSError, UnicodeError, ValueError) as exc:
-                cells.append("%s: unreadable (%s)" % (arm, type(exc).__name__))
-                continue
-            if not isinstance(data, dict) or "verdict" not in data:
-                cells.append("%s: no verdict in the file" % arm)
-                continue
-            counts = data.get("counts")
-            if not isinstance(counts, dict):
-                cells.append("%s: %s, and its counts are not an object"
-                             % (arm, data.get("verdict")))
-                continue
-            cells.append("%s: %s (%s pass, %s fail, %s not measured)"
-                         % (arm, data.get("verdict"),
-                            counts.get("pass", 0), counts.get("fail", 0),
-                            counts.get("not_measured", 0)))
+                document = json.loads(data.decode("utf-8-sig"))
+            except (UnicodeError, ValueError):
+                document = None
+            counts = document.get("counts") if isinstance(document, dict) else None
+            if isinstance(counts, dict) and state != replay_suite.UNUSABLE:
+                cells.append("%s: %s (%s pass, %s fail, %s not measured)"
+                             % (arm, state, counts.get("pass", 0),
+                                counts.get("fail", 0), counts.get("not_measured", 0)))
+            else:
+                cells.append("%s: %s" % (arm, state))
         lines.append("- `%s`: %s" % (path, "; ".join(cells)))
     return lines
 
 
-def brief(result) -> str:
-    """The compare's own brief, then the outputs' counts, then the exit."""
+def brief(result, code: int) -> str:
+    """The compare's own brief, then the outputs' judgement, then the process's exit."""
     record = result.record if isinstance(result.record, dict) else None
     text = "# Sprint A/B brief\n\n## Verdict\n"
     if record is not None:
@@ -192,16 +188,15 @@ def brief(result) -> str:
     states = output_states(record)
     if states:
         bad = [one["path"] for one in states
-               if one["verdict"] in ("FAIL", "empty")]
+               if one["state"] in (replay_suite.BAD, replay_suite.UNUSABLE)]
         if bad:
             lines.append("- this is not a pass: %d output file(s) say FAIL or are "
-                         "empty (%s)" % (len(bad), ", ".join(bad)))
+                         "unusable (%s)" % (len(bad), ", ".join(bad)))
     lines.append("")
     verdict_line = "%s%s" % (result.verdict,
                              " (%s)" % result.reason if result.reason else "")
     return "%s\n%s\n%s%s\n\nexit %d" % (head, "\n".join(lines), sep,
-                                        verdict_line,
-                                        EXIT.get(result.verdict, 3))
+                                        verdict_line, code)
 
 
 # ---------------------------------------------------------------------------
@@ -209,12 +204,13 @@ def brief(result) -> str:
 
 
 def output_states(record) -> List[dict]:
-    """{path, verdict} per manifest output, as each arm's file says it measured.
+    """{path, reference, candidate, state} per manifest output, in one judgement.
 
-    Only a file that says something is judged: zero bytes is empty, and a JSON
-    object whose `verdict` is `FAIL` or blank is a family that did not pass. A
-    file of another shape (an arm's own binary, a document of its own) gets no
-    opinion here -- the compare hashes it, and that is all this reader can say.
+    `replay_suite.judge_output` is the one answer about one file's bytes, and this
+    reader, the store and the Done all ask it: PASS only for a whole document that
+    says PASS, FAIL for one that says FAIL, UNUSABLE for anything else. A file of
+    another shape is UNUSABLE too -- an arm whose output is not a replay output is
+    not a measured arm.
     """
     out = []
     if not isinstance(record, dict):
@@ -222,39 +218,40 @@ def output_states(record) -> List[dict]:
     facts = record.get("facts") or {}
     runs = facts.get("runs") or {}
     for path in list((facts.get("manifest") or {}).get("outputs") or []):
-        states = []
+        if not replay_suite.is_replay_output(path):
+            out.append({"path": path, "reference": "", "candidate": "",
+                        "state": replay_suite.GOOD, "plain": True})
+            continue
+        states = {}
         for arm in ("reference", "candidate"):
             folder = (runs.get(arm) or {}).get("folder")
-            states.append(_say(folder, path))
-        worst = "FAIL" if "FAIL" in states else (
-            "empty" if "empty" in states else "")
-        out.append({"path": path, "reference": states[0], "candidate": states[1],
-                    "verdict": worst})
+            target = Path(folder or "") / path
+            if not folder or not target.is_file():
+                # a path nobody produced is the compare's own MISSING, and the
+                # owner's waiver is the answer to it; the bytes are not the question
+                states[arm] = replay_suite.GOOD
+                continue
+            try:
+                states[arm] = replay_suite.judge_output(target.read_bytes())
+            except OSError:
+                states[arm] = replay_suite.UNUSABLE
+        worst = replay_suite.GOOD
+        for state in states.values():
+            if state == replay_suite.BAD or (state == replay_suite.UNUSABLE
+                                             and worst != replay_suite.BAD):
+                worst = state
+        out.append({"path": path, "reference": states["reference"],
+                    "candidate": states["candidate"], "state": worst})
     return out
 
 
-def _say(folder, path) -> str:
-    """What one arm's file says: FAIL, empty, or nothing this reader can judge."""
-    if not folder:
-        return ""
-    target = Path(folder) / path
-    try:
-        data = target.read_bytes()
-    except OSError:
-        return ""
-    if not data.strip():
-        return "empty"
-    try:
-        document = json.loads(data.decode("utf-8-sig"))
-    except (UnicodeError, ValueError):
-        return ""
-    if not isinstance(document, dict) or "verdict" not in document:
-        return ""
-    if document["verdict"] == "FAIL":
-        return "FAIL"
-    if not isinstance(document["verdict"], str) or not document["verdict"].strip():
-        return "empty"
-    return ""
+def output_exit(states) -> int:
+    """What the four files make of the exit: 1 for a FAIL, 3 for anything unusable."""
+    if any(one["state"] == replay_suite.BAD for one in states or ()):
+        return 1
+    if any(one["state"] == replay_suite.UNUSABLE for one in states or ()):
+        return 3
+    return 0
 
 
 def gate(record, waivers: Optional[Dict[str, str]] = None) -> Gate:
@@ -278,7 +275,10 @@ def gate(record, waivers: Optional[Dict[str, str]] = None) -> Gate:
     except AbRefused as exc:
         raise Refused(exc.code, exc.detail) from None
     states = output_states(result.record)
-    return Gate(result, brief(result), states)
+    code = EXIT.get(result.verdict, 3)
+    if output_exit(states):
+        code = output_exit(states)
+    return Gate(result, brief(result, code), states, code=code)
 
 
 # ---------------------------------------------------------------------------

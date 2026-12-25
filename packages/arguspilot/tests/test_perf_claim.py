@@ -1,4 +1,5 @@
 """The perf-claim reader refuses an unpaired claim through its own code."""
+import hashlib
 import json
 import re
 import subprocess
@@ -18,20 +19,50 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures" / "perf"
 OK = json.loads((FIXTURES / "claim_ok.json").read_text(encoding="utf-8"))
 SINGLE = json.loads((FIXTURES / "claim_single.json").read_text(encoding="utf-8"))
 EQUAL = json.loads((FIXTURES / "claim_equal.json").read_text(encoding="utf-8"))
+PAIR = dict(OK["measurement"]["results"])
 TIMING = FIXTURES / "time_pair.py"
 SCRIPT_SHA = perf_claim.script_digest(TIMING)
-COMMIT = "1c011f4fb183807f7821a0062c615c448f308283"
+WORK_SCRIPT = "packages/arguspilot/tests/fixtures/perf/time_pair.py"
+
+
+def head_commit():
+    """The commit this tree is at."""
+    return subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"],
+                          capture_output=True, text=True).stdout.strip()
+
+
+def head_digest():
+    """The digest of the script as that commit holds it."""
+    blob = subprocess.run(["git", "-C", str(REPO_ROOT), "show",
+                           "HEAD:" + WORK_SCRIPT], capture_output=True).stdout
+    return hashlib.sha256(blob.replace(b"\r\n", b"\n")).hexdigest()
+
+
+COMMIT = head_commit()
+SCRIPT_SHA = head_digest()
 
 
 def changed(**parts):
     """The standing claim with one part of its measurement replaced."""
-    document = json.loads(json.dumps(OK))
+    document = live(json.loads(json.dumps(OK)))
     document["measurement"].update(parts)
     return document
 
 
+def live(document):
+    """The claim pointed at the script and the commit this tree holds now.
+
+    A recorded claim names the commit its script was registered in; in the tree
+    under test the script and the commit move with every commit, so the tests bind
+    the document to the head they run on instead of a frozen pair.
+    """
+    document["measurement"]["script_sha256"] = SCRIPT_SHA
+    document["measurement"]["script_commit"] = COMMIT
+    return document
+
+
 def store_with(folder, measurement_id, results, attempt=2, discriminating=1,
-               refused=None, script_sha=None):
+               refused=None, script_sha=None, origin="runner"):
     """A control.db holding one measurement, written through the shipped schema."""
     Path(folder).mkdir(parents=True, exist_ok=True)
     database = Path(folder) / "control.db"
@@ -43,11 +74,19 @@ def store_with(folder, measurement_id, results, attempt=2, discriminating=1,
             "condition_state, created_at) VALUES ('D-2', 'which arm is faster', "
             "'your own words', 'OPEN', '2026-12-24T09:00:00Z')")
         conn.execute(
+            "INSERT INTO events (id, seq, at, kind, entity_type, entity_id, "
+            "revision_after, payload) VALUES (?, ?, '2026-12-24T09:04:00Z', "
+            "'measurement', 'measurement', ?, 0, ?)",
+            ("measurement:%s:create:1" % measurement_id,
+             abs(hash(measurement_id)) % 100000, measurement_id,
+             json.dumps({"origin": origin, "script_sha256": script_sha or SCRIPT_SHA,
+                         "script_path": WORK_SCRIPT})))
+        conn.execute(
             "INSERT INTO measurements (id, definitional_id, attempt_no, script_path, "
             "script_sha256, script_commit, run_by, started_at, ended_at, results, "
             "discriminating, refused_reason) VALUES (?, 'D-2', ?, ?, ?, ?, 'runner', "
             "'2026-12-24T09:00:00Z', '2026-12-24T09:04:00Z', ?, ?, ?)",
-            (measurement_id, attempt, "time_pair.py", script_sha or SCRIPT_SHA,
+            (measurement_id, attempt, WORK_SCRIPT, script_sha or SCRIPT_SHA,
              COMMIT, json.dumps(results), discriminating, refused))
         conn.commit()
     finally:
@@ -58,8 +97,9 @@ def store_with(folder, measurement_id, results, attempt=2, discriminating=1,
 class Claim(unittest.TestCase):
     # Red: an unpaired claim is accepted.
     def test_a_claim_without_a_paired_measurement_is_rejected(self):
-        pair = {"arm-a": {"children": 2, "seconds": 9},
-                "arm-b": {"children": 2, "seconds": 2}}
+        equal_work = {"arm-a": {"steps": 2000, "output_sha256": "c" * 64},
+                      "arm-b": {"steps": 2000, "output_sha256": "d" * 64}}
+        clock_only = {"arm-a": {"seconds": 9}, "arm-b": {"seconds": 2}}
         with tempfile.TemporaryDirectory(prefix="perf-") as folder:
             cases = {
                 "no measurement": (dict(OK, measurement=None), None,
@@ -69,26 +109,30 @@ class Claim(unittest.TestCase):
                                    "no measurement"),
                 "no store": (OK, None, "no store"),
                 "one arm": (SINGLE, (SINGLE["measurement"]["measurement_id"],
-                                     {"arm-a": {"seconds": 9}}), "one candidate"),
-                "equal seconds": (EQUAL, (EQUAL["measurement"]["measurement_id"],
-                                          {"arm-a": {"children": 2, "seconds": 2},
-                                           "arm-b": {"children": 2, "seconds": 2}}),
-                                  "equal"),
-                "one attempt": (OK, ("M-6d1f0a2c9b7e4a51", pair, 1), "one attempt"),
-                "not discriminating": (OK, ("M-6d1f0a2c9b7e4a51", pair, 2, 0),
+                                     {"arm-a": PAIR["arm-a"]}), "one candidate"),
+                "equal work": (changed(results=equal_work),
+                               ("M-6d1f0a2c9b7e4a51", equal_work), "equal work"),
+                "one attempt": (OK, ("M-6d1f0a2c9b7e4a51", PAIR, 1), "one attempt"),
+                "not discriminating": (OK, ("M-6d1f0a2c9b7e4a51", PAIR, 2, 0),
                                        "discriminating"),
                 "refused already": (changed(refused_reason="output_cap"),
-                                    ("M-6d1f0a2c9b7e4a51", pair, 2, None,
+                                    ("M-6d1f0a2c9b7e4a51", PAIR, 2, None,
                                      "output_cap"), "refused"),
-                "no measured time": (changed(results={"arm-a": {"work": 9},
-                                                      "arm-b": {"work": 2}}),
-                                     ("M-6d1f0a2c9b7e4a51",
-                                      {"arm-a": {"children": 2, "work": 9},
-                                       "arm-b": {"children": 2, "work": 2}}),
-                                     "no measured time"),
+                "only a clock": (changed(results=clock_only),
+                                 ("M-6d1f0a2c9b7e4a51", clock_only),
+                                 "no counted work"),
+                "a caller's own row": (OK, ("M-6d1f0a2c9b7e4a51", PAIR, 2, 1,
+                                            None, None, "caller"), "written by"),
+                "other numbers than the store's": (
+                    changed(results={"arm-a": {"steps": 7, "output_sha256": "e" * 64},
+                                     "arm-b": {"steps": 2, "output_sha256": "f" * 64}}),
+                    ("M-6d1f0a2c9b7e4a51", PAIR), "not the store's"),
             }
             for index, (name, (document, seed, said)) in enumerate(cases.items()):
                 with self.subTest(name):
+                    if isinstance(document, dict) and isinstance(
+                            document.get("measurement"), dict):
+                        document = live(document)
                     store = None
                     if seed is not None:
                         store = store_with(Path(folder) / str(index), *seed)
@@ -100,35 +144,36 @@ class Claim(unittest.TestCase):
     # Red: every claim is refused.
     def test_a_paired_claim_stands(self):
         with tempfile.TemporaryDirectory(prefix="perf-") as folder:
-            database = store_with(folder, "M-6d1f0a2c9b7e4a51",
-                                  {"arm-a": {"children": 2, "seconds": 9},
-                                   "arm-b": {"children": 2, "seconds": 2}})
-            answer = perf_claim.claim(OK, store=database)
+            database = store_with(folder, "M-6d1f0a2c9b7e4a51", PAIR)
+            answer = perf_claim.claim(live(OK), store=database)
             self.assertTrue(answer.ok, answer.detail)
             self.assertEqual(answer.measurement_id, "M-6d1f0a2c9b7e4a51")
-            self.assertEqual(perf_claim.main(["check", "--claim",
-                                              str(FIXTURES / "claim_ok.json"),
-                                              "--store", str(database)]), 0)
+            claim_file = Path(folder) / "live.json"
+            claim_file.write_text(json.dumps(live(OK)), encoding="utf-8")
+            self.assertEqual(perf_claim.main(["check", "--claim", str(claim_file),
+                                              "--store", str(database),
+                                              "--repo", str(REPO_ROOT)]), 0)
 
     # Red: the claim file is believed as it stands -- its ids and its script's
     # digest are never looked up.
     def test_a_claim_that_the_store_does_not_confirm_is_rejected(self):
         with tempfile.TemporaryDirectory(prefix="perf-") as folder:
-            database = store_with(folder, "M-6d1f0a2c9b7e4a51",
-                                  {"arm-a": {"children": 2, "seconds": 9},
-                                   "arm-b": {"children": 2, "seconds": 2}})
+            database = store_with(folder, "M-6d1f0a2c9b7e4a51", PAIR)
             for name, document, said in (
                     ("unknown id", changed(measurement_id="M-nope"), "unknown"),
                     ("another script", changed(script_sha256="0" * 64),
                      "the store"),
                     ("no commit", changed(script_commit=None), "commit"),
-                    ("a short hash", changed(script_sha256="abc"), "the store")):
+                    ("a short hash", changed(script_sha256="abc"),
+                     "names no script sha256"),
+                    ("a commit that is not one", changed(script_commit="0" * 40),
+                     "not in")):
                 with self.subTest(name):
                     answer = perf_claim.claim(document, store=database)
                     self.assertFalse(answer.ok, name)
                     self.assertIn(said, answer.detail, name)
             refused = store_with(Path(folder) / "refused", "M-refused",
-                                 {"arm-a": {"seconds": 9}},
+                                 {"arm-a": PAIR["arm-a"]},
                                  refused="output_cap", discriminating=None)
             answer = perf_claim.claim(changed(measurement_id="M-refused"),
                                       store=refused)
@@ -162,21 +207,20 @@ class TimingScript(unittest.TestCase):
                               text=True, timeout=600)
 
     # Red: the answer carries the arm's name, so two arms always "differ".
-    def test_the_timing_script_measures_and_names_no_arm(self):
+    def test_the_timing_script_counts_work_and_keeps_the_clock_as_a_note(self):
         run = self.run_script({"name": "run-2", "parameters": {"iters": 2000}})
         self.assertEqual(run.returncode, 0, run.stderr[-600:])
         value = json.loads(run.stdout)
-        self.assertEqual(sorted(value), ["children", "seconds"])
-        self.assertEqual(value["children"], 2)
-        self.assertIsInstance(value["seconds"], int)
+        self.assertEqual(sorted(value), ["output_sha256", "steps"])
+        self.assertEqual(value["steps"], 4000)
+        self.assertRegex(value["output_sha256"], "^[0-9a-f]{64}$")
         for word in ("arm", "iters", "2000", "run-2"):
             self.assertNotIn(word, run.stdout, "the answer echoes %r" % word)
-        # what is printed is the median of the rounds that were measured
-        rounds = re.search(r"rounds (\[[^\]]*\]), median (\d+) s", run.stderr)
-        self.assertIsNotNone(rounds, run.stderr)
-        measured = [int(one) for one in re.findall(r"\d+", rounds.group(1))]
-        self.assertEqual(len(measured), 3, run.stderr)
-        self.assertEqual(value["seconds"], sorted(measured)[1], run.stderr)
+        self.assertIn("a note, not the answer", run.stderr)
+        again = self.run_script({"name": "run-3",
+                                 "parameters": {"iters": 2000}})
+        self.assertEqual(json.loads(again.stdout), value,
+                         "work counted must repeat exactly")
 
     def test_a_request_the_script_cannot_run_is_a_named_refusal(self):
         """Red: a bad request is a traceback, or a silent zero."""
@@ -199,9 +243,7 @@ class Command(unittest.TestCase):
     def test_the_command_runs_as_it_ships(self):
         """Red: the reader only answers with an injected stand-in."""
         with tempfile.TemporaryDirectory(prefix="perf-") as folder:
-            database = store_with(folder, "M-6d1f0a2c9b7e4a51",
-                                  {"arm-a": {"children": 2, "seconds": 9},
-                                   "arm-b": {"children": 2, "seconds": 2}})
+            database = store_with(folder, "M-6d1f0a2c9b7e4a51", PAIR)
             target = Path(folder) / "claim.json"
             target.write_text(json.dumps(SINGLE), encoding="utf-8")
             run = run_module("perf_claim.py", "check", "--claim", str(target),
@@ -210,9 +252,11 @@ class Command(unittest.TestCase):
             answer = json.loads(run.stdout)
             self.assertEqual(answer["code"], "perf_unpaired")
             self.assertTrue(answer["detail"])
+            claim_file = Path(folder) / "live.json"
+            claim_file.write_text(json.dumps(live(OK)), encoding="utf-8")
             good = run_module("perf_claim.py", "check", "--claim",
-                              str(FIXTURES / "claim_ok.json"),
-                              "--store", str(database))
+                              str(claim_file), "--store", str(database),
+                              "--repo", str(REPO_ROOT))
             self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
             missing = run_module("perf_claim.py", "check", "--claim",
                                  str(Path(folder) / "nowhere.json"),

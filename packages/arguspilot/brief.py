@@ -82,8 +82,11 @@ BATCH_SUFFIXES = (".cmd", ".bat")
 SHELL_TARGETS = ("cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh",
                  "pwsh.exe")
 LIMIT_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
-# One line, no control characters: the header is a line-oriented document.
-SESSION_TOKEN = re.compile(r"^[^\x00-\x1f\x7f]{1,120}$")
+# An id or a name is a token: one line, at most 120 characters.
+SESSION_TOKEN_LIMIT = 120
+SESSION_TOKEN = re.compile(r"^[^\x00-\x1f\x7f]{1,%d}$" % SESSION_TOKEN_LIMIT)
+# A path is one line without control characters, as long as Windows takes (S5).
+PATH_LINE = re.compile(r"^[^\x00-\x1f\x7f]+$")
 EXIT_OK = 0
 EXIT_REFUSED = 4
 # a limit whose value holds whitespace is written quoted, and read back quoted
@@ -117,14 +120,29 @@ class Brief:
 
 
 def _one_line(value, what):
-    """A header value: one non-empty line, no control characters."""
+    """A header value: one non-empty line, no control characters, no length rule.
+
+    A path is a path (S5): the 120-character rule is for ids and names, which
+    land on a command line and in a log column, not for an output file.
+    """
     if not isinstance(value, str) or not value.strip():
         raise BriefRefused("brief_incomplete", f"the brief names no {what}")
+    if not PATH_LINE.match(value):
+        raise BriefRefused(
+            "brief_incomplete",
+            f"the {what} is not one line without control characters (a line "
+            f"break in the header would split it)")
+    return value
+
+
+def _token(value, what):
+    """A header token (a session id, a name): one line, at most 120 characters."""
+    _one_line(value, what)
     if not SESSION_TOKEN.match(value):
         raise BriefRefused(
             "brief_incomplete",
-            f"the {what} is not one line of at most 120 printable characters "
-            f"(a line break in the header would split it)")
+            f"the {what} is longer than {SESSION_TOKEN_LIMIT} characters; an id "
+            f"or a name is a token, not a path")
     return value
 
 
@@ -173,14 +191,22 @@ def render(text, *, session_id, output_file, limits, name=None):
             f"the brief cannot be written as UTF-8 ({exc.reason} at "
             f"{exc.start}); a lone surrogate is not text") from None
     if name is not None:
-        name = _one_line(name, "name")
-    session_id = _one_line(session_id, "session id")
+        name = _token(name, "name")
+    session_id = _token(session_id, "session id")
     output_file = _one_line(output_file, "output file")
     rendered = _limits(limits)
     body = text.replace("\r\n", "\n").replace("\r", "\n")
     if not body.endswith("\n"):
         body += "\n"
-    relay_id = _relay_id(session_id, name, output_file, rendered, body)
+    try:
+        relay_id = _relay_id(session_id, name, output_file, rendered, body)
+    except UnicodeEncodeError as exc:
+        # Before the document is built: a lone surrogate in any header value is
+        # not text, and it would otherwise escape as a raw encode error (N3).
+        raise BriefRefused(
+            "brief_unencodable",
+            f"the brief cannot be written as UTF-8 ({exc.reason} at "
+            f"{exc.start}); a lone surrogate is not text") from None
     head = [f"# brief {relay_id}", f"schema: {SCHEMA}",
             f"session: {session_id}"]
     if name:

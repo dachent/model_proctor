@@ -1,5 +1,4 @@
-#!/usr/bin/env python3
-"""time_pair -- the registered timing script of a performance claim.
+"""time_pair -- the registered script of a performance claim: work counted.
 
 It is started by `core/definitional.py`'s measurement runner: `-I`, in an empty
 working folder that holds only this file, with one JSON object on stdin --
@@ -7,12 +6,16 @@ working folder that holds only this file, with one JSON object on stdin --
 on stdout.
 
 What it does: it starts **two child processes** of this interpreter, each doing
-the work `parameters["iters"]` asks for, and times both. It does that three times
-and reports the median round, in whole seconds, so the answer a runner compares
-twice is the clock it measured and not the parameter it was handed: the value
-carries no arm name and no input, and two arms given the same work give the same
-answer — the runner's own rule then refuses the pair, and the claim falls with it.
+the work `parameters["iters"]` asks for, and times both.
+
+What it prints is the **work it did and the digest of what the children wrote** --
+two things that repeat exactly, which is what the runner's own rule needs (it
+compares a candidate's answer twice and refuses one that moves). The clock is
+measured and written to stderr as the attempt's note: the claim this script
+supports is *work counted*, with the seconds beside it, never a claim about a
+clock the runner cannot take. See `docs/steps/S10-C.md`.
 """
+import hashlib
 import json
 import statistics
 import subprocess
@@ -32,18 +35,31 @@ ROUNDS = 3
 
 
 def one_round(iters):
-    """Two children, each doing `iters` steps; the round's whole seconds."""
+    """Two children, each doing `iters` steps; the round's seconds and its bytes."""
     started = time.monotonic()
+    output = b""
     for _number in range(2):
         run = subprocess.run([sys.executable, "-I", "-c", CHILD, str(iters)],
-                             capture_output=True, text=True)
+                             capture_output=True)
         if run.returncode != 0:
             raise RuntimeError("a child exited %d: %s"
-                               % (run.returncode, run.stderr[-200:]))
-        answer = json.loads(run.stdout)
+                               % (run.returncode,
+                                  run.stderr[-200:].decode("utf-8", "replace")))
+        answer = json.loads(run.stdout.decode("utf-8"))
         if int(answer.get("work") or 0) != iters:
             raise RuntimeError("a child did not do the work: %r" % (answer,))
-    return int(round(time.monotonic() - started, 0))
+        output += run.stdout
+    return time.monotonic() - started, output
+
+
+def work(iters):
+    """Every round's seconds, and the bytes the children wrote."""
+    rounds, output = [], b""
+    for _number in range(ROUNDS):
+        seconds, written = one_round(iters)
+        rounds.append(seconds)
+        output += written
+    return [round(one, 3) for one in rounds], output
 
 
 def main() -> int:
@@ -64,13 +80,15 @@ def main() -> int:
         print("the parameters name no positive work", file=sys.stderr)
         return 2
     try:
-        rounds = [one_round(iters) for _number in range(ROUNDS)]
+        rounds, output = work(iters)
     except (RuntimeError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
-    seconds = int(statistics.median(rounds))
-    print("rounds %r, median %d s" % (rounds, seconds), file=sys.stderr)
-    print(json.dumps({"children": 2, "seconds": seconds}, sort_keys=True))
+    seconds = round(statistics.median(rounds), 3)
+    print("rounds %r, median %.3f s -- a note, not the answer" % (rounds, seconds),
+          file=sys.stderr)
+    print(json.dumps({"output_sha256": hashlib.sha256(output).hexdigest(),
+                      "steps": 2 * iters}, sort_keys=True))
     return 0
 
 

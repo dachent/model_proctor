@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from _resolved import same_path
 from _support import PKG, REPO_ROOT, import_package
 
 import_package()
@@ -72,6 +73,7 @@ class Surfaces(unittest.TestCase):
             text = " ".join(caught.exception.problems)
             self.assertIn("runner", text, "the surface is not named")
             self.assertIn(looked_for, text, "the path it looked for is not named")
+            self.assertTrue(same_path(looked_for, Path(tmp) / "producer.py"))
 
             # The clean twin: the same surface with its producer on disk passes.
             (Path(tmp) / "producer.py").write_text("# producer\n",

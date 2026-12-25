@@ -1,0 +1,878 @@
+[
+  {
+    "test": "core/tests/adapter_doubles.py",
+    "kind": "changed"
+  },
+  {
+    "test": "core/tests/fakes/fake_code_host.py",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/fakes/fake_tracker.py",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py",
+    "kind": "changed"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_no_fake_import.py",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_outbound_gate.py",
+    "kind": "changed"
+  },
+  {
+    "test": "core/tests/test_project_config.py",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_remote_writes.py",
+    "kind": "changed"
+  },
+  {
+    "test": "core/tests/test_state_schema.py",
+    "kind": "changed"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_board_paged_before_it_is_filtered_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_board_that_judges_readiness_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_board_that_loses_the_state_or_the_dependencies_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_fixture_with_no_cycle_fails_instead_of_skipping",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_host_settings_read_of_an_empty_list_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_page_that_adds_nothing_new_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_page_that_loses_its_tail_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_read_that_never_ends_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_replayed_field_write_that_applies_twice_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_settings_read_that_drops_a_name_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_settings_read_that_invents_a_state_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_short_page_is_not_the_end_of_the_read",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_an_adapter_that_hides_a_cycle_member_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_an_adapter_that_ignores_page_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_the_suite_holds_a_case_and_a_scenario_for_each_new_method",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Board.test_a_page_below_one_or_a_size_below_one_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Board.test_every_page_of_the_board_is_read_until_an_empty_one",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Board.test_the_filter_runs_before_the_paging",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Board.test_the_server_caps_the_page_size_and_a_short_page_is_not_the_end",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Cycle.test_the_link_is_in_both_directions_and_both_are_offered",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::FieldWrite.test_a_field_the_adapter_will_not_write_is_refused_by_name",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::FieldWrite.test_a_replayed_assignment_is_refused_and_the_first_is_found",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::NotInTheProduct.test_the_entry_point_loads_an_adapter_by_path_only",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Plans.test_a_planless_home_is_an_answer_and_a_first_publish_uses_it",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Plans.test_an_unknown_ticket_is_adapter_unknown_and_not_an_empty_home",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_a_constructor_that_raises_is_one_refusal_without_a_traceback",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_a_directory_is_not_an_adapter",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_a_file_that_is_not_there_is_adapter_unknown",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_a_name_that_is_not_a_frozen_interface_is_argument_missing",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_a_spec_with_no_attribute_is_argument_missing",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_an_adapter_that_fails_the_suite_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_an_attribute_that_is_not_callable_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_an_attribute_that_is_not_there_is_adapter_unknown",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_every_failing_point_is_named_not_only_the_first",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_the_cli_names_its_code_and_exits_non_zero",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_the_cli_passes_the_shipped_fake",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_the_cli_refuses_its_own_wrong_shape_with_a_code",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_the_entry_point_runs_as_it_ships",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_two_runs_of_the_entry_point_answer_the_same",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Runs.test_a_run_the_host_says_nothing_about_state_none",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Runs.test_two_runs_of_one_commit_keep_their_order_and_their_z",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Settings.test_a_ref_the_host_does_not_know_is_refused_not_unfettered",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Settings.test_a_rule_with_no_effect_is_stated_absent",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Settings.test_a_setting_whose_outcome_is_not_shown_reads_unknown",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Settings.test_the_done_category_is_named_status_by_status",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Settings.test_the_release_branch_has_its_own_restrictions",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Suite.test_the_fake_fills_the_seed_the_scenarios_read",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Suite.test_the_fake_passes_every_case",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_no_fake_import.py::Walker.test_no_product_module_reaches_a_fake",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_no_fake_import.py::Walker.test_the_fakes_live_under_the_test_tree_and_nowhere_else",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_no_fake_import.py::Walker.test_the_product_trees_are_the_ones_scanned",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_no_fake_import.py::Walker.test_the_walker_sees_a_fake_import",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_outbound_gate.py::FieldWriteThroughRemoteWriterTest.test_a_field_write_lands_once_and_a_lost_reply_settles_by_its_key",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Cli.test_a_refused_config_exits_two_with_a_path",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Cli.test_a_valid_config_exits_zero",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Cli.test_the_cli_twice_gives_the_same_answer",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Cli.test_the_credentials_test_through_the_cli",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Commands.test_a_control_character_in_argv_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Commands.test_an_empty_argv_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Commands.test_an_empty_first_item_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Commands.test_no_trusted_command_at_all_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Commands.test_one_program_is_a_complete_argv",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Doc.test_the_four_open_points_have_an_answer",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::EveryText.test_a_leading_or_trailing_space_is_refused_where_it_is_not_legal",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::EveryText.test_a_lone_surrogate_is_refused_everywhere",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::EveryText.test_a_trailing_newline_is_refused_everywhere",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::KeyShapes.test_a_key_named_twice_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::KeyShapes.test_a_key_of_another_shape_is_refused_and_named_safely",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::KeyShapes.test_a_key_with_a_control_character_is_not_printed",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::KeyShapes.test_each_kind_s_own_key_shape",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::LeadRoundConfig.test_g3_a_whole_word_is_a_credential_but_a_longer_one_is_not",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::LeadRoundConfig.test_g4_no_refusal_quotes_a_value",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::LeadRoundConfig.test_g5_a_branch_name_carries_no_space",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Links.test_a_link_nobody_defined_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Links.test_the_adapter_gets_one_link_and_its_direction",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Links.test_the_default_is_the_inward_link",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Load.test_a_config_file_is_read_and_validated",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Load.test_a_deeply_nested_file_refuses_without_a_traceback",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Load.test_an_empty_config_file_fails_with_its_counts",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Loosen.test_a_longer_stagnation_run_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Loosen.test_a_policy_that_weakens_a_floor_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Loosen.test_a_policy_value_lands_in_verification",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Loosen.test_a_stack_that_does_not_nest_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Loosen.test_a_timeout_above_the_bound_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Loosen.test_a_weaker_timeout_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Loosen.test_an_infinite_timeout_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Loosen.test_more_dispatches_than_shipped_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Loosen.test_one_setting_with_two_values_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Names.test_a_host_with_a_space_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Names.test_a_repo_that_is_not_owner_name_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Names.test_an_author_with_a_space_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Names.test_an_id_in_capitals_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Names.test_an_id_with_outer_spaces_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Names.test_no_authors_means_nobody",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Policy.test_a_pattern_set_that_is_not_a_name_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Policy.test_a_publish_surface_key_is_validated",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Policy.test_an_invalid_data_policy_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Policy.test_an_unknown_policy_key_is_still_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Policy.test_an_unwired_scan_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Policy.test_the_config_and_the_engine_agree",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Publish.test_auto_publish_is_false_when_absent",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Publish.test_auto_publish_true_with_both_is_accepted",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Publish.test_auto_publish_true_without_a_plan_surface_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Publish.test_auto_publish_true_without_a_profile_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Schema.test_a_config_that_is_not_an_object_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Schema.test_a_config_without_a_project_id_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Schema.test_an_object_of_the_wrong_type_says_so",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Schema.test_an_unknown_key_in_the_publish_policy_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Schema.test_an_unknown_key_under_every_section_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Schema.test_another_schema_version_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::SecretTable.test_a_secret_used_as_a_key_is_refused_and_not_printed",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::SecretTable.test_the_honest_rows_pass_through_the_cli",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::SecretTable.test_the_secret_rows_are_refused_and_the_value_never_printed",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Secrets.test_a_credential_shaped_argument_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Secrets.test_a_credential_url_in_a_plain_field_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Secrets.test_the_same_secret_is_refused_in_every_text_field",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Secrets.test_user_info_in_a_url_is_refused_and_not_echoed",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Selection.test_a_selection_that_names_nothing_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Selection.test_an_epic_alone_is_accepted",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Selection.test_two_selections_are_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Settings.test_a_full_ref_is_accepted_even_with_a_plus",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Settings.test_a_short_or_malformed_ref_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Settings.test_an_empty_list_states_there_are_none",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Settings.test_missing_release_refs_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Shape.test_the_schema_is_not_believed_about_what_it_requires",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Shape.test_the_schema_lists_are_the_module_s_lists",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::SpaceTable.test_a_control_character_is_refused_in_every_field",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::SpaceTable.test_a_zero_width_character_is_refused_in_every_field",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::SpaceTable.test_an_outer_space_is_refused_in_every_field",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Statuses.test_a_status_with_a_newline_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Statuses.test_a_text_in_two_lists_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Statuses.test_held_may_be_empty",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Statuses.test_the_lists_are_read_exactly",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Statuses.test_the_three_lists_are_required",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::Statuses.test_workable_and_done_may_not_be_empty",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::ThirdConfig.test_a_blank_first_argv_item_is_refused_and_a_later_empty_one_is_not",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::ThirdConfig.test_a_forged_validated_bad_shape_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::ThirdConfig.test_a_forged_validated_value_is_checked_again",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::ThirdConfig.test_an_account_id_may_hold_capitals_and_digits",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::ValidatedType.test_a_validated_config_handed_back_is_checked_again",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::ValidatedType.test_a_validated_config_is_frozen_in_depth",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::ValidatedType.test_validate_does_not_change_the_caller_s_object",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::ValidatedType.test_validate_returns_a_value_only_it_makes",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_project_config.py::WrongShape.test_every_wrong_shape_is_one_typed_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Board.test_a_blocker_done_and_landed_is_complete",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Board.test_a_cycle_blocks_members_and_hangers",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Board.test_a_hanger_names_the_cycle_it_hangs_on",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Board.test_a_ticket_behind_an_open_blocker_is_not_ready",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Board.test_an_unreadable_blocker_blocks_its_dependent",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Board.test_only_a_workable_state_starts_work",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Board.test_the_order_puts_a_blocker_before_its_dependent",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Cli.test_a_blocked_board_exits_three",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Cli.test_a_ready_board_exits_zero",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Cli.test_a_refused_input_exits_two",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Cli.test_an_honest_empty_board_exits_zero",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Cli.test_the_entry_point_as_it_ships",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Concurrency.test_two_processes_scan_and_record_at_once",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Direction.test_dependencies_are_never_reversed",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Direction.test_the_adapter_gets_one_link_with_its_direction",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::LeadRound.test_g1_a_blocker_in_work_is_never_offered",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::LeadRound.test_g1_the_read_says_where_each_row_came_from",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::LeadRound.test_g2_a_ring_through_a_finished_ticket_is_not_a_cycle",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::LeadRound.test_g2_the_same_ring_with_an_unreadable_member",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::LeadRound.test_the_twenty_seeds",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::OneDoor.test_a_document_is_checked_like_the_scan_s_end",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::OneDoor.test_a_far_hanger_names_the_cycle_it_hangs_on",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::OneDoor.test_a_fault_detail_goes_through_printable",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::OneDoor.test_a_foreign_answer_for_a_selected_key_is_unreadable",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::OneDoor.test_a_singly_read_key_with_unreadable_links_is_unreadable",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::OneDoor.test_a_singly_read_selected_key_keeps_its_blockers",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::OneDoor.test_a_ticket_nobody_selected_is_not_ready",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::OneDoor.test_a_timeout_on_a_selected_key_is_a_read_fault",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::OneDoor.test_an_epic_of_unreadable_tickets_is_blocked_not_empty",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::OneDoor.test_the_first_unreadable_copy_is_not_kept",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::OneDoor.test_the_state_is_kept_whole_up_to_255",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Property.test_a_thousand_boards_through_the_whole_way",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Record.test_a_changed_read_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Record.test_a_failed_ledger_read_refuses_rather_than_unknown",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Record.test_a_read_without_two_board_reads_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Record.test_a_successful_query_with_no_row_is_unknown",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Record.test_every_answer_the_scan_can_give_is_recordable",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Record.test_the_default_clock_writes_a_real_timestamp",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Record.test_the_read_becomes_one_event",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Record.test_the_same_request_twice_is_one_event",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Scan.test_a_board_that_will_not_settle_is_a_fault",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Scan.test_a_config_file_through_scan_to_the_judged_board",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Scan.test_a_key_of_the_wrong_shape_stops_the_scan",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Scan.test_a_page_size_outside_one_to_a_hundred_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Scan.test_a_repeated_page_costs_two_calls_and_is_a_fault",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Scan.test_a_ticket_twice_with_different_content_is_an_unstable_read",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Scan.test_a_transient_fault_is_a_named_fault",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Scan.test_an_answer_whose_key_is_not_the_key_asked_for_is_unreadable",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Scan.test_every_page_is_read_and_two_reads_agree",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Scan.test_scan_takes_a_validated_config_only",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Scan.test_the_duplicate_check_runs_on_unreadable_rows_too",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Scan.test_the_project_s_own_bound_on_off_board_blockers",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Scan.test_the_provider_key_shapes",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Selection.test_a_keys_selection_that_answers_nothing_is_blocked",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Selection.test_a_selected_key_nobody_offered_is_named",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Selection.test_a_selected_key_read_singly_is_judged_by_its_state",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Selection.test_an_epic_selection_that_answers_nothing_twice_is_empty",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::Selection.test_the_selection_is_in_the_digest_and_the_answer",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::ThirdCli.test_a_state_with_a_lone_surrogate_exits_two_without_a_traceback",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_readiness.py::ThirdCli.test_an_unreadable_board_exits_three",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_state_schema.py::FieldWriteMigrationTest.test_a_store_of_the_version_before_is_refused_not_read_as_this_one",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_state_schema.py::FieldWriteMigrationTest.test_a_store_of_the_version_before_is_upgraded_by_copy",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_state_schema.py::FieldWriteMigrationTest.test_the_new_kind_is_in_the_vocabulary_and_an_unknown_one_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_state_schema.py::VersionTest.test_a_file_that_is_not_a_database_leaves_no_connection_open",
+    "kind": "added"
+  }
+]

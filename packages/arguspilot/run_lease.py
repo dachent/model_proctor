@@ -8,45 +8,45 @@ One run of this harness is one process tree, and the order here is the rule:
      credential (RUN-1). A refusal returns exit 4 and nothing has started;
   2. **the lease**, `core/lease_store.LeaseStore.acquire` on `control.db`,
      taken **before the first process**. The scope is the run's **resolved
-     tree** and nothing else: a full run and a targeted run of one tree share
-     the key (`run:<path>`, `core/state_schema.py:657`), so the schema's
-     one-holder index refuses the second — the refusal is the store's, not a
-     check made here. A scope string a caller could choose was removed: it was
-     the way round that rule;
+     tree** and nothing else, and a refusal is met the way
+     `core/definitional.py:525-550` meets it: **one reclaim** of every lease the
+     store says conflicts with that tree (the same folder, a parent or a child,
+     by the store's own rule) and **one more acquire**. A lease that survives
+     that is named with its scope and its end;
   3. **the brief**, `packages/arguspilot/brief.write`, delivered as a **file**
-     whose absolute path replaces the `{brief}` element of the argv (RUN-2). An
-     argv that carries the brief's own text is refused: that is `argument`
-     delivery by another name;
+     whose absolute path replaces the `{brief}` element of the argv (RUN-2);
   4. **the child**, spawned by `brief.argv` (so a batch file, a shell, or an
-     element at the 8191-character window is refused before any spawn) and
-     recorded in the lease by one `add_process` call per process, with its pid
-     **and** creation time (4.3a item 6: a reused number is another process);
-  5. **release by the owner** when the child exits, and the run's own verdict.
+     element at the 8191-character window is refused before any spawn), recorded
+     by one `add_process` call with its pid **and** creation time (4.3a item 6);
+  5. **release by the owner**, `core/definitional.py`'s own `_release_lease`
+     (ten tries, half a second apart), and the run's verdict.
 
-The rules that hold the whole of `start()` together:
+**One frame.** Everything between the first argument read and the returned
+report stands in a single `try`, so no fault escapes as a traceback:
 
-  * **everything checkable is checked before the lease** — the tree, the output
-    folder, the brief's text, limits and session id, the argv, the gate — so a
-    bad input never takes a lease it then has to give back;
-  * **after the acquire, one `try`/`finally`**: before the spawn, any failure
-    releases the lease, and nothing else can leave it held; after the spawn, a
-    child the lease cannot name is killed with its tree and then the lease is
-    released;
-  * **a busy release is retried** by `core/definitional.py`'s own
-    `_release_lease` (ten tries, half a second apart), not a second copy of it;
-  * **a run that dies leaves its lease to the lease rules**: there is no
-    `atexit` hook, no signal handler and no sweeper here. The next `start` on
-    that tree makes **one** `reclaim` of the store's own rule and then one more
-    `acquire` (`core/definitional.py:525-550`), which refuses while a child of
-    the dead run still lives.
+  * a known refusal (`launch_gate.LaunchRefused`, `brief.BriefRefused`, the
+    store's codes) becomes `RunRefused` with **its own code**, exit 4,
+    `started: false`;
+  * anything else (`OSError`, `sqlite3.Error`, `AttributeError`, `ValueError`,
+    ...) becomes one typed refusal whose detail carries the exception's type;
+  * the same `finally` runs in every case: a child that was **started and not
+    recorded** is killed with its tree and waited for with a bound, and the lease
+    is given back (retried) or the refusal names that it was not.
+
+After the child has run, a fault in the release or in the overdue read never
+hides the report: the run's own result is printed with the fault named beside
+it, and the exit is 5.
+
+**A run that dies leaves its lease to the lease rules.** There is no `atexit`
+hook, no signal handler and no sweeper here; the next `start` on that tree (or
+on an overlapping one) makes the one reclaim and one acquire above.
 
 Exit codes, so a refusal cannot be mistaken for a child's own failure:
 
   * 0 — the child exited 0 **and** the lease was released;
   * 4 — refused, nothing started (`started: false` in the JSON);
   * 5 — the run started and did not end cleanly: `child_failed` (with
-    `child_exit`), `lease_not_released`, `lease_ended_elsewhere`,
-    `child_unrecorded`;
+    `child_exit`), `lease_not_released`, `lease_ended_elsewhere`;
   * `status`: 0 no page row, 1 a page row.
 
 CLI:
@@ -87,6 +87,11 @@ EXIT_REFUSED = 4
 EXIT_STARTED_FAILED = 5
 EXIT_PAGE = 1
 ROLE = "worker"
+# How long a child gets to end after a kill before the refusal says it may live.
+KILL_WAIT_SECONDS = 30
+# The smallest lease this launcher takes: a run that ends before its first
+# second would be overdue from the start (N2).
+MIN_TTL_SECONDS = 1
 
 
 class RunRefused(RuntimeError):
@@ -111,20 +116,42 @@ class _LeaseHolder:
 
 
 def _release_lease(store, lease):
-    """Release through `core/definitional.py`'s retry (no second copy of it)."""
+    """Release through `core/definitional.py`'s retry (no second copy of it).
+
+    Returns None when the lease is released, or (code, detail) when it is not.
+    """
     return definitional.Definitional._release_lease(_LeaseHolder(store), lease)
 
 
 def _release_quietly(store, lease, reason):
-    """Give a lease back on a path that is already refusing; a refusal here is lost."""
+    """Give a lease back on a refusing path; returns True when it is released."""
     try:
-        _release_lease(store, lease)
+        return _release_lease(store, lease) is None
     except Exception:                      # noqa: BLE001 - the refusal below wins
-        pass
+        return False
 
 
 def _refused(exc, started=False):
     return RunRefused(exc.code, exc.detail, started=started)
+
+
+def _as_refusal(exc, started, report=None):
+    """Any exception as one typed refusal, with its own code when it has one."""
+    if isinstance(exc, RunRefused):
+        exc.started = exc.started or started
+        if report:
+            exc.report.update(report)
+        return exc
+    for kind, code in ((launch_gate.LaunchRefused, None),
+                       (brief_mod.BriefRefused, None),
+                       (schema.SchemaRefused, "store_refused"),
+                       (ifc.InterfaceRefused, None)):
+        if isinstance(exc, kind):
+            own = code or getattr(exc, "code", None) or "run_refused"
+            detail = getattr(exc, "detail", "") or str(exc)
+            return RunRefused(own, detail, started=started, report=report)
+    return RunRefused("run_failed", f"{type(exc).__name__}: {exc}",
+                      started=started, report=report)
 
 
 def _tree(tree):
@@ -177,14 +204,26 @@ def _child_log(child_log, out, db):
     return path
 
 
+def _overlaps(one, scope):
+    """The store's folder rule, read from the two path keys it stores."""
+    left, right = str(one).lower(), str(scope).lower()
+    return (left == right or left.startswith(right + os.sep)
+            or right.startswith(left + os.sep))
+
+
+def _holders(store, scope):
+    """Every held lease the store refuses this tree for: the scope and its neighbours."""
+    return [one for one in store.held() if _overlaps(one.scope, scope)]
+
+
 def _acquire(store, kind, scope, owner, ttl_seconds):
-    """One lease, or one reclaim of a dead holder's and one more try (STO-2)."""
+    """One lease, or one reclaim of the conflicting ones and one more try (STO-2)."""
     try:
         return store.acquire(kind, scope, owner, ttl_seconds=ttl_seconds)
     except ifc.InterfaceRefused as exc:
         if exc.code != ifc.LEASE_HELD:
             raise
-    held = list(store.held(scope))
+    held = _holders(store, scope)
     for one in held:
         # the store refuses by itself while the holder lives or is not expired
         try:
@@ -196,22 +235,36 @@ def _acquire(store, kind, scope, owner, ttl_seconds):
     except ifc.InterfaceRefused as exc:
         if exc.code != ifc.LEASE_HELD:
             raise
-        names = ", ".join(f"{one.owner_id} until {one.ends_at}"
-                          for one in held) or "a holder this launcher cannot name"
+        still = _holders(store, scope)
+        names = ", ".join(f"{one.scope} held by {one.owner_id} until {one.ends_at}"
+                          for one in still) or "a holder this launcher cannot name"
         raise RunRefused(
             ifc.LEASE_HELD,
-            f"the tree is leased by {names}; a child of that run may still live, "
-            f"so this run waits", started=False) from None
+            f"the tree {scope} is leased: {names}; a child of that run may still "
+            f"live, so this run waits until the end above", started=False) from None
 
 
 def _kill_tree(pid):
-    """End a child this launcher started, with its descendants (B6)."""
+    """End a child this launcher started, with its descendants; (ok, detail)."""
     try:
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(int(pid))],
-                       capture_output=True, timeout=60)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return True
+        run = subprocess.run(["taskkill", "/T", "/F", "/PID", str(int(pid))],
+                             capture_output=True, timeout=60)
+    except Exception as exc:                # noqa: BLE001 - a kill that cannot say
+        return False, f"{type(exc).__name__}: {exc}"
+    if run.returncode != 0:
+        return False, (run.stderr or run.stdout or "").decode(
+            "utf-8", "replace").strip()[:200] or f"taskkill exit {run.returncode}"
+    return True, ""
+
+
+def _wait_bounded(child, timeout=KILL_WAIT_SECONDS):
+    """Wait for a child; (True, exit code) or (False, None) when it outlives the bound."""
+    try:
+        return True, child.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False, None
+    except Exception:                      # noqa: BLE001 - a wait that cannot say
+        return False, None
 
 
 def _child_argv(document, brief_path, argv):
@@ -228,9 +281,8 @@ def _child_argv(document, brief_path, argv):
         text = (document or "").decode("utf-8")
         body = text.split("\n\n", 1)[-1].strip()
         for element in pieces:
-            # crlf in argv is the same text: a Windows caller may hand it over
             plain = element.replace("\r\n", "\n").replace("\r", "\n")
-            if len(body.strip()) >= 40 and body.strip() in plain:
+            if len(body) >= 40 and body in plain:
                 raise RunRefused(
                     "argument_delivery_refused",
                     "the argv carries the brief's own text; the brief travels "
@@ -252,6 +304,23 @@ def start(argv, *, kind, owner, ttl_seconds=None, config=None, db=None, tree=Non
           limits=None, target=None, observed=None, lock=None, environ=None,
           store=None, child_log=None):
     """Gate, lease, brief, child, record, release. Returns the run's report."""
+    try:
+        return _start(argv, kind=kind, owner=owner, ttl_seconds=ttl_seconds,
+                      config=config, db=db, tree=tree, out=out,
+                      brief_text=brief_text, session_id=session_id,
+                      output_file=output_file, limits=limits, target=target,
+                      observed=observed, lock=lock, environ=environ,
+                      store=store, child_log=child_log)
+    except RunRefused:
+        raise
+    except BaseException as exc:            # noqa: BLE001 - the frame of last resort
+        raise _as_refusal(exc, started=False) from None
+
+
+def _start(argv, *, kind, owner, ttl_seconds, config, db, tree, out, brief_text,
+           session_id, output_file, limits, target, observed, lock, environ,
+           store, child_log):
+    """The body; every fault inside it is turned into `RunRefused`."""
     # -- everything checkable, before a store is opened or a lease is taken --
     if kind not in KINDS:
         raise RunRefused("run_kind_refused", f"{kind!r} is not one of {list(KINDS)}")
@@ -262,6 +331,11 @@ def start(argv, *, kind, owner, ttl_seconds=None, config=None, db=None, tree=Non
                          "a run names how long its lease may live "
                          "(--ttl-seconds): a lease with no end can only be "
                          "released, never reclaimed")
+    if not isinstance(ttl_seconds, int) or isinstance(ttl_seconds, bool) \
+            or ttl_seconds < MIN_TTL_SECONDS:
+        raise RunRefused("ttl_too_short",
+                         f"a lease of {ttl_seconds!r} s is overdue from its first "
+                         f"second; the smallest is {MIN_TTL_SECONDS}")
     tree_path = _tree(tree)
     out_path = _out(out)
     if brief_text is not None and out_path is None:
@@ -274,22 +348,13 @@ def start(argv, *, kind, owner, ttl_seconds=None, config=None, db=None, tree=Non
     document = None
     brief_path = None
     if brief_text is not None:
-        try:
-            document, relay_id = brief_mod.render(
-                brief_text, session_id=session_id, output_file=output_file,
-                limits=limits or {})
-        except brief_mod.BriefRefused as exc:
-            raise _refused(exc) from None
+        document, relay_id = brief_mod.render(
+            brief_text, session_id=session_id, output_file=output_file,
+            limits=limits or {})
         brief_path = out_path / f"brief-{relay_id}.md"
     argv_list = _child_argv(document, brief_path, argv)
-    try:
-        gate_report = launch_gate.require_launch(cfg, lock=lock,
-                                                 observed=observed,
-                                                 environ=environ)
-    except launch_gate.LaunchRefused as exc:
-        raise RunRefused(exc.code, exc.detail,
-                         report={"gate": exc.report,
-                                 "problems": exc.problems}) from None
+    gate_report = launch_gate.require_launch(cfg, lock=lock, observed=observed,
+                                             environ=environ)
     try:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_handle = open(log_path, "ab")
@@ -297,7 +362,7 @@ def start(argv, *, kind, owner, ttl_seconds=None, config=None, db=None, tree=Non
         raise RunRefused("child_log_unwritable",
                          f"{log_path}: {type(exc).__name__}: {exc}") from None
 
-    # -- the lease, then one try/finally for everything it holds --
+    # -- the lease, then one frame for everything it holds --
     owns_store = store is None
     scope_key = str(tree_path)
     report = {"kind": kind, "owner": owner, "tree": scope_key,
@@ -306,107 +371,111 @@ def start(argv, *, kind, owner, ttl_seconds=None, config=None, db=None, tree=Non
               "brief": None, "child": None, "child_exit": None,
               "started": False, "released": False, "overdue": []}
     held = None
+    lease = None
+    child = None
+    identity = None
+    recorded = False
+    started = False
+    waited = None
     try:
         if owns_store:
-            try:
-                held = lease_store.LeaseStore(db_path, create=True)
-            except schema.SchemaRefused as exc:
-                raise RunRefused(
-                    "store_refused",
-                    f"{db_path}: {exc.code}: {exc.detail}") from None
-            except (OSError, ValueError) as exc:
-                raise RunRefused(
-                    "store_refused",
-                    f"{db_path}: {type(exc).__name__}: {exc}") from None
+            held = lease_store.LeaseStore(db_path, create=True)
         else:
             held = store
-        try:
-            lease = _acquire(held, kind, scope_key, owner, ttl_seconds)
-        except ifc.InterfaceRefused as exc:
-            raise RunRefused(exc.code, exc.detail,
-                             report={"gate": gate_report,
-                                     "scope": scope_key}) from None
-        except RunRefused as exc:
-            exc.report.update({"gate": gate_report, "scope": scope_key})
-            raise
+        lease = _acquire(held, kind, scope_key, owner, ttl_seconds)
         report["lease"] = {"id": lease.lease_id, "kind": lease.kind,
                            "scope": lease.scope, "ends_at": lease.ends_at}
-        started = False
+        if brief_text is not None:
+            written = brief_mod.write(brief_text, out_path,
+                                      session_id=session_id,
+                                      output_file=output_file,
+                                      limits=limits or {})
+            report["brief"] = written.as_dict()
         try:
-            if brief_text is not None:
-                written = brief_mod.write(brief_text, out_path,
-                                          session_id=session_id,
-                                          output_file=output_file,
-                                          limits=limits or {})
-                report["brief"] = written.as_dict()
-            try:
-                child = subprocess.Popen(argv_list, cwd=str(tree_path),
-                                         stdout=log_handle, stderr=log_handle)
-            finally:
-                log_handle.close()
-            started = True
-            report["started"] = True
-            identity = ifc.ProcessIdentity(child.pid,
-                                           ifc.process_creation_time(child.pid))
-            try:
-                held.add_process(lease.lease_id, identity, role=ROLE)
-            except BaseException as exc:              # noqa: BLE001
-                _kill_tree(child.pid)
-                child.wait()
-                outcome = _release_lease(held, lease)
-                raise RunRefused(
-                    "child_unrecorded",
-                    f"the child (pid {child.pid}) could not be recorded in the "
-                    f"lease ({type(exc).__name__}: {exc}); it was ended with its "
-                    f"tree and the lease is given back"
-                    + ("" if outcome is None else
-                       f" (the release itself refused {outcome[0]})"),
-                    started=True,
-                    report={"lease": report["lease"]}) from None
-            report["child"] = {"pid": identity.pid,
-                               "created_at": identity.created_at, "role": ROLE}
-            waited = child.wait()
-        except (RunRefused, brief_mod.BriefRefused, launch_gate.LaunchRefused):
-            if not started:
-                _release_quietly(held, lease, "the run refused before the spawn")
-            raise
-        except OSError as exc:
-            if not started:
-                _release_quietly(held, lease, "the child could not be started")
-            raise RunRefused("spawn_failed", f"{type(exc).__name__}: {exc}",
-                             started=started) from None
-        except Exception as exc:                      # noqa: BLE001
-            if not started:
-                _release_quietly(held, lease, "the run failed before the spawn")
-                raise RunRefused(
-                    "run_setup_failed",
-                    f"{type(exc).__name__}: {exc}; nothing started and the lease "
-                    f"is given back", started=False) from None
-            raise RunRefused("run_interrupted", f"{type(exc).__name__}: {exc}",
-                             started=True,
-                             report={"lease": report["lease"]}) from None
-        report["child_exit"] = waited
-        outcome = _release_lease(held, lease)
-        if outcome is None:
-            report["released"] = True
-        else:
-            report["release_refused"] = outcome[0]
-            report["release_detail"] = outcome[1]
+            child = subprocess.Popen(argv_list, cwd=str(tree_path),
+                                     stdout=log_handle, stderr=log_handle)
+        finally:
+            log_handle.close()
+        started = True
+        report["started"] = True
+        identity = ifc.ProcessIdentity(child.pid,
+                                       ifc.process_creation_time(child.pid))
+        held.add_process(lease.lease_id, identity, role=ROLE)
+        recorded = True
+        report["child"] = {"pid": identity.pid,
+                           "created_at": identity.created_at, "role": ROLE}
+        waited = child.wait()
+    except BaseException as exc:            # noqa: BLE001 - one frame, one refusal
+        detail = []
+        # The handler itself may not raise: a fault in the cleanup is a line of
+        # the refusal, never a second exception.
         try:
-            report["overdue"] = held.overdue()
-            report["held"] = [one.lease_id for one in held.held(scope=scope_key)]
-        except (ifc.InterfaceRefused, OSError):
-            report["overdue"] = []
-            report["held"] = []
+            if child is not None and not recorded:
+                killed, why = _kill_tree(child.pid)
+                ended, code = _wait_bounded(child)
+                report["child"] = {"pid": child.pid, "created_at": None,
+                                   "role": ROLE, "killed": killed,
+                                   "ended": ended, "exit_code": code}
+                detail.append(f"the unrecorded child (pid {child.pid}) was "
+                              f"{'killed' if killed else 'not killed: ' + why}"
+                              f" and {'ended' if ended else 'may still live'}")
+            elif child is not None and waited is None:
+                killed, why = _kill_tree(child.pid)
+                ended, _code = _wait_bounded(child)
+                detail.append(f"the recorded child (pid {child.pid}) was "
+                              f"{'killed' if killed else 'not killed: ' + why}"
+                              f" and {'ended' if ended else 'may still live'}")
+        except BaseException as second:     # noqa: BLE001
+            detail.append(f"the child could not be ended: "
+                          f"{type(second).__name__}: {second}")
+        try:
+            if lease is not None:
+                given_back = _release_quietly(held, lease, "the run refused")
+                report["released"] = given_back
+                detail.append("the lease was given back" if given_back else
+                              "the lease was NOT given back and stays held")
+        except BaseException as second:     # noqa: BLE001
+            detail.append(f"the lease could not be given back cleanly: "
+                          f"{type(second).__name__}: {second}")
+        refusal = _as_refusal(exc, started=started,
+                              report={"lease": report["lease"],
+                                      "child": report["child"],
+                                      "scope": scope_key})
+        if started and not recorded and not isinstance(exc, RunRefused):
+            # A child that ran and could not be recorded is its own refusal.
+            refusal.code = "child_unrecorded"
+        if detail:
+            refusal.detail = "; ".join([refusal.detail] + detail)
+        raise refusal from None
     finally:
         try:
             log_handle.close()
-        except Exception:                              # noqa: BLE001
+        except Exception:                   # noqa: BLE001
             pass
-        if owns_store and held is not None:
+    report["child_exit"] = waited
+
+    # -- after the child ran: a fault here is named beside the report (S2) --
+    try:
+        outcome = _release_lease(held, lease)
+    except BaseException as exc:            # noqa: BLE001
+        outcome = ("release_faulted", f"{type(exc).__name__}: {exc}")
+    if outcome is None:
+        report["released"] = True
+    else:
+        report["release_refused"] = outcome[0]
+        report["release_detail"] = outcome[1]
+    try:
+        report["overdue"] = held.overdue()
+        report["held"] = [one.lease_id for one in _holders(held, scope_key)]
+    except BaseException as exc:            # noqa: BLE001
+        report["overdue"] = []
+        report["held"] = []
+        report["overdue_refused"] = f"{type(exc).__name__}: {exc}"
+    finally:
+        if owns_store:
             try:
                 held.close()
-            except Exception:                          # noqa: BLE001
+            except Exception:               # noqa: BLE001
                 pass
     problems = []
     if waited != 0:
@@ -455,6 +524,13 @@ def _report_lines(report):
     return lines
 
 
+def _print_refusal(exc):
+    payload = {"ok": False, "code": exc.code, "started": exc.started,
+               "detail": exc.detail, "report": exc.report}
+    print(json.dumps(payload, indent=2))
+    return EXIT_STARTED_FAILED if exc.started else EXIT_REFUSED
+
+
 def main(given=None):
     parser = argparse.ArgumentParser(description="Run one child under one lease.")
     verbs = parser.add_subparsers(dest="verb", required=True)
@@ -488,11 +564,10 @@ def main(given=None):
     if args.verb == "status":
         try:
             report = status(args.db, now=args.now)
-        except (ifc.InterfaceRefused, schema.SchemaRefused, OSError,
-                ValueError) as exc:
+        except BaseException as exc:        # noqa: BLE001 - always JSON
             print(json.dumps({"ok": False,
                               "code": getattr(exc, "code", "store_refused"),
-                              "detail": str(exc)}, indent=2))
+                              "detail": f"{type(exc).__name__}: {exc}"}, indent=2))
             return EXIT_REFUSED
         if args.json:
             print(json.dumps(report, indent=2))
@@ -517,7 +592,7 @@ def main(given=None):
             try:
                 brief_text = Path(args.brief_file).read_text(encoding="utf-8-sig")
             except (OSError, UnicodeDecodeError) as exc:
-                raise RunRefused(
+                raise brief_mod.BriefRefused(
                     "brief_unreadable",
                     f"{args.brief_file}: {type(exc).__name__}: {exc}") from None
         observed = launch_gate.readings(args.observed) if args.observed else None
@@ -529,10 +604,9 @@ def main(given=None):
                        target=args.target, observed=observed, lock=args.lock,
                        child_log=args.child_log)
     except RunRefused as exc:
-        payload = {"ok": False, "code": exc.code, "started": exc.started,
-                   "detail": exc.detail, "report": exc.report}
-        print(json.dumps(payload, indent=2))
-        return EXIT_STARTED_FAILED if exc.started else EXIT_REFUSED
+        return _print_refusal(exc)
+    except BaseException as exc:            # noqa: BLE001 - always JSON
+        return _print_refusal(_as_refusal(exc, started=False))
     if args.json:
         print(json.dumps(report, indent=2))
     else:

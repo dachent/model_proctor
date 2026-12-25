@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import datetime
 import os
 import shutil
 import sys
@@ -55,6 +56,8 @@ CONTROLS = (
 )
 
 SCHEMA = "bvh.replay.output/1"
+RUN_SCHEMA = "bvh.replay.run/1"
+RUN_FILE = "run.json"
 DEFAULT_CORPUS = REPO_ROOT / "packages" / "arguspilot" / "replay_corpus" / "fixtures"
 #: The manifest's four output paths, one per family (docs/ab/manifest.json).
 OUTPUT_PATHS = {"R1": "replay/r1.json", "R3": "replay/r3.json",
@@ -147,12 +150,9 @@ def _document(family: str, digest: str, detail: dict) -> dict:
     document = {
         "schema": SCHEMA,
         "family": family,
-        "path": OUTPUT_PATHS[family],
-        "run_id": detail.get("run_id", ""),
         "corpus_sha256": digest,
         "verdict": verdict,
         "owner_step": replay_suite.OWNER_STEPS.get(family),
-        "detector": detail.get("detector"),
         "reason": detail.get("reason", ""),
         "counts": counts,
         "quiet_cases": detail.get("quiet_cases", 0),
@@ -186,7 +186,22 @@ def _case_row(entry) -> dict:
     return {"case_id": entry.case_id, "path": entry.path.name,
             "family": entry.family, "status": entry.status, "rows": entry.rows,
             "sha256": entry.sha256, "owner_step": entry.owner_step,
-            "detail": entry.detail}
+            "detail": _safe_detail(entry.detail)}
+
+
+def _safe_detail(detail: str) -> str:
+    """A detector's message is not a row's text: the type of what went wrong stays.
+
+    `replay_suite` writes `detector_error: <Type>: <message>`, and a detector's
+    message can quote a row. The output file carries the type and drops the rest.
+    """
+    text = detail or ""
+    head = "detector_error: "
+    if text.startswith(head):
+        rest = text[len(head):]
+        name = rest.split(":", 1)[0].strip()
+        return head + (name or "a detector failed")
+    return text
 
 
 def _judge(family: str, corpus: Path, decide, label: str, expectations) -> dict:
@@ -201,8 +216,20 @@ def _judge(family: str, corpus: Path, decide, label: str, expectations) -> dict:
 
 def produce(corpus, out, detectors=None, expectations=None,
             families=None, detector_dirs=()) -> list:
-    """Judge each family and write its file into `out`; return the documents."""
+    """Judge each family and write its file into `out`; return the documents.
+
+    One run is one result, and its first act is to take the folder of any earlier
+    run away: renamed aside, then deleted, so a refusal or a kill in between
+    leaves no file of an older run in `replay/`. A leftover aside folder is
+    removed by the next run. The four files hold only what the tree and the corpus
+    decide -- no run id, no time, no path -- so two runs on one tree are byte for
+    byte equal; the run's own id, its times and the digest of every file stand in
+    `run.json` beside them, which no arm compares.
+    """
     run_id = uuid.uuid4().hex[:16]
+    started_at = _utc_now()
+    out = Path(out)
+    _aside(out)
     corpus = Path(corpus)
     if not corpus.is_dir():
         raise OutputsRefused("corpus_missing", str(corpus))
@@ -237,14 +264,7 @@ def produce(corpus, out, detectors=None, expectations=None,
                              "%s: not one of the families this run judges (%s)"
                              % (", ".join(unknown), ", ".join(wanted)))
 
-    # One run is one result: the folder this run writes is cleared first, so a
-    # file of an earlier run can never be read as this one's -- not after a
-    # refusal either. The new folder is built whole beside it and put in place.
-    out = Path(out)
-    _clear_replay(out)
-
-    # phase one: every family judged, every file built. A refusal here leaves
-    # nothing behind.
+    # every family judged, every file built; a refusal here leaves no folder
     documents = []
     for family in wanted:
         label = detectors.get(family)
@@ -265,74 +285,118 @@ def produce(corpus, out, detectors=None, expectations=None,
         else:
             try:
                 decide = replay_suite.load_detector(label, detector_dirs)
+            except KeyboardInterrupt:
+                raise
             except replay_suite.ReplaySuiteRefused as exc:
-                raise OutputsRefused("detector_missing",
-                                     f"{family}: {exc.detail}") from None
+                raise OutputsRefused(exc.code, exc.detail) from None
+            except BaseException as exc:
+                raise OutputsRefused(
+                    "detector_failed",
+                    "%s: loading %s ended the run (%s)"
+                    % (family, label, type(exc).__name__)) from None
             try:
                 detail = _judge(family, corpus, decide, label, expectations)
+            except KeyboardInterrupt:
+                raise
             except replay_suite.ReplaySuiteRefused as exc:
                 raise OutputsRefused(exc.code, exc.detail) from None
             except SystemExit as exc:
-                detail = _ended(family, present[family], label, exc)
+                raise OutputsRefused(
+                    "detector_ended",
+                    "%s: the detector %s ended the run (SystemExit %r)"
+                    % (family, label, exc.code)) from None
+            except BaseException as exc:
+                raise OutputsRefused(
+                    "detector_failed",
+                    "%s: the detector %s ended the run (%s)"
+                    % (family, label, type(exc).__name__)) from None
             detail["expectations_sha256"] = expectations_sha
         detail["sidecars"] = sidecars.get(family, [])
-        detail["run_id"] = run_id
         documents.append(_document(family, digest, detail))
 
-    # phase two: write them. Every file is complete before the first lands.
-    _write_documents(out, documents, run_id)
+    _write_documents(out, documents, run_id, started_at)
     return documents
 
 
-def _clear_replay(out: Path) -> None:
-    """Take the folder of an earlier run away, whole, before this run writes."""
-    folder = out / "replay"
-    if not folder.exists():
-        return
+def _utc_now() -> str:
+    stamp = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+    return stamp.isoformat().replace("+00:00", "Z")
+
+
+def _aside(out: Path) -> None:
+    """The first act of a run: what an earlier run left goes, whole.
+
+    The folder, the run.json beside it and any folder a killed run staged are all
+    taken away before anything else happens, so a refusal or a kill leaves neither
+    an older run's files nor a run.json with no files beside it.
+    """
     try:
-        if folder.is_dir():
-            shutil.rmtree(folder)
-        else:
-            folder.unlink()
+        out.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise OutputsRefused("outputs_unwritable",
-                             "%s: %s" % (folder, type(exc).__name__)) from None
+                             "%s: %s" % (out, type(exc).__name__)) from None
+    for stale in sorted(out.glob(".replay-old-*")) + sorted(
+            out.glob(".replay-new-*")):
+        shutil.rmtree(stale, ignore_errors=True)
+    for name in ("replay", RUN_FILE):
+        folder = out / name
+        if not folder.exists():
+            continue
+        aside = out / (".replay-old-" + uuid.uuid4().hex[:12])
+        try:
+            os.replace(folder, aside)
+        except OSError as exc:
+            raise OutputsRefused("outputs_unwritable",
+                                 "%s: %s" % (folder, type(exc).__name__)) from None
+        if name == "replay":
+            shutil.rmtree(aside, ignore_errors=True)
+        else:
+            try:
+                aside.unlink()
+            except OSError:
+                pass
 
 
-def _write_documents(out: Path, documents, run_id: str) -> None:
-    """Build the whole folder beside the old one, then put it in place at once."""
+def _write_documents(out: Path, documents, run_id: str, started_at: str) -> None:
+    """Build the whole folder beside the old one, put it in place, then the run."""
     folder = Path(out) / "replay"
-    staged = Path(out) / (".replay-" + run_id)
+    staged = Path(out) / (".replay-new-" + run_id)
     try:
         staged.mkdir(parents=True, exist_ok=False)
     except OSError as exc:
         raise OutputsRefused("outputs_unwritable",
-                             f"{staged}: {type(exc).__name__}") from None
+                             "%s: %s" % (staged, type(exc).__name__)) from None
+    digests = {}
     try:
         for document in documents:
-            target = staged / Path(document["path"]).name
-            with open(target, "w", encoding="utf-8", newline="\n") as stream:
-                json.dump(document, stream, indent=2, sort_keys=True)
-                stream.write("\n")
+            relative = OUTPUT_PATHS[document["family"]]
+            target = staged / Path(relative).name
+            payload = json.dumps(document, ensure_ascii=True, indent=2,
+                                 sort_keys=True) + "\n"
+            target.write_bytes(payload.encode("utf-8"))
+            digests[relative] = hashlib.sha256(payload.encode("utf-8")).hexdigest()
         os.replace(staged, folder)
     except OSError as exc:
         shutil.rmtree(staged, ignore_errors=True)
         raise OutputsRefused("outputs_unwritable",
-                             f"{folder}: {type(exc).__name__}") from None
-
-
-def _ended(family: str, paths, label: str, exc) -> dict:
-    """A detector that ended the process is that family's FAIL, not the run's."""
-    reason = ("the detector %s ended the run (%s); a case it can not finish is a "
-              "FAIL of that case" % (label, type(exc).__name__))
-    cases = [{"case_id": path.stem, "path": path.name, "family": family,
-              "status": FAIL, "rows": _rows_of(path), "sha256": _sha_of(path),
-              "owner_step": replay_suite.OWNER_STEPS.get(family),
-              "detail": reason} for path in paths]
-    return {"detector": label, "verdict": "FAIL",
-            "counts": {PASS: 0, FAIL: len(cases), NOT_MEASURED: 0},
-            "quiet_cases": 0, "selection": "all", "summary": reason,
-            "cases": cases}
+                             "%s: %s" % (folder, type(exc).__name__)) from None
+    run = {"schema": RUN_SCHEMA, "run_id": run_id, "started_at": started_at,
+           "ended_at": _utc_now(), "outputs": dict(sorted(digests.items()))}
+    try:
+        (Path(out) / RUN_FILE).write_text(
+            json.dumps(run, ensure_ascii=True, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8", newline="\n")
+    except OSError as exc:
+        raise OutputsRefused("outputs_unwritable",
+                             "%s: %s" % (Path(out) / RUN_FILE,
+                                         type(exc).__name__)) from None
+    # the last act: every file this run claims is there and is a document
+    missing = [path for path in digests
+               if not (folder / Path(path).name).is_file()]
+    if missing or len(list(folder.iterdir())) != len(digests):
+        raise OutputsRefused("outputs_incomplete",
+                             "%s: %s" % (folder, ", ".join(missing) or
+                                         "unexpected files"))
 
 
 def exit_code(documents) -> int:
@@ -351,7 +415,7 @@ def exit_code(documents) -> int:
 def summary(documents) -> dict:
     return {document["family"]: {"verdict": document["verdict"],
                                  "cases": document["counts"],
-                                 "path": document["path"],
+                                 "path": OUTPUT_PATHS[document["family"]],
                                  "step": document["owner_step"]}
             for document in documents}
 
@@ -393,7 +457,15 @@ def main(argv=None) -> int:
         print(json.dumps({"refused": exc.code, "code": exc.code,
                           "detail": exc.detail}, indent=2))
         return 2
-    print(json.dumps(summary(documents), indent=2, sort_keys=True))
+    printed = summary(documents)
+    try:
+        run = json.loads((Path(args.out) / RUN_FILE).read_text(encoding="utf-8"))
+        printed["run_id"] = run.get("run_id", "")
+    except (OSError, ValueError):
+        printed["run_id"] = ""
+    print(json.dumps(printed, indent=2, sort_keys=True))
+    print("run %s: %d file(s) written" % (printed["run_id"], len(documents)),
+          file=sys.stderr)
     return exit_code(documents)
 
 

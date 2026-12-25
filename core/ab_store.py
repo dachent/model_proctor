@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import ab_host as host
@@ -96,6 +97,40 @@ def compared_paths(record, result) -> List[str]:
     return paths
 
 
+def _output_items(record) -> List[List[Any]]:
+    """One row per output file that is not a whole document (ruling G2).
+
+    `core/replay_suite.judge_output` is the one answer about one file's bytes, and
+    `is_replay_output` says which manifest paths it is asked about: only the paths
+    under `replay/`. A file that says FAIL, or one that is empty, half-written or
+    of another shape, is stored as `output:<path>`, not measured, so the Done that
+    reads the verdict sees it and refuses; a good file adds no row, and a plain
+    output -- a plot, a table -- keeps the compare's own rule and adds none.
+    """
+    import replay_suite
+
+    facts = (record or {}).get("facts") or {}
+    runs = facts.get("runs") or {}
+    out = []
+    for path in list((facts.get("manifest") or {}).get("outputs") or []):
+        if not replay_suite.is_replay_output(path):
+            continue          # a plain output keeps the compare's own rule
+        states = []
+        for arm in ("reference", "repeat", "candidate"):
+            folder = (runs.get(arm) or {}).get("folder")
+            if not folder:
+                continue
+            try:
+                states.append(replay_suite.judge_output(
+                    (Path(folder) / path).read_bytes()))
+            except OSError:
+                states.append(replay_suite.UNUSABLE)
+        if states and all(one == replay_suite.GOOD for one in states):
+            continue
+        out.append([None, "output:%s" % path, ab.NOT_MEASURED_ITEM])
+    return out
+
+
 def _items(record, result) -> List[List[Any]]:
     """One item per compared path; a verdict that is not good carries its reason."""
     out = []
@@ -104,7 +139,27 @@ def _items(record, result) -> List[List[Any]]:
             out.append([None, path, ab.NOT_MEASURED_ITEM])
         else:
             out.append([None, path, result.items.get(path, ab.SAME)])
+    out.extend(_output_items(record))
     return out
+
+
+def _waivers_ok(record, waivers) -> Dict[str, str]:
+    """Every waiver needs an owner source, and that is answered before anything.
+
+    The compare checks the same list (`ab._waivers`, `ab._owner_source`) but only
+    once it reaches its item table: a verdict that stops earlier -- a red test in
+    B, a stale A -- would reach the store with a waiver nobody owns, and the store
+    would write it. So the store asks first, with the compare's own answer and its
+    own code, and writes nothing when the answer is no.
+    """
+    named = dict(waivers) if waivers is not None else ab._waivers(
+        (record or {}).get("spec"))
+    for item in sorted(named):
+        if not ab._owner_source(named[item]):
+            raise ab.AbRefused("invalid_waiver",
+                               "a waiver needs an owner source id, and %r names %r"
+                               % (item, named[item]))
+    return named
 
 
 def store(record, ledger, conn, verdict_id: str, sprint: Optional[str] = None,
@@ -117,6 +172,7 @@ def store(record, ledger, conn, verdict_id: str, sprint: Optional[str] = None,
     if sprint != named:
         raise ab.AbRefused("verdict_differs",
                            "the store names sprint %r, the record %r" % (sprint, named))
+    waivers = _waivers_ok(record, waivers)
     result = ab.compare(record, waivers=waivers)
     if not _storable(result):
         raise ab.AbRefused(result.reason,

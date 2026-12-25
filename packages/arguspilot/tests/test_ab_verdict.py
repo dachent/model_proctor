@@ -37,12 +37,27 @@ EXITS = {PASS: 0, NO_CHANGE: 0, FAIL: 1, NOT_MEASURED: 3, INCOMPLETE: 3}
 NEW_SOURCE = {"src/basket.py": "def add():\n    return 2\n"}
 NEW_BASKET = {BASKET: tests("Basket", "test_add", "test_weigh", note="edited")}
 NEW_PRESS = {PRESS: tests("Press", "test_squeeze", note="edited")}
-OUT_R1 = json.dumps({"schema": "bvh.replay.output/1", "family": "R1",
-                     "verdict": "not_measured", "owner_step": "S2",
-                     "counts": {"pass": 0, "fail": 0, "not_measured": 1}}).encode()
-OUT_R3 = json.dumps({"schema": "bvh.replay.output/1", "family": "R3",
-                     "verdict": "PASS", "owner_step": "S6",
-                     "counts": {"pass": 1, "fail": 0, "not_measured": 0}}).encode()
+def document(family, verdict="PASS", owner="S6", pass_=1, not_measured=0):
+    return json.dumps({
+        "schema": "bvh.replay.output/1", "family": family,
+        "corpus_sha256": "c" * 64, "verdict": verdict, "owner_step": owner,
+        "counts": {"pass": pass_, "fail": 0, "not_measured": not_measured},
+        "quiet_cases": 1,
+        "cases": [{"case_id": family + "-wide-arms", "path": family + "-wide-arms.jsonl",
+                   "family": family, "status": "pass", "rows": 9,
+                   "sha256": "d" * 64, "owner_step": owner, "detail": ""}],
+        "sidecars": []}).encode()
+
+
+OUT_R1 = document("R1", "PASS", "S2")
+OUT_R3 = document("R3", "PASS", "S6")
+
+
+def dressed(one):
+    """Every arm carries a whole replay output, so the files are not the question."""
+    for arm in (one.a, one.r, one.b):
+        arm["outputs"] = {R1: OUT_R1, R3: OUT_R3}
+    return one
 
 #: The scenes are built once and judged side by side; eight at a time keeps this
 #: file well under its own time budget on a busy machine.
@@ -130,19 +145,16 @@ def judged(one, waivers=()):
 def setUpModule():
     shop = lib.shop()
     scenes = EVIDENCE
-    scenes["quiet"] = one = quiet(shop)
-    for arm in (one.a, one.r, one.b):
-        arm["outputs"] = dict(arm["outputs"])
-    one.output(R1, OUT_R1, "arb").output(R3, OUT_R3, "arb")
-    scenes["undeclared test file"] = edited(shop)
-    scenes["one of two declared"] = edited(shop, [row(BASKET, "changed")],
-                                           {**NEW_BASKET, **NEW_PRESS})
-    scenes["declared, all of it"] = edited(shop, [row(BASKET, "changed")])
-    scenes["lost runner"] = hosted(shop, "cancelled")
-    scenes["failed run"] = hosted(shop, "failure")
-    scenes["flip"] = hosted(shop, "failure", "success")
-    scenes["missing output"] = quiet(shop).output(R3, None, "arb")
-    scenes["one output never in A"] = quiet(shop).output(R3, None, "a")
+    scenes["quiet"] = dressed(quiet(shop))
+    scenes["undeclared test file"] = dressed(edited(shop))
+    scenes["one of two declared"] = dressed(edited(shop, [row(BASKET, "changed")],
+                                                  {**NEW_BASKET, **NEW_PRESS}))
+    scenes["declared, all of it"] = dressed(edited(shop, [row(BASKET, "changed")]))
+    scenes["lost runner"] = dressed(hosted(shop, "cancelled"))
+    scenes["failed run"] = dressed(hosted(shop, "failure"))
+    scenes["flip"] = dressed(hosted(shop, "failure", "success"))
+    scenes["missing output"] = dressed(quiet(shop)).output(R3, None, "arb")
+    scenes["one output never in A"] = dressed(quiet(shop)).output(R3, None, "a")
     shop.flush()
     RUNNING.update({name: POOL.submit(judged, one)
                     for name, one in scenes.items()})
@@ -248,10 +260,10 @@ class Brief(Case):
         self.assertIn("## Attempts on the frozen head", text)
         self.assertIn("run `7001` CI attempt 1", text)
         self.assertIn("## Replay outputs, by what each file says it measured", text)
-        self.assertIn("`%s`: reference: not_measured (0 pass, 0 fail, 1 not "
-                      "measured); candidate: not_measured" % R1, text)
-        self.assertIn("`%s`: reference: PASS (1 pass, 0 fail, 0 not measured)"
-                      % R3, text)
+        for path in (R1, R3):
+            self.assertIn("`%s`: reference: PASS (1 pass, 0 fail, 0 not measured); "
+                          "candidate: PASS" % path, text)
+        self.assertIn("exit 0", text)
         self.assertLess(text.index("## Pinned check"), text.index("## Verdict"),
                         "the pinned summary is printed below the verdict")
 
@@ -395,6 +407,20 @@ class DoneAsk(Case):
             code, answer = self.ask(database)
             self.assertEqual(answer["verdict_id"], "V-2", answer)
 
+    # Red: the newest verdict is taken by the id's text or by a one-second clock,
+    # so V-9 beats V-10 in the same second (ruling B5's own point).
+    def test_the_newest_verdict_is_the_store_s_order_not_the_id_s_text(self):
+        with tempfile.TemporaryDirectory(prefix="ab-done-") as folder:
+            database = seeded(lib.shop().database(), verdict="PASS",
+                              verdict_id="V-9")
+            seeded(database, verdict="FAIL", verdict_id="V-10",
+                   items=["pear/tests/test_basket.py::Basket.test_add"])
+            code, answer = self.ask(database)
+            self.assertEqual(answer["verdict_id"], "V-10", answer)
+            self.assertEqual(answer["verdict"], "FAIL", answer)
+            self.assertEqual(code, 1, answer)
+            self.assertFalse(answer["may_close"], answer)
+
     def test_the_store_name_the_shipped_command_writes_is_read_back(self):
         """Red: the Done ask reads a store the store command did not write."""
         scene = EVIDENCE["declared, all of it"]
@@ -480,8 +506,11 @@ class Shipped(Case):
                                   encoding="utf-8")
             answer = gate(EVIDENCE["quiet"].record)
             self.assertNotIn("Traceback", answer.stdout + answer.stderr)
-            self.assertNotEqual(answer.exit, 1, str(answer))
-            self.assertIn("counts are not an object", answer.stdout)
+            self.assertEqual(answer.code if hasattr(answer, "code") else
+                             answer.exit, answer.exit, str(answer))
+            self.assertIn("`%s`: reference: UNUSABLE" % R1, answer.stdout)
+            self.assertEqual(answer.exit, 3, "an unusable file is not a pass")
+            self.assertIn("not a pass", answer.stdout)
         finally:
             count_file.write_bytes(saved)
 
