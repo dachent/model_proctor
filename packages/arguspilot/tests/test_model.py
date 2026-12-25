@@ -142,7 +142,6 @@ class ModelWorld:
         self.pooled = set()
         self.grants = {}
         self.closed = {}
-        self.attempted = {}
 
     def teardown(self):
         for one in (self.writer, getattr(self, "leases", None)):
@@ -216,7 +215,6 @@ class ModelWorld:
         self.sprint = "s2-%04d" % number
         self.grants = {}
         self.closed = {}
-        self.attempted = {}
         self.next_comment = 1001
         self.pooled = set()
         self.register.record_ruling(ifc.Ruling(
@@ -422,7 +420,6 @@ class Model(unittest.TestCase):
                 at=closure_record.SCENE_NOW)
             if closed.state in (done_ask.CONFIRMED, done_ask.ALREADY_CLOSED):
                 world.closed.setdefault(ticket, set()).add(closed.record_hash)
-            world.attempted[ticket] = True
             return "close:%s" % closed.state
         if name == "second_close":
             closed = world.done.close(
@@ -433,7 +430,6 @@ class Model(unittest.TestCase):
             if closed.state in (done_ask.CONFIRMED, done_ask.ALREADY_CLOSED):
                 world.closed.setdefault(world.second, set()).add(
                     closed.record_hash)
-            world.attempted[world.second] = True
             return "second close:%s" % closed.state
         if name == "kill_after_call":
             world.tracker.transition = _killer(world.tracker.transition)
@@ -505,10 +501,14 @@ class Model(unittest.TestCase):
         self.assertLessEqual(len(transitions), len(mine),
                              "more Dones on the tracker than grants: %r"
                              % (trace,))
-        if world.closed.get(ticket) or world.attempted.get(ticket):
+        if world.closed.get(ticket) or [
+                one for one in world.writer.intents()
+                if one.kind == "status_write" and one.ticket_key == ticket]:
             # the Done is this world's: it went out on an act that stood then and
-            # a grant of this ticket's, and what happens after it (an edited
-            # comment, a cleared record, a newer record) does not undo it (L3)
+            # a grant of this ticket's — the attempt is in the store, confirmed
+            # or still in doubt after a kill — and what happens after it (an
+            # edited comment, a cleared record, a newer record) does not undo it
+            # (L3)
             return
         self.assertIsNotNone(record, "the tracker is DONE and no record "
                                      "stands: %r" % (trace,))
