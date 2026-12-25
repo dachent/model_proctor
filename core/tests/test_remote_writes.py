@@ -1069,94 +1069,8 @@ class Round4Test(_Base):
                          "a listing that shows the key is not an absence")
         self.assertIn("listing", reading.why)
 
-    def test_a_field_write_that_is_still_ours_is_landed_without_the_note(self):
-        """The value alone is the evidence: the note may be late, the value is not."""
-        class Fields(adapter_doubles.StrictTracker):
-            def __init__(self):
-                super().__init__()
-                self.value = ""
-                self.notes = []
-
-            def set_field(self, key, field, value, expected_version, intent_key):
-                self.value = value
-                return ifc.Delivery("read_back", key=intent_key,
-                                    remote_id="F-1", read_back=value)
-
-            def lookup_by_key(self, intent_key):
-                if intent_key not in ("bvh:ours",):
-                    raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
-                                               ifc.KEY_LOOKUP_MISSING)
-                return ifc.Found(intent_key, "F-1", "field",
-                                 body_hash=remote_writes.body_hash(self.value))
-
-            def read_comments(self, key):
-                return list(self.notes)
-
-        remote = Fields()
-        adapter = self.project.gate.gated_tracker(remote)
-
-        def call(gated, intent_key):
-            return gated.set_field("PROJ-1", "assignment", "ours", "0",
-                                   intent_key)
-
-        outcome = self.project.writer.send(adapter, call, kind="field_write",
-                                           target="PROJ-1", body="ours",
-                                           key="bvh:ours", ttl_seconds=60)
-        self.assertEqual(outcome.intent.state, "CONFIRMED", outcome.why)
-        self.assertEqual(outcome.result.outcome, "LANDED")
-        self.assertEqual(remote.value, "ours")
-
-    def test_a_field_overwritten_by_another_is_a_settled_end_never_sent_again(self):
-        """The note proves ours landed; the value is someone else's, so nothing writes."""
-        class Fields(adapter_doubles.StrictTracker):
-            def __init__(self):
-                super().__init__()
-                self.value = ""
-                self.notes = []
-                self.writes = 0
-
-            def set_field(self, key, field, value, expected_version, intent_key):
-                # ours lands, then someone else overwrites the field
-                self.writes += 1
-                self.notes.append(ifc.Comment("c-1", "bot", "t", body=value,
-                                              key=intent_key))
-                self.value = "someone else's"
-                return ifc.Delivery("read_back", key=intent_key,
-                                    remote_id="F-1", read_back=value)
-
-            def lookup_by_key(self, intent_key):
-                return ifc.Found(intent_key, "F-1", "field",
-                                 body_hash=remote_writes.body_hash(self.value))
-
-            def read_comments(self, key):
-                return list(self.notes)
-
-        remote = Fields()
-        adapter = self.project.gate.gated_tracker(remote)
-
-        def call(gated, intent_key):
-            return gated.set_field("PROJ-1", "assignment", "ours", "0",
-                                   intent_key)
-
-        outcome = self.project.writer.send(adapter, call, kind="field_write",
-                                           target="PROJ-1", body="ours",
-                                           key="bvh:mine", ttl_seconds=60)
-        self.assertEqual(outcome.intent.state, "CONFIRMED", outcome.why)
-        self.assertEqual(outcome.result.outcome, "LANDED")
-        self.assertEqual(outcome.result.read_back, "overwritten")
-        self.assertIn("LANDED AND OVERWRITTEN", outcome.why)
-        self.assertEqual(remote.value, "someone else's",
-                         "nobody's value is destroyed")
-        self.assertEqual(remote.writes, 1)
-        again = self.project.writer.send(adapter, call, kind="field_write",
-                                         target="PROJ-1", body="ours",
-                                         key="bvh:mine", ttl_seconds=60)
-        self.assertEqual(remote.writes, 1, "a settled overwrite was sent again")
-        self.assertIn("already confirmed", again.why)
-
-    def test_a_field_that_is_not_ours_and_has_no_note_is_not_found_then_conflicts(self):
-        """No note, another value: NOT_FOUND after the window, and the next send
-        runs into the version, so the other value is never overwritten."""
+    def test_a_field_write_that_landed_before_its_note_is_landed(self):
+        """W2: the field holds what we wrote; the note is a later, separate write."""
         class Fields(adapter_doubles.StrictTracker):
             def __init__(self):
                 super().__init__()
@@ -1165,14 +1079,13 @@ class Round4Test(_Base):
                 self.writes = 0
 
             def set_field(self, key, field, value, expected_version, intent_key):
-                if expected_version != self.version:
-                    raise ifc.InterfaceRefused("TrackerAdapter", "set_field",
-                                               ifc.VERSION_CONFLICT,
-                                               f"the field is at {self.version}")
                 self.writes += 1
-                self.value = "someone else's"
+                self.value = value
                 self.version = "1"
-                raise RuntimeError("the reply was lost")
+                raise RuntimeError("the reply was lost, and the note with it")
+
+            def read_field(self, key, field):
+                return ifc.FieldView(self.value, self.version)
 
             def lookup_by_key(self, intent_key):
                 raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
@@ -1188,22 +1101,126 @@ class Round4Test(_Base):
             return gated.set_field("PROJ-1", "assignment", "ours", "0",
                                    intent_key)
 
-        outcome = self.project.writer.send(adapter, call, kind="field_write",
-                                           target="PROJ-1", body="ours",
-                                           key="bvh:theirs", ttl_seconds=60)
-        self.assertEqual(outcome.intent.state, "OUTCOME_UNKNOWN", outcome.why)
-        self.project.clock.now += 400
-        settled = self.project.writer.reconcile(adapter)
-        self.assertEqual([one.result.outcome for one in settled], ["NOT_FOUND"],
-                         [one.why for one in settled])
-        # the next send still carries the version it read, and the tracker
-        # refuses it: nothing is written over someone else's value
-        with self.assertRaises(ifc.InterfaceRefused) as caught:
-            adapter.set_field("PROJ-1", "assignment", "ours", "0",
-                              "bvh:theirs-2")
-        self.assertEqual(caught.exception.code, ifc.VERSION_CONFLICT)
-        self.assertEqual(remote.value, "someone else's")
+        outcome = self.project.writer.send(
+            adapter, call, kind="field_write", target="PROJ-1", body="ours",
+            key="bvh:landed", ttl_seconds=60, expected_version="0",
+            key_placement="field:assignment")
+        self.assertEqual(outcome.intent.state, "CONFIRMED", outcome.why)
+        self.assertEqual(outcome.result.outcome, "LANDED")
         self.assertEqual(remote.writes, 1)
+
+    def test_a_field_overwritten_by_another_is_a_settled_end_never_sent_again(self):
+        """W2: our note proves the landing; another value stands, so nothing writes."""
+        class Fields(adapter_doubles.StrictTracker):
+            def __init__(self):
+                super().__init__()
+                self.value = ""
+                self.version = "0"
+                self.notes = []
+                self.writes = 0
+
+            def set_field(self, key, field, value, expected_version, intent_key):
+                self.writes += 1
+                self.notes.append(ifc.Comment("c-1", "bot", "t", body=value,
+                                              key=intent_key))
+                self.value = "someone else's"
+                self.version = "2"
+                raise RuntimeError("the reply was lost")
+
+            def read_field(self, key, field):
+                return ifc.FieldView(self.value, self.version)
+
+            def lookup_by_key(self, intent_key):
+                raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
+                                           ifc.KEY_LOOKUP_MISSING)
+
+            def read_comments(self, key):
+                return list(self.notes)
+
+            def read_ticket(self, key):
+                return ifc.TicketView(key, "CODING", 0)
+
+        remote = Fields()
+        adapter = self.project.gate.gated_tracker(remote)
+
+        def call(gated, intent_key):
+            return gated.set_field("PROJ-1", "assignment", "ours", "0",
+                                   intent_key)
+
+        outcome = self.project.writer.send(
+            adapter, call, kind="field_write", target="PROJ-1", body="ours",
+            key="bvh:mine", ttl_seconds=60, expected_version="0",
+            key_placement="field:assignment")
+        self.assertEqual(outcome.intent.state, "CONFIRMED", outcome.why)
+        self.assertEqual(outcome.result.read_back, "overwritten")
+        self.assertIn("LANDED AND OVERWRITTEN", outcome.why)
+        self.assertEqual(remote.value, "someone else's",
+                         "nobody's value is destroyed")
+        again = self.project.writer.send(
+            adapter, call, kind="field_write", target="PROJ-1", body="ours",
+            key="bvh:mine", ttl_seconds=60, expected_version="0",
+            key_placement="field:assignment")
+        self.assertEqual(remote.writes, 1, "a settled overwrite was sent again")
+        self.assertIn("already confirmed", again.why)
+
+    def test_a_field_taken_without_our_note_is_a_settled_conflict(self):
+        """W2: the version moved, no note of ours: NOT_LANDED_CONFLICT, never resent."""
+        class Fields(adapter_doubles.StrictTracker):
+            def __init__(self):
+                super().__init__()
+                self.version = "0"
+                self.writes = 0
+
+            def set_field(self, key, field, value, expected_version, intent_key):
+                self.writes += 1
+                raise RuntimeError("the reply was lost before anything landed")
+
+            def read_field(self, key, field):
+                return ifc.FieldView("someone else's", "5")
+
+            def lookup_by_key(self, intent_key):
+                raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
+                                           ifc.KEY_LOOKUP_MISSING)
+
+            def read_comments(self, key):
+                return []
+
+        remote = Fields()
+        adapter = self.project.gate.gated_tracker(remote)
+
+        def call(gated, intent_key):
+            return gated.set_field("PROJ-1", "assignment", "ours", "0",
+                                   intent_key)
+
+        outcome = self.project.writer.send(
+            adapter, call, kind="field_write", target="PROJ-1", body="ours",
+            key="bvh:taken", ttl_seconds=60, expected_version="0",
+            key_placement="field:assignment")
+        self.assertEqual(outcome.intent.state, "CONFIRMED", outcome.why)
+        self.assertIn("NOT_LANDED_CONFLICT", outcome.why)
+        self.assertIn("5", outcome.result.read_back)
+        self.project.clock.now += 400
+        self.project.writer.reconcile(adapter)
+        self.assertEqual(remote.writes, 1, "a conflict was sent again")
+
+    def test_a_caller_that_hands_in_another_version_is_refused(self):
+        """W1: the key stands on the version it stored; nothing is re-based."""
+        fake = adapter_doubles.StrictTracker()
+        adapter = self.project.gate.gated_tracker(fake)
+
+        def call(gated, intent_key):
+            return gated.set_field("PROJ-1", "assignment", "ours", "0",
+                                   intent_key)
+
+        self.project.writer.begin(adapter, "field_write", "PROJ-1", body="ours",
+                                  key="bvh:stand", expected_version="0",
+                                  key_placement="field:assignment")
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            self.project.writer.begin(adapter, "field_write", "PROJ-1",
+                                      body="ours", key="bvh:stand",
+                                      expected_version="7",
+                                      key_placement="field:assignment")
+        self.assertEqual(caught.exception.code, ifc.DUPLICATE_EVENT)
 
     def test_a_tracker_status_write_confirms_on_transition(self):
         remote = Remote(self.project.remote_path, kind="transition")

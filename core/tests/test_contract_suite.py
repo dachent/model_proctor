@@ -657,6 +657,7 @@ class BenchTracker:
                 "unreadable_link_key": "PROJ-11",
                 "unwritable_field": "estimate",
                 "second_ticket_key": "PROJ-8",
+                "field_name": "assignment",
                 "tracker_settings": {"done_statuses": "present",
                                      "owner_only:Done": "present",
                                      "owner_only:Won't Do": "present",
@@ -688,7 +689,7 @@ class BenchTracker:
         self.fields = {}
         self.fields_by_key = {}
         self.keys = {}
-        self._plan_writes = 0
+        self._plan_writes = 100
         self._comment = 0
 
     def read_ticket(self, key):
@@ -833,11 +834,13 @@ class BenchTracker:
 
     def _stored_plan(self, key, plan):
         """A published plan names a locator, as a platform ids what it created."""
-        if plan.locator:
-            return plan
+        # the platform gives the plan its own locator **and its own token**, so
+        # the token moves on every publish and an old token is a lost update
         self._plan_writes += 1
-        return ifc.PlanView("comment:%s-%d" % (key.lower(), self._plan_writes),
-                            plan.digest, plan.version, plan.body)
+        locator = plan.locator or "comment:%s-%d" % (key.lower(),
+                                                     self._plan_writes)
+        return ifc.PlanView(locator, plan.digest,
+                            "v%d" % self._plan_writes, plan.body)
 
     def read_plan(self, key):
         if not key:
