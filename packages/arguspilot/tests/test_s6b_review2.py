@@ -226,6 +226,19 @@ class Order(Base):
         self.assertEqual(notes(scene, "bvh:i-1"), 1)
 
 
+    def test_a_person_reopening_before_the_note_is_settled_not_repeated(self):
+        scene, stand, adapter, project = mk()
+        self.addCleanup(project.close)
+        stand.faults["comment"] = ["before"]
+        project.wrapper.transition("PROJ-7", "DONE", source_id="jira:comment:1001",
+                                   intent_key="bvh:i-1", record_hash=R)
+        scene["state"] = "CODING"
+        project.clock.now += 300
+        seen = self.retired(project, stand, 5)
+        self.assertEqual(writes(stand).count("transition"), 1, (seen, writes(stand)))
+        self.assertEqual(notes(scene, "bvh:i-1"), 1)
+
+
 
 class Refused(Base):
     """M8: the three refused sidecars, and the shipped check's exit."""

@@ -762,6 +762,10 @@ class JiraTrackerAdapter:
             raise ifc.InterfaceRefused(INTERFACE, "comment",
                                        ifc.ARGUMENT_MISSING, "no comment body")
         note = body if kind_of_body(body) else comment_note(key, body)
+        existing = self._note_with_key(key, intent_key)
+        if existing is not None:
+            return ifc.Delivery("read_back", key=intent_key, remote_id=existing,
+                                read_back=_digest(note))
         return self._post(key, note, intent_key, "comment")
 
     def transition(self, key, state, source_id, intent_key):
