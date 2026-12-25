@@ -23,14 +23,17 @@ the common rules `briefs/s2-common.txt`. Branch `step/S-PLN-A` cut from
 | `publish_plan` (text) | PLN-3: the tracker gives a published plan **its own locator**; an outbound `PlanView` may carry `locator=""` and the read-back still names one, so a published plan never reads as an empty home |
 
 `core/contract_suite.py` (the shared suite, so every adapter is checked the same
-way): four refusal cases and three success calls for the new methods, and six
-TrackerAdapter scenarios (every page read and nothing blocked offered, a cycle
-never ready, the conditions with their state and the done statuses one by one, a
-planless home answered and a first publish at its version, a replayed field
-write) plus three on CodeHost (branch restrictions with their state, a run's
+way): the new refusal cases and success calls, and seven TrackerAdapter scenarios
+(the whole board offered and nothing judged, a cycle offered as it is,
+dependencies one way and an unreadable link not free, the conditions with their
+state and the done statuses one by one, a planless home answered and a first
+publish at its version, a replayed field write, the plan edit race) plus five on
+CodeHost (branch restrictions with their state and a pattern's weakest, a run's
 time and two runs' order, and the merge/PR scenarios the suite already had). The
 seed contract gains the fixture declarations those rules need (`planless_key`,
-`ready_keys`, `cycle_keys`, `tracker_settings`, `host_settings`, `field_name`,
+`board_keys`/`open_keys`, `cycle_keys`, `blocked_pairs`,
+`unreadable_link_key`, `tracker_settings`, `host_settings`, `host_patterns`,
+`count_settings`, `field_name`, `unwritable_field`, `second_ticket_key`,
 `run_ids`/`run_commit`); a scenario that needs one and does not find it
 **fails**, never skips.
 
@@ -71,6 +74,30 @@ definitions that moved: `interface:TrackerAdapter`, `refusals:TrackerAdapter`,
 | `core/tests/test_fake_adapters.py` | the fake passes the suite through `core/conformance.py`, and the entry point's three refusals |
 | `core/tests/test_no_fake_import.py` | no product module imports the fakes (a static walk, with a self-check) |
 | `docs/controls/registry/conformance.json` | `ctl-conformance-adapter-passes`: a refusing adapter is refused with its code, the shipped fake passes the same entry point |
+
+## Each sentence of a method's text, its scenario, and its twins
+
+What the suite does not hold is not in the text as a rule (review1's principle).
+Each row: the sentence, the scenario that carries it, a broken adapter that must
+fail it, and the honest ones that pass (the bench, the strict double, the fake).
+
+| Sentence | Scenario | Broken twin (must be red) | Honest twin |
+|---|---|---|---|
+| `list_ready` offers every unfinished ticket of the selection, judging nothing | `every page of the board is offered, nothing judged` | `JudgesOpen` (drops a blocked ticket), `FirstPage` (loses a tail) | bench, strict, fake |
+| the filter runs before the paging, so no page before the last is empty | same | `PagesFirst` (pages the raw selection; with a gap longer than the page an empty page appears mid-read and a finished ticket comes back) | same |
+| a page repeats nothing and adds something | same | `SamePage` (ignores `page`), `Stale` (a page that adds nothing), `Endless` (never ends) | same |
+| the board carries the state and the dependencies it read | same | `Bare` (loses the dependencies) | same |
+| a fixture's gap of finished tickets is longer than the page | same | `NoGap` (a fixture the two readings answer alike) | the shipped fixtures |
+| a cycle is offered as it is | `a cycle is offered as it is, not hidden` | `Hides` (drops a member) | same |
+| dependencies are the blockers; an unreadable link is not "free" | `dependencies point one way, and an unreadable link is not free` | `Reversed`, `AnotherKey`, `Free` | same |
+| a planless home is an answer; a first publish takes its version; a published plan names a locator and keeps its digest | `a planless home is answered, and a first publish uses its version` | `Refuses`, `NoLocator`, `Stale`, `AnyVersion` | same |
+| an unknown ticket is `ADAPTER_UNKNOWN`, never an empty home | case `read_plan(PROJ-404)` | `EmptyHome` | same |
+| a field write reads a version, holds the value, leaves its key in a note, hashes the value alone | `a replayed field write is refused` | `Applies`, `NoReadBack`, `AnotherReadBack`, `KeyHashed`, `NotWritten` | same |
+| a status write reads its listing and the ticket's state before "absent" | `KIND_TABLE` sweep + `test_a_transition_that_landed_while_the_search_lags_is_sent_once` | the row back to `False`; the state branch removed | `StrictTracker` |
+| the tracker conditions: `done_statuses` per name, one `owner_only:<status>` each | `the tracker conditions are read with their state` | `HalfRestricted`, `OneName`, `Short`, `Loose` | same |
+| a ref's restrictions; a pattern's weakest; a rule with no effect is `absent` | `the branch restrictions are read with their state` | `ZeroPresent`, `Strongest`, `Silent` | same |
+| a run states its time (UTC with `Z`, fractions allowed); the order is the host's | `a run states its time, and two runs keep their order` | `Local`, `Nonsense`, `TwoTimes` | `Fractions` |
+| a skip is a failure; a file that exits on import is one typed refusal | the `conformance` CLI tests | `SkippingTracker`, `exits.py` | the shipped fake |
 
 ## The tests that carry the rows
 

@@ -17,13 +17,18 @@ What it is built to show, because the rules it stands in for are proved here:
     other — and it counts the pages it served (`pages_read`, `pages_served`), so
     a conformance run that reads a part and calls it a board fails (TRK-1).
   * **A link in both directions.** PROJ-4 and PROJ-5 depend on each other: the
-    fixture's cycle. Neither is ever ready, and the suite's cycle scenario reads
-    the links back through `read_ticket` before it believes the claim.
-  * **Settings with their state.** The tracker states its three mandatory
-    conditions, one of them `unknown` (readable, outcome not shown), so a
-    consumer cannot pass by reading "all present" (CFG-2, R22).
-  * **A field write that is one per key.** `set_field` records the intent key it
-    spent; the same key with the same arguments returns the delivery it made, and
+    fixture's cycle. Both are offered on the board — the adapter judges nothing,
+    and refusing a cycle is `core/readiness.py`'s — and PROJ-11 is the ticket
+    whose link cannot be read, so reading it refuses rather than answering "no
+    dependencies".
+  * **Settings with their state.** The tracker states `done_statuses` with one
+    `owner_only:<status>` per name, one of the conditions `unknown` (readable,
+    outcome not shown), so a consumer cannot pass by reading "all present"
+    (CFG-2, R22).
+  * **A field write over a version, one per key.** `set_field` holds one value
+    per ticket and field over the version that was read, leaves its key in a note
+    comment, and a lookup answers the hash of the value alone; the same key with
+    the same arguments returns the delivery it made, and
     any other write under that key is `DUPLICATE_EVENT` (PLN-4's replay).
 
 No network, no policy, no clock: every value is invented and every state is in
@@ -70,7 +75,8 @@ class FakeTracker:
         self.tickets = {
             TICKET: ifc.TicketView(TICKET, "CODING", 2, title="the fixture ticket",
                                    body="the ticket body"),
-            "PROJ-7": ifc.TicketView("PROJ-7", "CODING", 1),
+            "PROJ-7": ifc.TicketView("PROJ-7", "CODING", 1,
+                                     dependencies=("PROJ-1",)),
             "PROJ-8": ifc.TicketView("PROJ-8", "CODING", 1),
             "PROJ-4": ifc.TicketView("PROJ-4", "CODING", 1,
                                      dependencies=("PROJ-5",)),
@@ -78,7 +84,10 @@ class FakeTracker:
                                      dependencies=("PROJ-4",)),
             "PROJ-2": ifc.TicketView("PROJ-2", "DONE", 3),
             "PROJ-3": ifc.TicketView("PROJ-3", "DONE", 3),
+            "PROJ-9": ifc.TicketView("PROJ-9", "DONE", 3),
         }
+        # a ticket whose blocks link the transport cannot read
+        self.unreadable_link = {"PROJ-11"}
         self.settings = {"done_statuses": ("present", "Done\nWon't Do"),
                          "owner_only:Done": ("present", "owner only"),
                          "owner_only:Won't Do": ("present", "owner only"),
@@ -96,10 +105,12 @@ class FakeTracker:
     def contract_seed(self):
         return {"ticket_key": TICKET,
                 "planless_key": "PROJ-7",
-                "board_keys": ("PROJ-1", "PROJ-2", "PROJ-3", "PROJ-7",
-                               "PROJ-4", "PROJ-8"),
+                "board_keys": ("PROJ-1", "PROJ-2", "PROJ-3", "PROJ-9",
+                               "PROJ-7", "PROJ-4", "PROJ-8"),
                 "open_keys": ("PROJ-1", "PROJ-7", "PROJ-4", "PROJ-8"),
                 "cycle_keys": CYCLE,
+                "blocked_pairs": (("PROJ-7", "PROJ-1"),),
+                "unreadable_link_key": "PROJ-11",
                 "field_name": ASSIGNMENT_FIELD,
                 "unwritable_field": "estimate",
                 "second_ticket_key": "PROJ-8",
@@ -112,6 +123,11 @@ class FakeTracker:
         if not key:
             raise ifc.InterfaceRefused("TrackerAdapter", "read_ticket",
                                        ifc.ARGUMENT_MISSING)
+        if key in self.unreadable_link:
+            raise ifc.InterfaceRefused(
+                "TrackerAdapter", "read_ticket", ifc.ADAPTER_UNKNOWN,
+                f"{key}: its blocks link cannot be read, so its dependencies "
+                "are not known")
         if key not in self.tickets:
             raise ifc.InterfaceRefused("TrackerAdapter", "read_ticket",
                                        ifc.ADAPTER_UNKNOWN, key)
@@ -193,6 +209,10 @@ class FakeTracker:
             raise ifc.InterfaceRefused("TrackerAdapter", "comment",
                                        ifc.INTENT_KEY_REQUIRED)
         self.read_ticket(key)
+        spent = self.keys.get(intent_key)
+        if spent is not None and spent.kind == "comment":
+            return ifc.Delivery("read_back", key=intent_key,
+                                remote_id=spent.remote_id, read_back=body)
         self.writes += 1
         comment = ifc.Comment("c-%d" % self.writes, "author-1",
                               "2026-12-24T00:00:00", body=body, key=key)

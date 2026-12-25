@@ -367,7 +367,7 @@ class Refusals(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         answer = json.loads(done.stdout)
         self.assertTrue(answer["ok"])
-        self.assertEqual(answer["scenarios"], 6)
+        self.assertEqual(answer["scenarios"], 7)
 
     def test_two_runs_of_the_entry_point_answer_the_same(self):
         first = conformance.conform("TrackerAdapter", tracker)
@@ -411,6 +411,42 @@ class Refusals(unittest.TestCase):
         self.assertIn("more)", caught.exception.detail,
                       "the run stopped at its first failing point")
 
+    def test_a_skip_is_a_failure(self):
+        """Zero skips: an adapter whose constructor skips is not compliant."""
+        module = self.tmp / "skips.py"
+        module.write_text(
+            "import unittest\n"
+            "\n"
+            "\n"
+            "class SkippingTracker:\n"
+            "    def __init__(self):\n"
+            "        raise unittest.SkipTest('not today')\n",
+            encoding="utf-8")
+        done = subprocess.run(
+            [sys.executable, str(ENTRY), "--interface", "TrackerAdapter",
+             "--adapter", f"{module}:SkippingTracker"],
+            capture_output=True, text=True, encoding="utf-8", timeout=120,
+            cwd=str(ROOT))
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        answer = json.loads(done.stdout)
+        self.assertFalse(answer["ok"])
+        self.assertEqual(answer["code"], "adapter_refused")
+        self.assertIn("skip", answer["detail"])
+
+    def test_a_file_that_exits_while_it_is_imported_is_one_refusal(self):
+        module = self.tmp / "exits.py"
+        module.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
+        done = subprocess.run(
+            [sys.executable, str(ENTRY), "--interface", "TrackerAdapter",
+             "--adapter", f"{module}:Fake"],
+            capture_output=True, text=True, encoding="utf-8", timeout=120,
+            cwd=str(ROOT))
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertNotIn("Traceback", done.stdout + done.stderr)
+        answer = json.loads(done.stdout)
+        self.assertEqual(answer["code"], "adapter_unknown")
+        self.assertIn("SystemExit", answer["detail"])
+
     def test_the_cli_refuses_its_own_wrong_shape_with_a_code(self):
         for args in ([], ["--interface", "TrackerAdapter"],
                      ["--interface", "", "--adapter", f"{TRACKER}:FakeTracker"]):
@@ -423,6 +459,91 @@ class Refusals(unittest.TestCase):
                 self.assertNotIn("Traceback", done.stdout + done.stderr)
                 self.assertEqual(json.loads(done.stdout)["code"],
                                  "argument_missing")
+
+
+class HostPins(unittest.TestCase):
+    """fake_code_host behaves like a platform, or the gates tested on it lie."""
+
+    def pr(self, fake):
+        seeds = fake.contract_seed()
+        base = seeds["base_ref"]
+        head = "bvh/push-1"
+        fake.create_branch(head, seeds["head_sha"], "bvh:c-1")
+        number = fake.open_pr(head, base, "a title", "a body", "bvh:p-1")
+        return number, fake.pr_state(number)
+
+    def test_a_push_to_the_head_makes_an_old_head_unmergeable(self):
+        fake = host()
+        number, view = self.pr(fake)
+        fake.update_branch(view.head_ref, fake.contract_seed()["head_sha"],
+                           view.head_sha, "bvh:c-2")   # no move: same sha
+        moved = fake._new_commit((view.head_sha,))
+        fake.refs[view.head_ref] = moved
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            fake.merge(number, view.head_sha, view.base_sha, "m", "bvh:m-1")
+        self.assertEqual(caught.exception.code, ifc.HEAD_MOVED)
+        self.assertEqual(fake.pr_state(number).head_sha, moved,
+                         "the PR did not follow its head ref")
+
+    def test_an_approval_is_of_a_head_and_shows_in_the_pr(self):
+        fake = host()
+        number, view = self.pr(fake)
+        fake.approve(number, view.head_sha, "bvh:a-1")
+        self.assertIn("governor", fake.pr_state(number).approvals)
+        moved = fake._new_commit((view.head_sha,))
+        fake.refs[view.head_ref] = moved
+        self.assertEqual(fake.pr_state(number).approvals, (),
+                         "the approval followed a head nobody approved")
+
+    def test_a_merge_moves_the_base_and_happens_once(self):
+        fake = host()
+        number, view = self.pr(fake)
+        merge_commit = fake.merge(number, view.head_sha, view.base_sha, "m",
+                                  "bvh:m-1")
+        self.assertEqual(fake.read_head(view.base_ref), merge_commit,
+                         "the base did not move with the merge")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            fake.merge(number, view.head_sha, view.base_sha, "m", "bvh:m-2")
+        self.assertEqual(caught.exception.code, ifc.ADAPTER_REFUSED)
+        self.assertEqual(fake.pr_state(number).state, "merged")
+
+    def test_a_second_pr_merges_on_the_base_the_first_left(self):
+        fake = host()
+        first, view = self.pr(fake)
+        fake.merge(first, view.head_sha, view.base_sha, "m", "bvh:m-1")
+        moved = fake.read_head(view.base_ref)
+        second_head = "bvh/push-2"
+        fresh = fake._new_commit((moved,))
+        fake.refs[second_head] = fresh
+        second = fake.open_pr(second_head, view.base_ref, "t", "b", "bvh:p-2")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            fake.merge(second, fresh, view.base_sha, "m", "bvh:m-2")
+        self.assertEqual(caught.exception.code, ifc.BASE_MOVED)
+        fake.merge(second, fresh, moved, "m", "bvh:m-3")
+        self.assertEqual(fake.read_head(view.base_ref),
+                         fake.pr_state(second).merge_sha,
+                         "the first merge was lost from the branch")
+
+    def test_one_key_one_pull_request(self):
+        fake = host()
+        seeds = fake.contract_seed()
+        head = "bvh/push-1"
+        fake.create_branch(head, seeds["head_sha"], "bvh:c-1")
+        first = fake.open_pr(head, seeds["base_ref"], "t", "b", "bvh:once")
+        again = fake.open_pr(head, seeds["base_ref"], "t", "b", "bvh:once")
+        self.assertEqual(first, again, "one intent key made two pull requests")
+
+    def test_compare_counts_the_commits_between(self):
+        fake = host()
+        seeds = fake.contract_seed()
+        one = fake.compare(seeds["base_ref"], seeds["head_sha"])
+        self.assertEqual(one.ahead, 1)
+        self.assertTrue(one.up_to_date, "the base is contained in the head")
+        self.assertEqual(fake.compare(seeds["head_sha"], seeds["base_ref"]).behind, 1)
+        two = fake._new_commit((seeds["head_sha"],))
+        self.assertEqual(fake.compare(seeds["base_ref"], two).ahead, 2)
+        self.assertTrue(fake.compare(seeds["head_sha"], two).ahead == 1)
+        self.assertEqual(fake.compare(two, seeds["base_sha"]).behind, 2)
 
 
 class NotInTheProduct(unittest.TestCase):

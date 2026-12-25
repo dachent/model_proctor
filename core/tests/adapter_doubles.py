@@ -91,10 +91,16 @@ class StrictCodeHost:
                 "head_sha": HEAD_SHA, "blob_path": "AGENTS.md",
                 "run_id": RUN_ID, "repo": "example/repo",
                 "run_ids": (RUN_ID, "run-2"), "run_commit": BASE_SHA,
+                "count_settings": ("required_approvals",),
                 "host_settings": {BASE_REF: {"pr_only": "present",
                                              "required_checks": "present",
                                              "no_force_push": "present",
-                                             "governor_approval": "unknown"}}}
+                                             "governor_approval": "unknown",
+                                             "required_approvals": "absent"},
+                                  "release/1.0": {"pr_only": "present",
+                                                  "no_force_push": "present"}},
+                "host_patterns": {"release/*": {"pr_only": "present",
+                                                "no_force_push": "present"}}}
 
     # -- refs -------------------------------------------------------------
     def _known(self, rev):
@@ -317,11 +323,25 @@ class StrictCodeHost:
         return ["pinned-check", "suites"]
 
     def read_settings(self, ref):
-        """The restrictions of the base ref it knows, and no other ref."""
+        """The restrictions of the base ref it knows; a pattern's weakest answer."""
         if not ref:
             raise ifc.InterfaceRefused("CodeHost", "read_settings",
                                        ifc.ARGUMENT_MISSING)
-        stated = self.contract_seed()["host_settings"].get(ref)
+        seed = self.contract_seed()
+        if ref.endswith("*") and "*" not in ref[:-1]:
+            prefix = ref[:-1]
+            states = {}
+            rank = {"absent": 0, "unknown": 1, "present": 2}
+            for name, stated in seed["host_settings"].items():
+                if not name.startswith(prefix):
+                    continue
+                for setting, state in stated.items():
+                    if setting not in states or rank.get(state, 1) < rank.get(
+                            states[setting], 1):
+                        states[setting] = state
+            return [ifc.SettingView(name, state)
+                    for name, state in sorted(states.items())]
+        stated = seed["host_settings"].get(ref)
         if stated is None:
             raise ifc.InterfaceRefused("CodeHost", "read_settings",
                                        ifc.ADAPTER_UNKNOWN, ref)
@@ -365,13 +385,15 @@ class StrictTracker:
             TICKET: ifc.TicketView(TICKET, "CODING", 0,
                                    title="the seeded ticket", body="the body"),
             "PROJ-2": ifc.TicketView("PROJ-2", "CODING", 0),
-            "PROJ-3": ifc.TicketView("PROJ-3", "CODING", 0),
+            "PROJ-3": ifc.TicketView("PROJ-3", "CODING", 0,
+                                     dependencies=(TICKET,)),
             "PROJ-4": ifc.TicketView("PROJ-4", "CODING", 0,
                                      dependencies=("PROJ-5",)),
             "PROJ-5": ifc.TicketView("PROJ-5", "CODING", 0,
                                      dependencies=("PROJ-4",)),
             "PROJ-6": ifc.TicketView("PROJ-6", "DONE", 3),
             "PROJ-8": ifc.TicketView("PROJ-8", "DONE", 3),
+            "PROJ-9": ifc.TicketView("PROJ-9", "DONE", 3),
         }
         self.comments = {}
         self.plans = {TICKET: ifc.PlanView("comment:1", "d", "v1")}
@@ -384,10 +406,12 @@ class StrictTracker:
     def contract_seed(self):
         return {"ticket_key": TICKET,
                 "planless_key": "PROJ-2",
-                "board_keys": ("PROJ-1", "PROJ-6", "PROJ-3", "PROJ-8",
-                               "PROJ-4", "PROJ-5"),
+                "board_keys": ("PROJ-1", "PROJ-6", "PROJ-8", "PROJ-9",
+                               "PROJ-3", "PROJ-4", "PROJ-5"),
                 "open_keys": ("PROJ-1", "PROJ-3", "PROJ-4", "PROJ-5"),
                 "cycle_keys": ("PROJ-4", "PROJ-5"),
+                "blocked_pairs": (("PROJ-3", TICKET),),
+                "unreadable_link_key": "PROJ-11",
                 "unwritable_field": "estimate",
                 "second_ticket_key": "PROJ-3",
                 "tracker_settings": {"done_statuses": "present",
@@ -400,6 +424,10 @@ class StrictTracker:
         if not key:
             raise ifc.InterfaceRefused("TrackerAdapter", "read_ticket",
                                        ifc.ARGUMENT_MISSING)
+        if key == "PROJ-11":
+            raise ifc.InterfaceRefused("TrackerAdapter", "read_ticket",
+                                       ifc.ADAPTER_UNKNOWN,
+                                       "PROJ-11: its link cannot be read")
         ticket = self.tickets.get(key)
         if ticket is None:
             raise ifc.InterfaceRefused("TrackerAdapter", "read_ticket",
