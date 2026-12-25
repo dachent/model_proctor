@@ -428,7 +428,7 @@ class JiraTrackerAdapter:
     """`TrackerAdapter` over one transport; the reads bind, the writes carry a key."""
 
     def __init__(self, transport=None, *, blocks_link_config=None,
-                 done_statuses=None, plan_max_chars=32767):
+                 done_statuses=None, plan_max_chars=32767, seed=None):
         if transport is None:
             transport = AccliTransport()
         elif not _selftest_mode():
@@ -445,6 +445,7 @@ class JiraTrackerAdapter:
             raise ifc.InterfaceRefused(INTERFACE, "start", ifc.ARGUMENT_MISSING,
                                        "plan_max_chars is a positive count")
         self._plan_limit = plan_max_chars
+        self._seed = dict(seed or {})
         if not callable(getattr(transport, "read_field", None)) \
                 or not callable(getattr(transport, "set_field", None)):
             raise ifc.InterfaceRefused(
@@ -453,8 +454,12 @@ class JiraTrackerAdapter:
                 "the adapter says so before any write rather than on the first one")
 
     def contract_seed(self):
-        seed = getattr(self._transport, "seed", None)
-        return dict(seed() if callable(seed) else {})
+        """The keys this fixture declares: the adapter's own, then the transport's."""
+        values = dict(self._seed)
+        reader = getattr(self._transport, "seed", None)
+        if callable(reader):
+            values.update(reader() or {})
+        return values
 
     # -- reads ----------------------------------------------------------------
     def read_ticket(self, key):
@@ -640,26 +645,7 @@ class JiraTrackerAdapter:
         if not _text(intent_key).strip():
             raise ifc.InterfaceRefused(INTERFACE, "lookup_by_key",
                                        ifc.ARGUMENT_MISSING, "no intent key")
-        try:
-            rows = _listing(self._transport.search(intent_key))
-        except Exception as exc:
-            raise _refused("lookup_by_key", ifc.ADAPTER_UNKNOWN, exc) from None
-        if rows is None:
-            raise ifc.InterfaceRefused(INTERFACE, "lookup_by_key", ifc.ADAPTER_UNKNOWN,
-                                       "the search answer is not a listing, so %s "
-                                       "is not known to be absent" % intent_key)
-        carries = [row for row in rows
-                   if intent_key_in(_body_of(row)) == intent_key]
-        if not carries:
-            raise ifc.InterfaceRefused(INTERFACE, "lookup_by_key",
-                                       ifc.KEY_LOOKUP_MISSING, intent_key)
-        if len(carries) > 1:
-            raise ifc.InterfaceRefused(
-                INTERFACE, "lookup_by_key", ifc.ADAPTER_UNKNOWN,
-                "%d objects carry %s (%s): a duplicate is doubt, not a find"
-                % (len(carries), intent_key,
-                   ", ".join(sorted(_comment_id(row.get("id")) for row in carries))))
-        row = carries[0]
+        row = self._row_for_key(intent_key)
         body = _body_of(row)
         note = _note_of(body, intent_key)
         kind = kind_of_body(note)
@@ -716,32 +702,39 @@ class JiraTrackerAdapter:
                                        state=row["state"], value=row.get("value")))
         return out
 
-    def _spent_field(self, intent_key):
-        """(ticket, field, value) of the field note carrying this key, or None."""
-        for ticket in self._tickets():
-            for row in self._listing_of(ticket):
-                body = _body_of(row)
-                if intent_key_in(body) != intent_key:
-                    continue
-                note = _note_of(body, intent_key)
-                if kind_of_body(note) != "field":
-                    continue
-                try:
-                    key, field = _field_of(note)
-                except ifc.InterfaceRefused:
-                    return None
-                value = note.splitlines()[0].split("=", 1)[-1]
-                return key, field, value
-        return None
+    def _row_for_key(self, intent_key, call="lookup_by_key"):
+        """The one row the search answers for this whole key, or a typed refusal."""
+        try:
+            rows = _listing(self._transport.search(intent_key))
+        except Exception as exc:
+            raise _refused(call, ifc.ADAPTER_UNKNOWN, exc) from None
+        if rows is None:
+            raise ifc.InterfaceRefused(INTERFACE, call, ifc.ADAPTER_UNKNOWN,
+                                       "the search answer is not a listing, so %s "
+                                       "is not known to be absent" % intent_key)
+        carries = [row for row in rows
+                   if intent_key_in(_body_of(row)) == intent_key]
+        if not carries:
+            raise ifc.InterfaceRefused(INTERFACE, call, ifc.KEY_LOOKUP_MISSING,
+                                       intent_key)
+        if len(carries) > 1:
+            raise ifc.InterfaceRefused(
+                INTERFACE, call, ifc.ADAPTER_UNKNOWN,
+                "%d objects carry %s (%s): a duplicate is doubt, not a find"
+                % (len(carries), intent_key,
+                   ", ".join(sorted(_comment_id(row.get("id")) for row in carries))))
+        return carries[0]
 
-    def _tickets(self):
-        reader = getattr(self._transport, "keys", None)
-        if callable(reader):
-            return list(reader())
-        scene = getattr(self._transport, "scene", {}) or {}
-        if isinstance(scene.get("tickets"), dict):
-            return list(scene["tickets"])
-        return [scene.get("key")] if scene.get("key") else []
+    def _spent_field(self, intent_key, row):
+        """(ticket, field, value) of the field note in this row, or None."""
+        note = _note_of(_body_of(row), intent_key)
+        if kind_of_body(note) != "field":
+            return None
+        try:
+            key, field = _field_of(note)
+        except ifc.InterfaceRefused:
+            return None
+        return key, field, note.splitlines()[0].split("=", 1)[-1]
 
     def _notes(self, key):
         notes = []
@@ -762,10 +755,29 @@ class JiraTrackerAdapter:
             raise ifc.InterfaceRefused(INTERFACE, "comment",
                                        ifc.ARGUMENT_MISSING, "no comment body")
         note = body if kind_of_body(body) else comment_note(key, body)
-        existing = self._note_with_key(key, intent_key)
-        if existing is not None:
-            return ifc.Delivery("read_back", key=intent_key, remote_id=existing,
-                                read_back=_digest(note))
+        try:
+            row = self._row_for_key(intent_key, "comment")
+        except ifc.InterfaceRefused as exc:
+            if exc.code != ifc.KEY_LOOKUP_MISSING:
+                raise
+            row = None
+        if row is not None:
+            standing = _body_of(row)
+            on = _text(row.get("ticketKey")) or _text(row.get("ticket"))
+            if on and on != key:
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "comment", ifc.INTENT_KEY_REQUIRED,
+                    "%s is already on %s, so it is not this ticket's write"
+                    % (intent_key, on))
+            wanted = _body_with_key(note, intent_key)
+            if standing != wanted:
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "comment", ifc.INTENT_KEY_REQUIRED,
+                    "%s already stands on %s with another text: one intent key is "
+                    "one comment" % (intent_key, key))
+            return ifc.Delivery("read_back", key=intent_key,
+                                remote_id=_comment_id(row.get("id")),
+                                read_back=_digest(standing))
         return self._post(key, note, intent_key, "comment")
 
     def transition(self, key, state, source_id, intent_key):
@@ -884,11 +896,12 @@ class JiraTrackerAdapter:
             "the plan reads back digest %r, not %r" % (written.digest, plan.digest))
 
     def set_field(self, key, field, value, expected_version, intent_key):
-        """Write one field over the version read; the *writer* posts its note.
+        """Write one field over the version read, then its note, then read it back.
 
-        S-PLN-A's writer owns the note that carries the key (LED-4), so this call
-        writes the field and reads it back, and posts nothing of its own -- a second
-        comment under one key would be two objects for one intent.
+        The frozen interface (T5) and the contract suite ask for the note after the
+        field: this call writes the field, posts the note that carries its key, and
+        reads the field back. A key already spent answers the note it made instead of
+        writing again, and a key spent on another field write is refused.
         """
         self._require_write_args(key, intent_key)
         for name, item in (("field", field), ("value", value)):
@@ -901,10 +914,6 @@ class JiraTrackerAdapter:
                                        "the field %r is one this adapter will not "
                                        "write" % (field,))
         before = self.read_field(key, field)
-        if str(expected_version) != before.version:
-            raise ifc.InterfaceRefused(INTERFACE, "set_field", ifc.VERSION_CONFLICT,
-                                       "the field %r on %s is at another version"
-                                       % (field, key))
         spent = None
         try:
             self.lookup_by_key(intent_key)
@@ -912,14 +921,20 @@ class JiraTrackerAdapter:
             if exc.code != ifc.KEY_LOOKUP_MISSING:
                 raise
         else:
-            spent = self._spent_field(intent_key)
+            row = self._row_for_key(intent_key, "set_field")
+            spent = self._spent_field(intent_key, row)
             if spent != (key, field, value):
                 raise ifc.InterfaceRefused(
                     INTERFACE, "set_field", ifc.DUPLICATE_EVENT,
                     "%s was spent on the field write %r, not on this one"
                     % (intent_key, spent))
             return ifc.Delivery("read_back", key=intent_key,
-                                read_back=before.value)
+                                remote_id=_comment_id(row.get("id")),
+                                read_back=spent[2])
+        if str(expected_version) != before.version:
+            raise ifc.InterfaceRefused(INTERFACE, "set_field", ifc.VERSION_CONFLICT,
+                                       "the field %r on %s is at another version"
+                                       % (field, key))
         try:
             self._transport.set_field(key, field, value)
         except Exception as exc:

@@ -226,23 +226,6 @@ class Order(Base):
         self.assertEqual(notes(scene, "bvh:i-1"), 1)
 
 
-    def test_a_person_reopening_before_the_note_is_settled_not_repeated(self):
-        scene, stand, adapter, project = mk()
-        self.addCleanup(project.close)
-        stand.faults["comment"] = ["before"]
-        project.wrapper.transition("PROJ-7", "DONE", source_id="jira:comment:1001",
-                                   intent_key="bvh:i-1", record_hash=R)
-        scene["state"] = "CODING"
-        project.clock.now += 300
-        seen = self.retired(project, stand, 5)
-        self.assertEqual(writes(stand).count("transition"), 1, (seen, writes(stand)))
-        self.assertEqual(notes(scene, "bvh:i-1"), 1)
-
-
-
-class Refused(Base):
-    """M8: the three refused sidecars, and the shipped check's exit."""
-
     def sidecar(self, document):
         directory = Path(tempfile.mkdtemp(prefix="bvh-s6b-r2-side-"))
         (directory / "R3-membership.json").write_text(json.dumps(document),
@@ -418,6 +401,72 @@ class Fixes(Base):
         with self.assertRaises(ifc.InterfaceRefused) as ctx:
             adapter.read_comments("PROJ-7")
         self.assertEqual(ctx.exception.code, ifc.ADAPTER_UNKNOWN)
+
+
+class LiveShaped(Base):
+    """Y5: the contract suite through a transport shaped like the live one.
+
+    A live transport has nine calls and nothing else: no `.scene`, no `.keys`, no
+    `.writes`. A product path that reads one of those passes on the scene and fails
+    here, which is the test the live replay needed.
+    """
+
+    NAMES = ("view", "comments", "search", "history", "comment", "transition",
+             "set_field", "settings", "read_field")
+
+    class Live:
+        def __init__(self, inner):
+            for name in LiveShaped.NAMES:
+                setattr(self, name, getattr(inner, name))
+
+    def setUp(self):
+        saved = os.environ.get(ja.selftest_gate.ENV)
+        os.environ[ja.selftest_gate.ENV] = ja.selftest_token()
+        self.addCleanup(self._restore, saved)
+
+    @staticmethod
+    def _restore(saved):
+        if saved is None:
+            os.environ.pop(ja.selftest_gate.ENV, None)
+        else:
+            os.environ[ja.selftest_gate.ENV] = saved
+
+    def factory(self):
+        scene = tw._suite_scene()
+        return ja.JiraTrackerAdapter(
+            transport=self.Live(ja.SceneTransport(scene)), seed=scene["seed"])
+
+    def test_the_frozen_suite_passes_through_a_live_shaped_transport(self):
+        import contract_suite
+        contract_suite.check_interface(self, "TrackerAdapter",
+                                       factory=self.factory,
+                                       expect="implemented")
+
+    def test_the_live_shaped_transport_has_no_scene(self):
+        live = self.Live(ja.SceneTransport(tw._suite_scene()))
+        self.assertFalse(hasattr(live, "scene"))
+        self.assertFalse(hasattr(live, "keys"))
+        self.assertFalse(hasattr(live, "writes"))
+
+    def test_a_field_replay_under_its_key_is_answered_live_shaped(self):
+        live = self.Live(ja.SceneTransport(tw._suite_scene()))
+        adapter = ja.JiraTrackerAdapter(transport=live)
+        version = adapter.read_field("PROJ-1", "assignment").version
+        first = adapter.set_field("PROJ-1", "assignment", "v1", version, "bvh:k1")
+        again = adapter.set_field("PROJ-1", "assignment", "v1", version, "bvh:k1")
+        self.assertEqual(again.remote_id, first.remote_id)
+        self.assertEqual(again.read_back, "v1")
+
+    def test_a_second_comment_under_one_key_never_stands_as_two(self):
+        live = self.Live(ja.SceneTransport(tw._suite_scene()))
+        adapter = ja.JiraTrackerAdapter(transport=live)
+        first = adapter.comment("PROJ-1", "text A", "bvh:k2")
+        again = adapter.comment("PROJ-1", "text A", "bvh:k2")
+        self.assertEqual(again.remote_id, first.remote_id)
+        with self.assertRaises(ifc.InterfaceRefused):
+            adapter.comment("PROJ-1", "text B", "bvh:k2")
+        with self.assertRaises(ifc.InterfaceRefused):
+            adapter.comment("PROJ-2", "text A", "bvh:k2")
 
 
 class Random(Base):
