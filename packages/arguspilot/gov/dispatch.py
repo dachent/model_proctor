@@ -30,9 +30,11 @@ Stdlib only, Python 3.10.
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import uuid
+from typing import NamedTuple
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
@@ -45,12 +47,17 @@ import clock  # noqa: E402
 import hold_eval  # noqa: E402
 import lane_view  # noqa: E402
 import interfaces as ifc  # noqa: E402
+import pages as pages_module  # noqa: E402
+import reasons  # noqa: E402
 import targets as targets_module  # noqa: E402
 
 INTERFACE = "Dispatch"
 ENTITY_PREFLIGHT = "preflight"
 ENTITY_ASK = "done_ask"
 ENTITY_RED = "red_main"
+#: The one text a start or a wake sends: why the session exists. A real
+#: brief arrives with the plan gate's digest; this is the constant until then.
+START_TEXT = "The governor resumes this lane."
 DONE_ASK = "done_ask:%s:%d"
 PASSED = ("success", "passed", "green")
 PENDING = ("queued", "pending", "in_progress", "waiting", "requested")
@@ -345,6 +352,20 @@ def _target_for(governor, lane):
     return None
 
 
+def _finished_at(view):
+    """A run's finish time as text, when the host names one (else empty).
+
+    The frozen `RunView` carries no time (R-S2-1: only S-PLN extends the
+    interface), so a host that names none is ordered by its run id alone: the
+    answer never depends on the order the runs arrived in.
+    """
+    for name in ("finished_at", "ended_at", "updated_at", "created_at"):
+        value = getattr(view, name, None)
+        if isinstance(value, str) and value:
+            return value
+    return ""
+
+
 # -- red main (GOV-7, B11) -------------------------------------------------
 def red_main(store, conn, code_host, *, repo, base_ref, at=None):
     """The newest finished run of every required check on the head (B11).
@@ -371,16 +392,35 @@ def red_main(store, conn, code_host, *, repo, base_ref, at=None):
         if not mine:
             missing.append(name)
             continue
-        try:
-            view = code_host.read_run(getattr(mine[-1], "run_id", None))
-        except ifc.InterfaceRefused as exc:
-            missing.append(name)
+        finished, waiting = [], []
+        unreadable = False
+        for run in mine:
+            try:
+                view = code_host.read_run(getattr(run, "run_id", None))
+            except ifc.InterfaceRefused:
+                unreadable = True
+                continue
+            status = str(getattr(view, "status", "") or "").lower()
+            if status in PENDING:
+                waiting.append((_finished_at(view), str(getattr(view, "run_id",
+                                                                "")), status))
+            else:
+                finished.append((_finished_at(view), str(getattr(view, "run_id",
+                                                                  "")), status))
+        if not finished:
+            if waiting:
+                # only a run still going: nothing is decided for this check yet
+                pending.append(name)
+            elif unreadable:
+                missing.append(name)
+            else:
+                missing.append(name)
             continue
-        status = str(getattr(view, "status", "") or "").lower()
-        if status in PENDING:
-            pending.append(name)
-        else:
-            verdicts[name] = status
+        # the newest **finished** run decides, by its finish time and then its
+        # id, never by the order the list came in (W13); a run still going
+        # beside it changes nothing
+        newest = sorted(finished, key=lambda one: (one[0], one[1]))[-1]
+        verdicts[name] = newest[2]
     failed = sorted(name for name, status in verdicts.items()
                     if status not in PASSED)
     body = {"state": "green", "repo": repo, "head": head,
@@ -456,6 +496,45 @@ def roster(timeout=ROSTER_TIMEOUT, catalog=None):
     return sorted(set(models))
 
 
+# -- W8's one boundary -----------------------------------------------------
+class Failure(NamedTuple):
+    """One stage's or one target's failure, named and recorded in the tick."""
+
+    call: str
+    code: str
+    detail: str
+
+    def as_dict(self):
+        return {"call": self.call, "code": self.code, "detail": self.detail}
+
+
+def _guarded(call, function, *args, **kwargs):
+    """Run one stage behind one boundary: any Exception is a named failure.
+
+    `KeyboardInterrupt` and `SystemExit` pass — they are not the stage's fault
+    but the process's. The boundary never turns a failure into a success and
+    never frees a slot: the caller decides what a failure means for its stage.
+    """
+    try:
+        return True, function(*args, **kwargs)
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except Exception as exc:                   # noqa: BLE001 - one named failure
+        return False, Failure(str(call),
+                              getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN,
+                              "%s: %s" % (type(exc).__name__, str(exc)[:400]))
+
+
+def _key_of(document):
+    """A target document's key, whatever the document turned out to be."""
+    try:
+        if isinstance(document, dict):
+            return document.get("key")
+    except Exception:                          # noqa: BLE001 - an unreadable doc
+        pass
+    return None
+
+
 # -- the tick's two stages -------------------------------------------------
 def holds(governor, report, at=None):
     """Every hold, every tick, before any pause or stop (B13)."""
@@ -468,39 +547,70 @@ def holds(governor, report, at=None):
 
 
 def tick(governor, report, comparison, at=None):
-    """One tick's dispatch; every fault here is one named refusal (B8)."""
+    """One tick's dispatch: every decision from the lane view (W1-W6, B8)."""
     stamp = at or governor.now()
     conn = governor.store().connection()
     body = {"state": "ok", "at": stamp, "targets": [], "ready": [],
-            "started": [], "woken": [], "running": [], "refused": [],
-            "red_main": [], "idle": {}, "asks_withdrawn": [], "named": []}
+            "started": [], "woken": [], "prompted": [], "running": [],
+            "refused": [], "red_main": [], "idle": {}, "asks_withdrawn": [],
+            "named": [], "settled": [], "orphans": {}, "no_start": [],
+            "reasons": [], "lanes": {}}
     good = []
-    for document in governor.targets or ():
-        try:
-            good.append(targets_module.read(document))
-        except targets_module.TargetRefused as exc:
-            body["refused"].append({"target": (document or {}).get("key"),
-                                    "code": exc.code, "detail": exc.detail})
+    for index, document in enumerate(governor.targets or ()):
+        ok, value = _guarded("target[%d]" % index, targets_module.read, document)
+        if ok:
+            good.append(value)
+        else:
+            body["refused"].append({"target": _key_of(document),
+                                    "code": value.code, "detail": value.detail})
     body["targets"] = [one.key for one in good]
-    views = lane_view.read(governor, [one.lane for one in good])
-    body["lanes"] = {lane: one.as_dict() for lane, one in views.items()}
     if not good:
+        body["lanes"] = _views(governor)
         body["state"] = "no_targets"
         return body
-    try:
-        body["models"] = list(governor.config.get("roster") or roster())
-    except DispatchRefused as exc:
+    ok, models = _guarded("roster", lambda: list(governor.config.get("roster")
+                                                or roster()))
+    if not ok:
         body["models"] = []
-        body["roster"] = {"code": exc.code, "detail": exc.detail}
-    if not body["models"]:
+        body["roster"] = models.as_dict()
         body["state"] = "no_roster"
         for target in good:
             body["refused"].append(
-                {"target": target.key, "code": ifc.ARGUMENT_MISSING,
-                 "detail": "no model roster, so no start (the catalog said %s)"
-                           % body.get("roster", {}).get("detail", "")})
+                {"target": target.key, "code": models.code,
+                 "detail": "no model roster, so no start (%s)" % models.detail})
+        body["lanes"] = _views(governor)
         return body
-    body["asks_withdrawn"] = _withdraw_stale(governor, good, stamp)
+    body["models"] = list(models)
+    ok, withdrawn = _guarded("asks", _withdraw_stale, governor, good, stamp)
+    body["asks_withdrawn"] = withdrawn if ok else []
+    if not ok:
+        body["named"].append(withdrawn.as_dict())
+    # 3. the bookkeeping every tick does, whatever the release or the cap says:
+    #    a slot whose lease ended goes, and an intent or a dead row is settled.
+    ok, orphans = _guarded("orphans", _free_orphans, governor)
+    body["orphans"] = orphans if ok else orphans.as_dict()
+    if not ok:
+        body["named"].append(orphans.as_dict())
+    ok, views = _guarded("lanes", lane_view.read, governor,
+                         [one.lane for one in good])
+    if not ok:
+        body["named"].append(views.as_dict())
+        body["state"] = "unknown"
+        return body
+    for lane, view in list(views.items()):
+        if view.state not in (lane_view.STARTING, lane_view.GONE):
+            continue
+        ok, settled = _guarded("settle %s" % lane, _settle, governor, lane,
+                               view, stamp, report)
+        body["settled"].append(settled if ok else settled.as_dict())
+    if body["settled"]:
+        ok, views = _guarded("lanes", lane_view.read, governor,
+                             [one.lane for one in good])
+        if not ok:
+            body["named"].append(views.as_dict())
+            body["state"] = "unknown"
+            return body
+    body["lanes"] = {lane: one.as_dict() for lane, one in views.items()}
     if comparison is not None and getattr(comparison, "ok", None) is False:
         body["state"] = "stopped"
         body["why"] = "release_changed"
@@ -511,93 +621,604 @@ def tick(governor, report, comparison, at=None):
         body["state"] = "paused"
         return body
     active_now = hold_eval.active(governor.register())
-    ready = [target for target in good
-             if _dispatchable(conn, target, active_now)
-             and lane_view.of(views, target.lane).state not in
-             (lane_view.UNKNOWN, lane_view.ENDED)]
-    if governor.host is not None and hasattr(governor.host, "session"):
-        wake = _will_wake(governor, ready)
-        try:
-            body["idle"] = caps.release_idle(
-                governor.leases(),
-                lambda sid: governor.host.session(sid), keep=wake)
-        except Exception as exc:                # noqa: BLE001 - named
-            body["named"].append({"idle": getattr(exc, "code",
-                                                  type(exc).__name__)})
+    ok, idle = _guarded("idle slots", _release_idle, governor, good, views)
+    body["idle"] = idle if ok else idle.as_dict()
+    if not ok:
+        body["named"].append(idle.as_dict())
     for target in good:
-        body["red_main"].append(red_main(
-            governor.store(), conn, governor.code_host, repo=target.repo,
-            base_ref=target.base_ref, at=stamp))
-    active = active_now
+        ok, red = _guarded("red_main %s" % target.key, red_main,
+                           governor.store(), conn, governor.code_host,
+                           repo=target.repo, base_ref=target.base_ref, at=stamp)
+        body["red_main"].append(red if ok else red.as_dict())
     for target in good:
-        verdict = preflight_verdict(conn, target.key)
-        if verdict is not None and verdict.get("verdict") not in (None, "passed"):
-            body["refused"].append(
-                {"target": target.key, "code": ifc.POLICY_REFUSED,
-                 "detail": "a preflight refusal is recorded: %s"
-                           % (verdict.get("detail") or verdict.get("verdict"))})
-            continue
-        try:
-            targets_module.require_dispatchable(
-                target, preflight=_seat(governor, target, models=body["models"]))
-        except targets_module.TargetRefused as exc:
-            body["refused"].append({"target": target.key, "code": exc.code,
-                                    "detail": exc.detail})
-            continue
-        held = hold_eval.gating(active, lane=target.lane,
-                                ticket=target.tracker_ticket, action="dispatch")
-        body["ready"].append({"target": target.key, "lane": target.lane,
-                              "gated_by": getattr(held, "hold_id", None)})
-        if held is not None:
-            continue
-        try:
-            plan = _plan(governor, target)
-        except DispatchRefused as exc:
-            body["refused"].append({"target": target.key, "code": exc.code,
-                                    "detail": exc.detail})
-            continue
-        model = _model(governor, target) if body.get("models") else None
-        if body.get("models") and model is None:
-            body["refused"].append({"target": target.key,
-                                    "code": ifc.ARGUMENT_MISSING,
-                                    "detail": "no model recorded for the seat, "
-                                              "so no start"})
-            continue
-        one = _start(governor, target, at=stamp, model=model,
-                     plan=plan.get("digest"),
-                     view=lane_view.of(views, target.lane))
-        for state in ("started", "woken", "running"):
+        one = _decide(governor, target, views, active_now, stamp,
+                      models=body["models"])
+        for state in ("started", "woken", "running", "ready"):
             if one.get("state") == state:
                 body[state].append(one)
                 break
         else:
-            body["refused"].append(one)
+            if one.get("state") == "refused":
+                body["refused"].append(one)
+            else:
+                body["no_start"].append(one)
     if body["refused"] and not (body["started"] or body["woken"]):
         body["state"] = "refused"
     return body
 
 
+def _views(governor):
+    ok, views = _guarded("lanes", lane_view.read, governor)
+    return {lane: one.as_dict() for lane, one in views.items()} if ok else {}
+
+
+def _free_orphans(governor):
+    """The slot whose lease ended, and the lease with nothing behind it (W3)."""
+    conn = governor.store().connection()
+    leases = governor.leases()
+    held = {row["id"] for row in conn.execute(
+        "SELECT id FROM leases WHERE state='held'")}
+    open_leases = {str(one.get("lease_id")) for one in lane_view_intents(conn)
+                   if one.get("state") == "open"}
+    released_slots, released_leases, named = [], [], []
+    by_lease = {}
+    for slot in leases.held_slots():
+        link = leases.slot_link(slot.slot_id)
+        if link:
+            by_lease.setdefault(link, []).append(slot)
+        if not link or link not in held:
+            try:
+                leases.release_slot(slot.slot_id, slot.session_id)
+                released_slots.append({"slot": slot.slot_id,
+                                       "lease": link,
+                                       "session_id": slot.session_id})
+            except ifc.InterfaceRefused as exc:
+                named.append({"slot": slot.slot_id, "code": exc.code})
+    for row in conn.execute("SELECT * FROM leases WHERE kind='session' AND "
+                            "state='held' ORDER BY rowid"):
+        if row["id"] in by_lease or row["id"] in open_leases:
+            continue
+        try:
+            leases.release(row["id"], row["owner_id"], "no slot and no open intent")
+            released_leases.append({"lease": row["id"], "scope": row["scope"]})
+        except ifc.InterfaceRefused as exc:
+            named.append({"lease": row["id"], "code": exc.code})
+    return {"slots": released_slots, "leases": released_leases, "named": named}
+
+
+def lane_view_intents(conn):
+    """Every start intent's latest payload, for the orphan sweep."""
+    out = []
+    for row in conn.execute("SELECT entity_id FROM events WHERE "
+                            "entity_type='start_intent' GROUP BY entity_id"):
+        body = lane_view.intent(conn, row["entity_id"])
+        if isinstance(body, dict):
+            out.append(body)
+    return out
+
+
+def _release_idle(governor, good, views):
+    """An idle lane keeps its slot until the tick decides it has a reason (W6).
+
+    The decision stage frees the slot of every idle lane it does not wake, so
+    this stage keeps them all and never races the wake: a slot released here
+    would have to be taken again for a wake in the same tick.
+    """
+    if governor.host is None or not hasattr(governor.host, "session"):
+        return caps.release_idle(governor.leases(), lambda sid: None)
+    keep = {view.session_id for target in good
+            for view in (lane_view.of(views, target.lane),)
+            if view.state == lane_view.IDLE and view.session_id}
+    return caps.release_idle(governor.leases(),
+                             lambda sid: governor.host.session(sid), keep=keep)
+
+
+def _decide(governor, target, views, active_holds, stamp, models=None):
+    """One target's decision, and the slot of an idle lane it does not wake."""
+    view = lane_view.of(views, target.lane)
+    one = _one_target(governor, target, views, active_holds, stamp,
+                      models=models)
+    if view.state == lane_view.IDLE and one.get("state") != "woken"             and view.slot_id:
+        ok, released = _guarded("release idle slot %s" % target.lane,
+                                governor.leases().release_slot, view.slot_id,
+                                view.session_id)
+        one["slot_released"] = bool(ok)
+        if not ok:
+            one["slot_code"] = released.code
+    return one
+
+
+# -- one target's decision -------------------------------------------------
+def _one_target(governor, target, views, active_holds, stamp, models=None):
+    """One target end to end, from the lane view; every fault is that target's."""
+    conn = governor.store().connection()
+    view = lane_view.of(views, target.lane)
+    if view.state in (lane_view.UNKNOWN,):
+        return {"target": target.key, "state": "unknown", "lane": target.lane,
+                "detail": view.detail or "the lane cannot be read, so nothing "
+                                        "is started or freed"}
+    if view.state == lane_view.ENDED:
+        return {"target": target.key, "state": "ended", "lane": target.lane,
+                "detail": "the session-end pair closed this lane; it is never "
+                          "woken or started again under the same attempt (W5)"}
+    # W6: the ticket's own state decides before anything else starts
+    state, why = reasons.quiet_ticket(governor.tracker, target.tracker_ticket)
+    if why is not None:
+        page_condition(governor, report, "ticket_unreadable",
+                        [("ticket", target.tracker_ticket), ("why", why)],
+                        "The governor cannot read the lane's ticket, so it "
+                        "starts nothing there.", stamp)
+        return {"target": target.key, "state": "no_start", "lane": target.lane,
+                "code": why, "detail": "the ticket cannot be read, so nothing "
+                                       "starts (W6)"}
+    if reasons.is_quiet(state):
+        return {"target": target.key, "state": "no_start", "lane": target.lane,
+                "detail": "the ticket is %s, so nothing starts and nothing "
+                          "wakes (W6)" % state}
+    verdict = preflight_verdict(conn, target.key)
+    if verdict is not None and verdict.get("verdict") not in (None, "passed"):
+        return {"target": target.key, "state": "refused",
+                "code": ifc.POLICY_REFUSED,
+                "detail": "a preflight refusal is recorded: %s"
+                          % (verdict.get("detail") or verdict.get("verdict"))}
+    ok, seat = _guarded("seats %s" % target.key, _seat, governor, target,
+                        models=models)
+    if not ok:
+        return {"target": target.key, "state": "refused", "code": seat.code,
+                "detail": "the seat preflight failed: %s" % seat.detail}
+    ok, plan = _guarded("plan %s" % target.key, _plan, governor, target)
+    if not ok:
+        return {"target": target.key, "state": "refused", "code": plan.code,
+                "detail": "the plan gate failed: %s" % plan.detail}
+    ok, checked = _guarded("preflight %s" % target.key,
+                           targets_module.require_dispatchable, target,
+                           preflight=seat)
+    if not ok:
+        return {"target": target.key, "state": "refused", "code": checked.code,
+                "detail": checked.detail}
+    held = hold_eval.gating(active_holds, lane=target.lane,
+                            ticket=target.tracker_ticket, action="dispatch")
+    if held is not None:
+        return {"target": target.key, "state": "ready", "lane": target.lane,
+                "gated_by": getattr(held, "hold_id", None)}
+    if view.state == lane_view.RUNNING:
+        return {"target": target.key, "state": "running", "lane": target.lane,
+                "session_id": view.session_id, "detail": "the turn is running"}
+    model = None
+    if models:
+        if not isinstance(seat, dict) or not seat.get("model"):
+            return {"target": target.key, "state": "refused",
+                    "code": ifc.ARGUMENT_MISSING,
+                    "detail": "no model recorded for the seat, so no start"}
+        model = seat["model"]
+        if model not in models:
+            return {"target": target.key, "state": "refused",
+                    "code": ifc.POLICY_REFUSED,
+                    "detail": "the seat names %r, which is not in the roster"
+                              % (model,)}
+    if view.state == lane_view.IDLE:
+        return _wake_with_reason(governor, target, view, stamp, model=model,
+                                 plan=plan.get("digest"))
+    if view.state == lane_view.NONE:
+        return _start_new(governor, target, stamp, model=model,
+                          plan=plan.get("digest"))
+    return {"target": target.key, "state": "no_start", "lane": target.lane,
+            "detail": "the lane is %s, so nothing starts" % view.state}
+
+
+def _start_new(governor, target, stamp, model=None, plan=None):
+    """A start: one lease, its slot key, the intent, then the adapter's bind."""
+    ok, made = _guarded("start %s" % target.key, _lease, governor, stamp,
+                        target.lane)
+    if not ok:
+        return {"target": target.key, "state": "refused", "code": made.code,
+                "detail": str(made.detail)[:400]}
+    slot_key, lease = made
+    ok, _intent_body = _guarded("intent %s" % target.key, _record_intent,
+                               governor, target.lane, lease.lease_id, slot_key,
+                               "open", stamp)
+    if not ok:
+        dropped = _drop_lease(governor, lease, slot_key, target.lane)
+        return {"target": target.key, "state": "refused",
+                "code": _intent_body.code,
+                "detail": "the intent was not recorded (%s); the lease went "
+                          "back: %r" % (_intent_body.detail, dropped)}
+    ok, binding = _guarded("bind %s" % target.key, governor.host.bind,
+                           target.lane, lease.lease_id, slot_key, model=model)
+    if not ok:
+        # a create whose reply never came back is unknown, never "not done"
+        # (S7a-A's outcome rule): the intent, the slot and the lease all stay and
+        # the next tick settles them by this lease id, so nothing is created
+        # twice. The adapter's own `not_done` is the only word that frees them.
+        return {"target": target.key, "state": "unresolved",
+                "code": binding.code,
+                "detail": "the start did not answer: %s" % binding.detail,
+                "lease_id": lease.lease_id, "slot_key": slot_key}
+    return _bound(governor, target, binding, lease.lease_id, slot_key, stamp,
+                  plan=plan, model=model)
+
+
+def _bound(governor, target, binding, lease_id, slot_key, stamp, plan=None,
+           model=None):
+    """The rest of a start whose create the host answered yes to."""
+    state = getattr(binding, "state", None) or (
+        "done" if getattr(binding, "done", False) else "unknown")
+    if state != "done":
+        if state == "not_done":
+            _record_intent(governor, target.lane, lease_id, slot_key,
+                           "not_landed", stamp)
+            dropped = _drop_lease(governor, _Lease(lease_id), slot_key,
+                                  target.lane)
+            return {"target": target.key, "state": "refused",
+                    "code": binding.code or ifc.ADAPTER_UNKNOWN,
+                    "detail": binding.detail, "dropped": dropped}
+        # unknown: the intent, the slot and the lease all stay (S7a-A's seam)
+        return {"target": target.key, "state": "unresolved",
+                "code": binding.code or ifc.ADAPTER_UNKNOWN,
+                "detail": binding.detail, "slot": binding.slot_id,
+                "slot_key": binding.slot_key or slot_key}
+    ok, renamed = _guarded("rename %s" % target.key, caps.rename_slot,
+                           governor.leases(), binding.slot_id,
+                           binding.slot_key or slot_key, binding.session_id)
+    if not ok:
+        return {"target": target.key, "state": "unresolved", "code": renamed.code,
+                "detail": "the slot was not renamed: %s" % renamed.detail,
+                "session_id": binding.session_id}
+    _record_intent(governor, target.lane, lease_id,
+                   binding.slot_key or slot_key, "bound", stamp,
+                   session_id=binding.session_id)
+    ok, bound = _guarded("bind_run %s" % target.key, _bind_run, governor,
+                         binding, target, plan=plan, at=stamp)
+    read_back = _model_read_back(governor, binding.session_id, model)
+    sent = _first_prompt(governor, binding.session_id, slot_key, lease_id, stamp)
+    one = {"target": target.key, "state": "started", "plan": plan,
+           "run": bound if ok else bound.as_dict(),
+           "lane": target.lane, "session_id": binding.session_id,
+           "slot": binding.slot_id, "renamed": renamed["renamed"],
+           "name": binding.read_back, "model": model,
+           "model_read_back": read_back, "prompt": sent}
+    if isinstance(read_back, dict) and read_back.get("state") == "other":
+        one["model_mismatch"] = True
+    return one
+
+
+def _model_read_back(governor, sid, model):
+    """W12: read the created session's model back against the roster's answer.
+
+    The host's description carries no model on a session (S3's receipt), so the
+    answer is `not_named` when it names none — the row stays the authority — and
+    a name that differs is `other`, which the start says out loud.
+    """
+    if not model or sid is None or governor.host is None:
+        return None
+    ok, record = _guarded("read back %s" % sid, governor.host.session, sid)
+    if not ok:
+        return {"state": "unknown", "code": record.code, "detail": record.detail}
+    named = getattr(record, "model", None)
+    if named is None:
+        named = (getattr(record, "metadata", None) or {}).get("model")
+    if named is None:
+        return {"state": "not_named", "model": None,
+                "detail": "the host names no model on a session"}
+    return {"state": "same" if named == model else "other", "model": named}
+
+
+def _first_prompt(governor, sid, slot_key, lease_id, at=None):
+    """The start's own prompt: a new session is told why it exists, once.
+
+    The prompt id is the start's, so a lost reply is looked up by that id and
+    the text is never sent twice; the slot is the one the start took.
+    """
+    if sid is None or governor.host is None:
+        return None
+    prompt_id = prompt_id_for("start-%s" % str(lease_id or slot_key))
+    ok, sent = _guarded("prompt %s" % sid, governor.host.prompt, sid,
+                        START_TEXT, prompt_id)
+    if not ok:
+        return {"state": "refused", "code": sent.code, "detail": sent.detail}
+    state = getattr(sent, "state", "unknown")
+    return {"state": state, "prompt_id": prompt_id,
+            "detail": getattr(sent, "detail", "")}
+
+
+def _wake_with_reason(governor, target, view, stamp, model=None, plan=None):
+    """An idle lane is prompted only with a recorded reason (W6, N9)."""
+    if not view.session_id:
+        return {"target": target.key, "state": "no_start", "lane": target.lane,
+                "detail": "the lane is idle with no session to wake"}
+    ok, waiting = _guarded("reasons %s" % target.lane, reasons.collect, governor,
+                           target.lane, view, target.tracker_ticket, stamp)
+    if not ok:
+        return {"target": target.key, "state": "refused", "code": waiting.code,
+                "detail": "the reasons cannot be read: %s" % waiting.detail}
+    if not waiting:
+        return {"target": target.key, "state": "no_start", "lane": target.lane,
+                "reason_id": None,
+                "detail": "no reason to wake this lane, so its slot goes back"}
+    reason = waiting[0]
+    return _wake(governor, target, view, reason, stamp, model=model)
+
+
+def _wake(governor, target, view, reason, stamp, model=None):
+    """One wake for one recorded reason; its id is the prompt's own id."""
+    conn = governor.store().connection()
+    row = conn.execute("SELECT * FROM sessions WHERE sid=?",
+                       (view.session_id,)).fetchone()
+    lease = conn.execute("SELECT * FROM leases WHERE id=?",
+                         (row["lease_id"],)).fetchone() if row is not None \
+        and row["lease_id"] else None
+    # the slot key is the session's own held slot when it has one: a wake reuses
+    # it, and a refused wake gives back the very key the take was made with
+    # (W14: the adapter releases under that key, not under the lease's scope)
+    held = [one for one in governor.leases().held_slots()
+            if str(one.session_id).casefold() == str(view.session_id).casefold()]
+    if held:
+        slot_key = held[0].session_id
+    elif lease is not None:
+        slot_key = lease["scope"]
+    else:
+        slot_key = "%s/%s" % (target.lane, view.session_id)
+    lease_id = lease["id"] if lease is not None else ""
+    prompt_id = prompt_id_for(reason["reason_id"])
+    record = {"target": target.key, "state": "woken", "lane": target.lane,
+              "session_id": view.session_id, "reason_id": reason["reason_id"],
+              "reason": reason.get("kind"), "prompt_id": prompt_id}
+    ok, sent = _guarded("wake %s" % target.lane, governor.host.wake,
+                        view.session_id, reason.get("text") or START_TEXT,
+                        prompt_id, lane=target.lane, slot_key=slot_key,
+                        lease_id=lease_id, model=model)
+    if not ok:
+        record.update(state="refused", code=sent.code, detail=sent.detail)
+        return record
+    state = getattr(sent, "state", "unknown")
+    if state == "done":
+        _note_wake(governor, target.lane, reason, prompt_id, view.session_id,
+                   stamp)
+        reasons.consume(governor.store(), conn, target.lane,
+                        reason["reason_id"], prompt_id, at=stamp)
+        record["delivery"] = getattr(sent, "detail", "")
+        return record
+    if state == "not_done":
+        record.update(state="refused", code=getattr(sent, "code", None)
+                      or ifc.ADAPTER_UNKNOWN,
+                      detail=getattr(sent, "detail", ""))
+        return record
+    record.update(state="unresolved", code=getattr(sent, "code", None)
+                  or ifc.ADAPTER_UNKNOWN, detail=getattr(sent, "detail", ""))
+    return record
+
+
+def prompt_id_for(reason_id):
+    """One prompt id per reason, in the host's own safe characters.
+
+    The id is the reason's id made safe for a path segment: the host echoes it
+    back inside the path, so anything a URL would quote is folded to one `-`.
+    The folding is deterministic, so the same reason is always the same id.
+    """
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", str(reason_id or ""))
+    return "gov-%s" % (safe or "reason")
+
+
+def _note_wake(governor, lane, reason, prompt_id, sid, at=None):
+    """The wake's own record: one per reason, so the next tick reads it."""
+    conn = governor.store().connection()
+    body = {"reason_id": reason["reason_id"], "kind": reason.get("kind"),
+            "prompt_id": prompt_id, "session_id": sid,
+            "at": clock.now(at)}
+    revision = governor.store().current_revision(conn, reasons.WAKE, lane)
+    try:
+        governor.store().append(conn, ifc.Event(
+            event_id="wake:%s:%s" % (lane, reason["reason_id"]), kind="decision",
+            entity_type=reasons.WAKE, entity_id=lane, at=clock.now(at),
+            payload=body), revision)
+    except ifc.InterfaceRefused:
+        pass
+    return body
+
+
+def _settle(governor, lane, view, stamp, report=None):
+    """W2 and W3: settle what a previous tick left before this one starts."""
+    if view.state == lane_view.STARTING:
+        return _settle_start(governor, lane, view, stamp)
+    return _settle_gone(governor, lane, view, stamp, report)
+
+
+def _settle_start(governor, lane, view, stamp):
+    """An open intent is settled by its own lease id; nothing is created (W2)."""
+    intent_id, slot_key = view.intent, view.slot_key
+    if not intent_id:
+        _record_intent(governor, lane, "", slot_key or "", "closed", stamp)
+        return {"lane": lane, "state": "closed", "detail": "an intent with no "
+                                                          "lease id"}
+    ok, binding = _guarded("settle %s" % lane, governor.host.reconcile,
+                           intent_id, lane=lane, slot_key=slot_key,
+                           slot_id=view.slot_id)
+    if not ok:
+        return {"lane": lane, "state": "unresolved", "code": binding.code,
+                "detail": binding.detail}
+    state = getattr(binding, "state", "unknown")
+    if state == "done":
+        ok, renamed = _guarded("rename %s" % lane, caps.rename_slot,
+                               governor.leases(), binding.slot_id,
+                               binding.slot_key or slot_key,
+                               binding.session_id)
+        _record_intent(governor, lane, intent_id, slot_key, "bound", stamp,
+                       session_id=binding.session_id)
+        return {"lane": lane, "state": "adopted",
+                "session_id": binding.session_id,
+                "renamed": renamed.get("renamed") if ok else renamed.as_dict()}
+    if state == "not_done":
+        _record_intent(governor, lane, intent_id, slot_key, "not_landed", stamp)
+        dropped = _drop_lease(governor, _Lease(intent_id), slot_key, lane)
+        return {"lane": lane, "state": "closed", "code": binding.code,
+                "detail": "the create did not land: %s" % binding.detail,
+                "dropped": dropped}
+    return {"lane": lane, "state": "unresolved", "code": binding.code,
+            "detail": "the host cannot say yet, so the intent, the slot and the "
+                      "lease all stay: %s" % binding.detail}
+
+
+def _settle_gone(governor, lane, view, stamp, report=None):
+    """W3: the slot and the lease go, the row is closed, one page — no create."""
+    conn = governor.store().connection()
+    released = {"slot": None, "lease": None}
+    if view.slot_id:
+        ok, released["slot"] = _guarded(
+            "release slot %s" % lane, governor.leases().release_slot,
+            view.slot_id, view.session_id)
+        if not ok:
+            released["slot"] = released["slot"].as_dict()
+    row = conn.execute("SELECT lease_id FROM sessions WHERE sid=?",
+                       (view.session_id,)).fetchone() if view.session_id else None
+    if row is not None and row["lease_id"]:
+        lease = conn.execute("SELECT * FROM leases WHERE id=?",
+                             (row["lease_id"],)).fetchone()
+        if lease is not None and lease["state"] == "held":
+            ok, got = _guarded("release lease %s" % lane,
+                               governor.leases().release, lease["id"],
+                               lease["owner_id"], "the session is gone")
+            released["lease"] = {"lease": lease["id"],
+                                 "released": bool(ok)}
+            if not ok:
+                released["lease"]["code"] = got.code
+    if view.session_id:
+        try:
+            conn.execute("UPDATE sessions SET state='missing' WHERE sid=?",
+                         (view.session_id,))
+            conn.commit()
+        except Exception:                      # noqa: BLE001 - named below
+            released["row"] = "the row cannot be closed"
+    page_condition(governor, report, "session_gone",
+                    [("lane", lane), ("session", view.session_id)],
+                    "The lane's session is gone from the host; the governor "
+                    "frees its slot and starts it again.", stamp)
+    return {"lane": lane, "state": "gone", "session_id": view.session_id,
+            "released": released}
+
+
+def page_condition(governor, report, code, parts, text, at=None):
+    """One page, one condition: the key is the kind and its stable subject (W7)."""
+    ok, entry = _guarded("page %s" % code, governor._page, code,
+                         pages_module.digest_of(list(parts)), text, report,
+                         at=at)
+    if ok and isinstance(entry, dict):
+        report.pages.append(entry)
+    return entry if ok else entry.as_dict()
+
+
+# -- the ask as its own open item (W9, B14) --------------------------------
+ENTITY_ASK_ITEM = "close_ask"
+ASK_PENDING = "pending"
+ASK_ASKED = "asked"
+
+
+def note_close_ask(governor, sid, at=None):
+    """A closed session owes one Done ask; the item is open until it is made."""
+    conn = governor.store().connection()
+    row = conn.execute("SELECT * FROM sessions WHERE sid=?", (sid,)).fetchone()
+    lane = row["lane"] if row is not None else None
+    body = {"sid": sid, "lane": lane, "state": ASK_PENDING,
+            "at": clock.now(at), "attempts": 0}
+    revision = governor.store().current_revision(conn, ENTITY_ASK_ITEM, sid)
+    try:
+        governor.store().append(conn, ifc.Event(
+            event_id="close_ask:%s:%d" % (sid, revision + 1), kind="decision",
+            entity_type=ENTITY_ASK_ITEM, entity_id=sid, at=clock.now(at),
+            payload=body), revision)
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.DUPLICATE_EVENT:
+            raise
+    return body
+
+
+def pending_asks(conn):
+    """Every closed session whose Done ask is still open, oldest first."""
+    latest = {}
+    for row in conn.execute("SELECT payload FROM events WHERE entity_type=? "
+                            "ORDER BY seq", (ENTITY_ASK_ITEM,)):
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        latest[body.get("sid")] = body
+    return [body for body in latest.values()
+            if body.get("state") == ASK_PENDING and body.get("sid")]
+
+
+def settle_asks(governor, at=None):
+    """Make every open ask that can be made now; the rest wait for a later tick."""
+    conn = governor.store().connection()
+    made, waiting = [], []
+    for item in pending_asks(conn):
+        ok, answer = _guarded("ask %s" % item["sid"], ask_after_close, governor,
+                              item["sid"], at)
+        if not ok:
+            answer = {"state": "refused", "code": answer.code,
+                      "detail": answer.detail}
+        state = answer.get("state")
+        if state == "asked":
+            body = {"sid": item["sid"], "lane": item.get("lane"),
+                    "state": ASK_ASKED, "ticket": answer.get("ticket"),
+                    "pr": answer.get("pr"), "at": clock.now(at),
+                    "attempts": int(item.get("attempts") or 0) + 1}
+            revision = governor.store().current_revision(
+                conn, ENTITY_ASK_ITEM, item["sid"])
+            governor.store().append(conn, ifc.Event(
+                event_id="close_ask:%s:%d" % (item["sid"], revision + 1),
+                kind="decision", entity_type=ENTITY_ASK_ITEM,
+                entity_id=item["sid"], at=clock.now(at), payload=body),
+                revision)
+            made.append(body)
+            continue
+        waiting.append(dict(item, last=state,
+                            code=answer.get("code"),
+                            attempts=int(item.get("attempts") or 0) + 1))
+    return {"made": made, "waiting": waiting}
+
+
+# -- the record helpers ----------------------------------------------------
+def _lease(governor, key, lane):
+    """One lease, one owner string, one key: the start's own (W4)."""
+    key = "%s/%s" % (lane, uuid.uuid4().hex[:12])
+    try:
+        return key, governor.leases().acquire(
+            "session", key, _owner(lane), (ifc.ProcessIdentity.current(),),
+            governor.host.ttl_seconds if governor.host is not None else 14400)
+    except ifc.InterfaceRefused as exc:
+        raise DispatchRefused("start", exc.code, exc.detail) from None
+
+
+class _Lease:
+    """A lease known by its id, for the one field a release needs."""
+
+    def __init__(self, lease_id):
+        self.lease_id = lease_id
+
+
+def _activity(host, sid):
+    """The session's activity word, through the adapter's one call (S7a-A's seam)."""
+    record = host.session(sid)
+    return getattr(record, "activity", None) or (
+        "idle" if getattr(record, "busy", False) is False else "busy")
+
+
 def _seat(governor, target, models=None):
     """S7a-C's seat verdict: the roster, the lock and the served credentials.
 
-    The three fields are S7a-C's seam (`lanes/s1/S7a-C-seam.md`): the hook is
-    given `models=`, `lock=` (this governor's mutex, so a seat cannot be
-    preflighted for another process) and `credentials=` (what the governor's own
-    profile serves). A hook that takes none of them is offered `models=` alone,
-    so a local stand-in keeps working until the module is merged.
+    One call per start (W12): the same answer names the model the create states
+    and the model it is read back against. A hook that raises is a failure of
+    this target, with the hook's own code where it has one.
     """
-    try:
-        import gov
-    except ImportError:
-        return None
-    call = gov.hook("seats")
+    ok, call = _guarded("hook seats", _hook, "seats")
+    if not ok:
+        raise DispatchRefused("seat", call.code, call.detail)
     if call is None:
         return None
-    served = {"models": models, "lock": getattr(governor.lock, "name", None),
+    served = {"models": models, "lock": _load_lock(),
               "credentials": {"profile": governor.config.get("profile"),
                               "served": False}}
     body = None
-    for kwargs in (served, {"models": models}):
+    for kwargs in (served, {"models": models}, {}):
         try:
             body = call(target, **kwargs)
             break
@@ -610,18 +1231,36 @@ def _seat(governor, target, models=None):
     return body if isinstance(body, dict) else None
 
 
-def _plan(governor, target):
-    """S-PLN-C's `dispatchable` before the start, and the plan digest it names.
+def _hook(name):
+    import gov
+    return gov.hook(name)
 
-    A local stand-in (the `plan` hook, or no hook at all) answers "no plan gate
-    here" with `ok=True` and no digest; once S-PLN-C's module is merged its
-    `dispatchable` is called instead. A gate that says no is one named refusal.
+
+def _load_lock():
+    """The preflight's own lock, read through its one loader (W14).
+
+    The governor's mutex is this process's exclusion; a seat preflight asks
+    about the *release* lock (`core/preflight.load_lock`), which is the one that
+    says which seat may be taken. A lock that cannot be read is handed on as it
+    is — the refusal's own words, never a stand-in value.
     """
+    import preflight
     try:
-        import gov
-    except ImportError:
-        gov = None
-    call = gov.hook("plan") if gov is not None else None
+        return preflight.load_lock()
+    except preflight.LockRefused as exc:
+        return {"state": "unreadable",
+                "detail": "; ".join(str(one) for one in
+                                    (getattr(exc, "problems", None) or [])[:3])}
+    except Exception as exc:                   # noqa: BLE001 - named, not a stand-in
+        return {"state": "unreadable",
+                "detail": "%s: %s" % (type(exc).__name__, str(exc)[:200])}
+
+
+def _plan(governor, target):
+    """S-PLN-C's `dispatchable` before the start, and the plan digest it names."""
+    ok, call = _guarded("hook plan", _hook, "plan")
+    if not ok:
+        raise DispatchRefused("plan", call.code, call.detail)
     if call is None:
         return {"ok": True, "digest": None, "by": "no plan gate"}
     body = call(target)
@@ -633,119 +1272,6 @@ def _plan(governor, target):
                 target.key, (body or {}).get("detail") if isinstance(body, dict)
                 else "no answer"))
     return body
-
-
-def _start(governor, target, at=None, model=None, plan=None, view=None):
-    """Start or wake one lane through the adapter; the slot comes first (B6/B7)."""
-    if view is not None and view.state == "ENDED":
-        return {"target": target.key, "state": "ended",
-                "detail": "the session-end pair closed this lane; it is never "
-                          "woken or started again under the same attempt (W5)"}
-    host = governor.host
-    if host is None:
-        return {"target": target.key, "state": "not_installed",
-                "code": ifc.NOT_IMPLEMENTED,
-                "detail": "no session adapter in this family"}
-    conn = governor.store().connection()
-    # the ruling names a session's lane `sprint/lane`; until S7a-A writes that,
-    # a row may carry the lane part alone, so both spellings are read
-    part = str(target.lane).split("/")[-1]
-    row = conn.execute("SELECT * FROM sessions WHERE lane IN (?, ?) AND state "
-                       "IN ('active', 'idle') ORDER BY rowid DESC LIMIT 1",
-                       (target.lane, part)).fetchone()  # the seam: full name first
-    stamp = clock.now(at)
-    if row is not None:
-        try:
-            activity = _activity(host, row["sid"])
-        except Exception as exc:               # noqa: BLE001 - unreadable holds
-            return {"target": target.key, "state": "running",
-                    "session_id": row["sid"],
-                    "detail": "the activity cannot be read (%s); its slot is "
-                              "kept" % getattr(exc, "code", type(exc).__name__)}
-        if str(activity or "").lower() not in caps.IDLE:
-            return {"target": target.key, "state": "running",
-                    "session_id": row["sid"], "detail": "the turn is running"}
-        return _wake(governor, target, row, stamp, model=model)
-    return _bind(governor, target, stamp, model=model, plan=plan)
-
-
-def _lease(governor, key, lane):
-    key = "%s/%s/%s" % (lane, key, uuid.uuid4().hex[:8])
-    try:
-        return key, governor.leases().acquire(
-            "session", key, _owner(lane), (ifc.ProcessIdentity.current(),),
-            governor.host.ttl_seconds if governor.host is not None else 14400)
-    except ifc.InterfaceRefused as exc:
-        raise DispatchRefused("start", exc.code, exc.detail) from None
-
-
-def _dispatchable(conn, target, holds):
-    """No recorded preflight refusal and no gating hold: this target may start."""
-    verdict = preflight_verdict(conn, target.key)
-    if verdict is not None and verdict.get("verdict") not in (None, "passed"):
-        return False
-    return hold_eval.gating(holds, lane=target.lane,
-                            ticket=target.tracker_ticket, action="dispatch"
-                            ) is None
-
-
-def _will_wake(governor, good):
-    """The session ids this tick will wake: release_idle keeps their slot (B7)."""
-    conn = governor.store().connection()
-    out = set()
-    for target in good:
-        part = str(target.lane).split("/")[-1]
-        row = conn.execute("SELECT sid FROM sessions WHERE lane IN (?, ?) AND "
-                           "state IN ('active', 'idle') ORDER BY rowid DESC "
-                           "LIMIT 1", (target.lane, part)).fetchone()
-        if row is not None:
-            out.add(row["sid"])
-    return out
-
-
-def _activity(host, sid):
-    """The session's activity word, through the adapter's one call (S7a-A's seam)."""
-    record = host.session(sid)
-    return getattr(record, "activity", None) or (
-        "idle" if getattr(record, "busy", False) is False else "busy")
-
-
-def _model(governor, target):
-    """The model the seat verdict names; no model is no start (the create takes it)."""
-    verdict = _seat(governor, target, models=None)
-    if isinstance(verdict, dict) and verdict.get("model"):
-        return verdict["model"]
-    return None
-
-
-def _intent(governor, lane):
-    """The lane's open start intent, or None: one lease per attempt, never two.
-
-    The intent is written before the create. A create whose reply was lost keeps
-    its intent and its slot, and the next tick re-uses that lease id, so the
-    adapter's own look-up finds the session the host made instead of creating a
-    second one (B6, AC14).
-    """
-    conn = governor.store().connection()
-    row = conn.execute(
-        "SELECT payload FROM events WHERE entity_type='start_intent' AND "
-        "entity_id=? ORDER BY seq DESC LIMIT 1", (lane,)).fetchone()
-    if row is None:
-        return None
-    try:
-        body = json.loads(row["payload"] or "{}")
-    except ValueError:
-        return None
-    return body if body.get("state") == "open" else None
-
-
-def _held_slot(governor, intent):
-    """The held slot of an intent, by its key or by the session it was renamed to."""
-    conn = governor.store().connection()
-    row = conn.execute(
-        "SELECT id FROM slot_leases WHERE state='held' AND (session_id=? OR "
-        "lease_id=?)", (intent["slot_key"], intent["lease_id"])).fetchone()
-    return row
 
 
 def _record_intent(governor, lane, lease_id, slot_key, state, at=None,
@@ -764,149 +1290,8 @@ def _record_intent(governor, lane, lease_id, slot_key, state, at=None,
     return body
 
 
-def _bind(governor, target, stamp, model=None, plan=None):
-    open_intent = _intent(governor, target.lane)
-    if open_intent is not None:
-        lease = governor.store().connection().execute(
-            "SELECT * FROM leases WHERE id=?",
-            (open_intent["lease_id"],)).fetchone()
-        if lease is not None and lease["state"] == "held":
-            # W2: an open intent is settled by a look-up, never by a create;
-            # an unknown answer keeps everything and starts nothing
-            binding = None
-            slot_row = governor.store().connection().execute(
-                "SELECT id FROM slot_leases WHERE session_id=? AND state='held'",
-                (open_intent["slot_key"],)).fetchone()
-            try:
-                binding = governor.host.reconcile(
-                    open_intent["lease_id"], lane=target.lane,
-                    slot_key=open_intent["slot_key"],
-                    slot_id=slot_row["id"] if slot_row is not None else None)
-            except Exception as exc:           # noqa: BLE001 - one refusal
-                # the outcome word decides (S7a-A's seam): a plain no that has
-                # already given the slot back closes the intent, everything else
-                # keeps it, the slot and the lease and starts nothing
-                # only the host's own no closes an intent (S7a-A's outcome
-                # word); the slot's absence is not a no
-                if getattr(exc, "not_done", False):
-                    _record_intent(governor, target.lane,
-                                   open_intent["lease_id"],
-                                   open_intent["slot_key"], "not_landed",
-                                   at=stamp)
-                    lease_row = governor.store().connection().execute(
-                        "SELECT * FROM leases WHERE id=?",
-                        (open_intent["lease_id"],)).fetchone()
-                    if lease_row is not None and lease_row["state"] == "held":
-                        _drop_lease(governor, _Row(lease_row["id"]),
-                                    open_intent["slot_key"], target.lane)
-                return {"target": target.key, "state": "unresolved",
-                        "code": getattr(exc, "code", ifc.ADAPTER_UNKNOWN),
-                        "detail": str(exc)[:400],
-                        "slot_key": open_intent["slot_key"]}
-            if getattr(binding, "done", False):
-                _record_intent(governor, target.lane, open_intent["lease_id"],
-                               open_intent["slot_key"], "bound", at=stamp,
-                               session_id=binding.session_id)
-            else:
-                # a look-up the host answered with a plain no closes the intent;
-                # if the adapter already gave the slot back, the intent follows
-                if getattr(binding, "state", "") == "not_done":
-                    _record_intent(governor, target.lane,
-                                   open_intent["lease_id"],
-                                   open_intent["slot_key"], "not_landed",
-                                   at=stamp)
-            return _bound(governor, target, binding, open_intent, stamp,
-                          plan=plan)
-        _record_intent(governor, target.lane, open_intent["lease_id"],
-                       open_intent["slot_key"], "closed", at=stamp)
-    slot_key, lease = _lease(governor, stamp, target.lane)
-    _record_intent(governor, target.lane, lease.lease_id, slot_key, "open",
-                   at=stamp)
-    try:
-        binding = governor.host.bind(target.lane, lease.lease_id, slot_key,
-                                     model=model)
-    except Exception as exc:                   # noqa: BLE001 - one named refusal
-        dropped = _drop_lease(governor, lease, slot_key,
-                              target.lane)
-        return {"target": target.key, "state": "refused",
-                "code": getattr(exc, "code", ifc.ADAPTER_UNKNOWN),
-                "detail": str(exc)[:400]}
-    if getattr(binding, "unknown", False) or not binding.done:
-        return {"target": target.key,
-                "state": "unresolved" if getattr(binding, "unknown", False)
-                else "refused",
-                "code": binding.code or ifc.ADAPTER_UNKNOWN,
-                "detail": binding.detail, "slot": binding.slot_id,
-                "slot_key": binding.slot_key}
-    return _bound(governor, target, binding, None, stamp, plan=plan)
-
-
-def _bound(governor, target, binding, intent, stamp, plan=None):
-    """The rest of a start whose create the host answered yes to."""
-    if not getattr(binding, "done", False):
-        return {"target": target.key, "state": "unresolved",
-                "code": binding.code or ifc.ADAPTER_UNKNOWN,
-                "detail": binding.detail, "slot": binding.slot_id,
-                "slot_key": binding.slot_key}
-    renamed = caps.rename_slot(governor.leases(), binding.slot_id,
-                               binding.slot_key, binding.session_id)
-    lease_row = governor.store().connection().execute(
-        "SELECT id FROM leases WHERE kind='session' AND scope=? AND "
-        "state='held'", (binding.slot_key,)).fetchone()
-    _record_intent(governor, target.lane,
-                   lease_row["id"] if lease_row is not None else "",
-                   binding.slot_key, "bound", at=stamp,
-                   session_id=binding.session_id)
-    bound = _bind_run(governor, binding, target, plan=plan, at=stamp)
-    return {"target": target.key, "state": "started", "plan": plan,
-            "run": bound, 
-            "lane": target.lane, "session_id": binding.session_id,
-            "slot": binding.slot_id, "renamed": renamed["renamed"],
-            "name": binding.read_back}
-
-
-def _wake(governor, target, row, stamp, model=None):
-    """A wake reuses the session's own lease and slot key (B7)."""
-    lease = governor.store().connection().execute(
-        "SELECT * FROM leases WHERE id=?", (row["lease_id"],)).fetchone()         if row["lease_id"] else None
-    slot_key = lease["scope"] if lease is not None else "%s/%s" % (
-        target.lane, stamp)
-    lease_id = lease["id"] if lease is not None else ""
-    try:
-        sent = governor.host.wake(
-            row["sid"], "The governor resumes this lane.",
-            "gov-" + uuid.uuid4().hex[:16],
-            lane=target.lane, slot_key=slot_key, lease_id=lease_id, model=model)
-    except Exception as exc:                   # noqa: BLE001 - one named refusal
-        return {"target": target.key, "state": "refused",
-                "code": getattr(exc, "code", ifc.ADAPTER_UNKNOWN),
-                "detail": str(exc)[:400]}
-    if getattr(sent, "not_done", False) or not getattr(sent, "holds_slot", False):
-        return {"target": target.key, "state": "refused",
-                "code": getattr(sent, "code", ifc.ADAPTER_UNKNOWN),
-                "detail": getattr(sent, "detail", "the wake did not land")}
-    # the slot belongs to the session: the gate either reused the session's own
-    # slot or returned a fresh one under the start key, which is renamed here
-    held = [one for one in governor.leases().held_slots()
-            if str(one.session_id).casefold() == str(row["sid"]).casefold()]
-    if held:
-        slot_id, renamed = held[0].slot_id, False
-    else:
-        renamed = caps.rename_slot(governor.leases(), sent.slot_id, slot_key,
-                                   row["sid"])["renamed"]
-        slot_id = sent.slot_id
-    return {"target": target.key, "state": "woken", "lane": target.lane,
-            "session_id": row["sid"], "slot": slot_id, "renamed": renamed}
-
-
 def _bind_run(governor, binding, target, plan=None, at=None):
-    """S6-A's `Ledger.bind_run`: the session bound to its run and its branch.
-
-    The run id is the start intent's own key, the branch is the full lane name's,
-    and the call is made only where the ledger offers it (`core/ledger.py`,
-    S6-A's seam): a ledger without it records the binding in the start event
-    instead, and says so, so no ticket is closed on a promise.
-    """
+    """S6-A's `Ledger.bind_run`: the session bound to its run and its branch."""
     ledger = governor.store()
     run_id = binding.slot_key or binding.session_id
     branch = "step/" + str(target.lane).strip("/")
@@ -946,19 +1331,6 @@ def _bind_run(governor, binding, target, plan=None, at=None):
     return body
 
 
-def _title(lane):
-    """A lane's session title: `>> <sprint>/<lane>`, or the lane itself."""
-    text = str(lane).strip()
-    return ">> " + text
-
-
-class _Row:
-    """A lease row read back, with the one field `_drop_lease` needs."""
-
-    def __init__(self, lease_id):
-        self.lease_id = lease_id
-
-
 def _owner(lane):
     """The one owner string of a lane's lease, from acquire to release (W4)."""
     return "governor/%s" % str(lane).strip("/")
@@ -968,14 +1340,24 @@ def _drop_lease(governor, lease, slot_key, lane=None):
     """Give the lease back with the owner it was taken under (W4).
 
     A refused start releases it here; the release is not swallowed — a failure
-    is recorded in the answer as `dropped: False` with its code, so a leak is
-    named in the tick rather than hidden.
+    is recorded in the answer as a code, so a leak is named in the tick rather
+    than hidden. The slot the start took goes with it.
     """
+    dropped = {"slot": None, "lease": None}
+    if slot_key:
+        row = governor.store().connection().execute(
+            "SELECT id, session_id FROM slot_leases WHERE state='held' AND "
+            "lease_id=?", (lease.lease_id,)).fetchone()
+        if row is not None:
+            try:
+                governor.leases().release_slot(row["id"], row["session_id"])
+                dropped["slot"] = row["id"]
+            except ifc.InterfaceRefused as exc:
+                dropped["slot"] = {"code": exc.code, "detail": exc.detail}
     try:
         governor.leases().release(lease.lease_id, _owner(lane or ""),
                                   "the start did not happen")
-        return None
+        dropped["lease"] = lease.lease_id
     except ifc.InterfaceRefused as exc:
-        return {"code": exc.code, "detail": exc.detail}
-    except ifc.InterfaceRefused:
-        pass
+        dropped["lease"] = {"code": exc.code, "detail": exc.detail}
+    return dropped

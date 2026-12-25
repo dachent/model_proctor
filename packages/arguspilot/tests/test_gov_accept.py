@@ -5,7 +5,7 @@ Every step here goes through `tick.Governor(config)` — the shipped start-up pa
 the `fake` adapter family from `gov/adapters.py`, the **default clock**, the
 tick's own cap reading — and several ticks run in a row. Each acceptance row of
 the lane is shown through it below; a row it cannot reach is marked PARTIAL in
-`C:/Dev/scratch/bvharness/lanes/s1/S7a-B.md`, naming the step that finishes it.
+the lane's report, naming the step that finishes it.
 
 Run: python -m unittest discover -s packages/arguspilot/tests -p "test_gov_accept.py" -v
 """
@@ -52,24 +52,38 @@ class Story(GovCase):
         self.assertIsNotNone(first.cap["reading"]["free_bytes"],
                              "the tick takes its own reading (B1)")
 
-        second = self.tick(governor)                      # a wake, one slot
-        self.assertEqual([row["session_id"] for row in second.dispatch["woken"]], [session],
-                         second.dispatch)
+        # the start's own prompt runs the first turn: the lane is running, and a
+        # running turn is neither started nor woken, and holds its own slot
+        second = self.tick(governor)
+        self.assertEqual(second.dispatch["woken"], [], second.dispatch)
+        self.assertEqual([row["session_id"] for row in second.dispatch["running"]],
+                         [session], second.dispatch)
         self.assertEqual(len(governor.leases().held_slots()), 1,
-                         "a wake reuses the slot, it does not add one")
+                         "a running turn keeps its slot")
         self.assertEqual(json.loads(gov_kit.events(self.conn, "tick")[-1]
                                     ["payload"])["release_revision"],
                          gov_kit.REVISION)
 
-        # the turn ends, and the target is refused: nothing will wake the idle
-        # session this tick, so its slot goes back (AC18) ...
+        # the turn ends: this is one recorded reason, and it wakes the lane once
+        self.host(governor).finish(session)
+        third = self.tick(governor)
+        self.assertEqual([row["session_id"] for row in third.dispatch["woken"]],
+                         [session], third.dispatch)
+        self.assertEqual(third.dispatch["woken"][0]["reason"], "turn_ended")
+        self.assertEqual(len(governor.leases().held_slots()), 1,
+                         "a wake reuses the slot, it does not add one")
+        fourth = self.tick(governor)          # the same reason wakes nothing twice
+        self.assertEqual(fourth.dispatch["woken"], [], fourth.dispatch)
+
+        # the target is refused: nothing will wake the idle session, so its
+        # slot goes back (AC18) ...
         self.host(governor).finish(session)
         dispatch.record_preflight(governor.store(), self.conn, "t-1", "refused",
                                   detail="a dead leg", at=governor.now())
-        fourth = self.tick(governor)
-        self.assertEqual([row["target"] for row in fourth.dispatch["refused"]],
+        fifth = self.tick(governor)
+        self.assertEqual([row["target"] for row in fifth.dispatch["refused"]],
                          ["t-1"])
-        self.assertEqual(fourth.dispatch["started"], [])
+        self.assertEqual(fifth.dispatch["started"], [])
         # ... and the idle session no wake will use gives its slot back (AC18)
         self.assertEqual(governor.leases().held_slots(), [],
                          "an idle session that is not woken holds no slot")
@@ -190,10 +204,12 @@ class Recover(GovCase):
         self.assertEqual(len(fake.sessions), 1,
                          "one session after the reply is settled: %r"
                          % (second.dispatch,))
-        starts = [one for key in ("started", "woken", "running")
-                  for one in second.dispatch[key]]
-        if not starts:                     # the withdrawn adapter's own fault
-            self.assertEqual(len(second.dispatch["refused"]), 1, second.dispatch)
+        # the next tick settles the intent by its own lease: an adopted session,
+        # never a second create (W2)
+        self.assertEqual([one["state"] for one in second.dispatch["settled"]],
+                         ["adopted"], second.dispatch)
+        self.assertEqual(second.dispatch["settled"][0]["session_id"],
+                         list(fake.sessions)[0])
         self.assertEqual(len(fake.sessions), 1, second.dispatch)
         self.assertLessEqual(len(governor.leases().held_slots()), 1)
         intent = [json.loads(row["payload"]) for row in self.conn.execute(
@@ -267,6 +283,8 @@ class Ledger(GovCase):
     def test_an_ended_lane_is_never_woken(self):
         governor = self.governor()
         session = self.tick(governor).dispatch["started"][0]["session_id"]
+        before = len([one for one in self.host(governor).requests
+                      if one["route"] == "prompt"])
         self.conn.execute("UPDATE sessions SET state='closed' WHERE sid=?",
                           (session,))
         self.conn.commit()
@@ -275,8 +293,9 @@ class Ledger(GovCase):
                          "ENDED", report.dispatch["lanes"])
         self.assertEqual(report.dispatch["woken"], [],
                          "an ended lane is not woken (W5)")
-        self.assertEqual(self.host(governor).sessions.get(session, {}).get(
-            "activity"), "idle")
+        self.assertEqual(len([one for one in self.host(governor).requests
+                              if one["route"] == "prompt"]), before,
+                         "no prompt went to the ended session")
 
 
 class Conditions(GovCase):

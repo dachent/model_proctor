@@ -1,30 +1,37 @@
 #!/usr/bin/env python3
 """lane_view — what each lane is, in one place, at the start of the tick (W1).
 
-The ledger and the host's own listing are read once per tick, for every
+The ledger and the host's own lane view are read once per tick, for every
 configured lane **and** every lane that has a held lease, a held slot, an open
-start intent or an unclosed session row. Every later stage takes its decision
-from this answer, never from its own query.
+start intent or a session row. Every later stage takes its decision from this
+answer, never from its own query — the start, the settlement, the re-creation,
+the wake and the slot's release.
 
 The seven states, exactly one per lane:
 
 | state | it means | what the tick may do |
 |---|---|---|
-| `NONE` | nothing known: no row, no lease, no slot, no intent | start (with a reason) |
+| `NONE` | nothing known: no row, no lease, no slot, no intent | start (with a reason for a wake) |
 | `STARTING` | an open start intent | settle it (W2); start nothing else for this lane |
-| `RUNNING` | a session row the host holds, its turn busy | nothing |
-| `IDLE` | a session row the host holds, its turn ended | wake only with a reason (W6) |
+| `RUNNING` | a session the host holds, its turn busy | nothing |
+| `IDLE` | a session the host holds, its turn ended | wake only with a reason (W6) |
 | `GONE` | a row whose session the host plainly does not have | free, page, re-create once (W3) |
 | `ENDED` | a row the session-end pair closed | never wake or start again (W5) |
 | `UNKNOWN` | the host could not be read, or two sessions carry one lane | start nothing, free nothing |
 
-`UNKNOWN` is the answer to every exception: a listing that fails, a call that
-raises, a host that answers with something this module does not understand. An
-unreadable lane is never `NONE` (nothing known is not the same as nothing
-there), and a slot or a lease is never freed on `UNKNOWN`.
+`UNKNOWN` is the answer to every exception: a call that raises, a host that
+answers with something this module does not understand. A lane the host cannot
+speak about is never `NONE` (nothing known is not the same as nothing there),
+and a slot or a lease is never freed on `UNKNOWN`.
+
+The host's answer is `SessionHost.lane_view(lane)` (S7a-A's seam): `found` with
+one session, `absent` only after a complete listing, or `unknown`. This module
+adds the ledger's side of the same question — the intent, the row, the close —
+and never asks anything else.
 
 Stdlib only, Python 3.10.
 """
+import json
 import os
 import sys
 from typing import NamedTuple
@@ -33,8 +40,6 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
-
-import interfaces as ifc  # noqa: E402
 
 INTERFACE = "LaneView"
 NONE = "NONE"
@@ -45,9 +50,12 @@ GONE = "GONE"
 ENDED = "ENDED"
 UNKNOWN = "UNKNOWN"
 STATES = (NONE, STARTING, RUNNING, IDLE, GONE, ENDED, UNKNOWN)
-#: The states a wake may act on, and the one a start may act on.
+#: The states a wake may act on, and the ones a start may act on.
 WAKEABLE = (IDLE,)
-STARTABLE = (NONE, GONE)
+STARTABLE = (NONE,)
+FOUND = "found"
+ABSENT = "absent"
+HOST_UNKNOWN = "unknown"
 
 
 class View(NamedTuple):
@@ -57,12 +65,18 @@ class View(NamedTuple):
     slot_id: str = None
     lease_id: str = None
     intent: str = None
+    slot_key: str = None
+    host: str = None
+    activity: str = None
+    row: str = None
     detail: str = None
 
     def as_dict(self):
         return {"lane": self.lane, "state": self.state,
                 "session_id": self.session_id, "slot_id": self.slot_id,
                 "lease_id": self.lease_id, "intent": self.intent,
+                "slot_key": self.slot_key, "host": self.host,
+                "activity": self.activity, "row": self.row,
                 "detail": self.detail}
 
 
@@ -71,50 +85,43 @@ def _lanes(conn, configured):
     lanes = {str(one).strip() for one in configured or () if str(one).strip()}
     for row in conn.execute("SELECT scope FROM leases WHERE state='held' AND "
                             "kind='session'"):
-        lanes.add(str(row["scope"]).rsplit("/", 2)[0])
-    for row in conn.execute("SELECT lane, session_id FROM slot_leases WHERE "
-                            "state='held'"):
+        # a session lease's scope is `<full lane>/<one key>`; the lane is the
+        # rest, so the last segment goes whatever the key looks like
+        scope = str(row["scope"])
+        lanes.add(scope.rsplit("/", 1)[0] if "/" in scope else scope)
+    for row in conn.execute("SELECT lane FROM slot_leases WHERE state='held'"):
         if row["lane"]:
             lanes.add(str(row["lane"]))
-        else:
-            lanes.add(str(row["session_id"]).rsplit("/", 2)[0])
     for row in conn.execute("SELECT entity_id FROM events WHERE "
                             "entity_type='start_intent'"):
         lanes.add(str(row["entity_id"]))
-    for row in conn.execute("SELECT lane, name FROM sessions WHERE lane IS NOT "
-                            "NULL"):
+    for row in conn.execute("SELECT lane FROM sessions WHERE lane IS NOT NULL"):
         lanes.add(str(row["lane"]))
     return sorted(one for one in lanes if one)
 
 
-def _intent(conn, lane):
+def intent(conn, lane):
+    """The lane's latest start intent, as its payload, or None."""
     row = conn.execute(
         "SELECT payload FROM events WHERE entity_type='start_intent' AND "
         "entity_id=? ORDER BY seq DESC LIMIT 1", (lane,)).fetchone()
     if row is None:
         return None
-    import json
     try:
         body = json.loads(row["payload"] or "{}")
     except ValueError:
         return {"state": "unreadable"}
-    return body
+    return body if isinstance(body, dict) else {"state": "unreadable"}
 
 
-def _session_rows(conn, lane):
-    """The lane's rows, by its own name, its title or the lane part's title.
-
-    The ruling names a row's lane `sprint/lane`; a row written before it may
-    carry the lane part alone, so the tail of the name is read too.
-    """
+def _rows(conn, lane):
+    """The lane's rows, newest last: its own name, the lane part, its title."""
     rows = [dict(row) for row in conn.execute(
-        "SELECT * FROM sessions WHERE lane=? OR lane=? OR name=? OR name LIKE ? "
-        "ORDER BY rowid",
-        (lane, str(lane).split("/")[-1], ">> " + lane,
-         "%" + str(lane).split("/")[-1]))]
+        "SELECT * FROM sessions WHERE lane=? OR lane=? OR name=? "
+        "ORDER BY rowid", (lane, str(lane).split("/")[-1], ">> " + lane))]
     if rows:
         return rows
-    # the ledger's own link: the slot of this lane names its session
+    # the ledger's own link: a held slot of this lane names its session
     for slot in conn.execute("SELECT session_id FROM slot_leases WHERE "
                              "lane=? AND state='held'", (lane,)):
         row = conn.execute("SELECT * FROM sessions WHERE sid=?",
@@ -124,124 +131,104 @@ def _session_rows(conn, lane):
     return rows
 
 
-def _slot_for(conn, lane, session_id=None):
+def _slot(conn, lane, session_id=None):
     if session_id:
         row = conn.execute("SELECT * FROM slot_leases WHERE state='held' AND "
                            "session_id=?", (session_id,)).fetchone()
         if row is not None:
             return dict(row)
-    return None
+    row = conn.execute("SELECT * FROM slot_leases WHERE state='held' AND "
+                       "lane=? ORDER BY taken_at DESC LIMIT 1",
+                       (lane,)).fetchone()
+    return None if row is None else dict(row)
 
 
-def _listing(host):
-    """(the listing call, why it is missing): the host's own session list.
-
-    This module carries its own copy of the rules: it reads the adapter's
-    `list_sessions`, not a `lane_view` that another lane supplies (S7a-A's is
-    withdrawn, and its `absent` can be wrong). A host with no listing is no
-    listing, and every lane with a row is then UNKNOWN.
-    """
-    listing = getattr(host, "list_sessions", None)
-    if not callable(listing):
-        return None, "the adapter offers no listing"
-    return listing, None
-
-
-def _state_of(conn, lane, host, listing, sessions):
-    intent = _intent(conn, lane)
-    if isinstance(intent, dict) and intent.get("state") == "open":
-        return View(lane, STARTING, intent=intent.get("lease_id"),
-                    detail="an open start intent settles first")
-    rows = sessions.get(lane) or []
-    if listing is not None:
-        try:
-            found = listing()
-        except Exception as exc:               # noqa: BLE001 - unknown, not absent
-            return View(lane, UNKNOWN,
-                        detail="the listing raised %s: %s"
-                               % (type(exc).__name__, str(exc)[:200]))
-    else:
-        found = None
-    for row in rows:
-        sid = row["sid"]
-        if row["state"] == "closed":
-            return View(lane, ENDED, session_id=sid,
-                        slot_id=(_slot_for(conn, lane, sid) or {}).get("id"),
-                        detail="the session-end pair closed it")
-        if row["state"] in ("missing", "unreadable"):
-            return View(lane, GONE, session_id=sid,
-                        detail="the row says %s" % row["state"])
-    if found is None:
-        if rows:
-            return View(lane, UNKNOWN, session_id=rows[-1]["sid"],
-                        detail="no listing, so a row counts as unread")
-        return View(lane, NONE)
-    titles = {}
-    try:
-        for one in found or ():
-            title = getattr(one, "title", None) or (
-                one.get("title") if isinstance(one, dict) else None)
-            sid = getattr(one, "session_id", None) or (
-                one.get("session_id") if isinstance(one, dict) else None)
-            if title:
-                titles.setdefault(title, []).append(sid)
-    except Exception as exc:                   # noqa: BLE001 - unknown
-        return View(lane, UNKNOWN,
-                    detail="the listing is not a list of sessions: %s" % exc)
-    mine = titles.get(">> " + lane if not lane.startswith(">>") else lane, [])
-    if len(mine) > 1:
-        return View(lane, UNKNOWN, detail="%d sessions carry the lane's title"
-                                          % len(mine))
-    if rows:
-        row = rows[-1]
-        sid = row["sid"]
-        host_has = sid in mine or any(one == sid for one in mine)
-        slot = _slot_for(conn, lane, sid)
-        if not host_has:
-            return View(lane, GONE, session_id=sid,
-                        slot_id=(slot or {}).get("id"),
-                        detail="the host does not list the row's session")
-        return View(lane, IDLE if _idle(host, sid) else RUNNING, session_id=sid,
-                    slot_id=(slot or {}).get("id"),
-                    detail=None if _idle(host, sid) else "the turn is running")
-    if mine:
-        return View(lane, UNKNOWN, session_id=mine[0],
-                    detail="the host lists a session the ledger does not hold")
-    return View(lane, NONE)
-
-
-def _idle(host, sid):
-    """The session's activity is idle, read through the adapter; else not idle."""
-    call = getattr(host, "session", None)
+def host_view(host, lane):
+    """The host's own answer for the lane, normalized; never raises."""
+    call = getattr(host, "lane_view", None)
     if not callable(call):
-        return False
+        return {"state": HOST_UNKNOWN, "code": "no_lane_view",
+                "detail": "the adapter offers no lane view"}
     try:
-        record = call(sid)
-    except Exception:                          # noqa: BLE001 - not idle
-        return False
-    state = getattr(record, "activity", None)
-    if state is None and isinstance(record, dict):
-        state = record.get("activity")
-    return str(state or "").lower() == "idle" and not getattr(record, "busy",
-                                                              False)
+        answer = call(lane)
+    except Exception as exc:                   # noqa: BLE001 - unknown, never absent
+        return {"state": HOST_UNKNOWN, "code": type(exc).__name__,
+                "detail": str(exc)[:300]}
+    if not isinstance(answer, dict) or answer.get("state") not in (
+            FOUND, ABSENT, HOST_UNKNOWN):
+        return {"state": HOST_UNKNOWN, "code": "adapter_unknown",
+                "detail": "the lane view is not the seam's answer"}
+    return answer
+
+
+def _state_of(conn, lane, host):
+    """One lane's state: the ledger's facts, then the host's own answer."""
+    body = intent(conn, lane)
+    rows = _rows(conn, lane)
+    newest = rows[-1] if rows else None
+    slot = _slot(conn, lane, newest["sid"] if newest else None)
+    if isinstance(body, dict) and body.get("state") == "open":
+        return View(lane, STARTING, intent=body.get("lease_id"),
+                    slot_key=body.get("slot_key"),
+                    slot_id=(slot or {}).get("id"),
+                    row=(newest or {}).get("sid"),
+                    lease_id=body.get("lease_id"),
+                    detail="an open start intent settles first")
+    if newest is not None and newest.get("state") == "closed":
+        return View(lane, ENDED, session_id=newest["sid"],
+                    slot_id=(slot or {}).get("id"),
+                    row=newest["sid"], host=None,
+                    detail="the session-end pair closed it")
+    answer = host_view(host, lane)
+    host_state = answer.get("state")
+    if host_state == FOUND:
+        sid = answer.get("session_id")
+        row = next((one for one in reversed(rows) if one["sid"] == sid), None)
+        if row is not None and row.get("state") in ("closed",):
+            return View(lane, ENDED, session_id=sid, row=sid, host=FOUND,
+                        slot_id=(slot or {}).get("id"),
+                        detail="the row of the host's session says closed")
+        activity = str(answer.get("activity") or "").strip().lower()
+        return View(lane, IDLE if activity in ("idle", "completed",
+                                               "interrupted")
+                    else RUNNING,
+                    session_id=sid, row=(row or {}).get("sid") or sid,
+                    slot_id=(_slot(conn, lane, sid) or {}).get("id"),
+                    host=FOUND, activity=activity or None,
+                    detail=None if activity else "the host names no activity")
+    if host_state == HOST_UNKNOWN:
+        return View(lane, UNKNOWN, session_id=(newest or {}).get("sid"),
+                    slot_id=(slot or {}).get("id"),
+                    row=(newest or {}).get("sid"), host=HOST_UNKNOWN,
+                    detail=str(answer.get("detail") or
+                               answer.get("code") or "the host cannot say"))
+    # the host plainly does not have the lane's session
+    if newest is None:
+        if rows:
+            return View(lane, UNKNOWN, row=rows[-1]["sid"], host=ABSENT,
+                        detail="a row without a session, and no live one")
+        return View(lane, NONE, host=ABSENT, slot_id=(slot or {}).get("id"))
+    if newest.get("state") == "missing":
+        return View(lane, NONE, row=newest["sid"], host=ABSENT,
+                    slot_id=(slot or {}).get("id"),
+                    detail="the row is known missing, so the lane may start again")
+    return View(lane, GONE, session_id=newest["sid"], row=newest["sid"],
+                slot_id=(slot or {}).get("id"), host=ABSENT,
+                detail="the host does not have the row's session")
 
 
 def read(governor, configured=None):
     """{lane: View} for every lane to answer for; one read, one answer each."""
     conn = governor.store().connection()
     host = getattr(governor, "host", None)
-    listing, why = _listing(host) if host is not None else (None, "no adapter")
-    sessions = {}
     lanes = _lanes(conn, configured if configured is not None else ())
-    for lane in lanes:
-        sessions[lane] = _session_rows(conn, lane)
     out = {}
     for lane in lanes:
         if host is None:
-            out[lane] = View(lane, UNKNOWN, detail=why or "no adapter")
+            out[lane] = View(lane, UNKNOWN, detail="no session adapter")
             continue
         try:
-            out[lane] = _state_of(conn, lane, host, listing, sessions)
+            out[lane] = _state_of(conn, lane, host)
         except Exception as exc:               # noqa: BLE001 - unknown, never NONE
             out[lane] = View(lane, UNKNOWN,
                              detail="the view raised %s: %s"

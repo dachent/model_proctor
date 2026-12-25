@@ -130,13 +130,36 @@ class RedMain(GovCase):
         self.assertIsNotNone(self.conn.execute(
             "SELECT 1 FROM tickets WHERE key=?", (red["ticket"],)).fetchone())
 
-    def test_the_newest_finished_run_of_a_check_decides(self):
-        report = self._tick([a_run("old", adapter_doubles.BASE_SHA, "failure",
+    def test_an_unfinished_run_beside_a_finished_failure_leaves_it_red(self):
+        """W13, N12: `mine[-1]` made a pending run hide a finished failure."""
+        report = self._tick([a_run("r-old", adapter_doubles.BASE_SHA, "failure",
                                   ("suites",)),
-                            a_run("new", adapter_doubles.BASE_SHA, "success",
-                                  ("suites",))],
+                            a_run("r-new", adapter_doubles.BASE_SHA,
+                                  "in_progress", ("suites",))],
                             required=["suites"])
-        self.assertEqual(report.dispatch["red_main"][0]["state"], "green")
+        self.assertEqual(report.dispatch["red_main"][0]["state"], "red",
+                         report.dispatch["red_main"][0])
+        self.assertEqual(report.dispatch["red_main"][0]["pending"], [])
+
+    def test_the_verdict_does_not_depend_on_the_order_of_the_runs(self):
+        """W13: the interface states no order, so the answer cannot use one.
+
+        The frozen `RunView` carries no finish time (R-S2-1 keeps the interface
+        frozen), so the one fact the code may order by is the run's own id — and
+        the same two runs in either order must answer the same.
+        """
+        first = self._tick([a_run("r-a", adapter_doubles.BASE_SHA, "failure",
+                                  ("suites",)),
+                            a_run("r-b", adapter_doubles.BASE_SHA, "success",
+                                  ("suites",))],
+                           required=["suites"]).dispatch["red_main"][0]
+        second = self._tick([a_run("r-b", adapter_doubles.BASE_SHA, "success",
+                                   ("suites",)),
+                             a_run("r-a", adapter_doubles.BASE_SHA, "failure",
+                                   ("suites",))],
+                            required=["suites"]).dispatch["red_main"][0]
+        self.assertEqual(first["state"], second["state"])
+        self.assertEqual(first.get("failed", []), second.get("failed", []))
 
 
 class Landed(GovCase):

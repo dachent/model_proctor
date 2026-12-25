@@ -193,8 +193,10 @@ def compare(manifest, root, at=None, running=None):
     zero. An **extra** file under the release folder is named as well: a locked
     folder holds only what was installed, so an extra one means the folder is not
     the one the manifest describes. `running` is the folder the running code lies
-    in; when it is given and it is not this one, `inside` is False and the record
-    says so — the revision that ran is then not the revision in the record.
+    in; `inside` is True only when that folder lies **inside** this one (or is
+    it), both resolved with 8.3 names and case aside (W11). A full release copy
+    that runs from itself is therefore inside; a code tree run from outside the
+    release says so, and the draft's `installed` check reads that.
     Nothing here decides what to do about a difference: the tick does.
     """
     body = check_manifest(manifest)
@@ -226,7 +228,7 @@ def compare(manifest, root, at=None, running=None):
     elapsed = time.perf_counter_ns() - started
     inside = True
     if running is not None:
-        inside = _same_folder(running, root)
+        inside = _inside(running, root)
     ok = (counts["failed"] == 0 and counts["read"] == counts["found"]
           and not changed and not missing and not extra)
     return Comparison(str(body["revision"]), ok, tuple(changed),
@@ -256,6 +258,16 @@ def _extra(manifest_files, root, cap=2000, ignore=()):
             if rel not in named:
                 found.append(rel)
     return found
+
+
+def _inside(one, root):
+    """True when `one` lies inside `root` (or is it), 8.3 and case aside (W11)."""
+    try:
+        path = os.path.normcase(os.path.realpath(os.path.abspath(str(one))))
+        base = os.path.normcase(os.path.realpath(os.path.abspath(str(root))))
+    except OSError:
+        return False
+    return path == base or path.startswith(base.rstrip(os.sep) + os.sep)
 
 
 def _same_folder(one, other):

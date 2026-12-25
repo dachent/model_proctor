@@ -103,19 +103,19 @@ def digest_of(parts):
     return hashlib.sha256(material.encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def key_for(code, digest, occurrence):
-    """The page's key: the code, the condition's digest and its occurrence.
+def key_for(code, digest):
+    """The page’s key: the kind and the condition’s own digest (W7).
 
-    The occurrence is what makes a condition that clears and comes back a new
-    page, while a condition that never cleared stays one page for ever.
+    The key is the **condition** — the kind plus its stable subject and cause —
+    and nothing else: no hour, no count, no path, no error text. A condition
+    that clears and comes back is the same condition, so it is the same page; a
+    condition whose subject moved (another revision, another lane) is another
+    digest and a new page. The occurrence stays a count in the record, never in
+    the key.
     """
     _text(code, "key_for", "code")
     _text(digest, "key_for", "digest")
-    if not isinstance(occurrence, int) or isinstance(occurrence, bool) \
-            or occurrence < 1:
-        raise PageRefused("key_for", ifc.REQUEST_INVALID,
-                          "an occurrence is a whole number from one")
-    return "%s%s:%s:%d" % (KEY_PREFIX, code, digest[:16], occurrence)
+    return "%s%s:%s" % (KEY_PREFIX, code, digest[:16])
 
 
 # -- the condition, as the ledger records it -------------------------------
@@ -148,10 +148,10 @@ def open_condition(store, conn, code, digest, *, at=None):
         last = history[-1]
         return {"entity": entity, "code": code, "digest": digest,
                 "occurrence": int(last.get("occurrence") or 1),
-                "key": last.get("key") or key_for(code, digest, 1),
+                "key": last.get("key") or key_for(code, digest),
                 "new": False, "opened": False}
     occurrence = len(opens) + 1
-    key = key_for(code, digest, occurrence)
+    key = key_for(code, digest)
     stamp = clock.now(at)
     _record_event(store, conn, ifc.Event(
         event_id="condition:%s:%d:open" % (entity, occurrence), kind="state",

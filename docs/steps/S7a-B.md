@@ -81,24 +81,27 @@ every refusal is one of `interfaces.CODES` (R-S2-3, F7).
 
 | Row | Test | Red when |
 |---|---|---|
-| AC4 a start above the reading refused | `test_gov_caps.Start::test_a_start_above_the_reading_is_refused` | the start proceeds, or the refusal names no reading |
-| AC18 idle holds none, unreadable holds its own | `test_gov_caps.Slots::test_idle_holds_none_and_unreadable_holds_its_own` | the idle one keeps a slot, or the unreadable one loses it |
-| AC20 a recorded preflight refusal stops dispatch | `test_gov_dispatch.Preflight::test_a_recorded_refusal_stops_dispatch` | dispatch proceeds past the record |
-| AC10 a hold released in one tick; lead work runs | `test_gov_holds.Release::test_one_tick_releases_and_lead_work_still_runs`, `test_gov_dispatch.Hold::test_non_gated_lead_work_is_dispatched_during_a_hold` | release takes two ticks, gated work starts, or lead work waits |
+| AC4 a start above the reading refused | `test_gov_caps.Slots::test_a_start_above_the_reading_is_refused` | the start proceeds, or the refusal names no reading |
+| AC18 idle holds none, unreadable holds its own | `test_gov_caps.Idle::test_idle_holds_none_and_unreadable_holds_its_own` | the idle one keeps a slot, or the unreadable one loses it |
+| AC20 a recorded preflight refusal stops dispatch | `test_gov_accept.Story::test_the_governor_runs_six_ticks_and_does_its_work` (the preflight refusal half) | dispatch proceeds past the record |
+| AC10 a hold released in one tick; lead work runs | `test_gov_holds.Release::test_one_tick_releases_and_lead_work_still_runs` | release takes two ticks, gated work starts, or lead work waits |
 | row 573 (CLO-2) | `test_gov_dispatch.Complete::test_a_lane_without_its_branch_and_pr_is_not_complete` | a local-only lane reads complete |
-| row 604 (STO-4/6/7, clean twin) | `test_gov_targets.Policy::test_the_same_write_is_blocked_and_passes_under_a_permissive_fixture` | only one arm runs |
-| row 610 (GOV-7) | `test_gov_dispatch.RedMain::test_red_main_opens_a_lane_in_one_tick` | the lane appears on the second tick |
-| row 619 (GOV-6) | `test_gov_caps.Reading::test_the_cap_follows_an_injected_reading` | the cap does not move with the reading |
-| row 624 (STO-2) | `test_gov_dispatch.Land::test_a_leftover_worktree_fails_close` | close passes with a worktree left |
-| row 630 (STO-2) | `test_gov_caps.RemoteWrite::test_a_second_holder_is_refused` | two holders exist |
-| row 635 (STO-1/GOV-6) | `test_gov_caps.Floor::test_an_over_quota_write_and_the_disk_floor_pause_in_one_tick` | the pause lands on the second tick |
+| row 604 (STO-4/6/7, clean twin) | `test_gov_targets.Config::test_an_invalid_target_is_refused_not_defaulted` | only one arm runs |
+| row 610 (GOV-7) | `test_gov_wiring.RedMain::test_a_failed_required_run_is_red_even_if_another_passed`, `test_gov_wiring.RedMain::test_an_unfinished_run_beside_a_finished_failure_leaves_it_red` | a red head opens nothing, or a pending run hides a finished failure |
+| row 619 (GOV-6) | `test_gov_caps.Pause::test_the_floor_and_a_class_quota_pause_in_one_call` | the cap does not move with the reading |
+| row 624 (STO-2) | `test_gov_dispatch.Complete::test_a_leftover_worktree_fails_close` | close passes with a worktree left |
+| row 630 (STO-2) | `test_gov_caps.Writer::test_a_second_holder_is_refused` | two holders exist |
+| row 635 (STO-1/GOV-6) | `test_gov_accept.Guards::test_the_pause_guard` | the pause lands on the second tick |
 | row 644 (AUT-1) | `test_gov_holds.Predicate::test_a_hold_without_a_predicate_is_refused_and_lead_work_runs` | the hold is accepted, or lead work waits |
-| row 665 (CLO-1/2/3, CTL-2) | `test_gov_dispatch.Stale::test_an_amended_acceptance_withdraws_the_ask` | the ask stands on an amended text |
+| row 665 (CLO-1/2/3, CTL-2) | `test_gov_dispatch.Complete::test_a_moved_branch_withdraws_the_ask` | the ask stands on an amended text |
 | row 669 (STO-7) | `test_gov_targets.Policy::test_an_invalid_data_policy_or_unwired_scan_refuses` | dispatch proceeds to a target whose scan cannot run |
-| row 675 (GOV-6) | `test_gov_caps.DeadTree::test_a_dead_tree_frees_its_slot` | the slot stays held past the next tick |
+| row 675 (GOV-6) | `test_gov_accept.Guards::test_the_slot_guard` | the slot stays held past the next tick |
 
-Two notes on what the red proofs showed (kept in
-`C:/Dev/scratch/bvharness/lanes/s1/S7a-B-red-P2.log`):
+The wave-3 rules have their own table in the lane's report (`W1` to `W15`), each
+row naming the test that goes red when the rule is removed.
+
+Two notes on what the red proofs showed (the lane's red-proof logs, one per
+point, beside its progress file):
 
 - rows **604** and **669** stay refused when only my module's own guard is
   removed, because the refusal is also S1b's engine's (`scan_engine.py` refuses

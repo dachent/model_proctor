@@ -71,7 +71,8 @@ KEEP_TRASH_DAYS = 14
 CONFIG_REQUIRED = ("db", "spool", "state", "custody", "gov", "manifest",
                    "authorized", "adapters")
 CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
-                   "instance_id", "host_pages", "installed", "roster")
+                   "instance_id", "host_pages", "installed", "roster",
+                   "profile")
 ERROR_ALREADY_EXISTS = 183
 MARKER_KEYS = ("sid", "log", "trace")
 
@@ -151,6 +152,7 @@ class TickReport:
     dispatch: dict = field(default_factory=dict)
     sweep: dict = field(default_factory=dict)
     sessions: list = field(default_factory=list)
+    asks: dict = field(default_factory=dict)
     pages: list = field(default_factory=list)
     conditions: list = field(default_factory=list)
     drain: dict = field(default_factory=dict)
@@ -165,7 +167,7 @@ class TickReport:
                 ("at", "tick", "adapters", "release", "schema", "env", "spool",
                  "hold", "cap", "dispatch", "sweep", "sessions", "pages",
                  "conditions", "drain", "moved_aside", "named", "heartbeat",
-                 "elapsed_ns", "refused")}
+                 "asks", "elapsed_ns", "refused")}
 
 
 def _path(config, name, required):
@@ -334,12 +336,16 @@ class Governor:
         report.adapters = self.adapters.as_dict()
         try:
             self._tick(report)
-        except (GovRefused, ifc.InterfaceRefused, release_module.ReleaseRefused,
-                pages.PageRefused, state_schema.SchemaRefused, OSError,
-                ValueError) as exc:
-            code = getattr(exc, "code", None) or ifc.SCHEMA_REFUSED
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except Exception as exc:               # noqa: BLE001 - one named refusal
+            # W8: every stage of the tick is behind a boundary inside it; what
+            # still escapes is this tick's own named failure, recorded where a
+            # record can be written, never a traceback out of the loop
+            code = getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN
             report.refused = {"call": getattr(exc, "call", "tick"),
-                              "code": code, "detail": str(exc)[:2000]}
+                              "code": code, "detail": "%s: %s"
+                                        % (type(exc).__name__, str(exc)[:1800])}
             self._recover(report, code)
         finally:
             report.elapsed_ns = time.perf_counter_ns() - started
@@ -381,6 +387,7 @@ class Governor:
         seen.extend(report.dispatch.pop("_conditions", []))
         report.sweep = self._sweep()
         report.sessions = self._sessions(report)
+        report.asks = self._asks(report)
         report.tick = self._tick_number()
         closed = pages.clear_conditions(self._store(), self._store().connection(),
                                         set(seen), at=report.at)
@@ -480,6 +487,16 @@ class Governor:
         import dispatch
         return dispatch.tick(self, report, comparison, at=report.at)
 
+    def _asks(self, report):
+        """The open Done asks, each made when it can be (W9); a fault is named."""
+        import dispatch
+        ok, answer = dispatch._guarded("asks", dispatch.settle_asks, self,
+                                       at=report.at)
+        if ok:
+            return answer
+        report.named.append(answer.as_dict())
+        return {"made": [], "waiting": [], "code": answer.code}
+
     def _sweep(self):
         try:
             removed = self.leases().sweep_trash(KEEP_TRASH_DAYS)
@@ -518,12 +535,13 @@ class Governor:
         ticket = self.page_ticket
         if not isinstance(ticket, str) or not ticket.strip():
             return {"state": "not_configured", "code": code}
+        # W7: the condition is the refusal and the schema this governor
+        # expects — never the store’s path, an hour or a count. Two projects are
+        # told apart by the page ticket each one's own config names.
         digest = pages.digest_of([("code", code),
-                                  ("store", hashlib.sha256(
-                                      os.path.normcase(os.path.realpath(self.db))
-                                      .encode("utf-8", "surrogatepass")
-                                  ).hexdigest())])
-        key = pages.key_for(code, digest, 1)
+                                  ("control_version",
+                                   state_schema.CONTROL_VERSION)])
+        key = pages.key_for(code, digest)
         try:
             done = pages.page_unreadable(
                 self.state, self._raw_tracker, ticket=ticket, key=key, code=code,
@@ -616,8 +634,7 @@ class Governor:
         if code in (ifc.POLICY_REFUSED, ifc.LEASE_HELD, ifc.SCHEMA_REFUSED,
                     ifc.SPOOL_UNREADABLE, ifc.ADAPTER_UNKNOWN):
             report.pages.append(self._page(
-                code, pages.digest_of([("fault", code),
-                                       ("at", report.at[:13])]),
+                code, pages.digest_of([("fault", code)]),
                 "The governor stopped a tick: %s. It starts again on the next "
                 "tick." % code, report, at=report.at))
         try:
@@ -632,42 +649,79 @@ class Governor:
         return Path(self.state) / "ended" / ("%s.json" % sid)
 
     def _sessions(self, report):
+        """The session-end pair, one marker at a time (W9).
+
+        The evidence is moved **whole** — `os.replace` on the same volume — and
+        only after the close, the capture and the ask have their records. A
+        marker that cannot be opened (a sharing violation) is left where it is
+        and named: the next tick reads it again. A marker that opens but is not
+        a marker is moved aside whole, and that condition is paged once.
+        """
         done = []
         folder = Path(self.state) / "ended"
         if not folder.is_dir():
             return done
         for marker in sorted(folder.glob("*.json")):
-            try:
-                body = json.loads(marker.read_text(encoding="utf-8"))
-            except (OSError, ValueError) as exc:
-                report.moved_aside.append(pages.aside(
-                    self.state, marker.name, "%s: %s"
-                    % (type(exc).__name__, exc)))
-                marker.unlink(missing_ok=True)
+            if not marker.is_file():
                 continue
+            try:
+                raw = marker.read_text(encoding="utf-8")
+            except OSError as exc:
+                # a sharing violation is not a fault of the marker: retry it
+                report.named.append({"marker": marker.name,
+                                     "code": ifc.LOCK_HELD,
+                                     "detail": str(exc)[:200]})
+                continue
+            try:
+                body = json.loads(raw)
+            except ValueError:
+                body = None
             if not isinstance(body, dict) or any(
                     not isinstance(body.get(key), str) or not body.get(key)
                     for key in MARKER_KEYS):
-                report.moved_aside.append(pages.aside(
-                    self.state, json.dumps(body, sort_keys=True),
-                    "a marker names its sid, log and trace"))
-                marker.unlink(missing_ok=True)
+                moved = self._aside_marker(marker, report)
+                if moved is not None:
+                    self._page_marker(marker.stem, report)
                 continue
             try:
                 closed = self.end_session(body["sid"], body["log"],
                                           body["trace"], at=report.at)
-                done.append(closed)
-                marker.unlink(missing_ok=True)
-                if closed.get("state") == "closed":
-                    import dispatch
-                    done.append(dict(dispatch.ask_after_close(
-                        self, closed["sid"], at=report.at), sid=closed["sid"]))
             except (GovRefused, ifc.InterfaceRefused,
                     state_schema.SchemaRefused, OSError, ValueError) as exc:
                 done.append({"sid": body["sid"], "state": "failed",
                              "code": getattr(exc, "code", type(exc).__name__),
                              "detail": str(exc)[:400]})
+                continue
+            done.append(closed)
+            if closed.get("state") in ("closed", "already_closed"):
+                import dispatch
+                dispatch.note_close_ask(self, closed.get("sid"), at=report.at)
+                self._aside_marker(marker, report)
         return done
+
+    def _aside_marker(self, marker, report):
+        """Move one marker whole, under its own name, and record that it went."""
+        folder = Path(self.state) / "markers-aside"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / marker.name
+        try:
+            os.replace(str(marker), str(path))
+        except OSError as exc:
+            report.named.append({"marker": marker.name, "code": ifc.LOCK_HELD,
+                                 "detail": "it cannot be moved aside: %s"
+                                           % str(exc)[:160]})
+            return None
+        entry = {"path": str(path), "why": "a marker that is not a marker"}
+        report.moved_aside.append(entry)
+        return entry
+
+    def _page_marker(self, name, report):
+        """One page per unreadable marker, keyed by the marker's own name."""
+        import dispatch
+        return dispatch.page_condition(
+            self, report, "marker_unreadable", [("marker", name)],
+            "An ended session's marker cannot be read; it is kept aside and "
+            "that session is not closed from it.", report.at)
 
     def end_session(self, sid, log_path, trace_path, at=None):
         """`capture(final=True)` before `close_session`, and one close only."""
@@ -706,6 +760,12 @@ class Governor:
             entity_type="session", entity_id=sid, at=stamp,
             payload={key: body[key] for key in
                      ("at", "log", "trace", "comparison", "copy")}), revision)
+        # the row is the pair's own mirror: the frozen schema gives a session no
+        # state transition (R-S2-2), so the close is written where the row is,
+        # after the ledger holds the record of it — that is what the lane view
+        # reads as ENDED and what W5 refuses to wake.
+        conn.execute("UPDATE sessions SET state='closed' WHERE sid=?", (sid,))
+        conn.commit()
         return dict(body, state="closed")
 
     # -- the loop ----------------------------------------------------------
@@ -835,6 +895,15 @@ def main(argv=None):                       # pragma: no cover - the shipped CLI
                           "code": exc.code, "detail": exc.detail},
                          sort_keys=True))
         return EXIT_REFUSED
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except Exception as exc:                   # noqa: BLE001 - JSON, no traceback
+        print(json.dumps({"state": "refused", "call": "start",
+                          "code": getattr(exc, "code", None)
+                                  or ifc.ADAPTER_UNKNOWN,
+                          "detail": "%s: %s" % (type(exc).__name__,
+                                                str(exc)[:1200])}, sort_keys=True))
+        return EXIT_REFUSED
     try:
         while True:
             try:
@@ -844,6 +913,16 @@ def main(argv=None):                       # pragma: no cover - the shipped CLI
                                   "detail": exc.detail,
                                   "report": (exc.report.as_dict()
                                              if exc.report is not None else None)},
+                                 sort_keys=True))
+                return EXIT_REFUSED
+            except (KeyboardInterrupt, SystemExit):
+                raise
+            except Exception as exc:           # noqa: BLE001 - JSON, never a trace
+                print(json.dumps({"state": "refused",
+                                  "code": getattr(exc, "code", None)
+                                          or ifc.ADAPTER_UNKNOWN,
+                                  "detail": "%s: %s" % (type(exc).__name__,
+                                                        str(exc)[:1200])},
                                  sort_keys=True))
                 return EXIT_REFUSED
             print(json.dumps(report.as_dict(), sort_keys=True))
