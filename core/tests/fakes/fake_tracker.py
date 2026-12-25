@@ -100,7 +100,7 @@ class FakeTracker:
         self.keys = {}
         self.pages_read = 0
         self.writes = 0
-        self._plan_writes = 0
+        self._plan_writes = 100
 
     def contract_seed(self):
         return {"ticket_key": TICKET,
@@ -181,13 +181,20 @@ class FakeTracker:
                 for name, (state, value) in sorted(self.settings.items())]
 
     def lookup_by_key(self, intent_key):
+        """The object, with a field write's hash taken from the value read now."""
         if not intent_key:
             raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
                                        ifc.ARGUMENT_MISSING)
-        if intent_key not in self.keys:
+        found = self.keys.get(intent_key)
+        if found is None:
             raise ifc.InterfaceRefused("TrackerAdapter", "lookup_by_key",
                                        ifc.KEY_LOOKUP_MISSING, intent_key)
-        return self.keys[intent_key]
+        if found.kind != "field":
+            return found
+        key, field = str(found.remote_id)[len("field:"):].split(":", 1)
+        current = self.fields.get((key, field), {"value": ""})["value"]
+        return ifc.Found(found.key, found.remote_id, "field",
+                         body_hash=_value_hash(current))
 
     def validate_delivery(self, key, expected):
         if not key or expected is None:
@@ -210,12 +217,24 @@ class FakeTracker:
                                        ifc.INTENT_KEY_REQUIRED)
         self.read_ticket(key)
         spent = self.keys.get(intent_key)
-        if spent is not None and spent.kind == "comment":
+        if spent is not None:
+            if spent.kind != "comment":
+                raise ifc.InterfaceRefused("TrackerAdapter", "comment",
+                                           ifc.DUPLICATE_EVENT,
+                                           f"{intent_key} already wrote another")
+            written = [one for one in self.comments.get(key, ())
+                       if one.key == intent_key]
+            if written and written[0].body != body:
+                raise ifc.InterfaceRefused("TrackerAdapter", "comment",
+                                           ifc.DUPLICATE_EVENT,
+                                           f"{intent_key} already wrote another")
             return ifc.Delivery("read_back", key=intent_key,
-                                remote_id=spent.remote_id, read_back=body)
+                                remote_id=spent.remote_id,
+                                read_back=body or "")
         self.writes += 1
         comment = ifc.Comment("c-%d" % self.writes, "author-1",
-                              "2026-12-24T00:00:00", body=body, key=key)
+                              "2026-12-24T00:00:00", body=body,
+                              key=intent_key)
         self.comments.setdefault(key, []).append(comment)
         self.keys[intent_key] = ifc.Found(intent_key, comment.comment_id,
                                           "comment")
@@ -267,11 +286,13 @@ class FakeTracker:
         created its own id, and a home whose locator reads back empty is
         indistinguishable from a home with no plan.
         """
-        if plan.locator:
-            return plan
+        # the platform gives the plan its own locator **and its own token**, so
+        # the token moves on every publish and an old token is a lost update
         self._plan_writes += 1
-        return ifc.PlanView("comment:%s-%d" % (key.lower(), self._plan_writes),
-                            plan.digest, plan.version, plan.body)
+        locator = plan.locator or "comment:%s-%d" % (key.lower(),
+                                                     self._plan_writes)
+        return ifc.PlanView(locator, plan.digest,
+                            "v%d" % self._plan_writes, plan.body)
 
     def set_field(self, key, field, value, expected_version, intent_key):
         """One value per ticket and field, over the version that was read."""
@@ -311,9 +332,8 @@ class FakeTracker:
 
     def _field_delivery(self, key, field, value, intent_key):
         remote_id = "field:%s:%s" % (key, field)
-        self.keys[intent_key] = ifc.Found(intent_key, remote_id, "field",
-                                          body_hash=_value_hash(
-                                              self.fields[(key, field)]["value"]))
+        # no hash is kept: the answer carries the hash of the value **read now**
+        self.keys[intent_key] = ifc.Found(intent_key, remote_id, "field")
         return ifc.Delivery("read_back", key=intent_key, remote_id=remote_id,
                             read_back=value)
 

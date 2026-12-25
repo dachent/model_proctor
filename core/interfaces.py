@@ -839,7 +839,7 @@ class TrackerAdapter(Protocol):
         texts mean workable, done or held is the project's config
         (`tracker.statuses {workable, done, held}`), not the adapter's.
 
-        `TicketView.dependencies` is **always** the keys that must be complete
+        [T4] `TicketView.dependencies` is **always** the keys that must be complete
         before this ticket. The adapter normalises: it is given the config's
         tracker link (`tracker.blocks_link`, the link's name and direction) when
         it is constructed, reads only that link, and reports the blockers — never
@@ -859,8 +859,13 @@ class TrackerAdapter(Protocol):
         whole board. A finished ticket is left out, and the filter runs **before**
         the paging, so a page before the last one is never empty.
 
-        The query carries the selection (`keys`), and pages with `page` (from 1)
-        and `page_size`. One call answers **one** page, and an empty list ends the
+        [T1] The adapter offers and judges nothing: ready, blocked and cyclic are
+        `core/readiness.py`'s call on the whole board.
+        [T2] The filter runs **before** the paging, so a page before the last one
+        is never empty.
+        [T3] The query carries the selection (`keys`), and pages with `page` (from
+        1) and `page_size`. One call answers **one** page, and an empty list ends
+        the
         read: a short page is not the end, because a server may cap the size below
         what was asked.
         """
@@ -921,11 +926,11 @@ class TrackerAdapter(Protocol):
         `VERSION_CONFLICT` when the field's version is not `expected_version`,
         and **nothing is written**: two editors over the same read cannot both
         land. The field then holds `value` exactly, and the write's key lives in
-        a **note comment** on the ticket, written **after** the field, so a
+        [T5] a **note comment** on the ticket, written **after** the field, so a
         lookup can still find the write once somebody else has overwritten the
         field itself.
 
-        A tracker that answers `lookup_by_key` for a field write returns
+        [T6] A tracker that answers `lookup_by_key` for a field write returns
         `Found(kind="field")` with `body_hash` = the SHA-256 of the field's
         **current value, read now** (`hashlib.sha256(value.encode("utf-8"))`),
         never of the value with the key line appended.
@@ -956,7 +961,7 @@ class TrackerAdapter(Protocol):
         setting it did not get rather than reading a quiet board. ADAPTER_UNKNOWN
         when the tracker cannot be read at all.
 
-        The done category is named **status by status**, because one name for
+        [T7] The done category is named **status by status**, because one name for
         all of them hides a transition nobody restricted: `done_statuses` is
         `present` with `value` the names of every status of the done category,
         one per line, and each named status carries its own `owner_only:<status>`
@@ -1039,7 +1044,7 @@ class CodeHost(Protocol):
         One entry per setting name, `state` from `SETTING_STATES`, `value` the
         platform's own words (`"owner only"`, `"required: 1"`).
 
-        `ref` is a full ref name, or a **pattern with one trailing `*`**
+        [T8] `ref` is a full ref name, or a **pattern with one trailing `*`**
         (`release/*`). The answer for a pattern is, per setting, the **weakest**
         over every ref that matches it **and** over a ref that would be created
         under it — `absent` weaker than `unknown`, `unknown` weaker than
@@ -1065,7 +1070,8 @@ class CodeHost(Protocol):
     def read_run(self, run_id: str) -> RunView:
         """One run by id, with its status and job list.
 
-        `RunView.started_at` is the host's own start time: UTC with `Z`, seconds
+        [T9] `RunView.started_at` is the host's own start time: UTC with `Z`,
+        seconds
         and optional fractions (`2026-12-24T10:00:00.123Z`), and a value that is
         not a real date and time is not a time this interface carries. `None`
         means the host does not say, and a consumer that needs an order refuses

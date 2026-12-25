@@ -657,6 +657,7 @@ class BenchTracker:
                 "unreadable_link_key": "PROJ-11",
                 "unwritable_field": "estimate",
                 "second_ticket_key": "PROJ-8",
+                "field_name": "assignment",
                 "tracker_settings": {"done_statuses": "present",
                                      "owner_only:Done": "present",
                                      "owner_only:Won't Do": "present",
@@ -688,7 +689,7 @@ class BenchTracker:
         self.fields = {}
         self.fields_by_key = {}
         self.keys = {}
-        self._plan_writes = 0
+        self._plan_writes = 100
         self._comment = 0
 
     def read_ticket(self, key):
@@ -833,11 +834,13 @@ class BenchTracker:
 
     def _stored_plan(self, key, plan):
         """A published plan names a locator, as a platform ids what it created."""
-        if plan.locator:
-            return plan
+        # the platform gives the plan its own locator **and its own token**, so
+        # the token moves on every publish and an old token is a lost update
         self._plan_writes += 1
-        return ifc.PlanView("comment:%s-%d" % (key.lower(), self._plan_writes),
-                            plan.digest, plan.version, plan.body)
+        locator = plan.locator or "comment:%s-%d" % (key.lower(),
+                                                     self._plan_writes)
+        return ifc.PlanView(locator, plan.digest,
+                            "v%d" % self._plan_writes, plan.body)
 
     def read_plan(self, key):
         if not key:
@@ -1470,6 +1473,22 @@ class ReadinessSettingsAndReplayTest(unittest.TestCase):
                       "a run states its time, and two runs keep their order"
                       ).run(Fractions())
 
+    def test_a_note_left_behind_by_a_refused_write_fails(self):
+        class NotesAnyway(BenchTracker):
+            """Writes the note before the version check: a refused write leaves it."""
+
+            def set_field(self, key, field, value, expected_version, intent_key):
+                self._comment += 1
+                self.comments.setdefault(key, []).append(
+                    ifc.Comment("c-%d" % self._comment, "author-1", "t",
+                                body=value, key=intent_key))
+                return super().set_field(key, field, value, expected_version,
+                                         intent_key)
+
+        self.fails(NotesAnyway(), "TrackerAdapter",
+                   "a replayed field write is refused",
+                   "a refused write left its note behind")
+
     def test_a_settings_read_that_drops_a_name_fails(self):
         class Short(BenchTracker):
             def read_settings(self):
@@ -1586,6 +1605,36 @@ class ReadinessSettingsAndReplayTest(unittest.TestCase):
         self.assertIn(("CodeHost",
                        "the branch restrictions are read with their state"),
                       scenarios)
+
+
+class SentencesTest(unittest.TestCase):
+    """S1: every numbered sentence of the adapter text has one scenario, and back."""
+
+    def numbers_in_the_text(self):
+        import re
+        text = (ROOT / "core" / "interfaces.py").read_text(encoding="utf-8")
+        return {"T" + one for one in re.findall(r"\[T(\d+)\]", text)}
+
+    def test_every_number_in_the_text_has_a_scenario(self):
+        numbered = self.numbers_in_the_text()
+        self.assertTrue(numbered, "the adapter text carries no numbers")
+        self.assertEqual(numbered, set(suite.SENTENCES),
+                         "a number in the text has no scenario, or a scenario "
+                         "has no number in the text")
+
+    def test_every_number_names_a_scenario_that_exists(self):
+        names = {scenario.name for scenario in suite.SCENARIOS}
+        for number, name in sorted(suite.SENTENCES.items()):
+            with self.subTest(number=number):
+                self.assertIn(name, names, f"{number} names a scenario that is "
+                                           "not in the suite")
+
+    def test_every_number_names_a_wrong_adapter_in_the_step_document(self):
+        doc = (ROOT / "docs" / "steps" / "S-PLN-A.md").read_text(encoding="utf-8")
+        for number in sorted(suite.SENTENCES):
+            with self.subTest(number=number):
+                self.assertIn(number, doc, f"{number} has no wrong adapter in "
+                                           "the step document")
 
 
 class StubModeTest(unittest.TestCase):

@@ -2816,9 +2816,16 @@ class RebuildRecipeTest(_Base):
         return schema.open_control(result.new_path, migrations=migrations)
 
     EXTRA = ("g0_manifest",)   # no guard, but a generated column
+    # A table whose columns a later migration **added** has no single CREATE
+    # that carries them all, so this recipe (build `<t>_seed` from the one DDL,
+    # copy out, drop, recreate, copy back) cannot rebuild it. Its rebuild is
+    # `upgrade_with_copy`'s, and FieldWriteMigrationTest holds that both ways.
+    EXTENDED = ("remote_write_intents",)
 
     def test_the_recipe_rebuilds_every_guarded_table(self):
         for table in sorted(schema.GUARDS) + list(self.EXTRA):
+            if table in self.EXTENDED:
+                continue
             with self.subTest(table=table):
                 base, fresh, columns, counts = self.store_with_rows(table)
                 rebuilt = self.build(base, table,
@@ -2845,6 +2852,8 @@ class RebuildRecipeTest(_Base):
         """Either renames correctly or refuses to build; never half a table."""
         outcomes = {}
         for table in sorted(schema.GUARDS) + list(self.EXTRA):
+            if table in self.EXTENDED:
+                continue
             with self.subTest(table=table):
                 base, _fresh, columns, _counts = self.store_with_rows(table)
                 try:
@@ -2868,7 +2877,9 @@ class RebuildRecipeTest(_Base):
         # every guarded table was run, and the recipe does not depend on this
         # form: the copy-first one is the one tested above and in the document
         self.assertEqual(sorted(outcomes),
-                         sorted(list(schema.GUARDS) + list(self.EXTRA)))
+                         sorted([name for name in
+                                 list(schema.GUARDS) + list(self.EXTRA)
+                                 if name not in self.EXTENDED]))
         for table, outcome in outcomes.items():
             self.assertTrue(outcome == "same" or outcome.startswith("refused:"),
                             f"{table}: the rename form left a half table "

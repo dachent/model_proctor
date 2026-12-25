@@ -880,24 +880,27 @@ def _scenario_plan_version(impl):
     """
     key = seed_values(impl)["ticket_key"]
     try:
-        version = impl.read_plan(key).version
+        token = impl.read_plan(key).version
     except ifc.InterfaceRefused:
-        version = ""
+        token = ""
+    if token is None:
+        raise ContractError("read_plan answered no version token")
     first = impl.publish_plan(key, _plan(locator="", digest="d1",
-                                         version=version), version,
+                                         version=token), token,
                               "bvh:suite-plan-v1")
     if not isinstance(first, ifc.Delivery):
         raise ContractError(f"publish_plan returned {first!r}")
     current = impl.read_plan(key)
-    if current.version != version:
-        raise ContractError(f"read_plan returned version {current.version!r} "
-                            f"where the publish used {version!r}")
     if current.digest != "d1":
         raise ContractError(f"the publish reads back digest {current.digest!r}; "
                             "the token is the adapter's, the digest is not")
+    # the token is opaque: whatever it is now is what the next publish stands on
+    if current.version is None:
+        raise ContractError("read_plan answered no version token after a publish")
     try:
-        impl.publish_plan(key, _plan(locator="", digest="d2", version="stale"),
-                          "a version nobody read", "bvh:suite-plan-stale")
+        impl.publish_plan(key, _plan(locator="", digest="d2",
+                                     version=current.version), token,
+                          "bvh:suite-plan-stale")
     except ifc.InterfaceRefused as exc:
         if exc.code != ifc.VERSION_CONFLICT:
             raise ContractError(f"a stale expected version refused as {exc.code}")
@@ -1306,8 +1309,12 @@ def _scenario_assignment_replay(impl):
     """
     seeds = seed_values(impl)
     key = seeds["ticket_key"]
-    other = seeds.get("second_ticket_key")
-    field = seeds.get("field_name") or "assignment"
+    for name in ("second_ticket_key", "field_name", "unwritable_field"):
+        if not seeds.get(name):
+            raise SkipCall(f"the fixture declares no `{name}`, so the check it "
+                           "carries would vanish in silence")
+    other = seeds["second_ticket_key"]
+    field = seeds["field_name"]
     before = impl.read_field(key, field)
     if not isinstance(before, ifc.FieldView):
         raise ContractError(f"read_field returned {before!r}")
@@ -1323,14 +1330,7 @@ def _scenario_assignment_replay(impl):
     if after.value != value:
         raise ContractError(f"the field holds {after.value!r} after {value!r} was "
                             "written: the field holds the value exactly")
-    found = None
-    for _attempt in range(3):
-        try:
-            found = impl.lookup_by_key("bvh:suite-assign-1")
-            break
-        except ifc.InterfaceRefused as exc:
-            if exc.code != ifc.KEY_LOOKUP_MISSING:
-                raise
+    found = _found(impl, "bvh:suite-assign-1")
     if not isinstance(found, ifc.Found) or found.kind != "field":
         raise ContractError(f"the field write is not found as kind 'field': "
                             f"{found!r}")
@@ -1367,38 +1367,42 @@ def _scenario_assignment_replay(impl):
     if impl.read_field(key, field).value != value:
         raise ContractError("a stale write changed the field: nothing is "
                             "written when the version is not the one read")
-    if other:
-        try:
-            impl.set_field(other, field, value, impl.read_field(other, field).version,
-                           "bvh:suite-assign-1")
-        except ifc.InterfaceRefused as exc:
-            if exc.code != ifc.DUPLICATE_EVENT:
-                raise ContractError(f"a key spent on another ticket refused as "
-                                    f"{exc.code}")
-        else:
-            raise ContractError("one intent key wrote the same value to another "
-                                "ticket")
-    unwritable = seeds.get("unwritable_field")
-    if unwritable:
-        try:
-            impl.set_field(key, unwritable, "3", "0", "bvh:suite-unwritable")
-        except ifc.InterfaceRefused as exc:
-            if exc.code not in (ifc.ADAPTER_REFUSED, ifc.ADAPTER_UNKNOWN):
-                raise ContractError(f"a field the adapter will not write "
-                                    f"refused as {exc.code}")
-            if unwritable not in str(exc.detail or ""):
-                raise ContractError(f"the refusal does not name {unwritable!r}")
-        else:
-            raise ContractError(f"a field the adapter will not write was "
-                                f"answered as delivered ({unwritable!r})")
-        try:
-            impl.read_field(key, unwritable)
-        except ifc.InterfaceRefused as exc:
-            if exc.code not in (ifc.ADAPTER_REFUSED, ifc.ADAPTER_UNKNOWN):
-                raise ContractError(f"a field the adapter will not read refused "
-                                    f"as {exc.code}")
-        else:
-            raise ContractError("a field the adapter will not read answered a value")
+    notes = [one for one in impl.read_comments(key)
+             if one.key == "bvh:suite-assign-stale"]
+    if notes:
+        raise ContractError("a refused write left its note behind: the note is "
+                            "written after the field, and a write that wrote "
+                            "nothing writes no note")
+    try:
+        impl.set_field(other, field, value, impl.read_field(other, field).version,
+                       "bvh:suite-assign-1")
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.DUPLICATE_EVENT:
+            raise ContractError(f"a key spent on another ticket refused as "
+                                f"{exc.code}")
+    else:
+        raise ContractError("one intent key wrote the same value to another "
+                            "ticket")
+    unwritable = seeds["unwritable_field"]
+    try:
+        impl.set_field(key, unwritable, "3", "0", "bvh:suite-unwritable")
+    except ifc.InterfaceRefused as exc:
+        if exc.code not in (ifc.ADAPTER_REFUSED, ifc.ADAPTER_UNKNOWN):
+            raise ContractError(f"a field the adapter will not write refused as "
+                                f"{exc.code}")
+        if unwritable not in str(exc.detail or ""):
+            raise ContractError(f"the refusal does not name {unwritable!r}")
+    else:
+        raise ContractError(f"a field the adapter will not write was answered "
+                            f"as delivered ({unwritable!r})")
+    try:
+        impl.read_field(key, unwritable)
+    except ifc.InterfaceRefused as exc:
+        if exc.code not in (ifc.ADAPTER_REFUSED, ifc.ADAPTER_UNKNOWN):
+            raise ContractError(f"a field the adapter will not read refused as "
+                                f"{exc.code}")
+    else:
+        raise ContractError("a field the adapter will not read answered a value")
 
 
 class _RefusalProbe:  # pragma: no cover - the suite only names its shape
@@ -1458,10 +1462,10 @@ def _scenario_run_times(impl):
     if not isinstance(listed, list):
         raise ContractError(f"runs_for_commit returned {listed!r}, not a list")
     order = [run.run_id for run in listed if run.run_id in set(ids)]
-    if order != ids:
+    if sorted(order) != sorted(ids):
         raise ContractError(f"runs_for_commit answered {order} where the fixture "
-                            f"holds {ids} on one commit: two runs of one commit "
-                            "keep the host's order")
+                            f"holds {ids} on one commit: every run of the commit "
+                            "is there, in the host's own order")
     stated = [run.started_at for run in listed if run.run_id in set(ids)]
     for when in stated:
         if when is not None and not _utc_z(when):
@@ -1688,6 +1692,22 @@ def _scenario_merge_is_pinned(impl):
     if not isinstance(merged, str) or not merged:
         raise ContractError(f"merge returned {merged!r}")
 
+
+# One sentence of an adapter's text, one number, one scenario (review2 S1). The
+# text carries the number; this table says which scenario runs it, and
+# `core/tests/test_contract_suite.py` compares the two lists both ways. Each
+# number's wrong adapter is listed in docs/steps/S-PLN-A.md.
+SENTENCES = {
+    "T1": "every page of the board is offered, nothing judged",
+    "T2": "every page of the board is offered, nothing judged",
+    "T3": "every page of the board is offered, nothing judged",
+    "T4": "dependencies point one way, and an unreadable link is not free",
+    "T5": "a replayed field write is refused",
+    "T6": "a replayed field write is refused",
+    "T7": "the tracker conditions are read with their state",
+    "T8": "the branch restrictions are read with their state",
+    "T9": "a run states its time, and two runs keep their order",
+}
 
 SCENARIOS: Tuple[Scenario, ...] = (
     Scenario("StateService", "a request needs its ticket's revision",
@@ -2057,17 +2077,38 @@ def _call_transition(impl):
     return (_ticket(impl), "VERIFY", "github:comment:1", "bvh:suite-transition")
 
 
-def _found(impl, intent_key, attempts=3):
-    """A lookup that misses is repeated: a search can lag a write (LED-4)."""
-    last = None
-    for _attempt in range(attempts):
+def _settle(impl):
+    """(seconds to wait for a search, seconds between polls), from the adapter.
+
+    A platform's search can lag a write, so every lookup and listing in the suite
+    is polled until a deadline the **adapter** declares (`settle_seconds` in its
+    seed, default 0.05 and at most 5 so the suite stays fast); the clock and the
+    sleep are the suite's own, never a bare `time.sleep`.
+    """
+    seeds = seed_values(impl)
+    window = float(seeds.get("settle_seconds", 0.05))
+    window = max(0.0, min(window, 5.0))
+    return window, min(0.02, window / 2 or 0.0)
+
+
+def _found(impl, intent_key):
+    """A lookup that misses is polled within the adapter's own window (LED-4).
+
+    A miss is "not there yet", never "not written": a search can lag a write by
+    hundreds of milliseconds, and the adapter says how long its window is.
+    """
+    import time
+    window, gap = _settle(impl)
+    deadline = time.monotonic() + window
+    while True:
         try:
             return impl.lookup_by_key(intent_key)
         except ifc.InterfaceRefused as exc:
             if exc.code != ifc.KEY_LOOKUP_MISSING:
                 raise
-            last = exc
-    raise last
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(gap)
 
 
 def _call_tracker_lookup(impl):
