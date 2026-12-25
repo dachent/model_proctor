@@ -60,7 +60,7 @@ while who will with would you your""".split())
 LATIN = {
     "de": set("""der die das den dem des ein eine einer eines und oder ist sind
 war nicht kein keine mit fuer für von vom zu zum zur sich auf aus bei im in als
-auch nach vor ueber über unter zwischen wird werden hat haben alle fertig""".split()),
+auch nach vor ueber über unter zwischen wird werden hat haben alle""".split()),
     "fr": set("""le la les un une des du de et est sont pas dans pour que qui
 sur avec au aux ce cette il elle ils elles nous vous se son sa ses plus mais
 ou ne""".split()),
