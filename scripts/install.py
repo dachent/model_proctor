@@ -200,6 +200,8 @@ _BROAD_SIDS = {
     "*S-1-1-0": "Everyone",
     "*S-1-5-11": "Authenticated Users",
     "*S-1-5-32-545": "Users",
+    # full owner rights let the account rewrite the file it is judged by
+    "*S-1-3-4": "OWNER RIGHTS",
 }
 
 

@@ -802,12 +802,15 @@ class SeatsWire(GovCase):
     def test_a_configured_table_registers_the_real_seat_and_its_refusal_is_named(self):
         import gov
         self.addCleanup(gov.register, "seats", None)
-        governor = self.governor(seats=False, seats_table=self.TABLE)
+        governor = self.governor(
+            seats=False, seats_table=self.TABLE,
+            lock=str(self.roots.tmp / "no-such-lock.json"))
         self.assertIsNotNone(gov.hook("seats"), "the table was installed")
         report = self.tick(governor)
-        # no host-capability lock is configured here, and S7a-C's preflight
-        # refuses rather than run against a host nobody checked: the refusal is
-        # the tick's, with its own code, and nothing starts
+        # a lock nobody can read, and S7a-C's preflight refuses rather than run
+        # against a host nobody checked: the refusal is the tick's, with its own
+        # code, and nothing starts. The lock is named here so the refusal does
+        # not depend on the version this machine's host happens to serve.
         self.assertEqual(report.dispatch["started"], [], report.dispatch)
         refused = report.dispatch["refused"]
         self.assertEqual([one["code"] for one in refused], [ifc.CHECK_REFUSED],

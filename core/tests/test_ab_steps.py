@@ -1087,11 +1087,11 @@ class Ids(Base):
         # count_tests does not read a TestCase that only has runTest; unittest does,
         # and `Discovery` below proves ab_ids equals unittest's own discovery.
         extra = {one for one in mine - real
-                 if one.split("::", 1)[-1].endswith("_Inner.runTest")}
+                 if one.split("::", 1)[-1].endswith(".runTest")}
         self.assertEqual(sorted((mine - real) - extra)[:5], [],
                          "the tool invents ids")
         self.assertEqual(sorted(extra), sorted(one for one in mine
-                                               if one.endswith("_Inner.runTest")))
+                                               if one.endswith(".runTest")))
 
 
 if __name__ == "__main__":

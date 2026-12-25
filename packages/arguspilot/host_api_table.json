@@ -71,7 +71,7 @@
    },
    "body": {},
    "differences": [
-    "S3 line 11: a queued prompt aborts with {\"aborted\": true} at POST .../prompts/{prompt_id}:abort; a prompt that has started answers aborted: false"
+    "S3 line 11: a queued prompt aborts with {\"aborted\": true} at POST .../prompts/{prompt_id}:abort. 2.10.1: a prompt that has started answers aborted: false (S3). 2.11.0: the same case answers {\"aborted\": true} and its turn reads interrupted within 3 s, and an id that already ended answers 40402 (S-LOCK)"
    ],
    "method": "POST",
    "path": "/api/v1/sessions/{session_id}/prompts/{prompt_id}:abort",
