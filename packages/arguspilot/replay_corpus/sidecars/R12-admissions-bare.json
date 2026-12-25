@@ -1,0 +1,8 @@
+{
+  "schema": "bvh.replay.admissions/1",
+  "family": "R12",
+  "fixture": "R12-bare-runs",
+  "assumption": true,
+  "note": "AN ASSUMPTION made for this replay, not a record of that day: the ledger every start is judged against. This recording stands for the row's 'against an empty ledger', so it holds nothing.",
+  "admitted": []
+}
