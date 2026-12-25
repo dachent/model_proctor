@@ -34,6 +34,7 @@ class Status(unittest.TestCase):
             "tracker_read": {"at": "2026-12-24T25:99", "value": "ok"},
             "backup": {"at": "2026-12-20T00:00:00", "value": "done"},
             "wal_bytes": "large",
+            "usage": {"at": "2026-12-24T12:00:20", "value": ["oops"]},
         }
         answer = views.status(self.state(payload), now=now)
         self.assertEqual(self.row(answer, "last_tick")["state"], "OK")
@@ -44,6 +45,7 @@ class Status(unittest.TestCase):
         self.assertEqual(self.row(answer, "backup")["state"], "STALE")
         self.assertEqual(self.row(answer, "wal_bytes")["state"], "UNREADABLE")
         self.assertEqual(self.row(answer, "usage")["state"], "UNREADABLE")
+        self.assertEqual(self.row(answer, "usage")["why"], "not a reading")
         text = views.render_status(answer)
         self.assertIn("restriction read: UNREADABLE", text)
         self.assertIn("oldest spool request: UNREADABLE", text)

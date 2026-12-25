@@ -113,6 +113,8 @@ def _reading(raw, bound, now):
             return {"state": UNREADABLE, "why": "not a number",
                     "value": None}
         return {"state": OK, "value": value, "age": None, "at": None}
+    if isinstance(value, (dict, list)):
+        return {"state": UNREADABLE, "why": "not a reading", "value": None}
     stamp = _time(at)
     if stamp is None:
         return {"state": UNREADABLE, "why": "timestamp is half-written",
