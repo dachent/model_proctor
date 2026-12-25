@@ -89,7 +89,7 @@ class PathTable(unittest.TestCase):
         repo = Path(__file__).resolve().parents[3]
         names = [
             "core/dispatch_gate.py", "core/gate_base.py",
-            "core/outbound_gate.py", "packages/arguspilot/bar/evaluator.py",
+            "core/outbound_gate.py", "packages/arguspilot/bar/bar_evaluator.py",
             "core/merge_train.py", "core/seed_runner.py",
             "core/control_registry.py", "core/grant_register.py",
             "core/tests/fakes/x.py", "bitbucket-pipelines.yml",

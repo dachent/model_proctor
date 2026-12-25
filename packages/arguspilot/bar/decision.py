@@ -29,7 +29,7 @@ for _path in (_CORE, _PKG):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
-import evaluator  # noqa: E402
+import bar_evaluator as evaluator  # noqa: E402
 import evidence  # noqa: E402
 import inventory as inventory_module  # noqa: E402
 import refusal  # noqa: E402

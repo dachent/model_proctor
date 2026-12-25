@@ -43,9 +43,9 @@ HEAD = "a" * 40
 class Surface(unittest.TestCase):
     """C1: every name the decision path uses on the host is on both adapters."""
 
-    FILES = ("bar_hook.py", "decision.py", "approval.py", "evaluator.py")
+    FILES = ("bar_hook.py", "decision.py", "approval.py", "bar_evaluator.py")
     PATHS = (BAR / "bar_hook.py", BAR / "decision.py", BAR / "approval.py",
-             BAR / "evaluator.py")
+             BAR / "bar_evaluator.py")
 
     def host_names(self):
         """The attribute names used on a `host` (or `self.host`) in those files."""

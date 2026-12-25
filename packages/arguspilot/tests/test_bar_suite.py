@@ -62,7 +62,7 @@ class Suite(unittest.TestCase):
             self.assertTrue(one["differs_in_the_build_only"], one)
 
     def test_a_bar_that_refuses_everything_fails(self):
-        import evaluator
+        import bar_evaluator as evaluator
 
         original = evaluator.evaluate
 
@@ -78,7 +78,7 @@ class Suite(unittest.TestCase):
         self.assertFalse(one["ok"], "an all-refusing bar passed the suite")
 
     def test_a_bar_that_approves_everything_fails(self):
-        import evaluator
+        import bar_evaluator as evaluator
 
         original = evaluator.evaluate
 
@@ -135,14 +135,14 @@ class Cli(unittest.TestCase):
                 run={"jobs": ["suites:success"], "status": "success",
                      "started_at": "2026-12-24T10:00:00Z"})), encoding="utf-8")
             evaluator = subprocess.run(
-                [sys.executable, "packages/arguspilot/bar/evaluator.py",
+                [sys.executable, "packages/arguspilot/bar/bar_evaluator.py",
                  "check", "--scene", "scene.json"],
                 cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=300)
             # a relative scene path, resolved against the module's own working
             # directory: the shipped invocation, not a stand-in
             self.assertIn(evaluator.returncode, (1, 2))
             absolute = subprocess.run(
-                [sys.executable, str(PKG / "bar" / "evaluator.py"), "check",
+                [sys.executable, str(PKG / "bar" / "bar_evaluator.py"), "check",
                  "--scene", str(scene)], cwd=scratch, capture_output=True,
                 text=True, timeout=300)
             self.assertEqual(absolute.returncode, 1,
