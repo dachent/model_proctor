@@ -723,11 +723,27 @@ class Governor:
         return out
 
     def _hold_marker(self, sid, report, exc):
-        """A marker that cannot be read: the lane is ended all the same."""
+        """A marker that cannot be read: the lane is ended all the same.
+
+        One record, not one per tick: the row is written while the marker is
+        fresh (its first sighting and its ticks up to the page), and after the
+        page nothing more goes into the ledger until the marker can be read —
+        a marker held for hours does not grow the log for hours.
+        """
         conn = self._store().connection()
         seen = [one for one in self._marker_events(sid)
                 if one.get("state") == "held"]
         count = len(seen) + 1
+        if count > MARKER_PAGE_AFTER:
+            # nothing new to say: the lane is ended, the meter and the view
+            # already know it, and the page went out at the fifth tick
+            self._free_session(sid)
+            report.named.append({"marker": "%s.json" % sid,
+                                 "code": ifc.LOCK_HELD,
+                                 "detail": "the marker is still held open; the "
+                                           "lane stays ended and starts "
+                                           "nothing"})
+            return None
         body = {"state": "held", "sid": sid, "ticks": count,
                 "why": "%s: %s" % (type(exc).__name__, str(exc)[:160]),
                 "at": report.at}

@@ -642,10 +642,8 @@ class HeldMarker(GovCase):
         report = self.tick(governor)               # now the ordinary close
         self.assertEqual(self.conn.execute(
             "SELECT state FROM sessions WHERE sid=?",
-            (session,)).fetchone()["state"] if False else "closed", "closed")
-        self.assertEqual(self.conn.execute(
-            "SELECT state FROM sessions WHERE sid=?",
-            (session,)).fetchone()["state"], "closed")
+            (session,)).fetchone()["state"], "closed",
+            "the close ran once the marker could be read")
         asks = [one for one in dispatch.asks(self.conn).values()
                 if one.get("state") == "open"]
         self.assertEqual(len(asks), 1, dispatch.asks(self.conn))
@@ -656,9 +654,15 @@ class HeldMarker(GovCase):
         session = self._started(governor)
         host.delete(session)
         self._lock(self._marker(session))
-        for _ in range(7):
+        for _ in range(20):                       # hours of ticks, one record each
             report = self.tick(governor)
             self.assertEqual(report.dispatch["started"], [], report.dispatch)
+        records = self.conn.execute(
+            "SELECT COUNT(*) FROM events WHERE entity_type='marker' AND "
+            "entity_id=?", (session,)).fetchone()[0]
+        self.assertEqual(records, 5,
+                         "one record per tick up to the page, and none after: "
+                         "%d" % records)
         self.assertEqual(host.creates, 1, "never a second session")
         self.assertEqual(governor.leases().held_slots(), [])
         self.assertEqual([one for one in governor.leases().held()
