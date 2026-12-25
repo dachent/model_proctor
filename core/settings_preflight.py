@@ -73,6 +73,7 @@ import json
 import os
 import sys
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -324,12 +325,12 @@ def governed_refs(config, *, integration=()):
     for ref in _refs("integration", integration):
         ordered.append(("integration", ref))
     settings = (config or {}).get("settings")
-    if not isinstance(settings, dict):
+    if not isinstance(settings, Mapping):   # a validated config is read-only
         _refuse("governed_refs", ifc.SCHEMA_REFUSED,
                 "settings.release_refs is required: the refs the project "
                 "releases from, as a list (empty when it has none)")
     release = settings.get("release_refs")
-    if not isinstance(release, list):
+    if not isinstance(release, (list, tuple)):
         _refuse("governed_refs", ifc.SCHEMA_REFUSED,
                 "settings.release_refs is a list of ref names or patterns, "
                 "empty when the project has none")
@@ -452,10 +453,11 @@ def declared_done(config, validated=None):
     statuses = None
     for source in (validated or {}, config or {}):
         tracker = (source or {}).get("tracker")
-        if isinstance(tracker, dict) and isinstance(tracker.get("statuses"), dict):
+        if isinstance(tracker, Mapping) \
+                and isinstance(tracker.get("statuses"), Mapping):
             statuses = tracker["statuses"]
             break
-    if not isinstance(statuses, dict):
+    if not isinstance(statuses, Mapping):
         _refuse("declared_done", ifc.SCHEMA_REFUSED,
                 "tracker.statuses is required: {workable, done, held}, the "
                 "project's own words for the tracker's status texts")
@@ -464,7 +466,8 @@ def declared_done(config, validated=None):
         _refuse("declared_done", ifc.SCHEMA_REFUSED,
                 "tracker.statuses: unknown key %s" % unknown)
     done = statuses.get("done")
-    if not isinstance(done, list) or not done             or any(not isinstance(one, str) or not one.strip() for one in done):
+    if not isinstance(done, (list, tuple)) or not done \
+            or any(not isinstance(one, str) or not one.strip() for one in done):
         _refuse("declared_done", ifc.SCHEMA_REFUSED,
                 "tracker.statuses.done is a list of the tracker's status texts "
                 "that mean done")

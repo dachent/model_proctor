@@ -2,7 +2,7 @@
 """A fake Kimi Code host: a real loopback HTTP server that tells the truth.
 
 It serves the calls of `host_api_table.json` (the description's `$ref`s
-resolved, Kimi Code Server API 2.10.2) and it checks itself **and** the caller
+resolved, Kimi Code Server API 2.11.0) and it checks itself **and** the caller
 with one validator, `host_api_table.check`:
 
 * every **request** is checked before it is answered: the route and method, the
@@ -252,6 +252,14 @@ class FakeHost:
             self._answer(handler, 200, 40001,
                          f"unsupported action: {handler.path.rsplit('/', 1)[-1]}",
                          None)
+            return
+        if (body is None and handler.command in ("POST", "PUT")
+                and "application/json" in (handler.headers.get("Content-Type") or "")
+                and not self.host_version.startswith("2.10")):
+            # 2.11.0 refuses an empty body under a JSON content-type
+            self._answer(handler, 200, 50001,
+                         "Body cannot be empty when content-type is set to "
+                         "'application/json'", None)
             return
         if body is None:
             body = {}
@@ -506,7 +514,9 @@ class FakeHost:
                     one["queued"].pop(index)
                     return 200, OK, "success", {"aborted": True}
             if one["active"] and one["active"]["prompt_id"] == prompt_id:
-                return 200, OK, "success", {"aborted": False}
+                # 2.11.0: aborting the running prompt stops that turn
+                self.finish(sid, "interrupted")
+                return 200, OK, "success", {"aborted": True}
             return 200, NO_PROMPT, "prompt not found: %s" % prompt_id, None
         if name == "cancel":
             had = one.get("turn") is not None
