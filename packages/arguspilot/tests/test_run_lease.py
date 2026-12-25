@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
+from _resolved import same_path
 from _support import PKG, REPO_ROOT, import_package
 
 import_package()
@@ -158,8 +159,7 @@ class Launcher(unittest.TestCase):
             self.assertIsNone(seen["error"], seen["error"])
             self.assertEqual(len(seen["held"]), 1,
                              "the child started before the lease was taken")
-            self.assertEqual(seen["held"][0]["scope"],
-                             os.path.normcase(str(work.tree.resolve())))
+            self.assertTrue(same_path(seen["held"][0]["scope"], work.tree))
             self.assertEqual(report["child"]["pid"], seen["pid"])
             self.assertTrue(report["released"])
             self.assertEqual(report["launcher_exit"], 0)
@@ -192,8 +192,7 @@ class Launcher(unittest.TestCase):
                 try:
                     held = store.held()
                     self.assertEqual(len(held), 1)
-                    self.assertEqual(held[0].scope,
-                                     os.path.normcase(str(work.tree.resolve())))
+                    self.assertTrue(same_path(held[0].scope, work.tree))
                     with self.assertRaises(ifc.InterfaceRefused) as caught:
                         store.acquire("suite", str(work.tree), "lane-c",
                                       ttl_seconds=60)
@@ -225,9 +224,8 @@ class Launcher(unittest.TestCase):
                                  out + err)
                 payload = json.loads(out)
                 self.assertEqual(payload["code"], ifc.LEASE_HELD)
-                self.assertEqual(os.path.normcase(payload["report"]["scope"]),
-                                 os.path.normcase(str(work.tree.resolve())),
-                                 "the target moved the scope")
+                self.assertTrue(same_path(payload["report"]["scope"], work.tree),
+                                "the target moved the scope")
                 self.assertFalse((work.tree / "target.json").exists())
                 bypass = work.cli(work.start_args(
                     extra=["--scope", "delegate-1"],
@@ -768,14 +766,13 @@ class Paths(unittest.TestCase):
             self.assertTrue(path.is_absolute(), path)
             self.assertTrue(path.is_file(), path)
             marker = work.marker()
-            self.assertEqual(marker["brief"], str(path),
-                             "the child was not given the resolved brief")
-            self.assertEqual(Path(marker["cwd"]).resolve(), work.tree.resolve())
+            self.assertTrue(same_path(marker["brief"], path),
+                            "the child was not given the resolved brief")
+            self.assertTrue(same_path(marker["cwd"], work.tree))
             # The launcher resolves its paths; a CI temp root can hand us the 8.3
-            # spelling (RUNNER~1), so both sides are resolved before comparing.
-            self.assertEqual(os.path.normcase(payload["child_log"]),
-                             os.path.normcase(str(
-                                 (work.root / "out" / "child.log").resolve())))
+            # spelling (RUNNER~1), so both sides go through same_path.
+            self.assertTrue(same_path(payload["child_log"],
+                                      work.root / "out" / "child.log"))
 
     def test_a_long_output_path_is_not_a_token(self):
         """S5: the one-line rule stays; the 120-character limit is for ids."""
@@ -913,7 +910,8 @@ class Refusals(unittest.TestCase):
             report = run_lease.start(**work.settings(
                 argv=work.child() + ["{brief}"], **extra))
             self.assertTrue(report["ok"], report)
-            self.assertEqual(work.marker()["brief"], report["brief"]["path"])
+            self.assertTrue(same_path(work.marker()["brief"],
+                                      report["brief"]["path"]))
 
     def test_a_gate_refusal_starts_nothing(self):
         with _temp(prefix="lease-cred-") as tmp:

@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from _resolved import same_path
 from _support import PKG, import_package
 
 import_package()
@@ -265,6 +266,8 @@ class Production(unittest.TestCase):
             report = json_module.loads(done.stdout)
             path = Path(report["path"])
             self.assertTrue(path.is_file(), path)
+            self.assertTrue(same_path(path.parent, folder / "out"),
+                            "the brief is not in the folder it was asked for")
             self.assertTrue(brief.matches(path, report["digest"]))
             self.assertEqual(brief.read(path)["limits"], {"timeout_s": "60"})
             # A text file that is not UTF-8 is a typed refusal, not a traceback.
