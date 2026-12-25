@@ -137,6 +137,10 @@ def output_lines(record: Dict[str, Any]) -> List[str]:
         return ["- the manifest names no output path"]
     lines = []
     for path in paths:
+        if not replay_suite.is_replay_output(path):
+            lines.append("- `%s`: a plain output, judged by the compare's own rule"
+                         % path)
+            continue
         cells = []
         for arm in ("reference", "candidate"):
             folder = (runs.get(arm) or {}).get("folder")
@@ -214,6 +218,10 @@ def output_states(record) -> List[dict]:
     facts = record.get("facts") or {}
     runs = facts.get("runs") or {}
     for path in list((facts.get("manifest") or {}).get("outputs") or []):
+        if not replay_suite.is_replay_output(path):
+            out.append({"path": path, "reference": "", "candidate": "",
+                        "state": replay_suite.GOOD, "plain": True})
+            continue
         states = {}
         for arm in ("reference", "candidate"):
             folder = (runs.get(arm) or {}).get("folder")

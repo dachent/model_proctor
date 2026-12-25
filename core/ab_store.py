@@ -100,10 +100,12 @@ def compared_paths(record, result) -> List[str]:
 def _output_items(record) -> List[List[Any]]:
     """One row per output file that is not a whole document (ruling G2).
 
-    `core/replay_suite.judge_output` is the one answer about one file's bytes. A
-    file that says FAIL, or one that is empty, half-written or of another shape, is
-    stored as `output:<path>`, not measured, so the Done that reads the verdict
-    sees it and refuses; a good file adds no row.
+    `core/replay_suite.judge_output` is the one answer about one file's bytes, and
+    `is_replay_output` says which manifest paths it is asked about: only the paths
+    under `replay/`. A file that says FAIL, or one that is empty, half-written or
+    of another shape, is stored as `output:<path>`, not measured, so the Done that
+    reads the verdict sees it and refuses; a good file adds no row, and a plain
+    output -- a plot, a table -- keeps the compare's own rule and adds none.
     """
     import replay_suite
 
@@ -111,6 +113,8 @@ def _output_items(record) -> List[List[Any]]:
     runs = facts.get("runs") or {}
     out = []
     for path in list((facts.get("manifest") or {}).get("outputs") or []):
+        if not replay_suite.is_replay_output(path):
+            continue          # a plain output keeps the compare's own rule
         states = []
         for arm in ("reference", "repeat", "candidate"):
             folder = (runs.get(arm) or {}).get("folder")
