@@ -1,0 +1,11 @@
+{
+  "at": "2026-12-25T01:48:32",
+  "consumer_tests": [],
+  "definitions": {
+    "suite:contract": "8f871d9da8a649325d05fefb91b7d32ef803a0efb8e663b33cf42073e4202025"
+  },
+  "hash": "a946d73ad80b05fad2a475cb7c3c67effd8ac61a444b81308e69c8e3d06b691e",
+  "lead": "lead session, 2026-12-25 (n9 points 1-3)",
+  "reason": "S-PLN-A-2 n9: a page wider than asked, the platform's own status text, the host's polled lookup",
+  "removed": []
+}

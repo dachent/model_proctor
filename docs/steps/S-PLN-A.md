@@ -162,6 +162,9 @@ fail it, and the honest ones that pass (the bench, the strict double, the fake).
   answers) is not this lane's file.
 - The real Jira and Bitbucket legs of TRK-2 are **not CI** (the draft's row 20):
   they are a host receipt at S11f, and this step does not claim them.
+- **A ruled limit (D1's neighbourhood):** a platform that silently turns a field
+  back to its old value is written again at each new attempt — the writer cannot
+  see a revert it has no version for.
 - **W3, a ruled limit:** a platform whose version is the value's hash cannot see a
   value set back to the old one; with the note lost, a resend can overwrite that
   revert. Named in `TrackerAdapter.read_field`'s text and in the seam file.
