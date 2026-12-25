@@ -167,10 +167,28 @@ def check_manifest(body, path="the manifest"):
     return body
 
 
+def long_path(path):
+    """The one spelling of a path this module opens (R1, S7a-C's finding).
+
+    A full release carries paths over 260 characters (a nested package tree
+    reaches it at once), and the runtime's own `open` refuses them unless the
+    path is spelled `\\?\`-prefixed and absolute. One function, used by every
+    read in this module: a release is hashed, and its extras walked, through it.
+    A path that is already resolved, relative, or not on Windows is handed back
+    unchanged — the prefix is a Windows spelling, not a policy.
+    """
+    text = str(path)
+    if os.name != "nt" or text.startswith("\\\\?\\"):
+        return text
+    if not os.path.isabs(text):
+        return text
+    return "\\\\?\\" + text
+
+
 def sha256_of(path):
     """One file's hash, read in chunks; an unreadable file refuses."""
     digest = hashlib.sha256()
-    with open(str(path), "rb") as stream:
+    with open(long_path(path), "rb") as stream:
         while True:
             block = stream.read(CHUNK)
             if not block:
@@ -245,14 +263,22 @@ def _extra(manifest_files, root, cap=2000, ignore=()):
     """Files under the release folder the manifest does not name, sorted."""
     named = {name.replace("\\", "/") for name in manifest_files}
     found, seen = [], 0
-    for base, dirs, files in os.walk(str(root)):
+    # the walk goes through the one long-path spelling, and the name is cut
+    # against that same spelling: `relpath` cannot mix `\\?\` with a plain root
+    walked = long_path(root)
+    prefix = walked.rstrip(os.sep) + os.sep
+    for base, dirs, files in os.walk(walked):
         dirs.sort()
         for name in sorted(files):
             seen += 1
             if seen > cap:
                 return found + ["... more than %d files" % cap]
-            rel = os.path.relpath(os.path.join(base, name), str(root)
-                                  ).replace("\\", "/")
+            full = os.path.join(base, name)
+            if full.startswith(prefix):
+                rel = full[len(prefix):]
+            else:
+                rel = os.path.relpath(full, str(root))
+            rel = rel.replace("\\", "/")
             if rel in ignore:
                 continue
             if rel not in named:

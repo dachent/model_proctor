@@ -411,3 +411,122 @@ def uuid_text():
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Mutants(GovCase):
+    """The two faults review 2 found alive: each one now has a case."""
+
+    def test_an_unresolved_create_keeps_its_slot_and_its_lease(self):
+        """Red when an unresolved create is tidied away: the next tick makes two."""
+        governor = self.governor()
+        fake = self.host(governor)
+        fake.lose_on = ("create", "after")  # the create lands, the reply does not
+        fake.delay_listings = 100           # and the listing is far behind
+        report = self.tick(governor)
+        self.assertEqual(report.dispatch["started"], [], report.dispatch)
+        held = [one for one in governor.leases().held()
+                if one.kind == "session"]
+        self.assertEqual(len(held), 1, "the start's lease is kept")
+        self.assertEqual(len(governor.leases().held_slots()), 1,
+                         "and its slot")
+        self.assertEqual(_intents(self.conn)[-1]["state"], "open",
+                         "and its intent, so the next tick settles by it")
+
+    def test_a_second_close_is_not_run_again(self):
+        """Red when the already-closed check goes: the pair runs twice."""
+        governor = self.governor()
+        session = self.tick(governor).dispatch["started"][0]["session_id"]
+        folder = self.roots.tmp / session
+        folder.mkdir(parents=True, exist_ok=True)
+        log = folder / "wire.jsonl"
+        log.write_text('{"type": "context.append_message", "message": '
+                       '{"role": "user", "id": "m-1", "content": "hello"}}\n',
+                       encoding="utf-8")
+        import state_schema
+        trace = folder / "trace.db"
+        state_schema.open_trace(trace, create=True).close()
+        body = json.dumps({"sid": session, "log": str(log),
+                           "trace": str(trace)})
+        folder_of_markers = Path(self.roots.state) / "ended"
+        folder_of_markers.mkdir(parents=True, exist_ok=True)
+        for name in ("a", "b"):                     # the same marker twice
+            (folder_of_markers / ("%s.json" % name)).write_text(
+                body, encoding="utf-8")
+        report = self.tick(governor)
+        states = [one.get("state") for one in report.sessions]
+        self.assertIn("closed", states, report.sessions)
+        self.assertIn("already_closed", states,
+                      "the second read of the same close answers already "
+                      "closed: %r" % (states,))
+        self.assertEqual(self.conn.execute(
+            "SELECT COUNT(*) FROM events WHERE id LIKE 'closed_copy:%'"
+        ).fetchone()[0], 1, "the pair's own record is written once")
+        asks = [one for one in dispatch.asks(self.conn).values()]
+        self.assertEqual(len([one for one in asks if one.get("state") == "open"]),
+                         0, "and no ask is opened twice (the code host is "
+                            "unreachable here)")
+
+
+class LongRelease(GovCase):
+    """R1 and R2: a nested release with a long path hashes, and is inside."""
+
+    def _release(self):
+        """A release laid out as the commit has it, plus one path over 260."""
+        import hashlib
+        import release
+        root = self.roots.tmp / "release-nested"
+        deep = root / "packages" / "arguspilot" / "gov"
+        deep.mkdir(parents=True, exist_ok=True)
+        (deep / "tick.py").write_text("the tick\n", encoding="utf-8")
+        folder = root
+        while len(str(folder)) < 235:
+            folder = folder / ("x" * 60)
+        deep_file = folder / "deep.py"
+        os.makedirs(release.long_path(folder), exist_ok=True)
+        with open(release.long_path(deep_file), "w", encoding="utf-8") as stream:
+            stream.write("deep\n")
+        # the walk is the runtime's, and the runtime cannot walk past 260; the
+        # two names are known, so they are hashed through the one reader
+        files = {
+            "packages/arguspilot/gov/tick.py":
+                hashlib.sha256((deep / "tick.py").read_bytes()).hexdigest(),
+            str(deep_file.relative_to(root)).replace("\\", "/"):
+                hashlib.sha256(release.sha256_of(deep_file).encode("ascii")
+                               ).hexdigest(),
+        }
+        files[str(deep_file.relative_to(root)).replace("\\", "/")] = \
+            release.sha256_of(deep_file)
+        manifest = root / "release-manifest.json"
+        body = {"schema": "bvh.release.manifest/1",
+                "revision": gov_kit.REVISION,
+                "installed_at": "2026-01-01T00:00:00+00:00",
+                "source": "repo@" + gov_kit.REVISION, "files": files}
+        manifest.write_text(json.dumps(body), encoding="utf-8")
+        return release, root, deep, deep_file, dict(body, path=str(manifest))
+
+    def test_a_nested_release_with_one_long_path_is_ok_and_inside(self):
+        release, root, deep, deep_file, manifest = self._release()
+        comparison = release.compare(manifest, str(root), running=str(deep))
+        self.assertEqual(comparison.failed, (),
+                         "the long path is read, not reported unreadable")
+        self.assertTrue(comparison.ok, comparison.as_dict())
+        self.assertTrue(comparison.inside, "the running folder lies inside")
+        self.assertGreater(len(str(deep_file)), 259, "a path over the limit")
+
+    def test_one_changed_byte_one_extra_file_and_one_file_outside(self):
+        release, root, deep, deep_file, manifest = self._release()
+        (deep / "tick.py").write_text("the tick!\n", encoding="utf-8")
+        changed = release.compare(manifest, str(root), running=str(deep))
+        self.assertFalse(changed.ok)
+        self.assertIn("packages/arguspilot/gov/tick.py", changed.changed)
+
+        (deep / "tick.py").write_text("the tick\n", encoding="utf-8")
+        (root / "extra.txt").write_text("x", encoding="utf-8")
+        extra = release.compare(manifest, str(root), running=str(deep))
+        self.assertFalse(extra.ok)
+        self.assertIn("extra.txt", extra.extra)
+
+        os.unlink(str(root / "extra.txt"))
+        outside = release.compare(manifest, str(root),
+                                  running=str(self.roots.tmp / "elsewhere"))
+        self.assertFalse(outside.inside)
