@@ -12,6 +12,7 @@ import json
 import os
 import sqlite3
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -25,9 +26,15 @@ from gov_kit import GovCase  # noqa: E402
 
 import fake_host  # noqa: E402
 import interfaces as ifc  # noqa: E402
+import state_schema  # noqa: E402
 import tick  # noqa: E402
 
 HOUR = 3600
+
+
+def _ledger(root):
+    import ledger
+    return ledger.Ledger.open(root.db)
 
 
 def _at(minutes):
@@ -42,10 +49,12 @@ class Backup(GovCase):
     """F2: the tick takes a backup at the interval the plan names (hourly)."""
 
     def test_the_first_tick_takes_one_and_the_hour_holds_the_next(self):
-        governor = self.governor(backup_interval_seconds=HOUR)
+        # no interval in the config: the plan's hour is the default
+        governor = self.governor()
         governor._clock.set(_at(0))
         first = governor.run_tick()
         self.assertEqual(first.backup["state"], "taken", first.backup)
+        self.assertEqual(first.backup["interval_seconds"], 3600)
         path = Path(first.backup["path"])
         self.assertTrue(path.is_file())
         self.assertTrue(Path(str(path) + ".record.json").is_file(),
@@ -84,21 +93,11 @@ class Backup(GovCase):
         self.assertEqual(report.dispatch["state"], "ok", report.dispatch)
         self.assertGreater(len(gov_kit.events(self.conn, entity_type="tick")), 0)
 
-    def test_the_plans_hour_is_the_default_when_the_config_names_none(self):
-        governor = self.governor()
-        governor._clock.set(_at(0))
-        first = governor.run_tick()
-        self.assertEqual(first.backup["state"], "taken", first.backup)
-        self.assertEqual(first.backup["interval_seconds"], 3600)
-        governor._clock.set(_at(59))
-        self.assertEqual(governor.run_tick().backup["state"], "not_due")
-        governor._clock.set(_at(60))
-        self.assertEqual(governor.run_tick().backup["state"], "taken")
-
     def test_an_interval_that_is_not_a_positive_number_refuses_the_start(self):
-        with self.assertRaises(tick.GovRefused) as caught:
-            self.governor(backup_interval_seconds=0)
-        self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
+        for bad in (0, -5, "3600", 1.5):
+            with self.assertRaises(tick.GovRefused) as caught:
+                self.governor(backup_interval_seconds=bad)
+            self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID, bad)
 
 
 class Wal(GovCase):
@@ -213,10 +212,80 @@ class Host(GovCase):
         self.assertIn("no record", named[0]["detail"])
 
 
+class Bounded(GovCase):
+    """Q1: a shipped read closes its transaction within its bound."""
+
+    def _free_log(self):
+        """Can the log be cut at once? Then nothing holds it."""
+        conn = sqlite3.connect(str(self.roots.db))
+        conn.isolation_level = None
+        try:
+            busy = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+        finally:
+            conn.close()
+        path = Path(str(self.roots.db) + "-wal")
+        return int(busy), path.stat().st_size if path.exists() else 0
+
+    def test_a_reading_inside_its_bound_returns_and_holds_nothing(self):
+        import wal
+        self.assertEqual(wal.read_bound_of({}), wal.DEFAULT_READ_BOUND_SECONDS)
+        self.assertEqual(wal.read_bound_of({"wal_read_bound_seconds": 2}), 2)
+        with self.assertRaises(wal.WalRefused):
+            wal.read_bound_of({"wal_read_bound_seconds": 0})
+        governor = self.governor(wal_ceiling_bytes=64 * 1024 ** 2,
+                                 wal_read_bound_seconds=2)
+        governor.run_tick()
+        self.assertEqual(governor.run_tick().wal["read_bound_seconds"], 2)
+        store = _ledger(self.roots)
+        try:
+            with wal.reader(store, "the twin", 5) as read:
+                rows = read(lambda conn: conn.execute(
+                    "SELECT COUNT(*) FROM events").fetchone()[0])
+            self.assertGreater(rows, 0)
+        finally:
+            store.close()
+        busy, size = self._free_log()
+        self.assertEqual(busy, 0, "the log is still pinned")
+        self.assertEqual(size, 0, "the log is still pinned")
+
+    def test_a_reading_past_its_bound_is_void_and_holds_nothing(self):
+        import wal
+        governor = self.governor(wal_ceiling_bytes=64 * 1024 ** 2)
+        governor.run_tick()
+        store = _ledger(self.roots)
+        try:
+            with self.assertRaises(wal.ReadingVoid):
+                with wal.reader(store, "a slow consumer", 0.1) as read:
+                    read(lambda conn: time.sleep(0.4))
+        finally:
+            store.close()
+        busy, size = self._free_log()
+        self.assertEqual(busy, 0, "a void reading still held the log")
+        self.assertEqual(size, 0, "a void reading still held the log")
+
+    def test_a_shipped_read_of_the_store_closes_it(self):
+        """The seam every shipped reader uses: open, read, close; the log is free."""
+        import ledger
+        governor = self.governor(wal_ceiling_bytes=64 * 1024 ** 2)
+        governor.run_tick()
+        for opener in (lambda: state_schema.open_control(self.roots.db,
+                                                        create=False),
+                       lambda: ledger.Ledger.open(self.roots.db)):
+            handle = opener()
+            try:
+                conn = getattr(handle, "connection", lambda: handle)()
+                rows = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+                self.assertGreater(rows, 0)
+            finally:
+                handle.close()
+            busy, size = self._free_log()
+            self.assertEqual((busy, size), (0, 0),
+                             "%r left the log held" % (opener,))
+
 class Reading(GovCase):
     """F4: the in-flight count is read through the host, so the cap can fall."""
 
-    def test_a_running_lane_is_one_request_in_flight(self):
+    def test_the_in_flight_count_comes_from_the_host(self):
         governor = self.governor()
         governor.run_tick()                  # one lane starts; its turn opens
         row = tick.reading_now(self.roots.state, governor.leases(),
@@ -229,16 +298,14 @@ class Reading(GovCase):
                                 governor.host, governor.page_policy)
         self.assertEqual(idle["provider_in_flight"], 0, idle)
 
-    def test_an_unreadable_session_counts_as_busy(self):
-        governor = self.governor()
-        governor.run_tick()
         class Unreadable:
             def session(self, sid):
                 raise OSError("the host did not answer")
-        row = tick.reading_now(self.roots.state, governor.leases(),
-                               Unreadable(), governor.page_policy)
-        self.assertEqual(row["provider_in_flight"], 1, row)
-        self.assertIn("1 unreadable", row["provider_source"])
+
+        blind = tick.reading_now(self.roots.state, governor.leases(),
+                                 Unreadable(), governor.page_policy)
+        self.assertEqual(blind["provider_in_flight"], 1, blind)
+        self.assertIn("1 unreadable", blind["provider_source"])
 
 
 class Tracker(GovCase):

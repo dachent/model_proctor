@@ -77,7 +77,8 @@ CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
                    "instance_id", "host_pages", "installed", "roster",
                    "profile", "seats", "lock", "backups",
                    "backup_interval_seconds", "wal_ceiling_bytes",
-                   "host_instances", "host_token", "fake_state")
+                   "wal_read_bound_seconds", "host_instances", "host_token",
+                   "fake_state")
 ERROR_ALREADY_EXISTS = 183
 MARKER_KEYS = ("sid", "log", "trace")
 #: A marker that cannot be read is paged after this many ticks (Z1).
@@ -229,6 +230,7 @@ class Governor:
             self.backup_interval = backups_module.interval_of(config)
             self.backups_folder = backups_module.folder_of(config, self.db)
             self.wal_ceiling = wal_module.ceiling_of(config)
+            self.read_bound = wal_module.read_bound_of(config)
         except (backups_module.BackupTickRefused, wal_module.WalRefused) as exc:
             raise GovRefused("config", exc.code, exc.detail) from None
         self._clock = clock.Clock(at)
@@ -558,19 +560,23 @@ class Governor:
         import wal as wal_module
         try:
             body = wal_module.check(self._store(), self.wal_ceiling,
-                                    at=report.at)
+                                    at=report.at,
+                                    holders=wal_module.open_readers())
         except Exception as exc:                  # noqa: BLE001 - one named fault
             return {"state": wal_module.REFUSED, "bytes": None,
                     "ceiling": self.wal_ceiling,
                     "code": getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
                     "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
+        body["read_bound_seconds"] = self.read_bound
         if body.get("state") in (wal_module.HELD, wal_module.OVER):
             # one condition for one ceiling: no size, no count, no path in the key
             digest = pages.digest_of([("ceiling", body["ceiling"])])
             body["entity"] = "%s:%s" % (wal_module.PAGE_CODE, digest[:16])
             body["page"] = dispatch.page_condition(
                 self, report, wal_module.PAGE_CODE,
-                [("ceiling", body["ceiling"])], wal_module.PAGE_TEXT, report.at)
+                [("ceiling", body["ceiling"])],
+                wal_module.PAGE_TEXT + _holder_line(body.get("holders")),
+                report.at)
         return body
 
     def _asks(self, report):
@@ -677,7 +683,8 @@ class Governor:
                               ("state", "path", "bytes", "events", "head",
                                "code", "last_at", "interval_seconds")},
                    "wal": {key: report.wal.get(key) for key in
-                           ("state", "bytes", "ceiling", "cut", "checkpoint")},
+                           ("state", "bytes", "ceiling", "cut", "checkpoint",
+                            "read_bound_seconds", "holders")},
                    "dispatch": report.dispatch.get("state"),
                    "sweep": report.sweep.get("state"),
                    "sessions": len(report.sessions),
@@ -1036,6 +1043,18 @@ def reading_now(state_root, leases=None, host=None, policy=None):
                               "busy); tokens unmeasured (counted 0, GOV-5 owns "
                               "them)" % (busy, seen, unreadable)}
     return row
+
+
+def _holder_line(holders):
+    """Who holds the log, where this process can say: a pid, or that nobody can."""
+    names = [one for one in (holders or ()) if one.get("pid")]
+    if not names:
+        return (" The holder is outside this process: Windows names no process "
+                "holding a file, so it cannot be named here.")
+    return " The holder is " + ", ".join(
+        "pid %s (%s, open %ss)" % (one["pid"], one.get("what") or "a read",
+                                   one.get("bound_seconds"))
+        for one in names) + "."
 
 
 def _root(name):

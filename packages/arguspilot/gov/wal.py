@@ -32,8 +32,10 @@ travels in the record, where it changes.
 
 Stdlib only, Python 3.10.
 """
+import contextlib
 import os
 import sys
+import time
 from pathlib import Path
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -44,8 +46,11 @@ for _path in (os.path.join(_REPO, "core"), _HERE):
 
 import interfaces as ifc  # noqa: E402
 
-INTERFACE = "Wal"
 CONFIG_KEY = "wal_ceiling_bytes"
+#: The bound one shipped read of the store may hold its read transaction for
+#: (`wal.reader`), and the configuration's key for it.
+READ_BOUND_KEY = "wal_read_bound_seconds"
+DEFAULT_READ_BOUND_SECONDS = 5
 UNDER = "under"
 HELD = "held"
 OVER = "over"
@@ -59,6 +64,19 @@ PAGE_TEXT = ("The governor's write-ahead log is above the ceiling its "
              "condition closes.")
 
 
+class ReadingVoid(RuntimeError):
+    """A shipped read that ran past its bound: its numbers are void."""
+
+    def __init__(self, what, bound):
+        self.code = ifc.LOCK_HELD
+        self.bound = bound
+        self.what = what
+        super().__init__(
+            "the reading of %s ran past its bound of %ss; its transaction was "
+            "rolled back and its numbers are void (a reading that outlives its "
+            "bound would hold the write-ahead log)" % (what, bound))
+
+
 class WalRefused(RuntimeError):
     """A ceiling that cannot be read or applied."""
 
@@ -67,6 +85,78 @@ class WalRefused(RuntimeError):
         self.code = code
         self.detail = detail
         super().__init__("%s refused (%s): %s" % (call, code, detail or ""))
+
+
+def read_bound_of(config):
+    """The read bound in seconds, the default when the configuration names none."""
+    value = (config or {}).get(READ_BOUND_KEY)
+    if value is None:
+        return DEFAULT_READ_BOUND_SECONDS
+    if isinstance(value, bool) or not isinstance(value, (int, float))             or not value > 0:
+        raise WalRefused("read_bound", ifc.REQUEST_INVALID,
+                         "%s is a positive number of seconds, not %r"
+                         % (READ_BOUND_KEY, value))
+    return value
+
+
+#: The readers this process has open right now: (what, pid, opened_at, bound).
+#: A page names one of these when the log is held and one of them is the cause;
+#: a reader outside this process cannot be listed (Windows tells nobody which
+#: processes hold a file), and the page says that instead of guessing.
+_OPEN_READERS = []
+
+
+def open_readers():
+    """The readers this process has open, oldest first."""
+    return list(_OPEN_READERS)
+
+
+@contextlib.contextmanager
+def reader(store, what="the store", bound_seconds=DEFAULT_READ_BOUND_SECONDS):
+    """One shipped read of the store, closed within `bound_seconds`.
+
+    The consumer's work runs inside one callback, inside one read transaction:
+    `with wal.reader(store, "status", bound) as read: rows = read(fn)`. Before
+    the transaction opens its pid is recorded, and the transaction is rolled
+    back on the way out however the callback ends. A callback that ran past the
+    bound is **refused** (`ReadingVoid`): its numbers are void, and the log is
+    not held past the bound. Nothing hands the connection out, so a consumer
+    cannot keep the transaction open after it returns.
+    """
+    if isinstance(bound_seconds, bool) or not isinstance(bound_seconds,
+                                                         (int, float))             or not bound_seconds > 0:
+        raise WalRefused("reader", ifc.ARGUMENT_MISSING,
+                         "a bound is a positive number of seconds")
+    conn = store.connection()
+    entry = {"what": what, "pid": os.getpid(), "opened_at": time.time(),
+             "bound_seconds": bound_seconds}
+    started = time.monotonic()
+
+    @contextlib.contextmanager
+    def one_read():
+        _OPEN_READERS.append(entry)
+        try:
+            conn.execute("BEGIN")
+            try:
+                yield conn
+            finally:
+                conn.execute("ROLLBACK")
+        finally:
+            for index, one in enumerate(_OPEN_READERS):
+                if one is entry:
+                    _OPEN_READERS.pop(index)
+                    break
+        spent = time.monotonic() - started
+        if spent > bound_seconds:
+            raise ReadingVoid(what, bound_seconds)
+
+    with one_read() as open_conn:
+        def read(call):
+            if not callable(call):
+                raise WalRefused("reader", ifc.ARGUMENT_MISSING,
+                                 "a reading is a callable")
+            return call(open_conn)
+        yield read
 
 
 def ceiling_of(config):
@@ -96,15 +186,21 @@ def size_of(db_path):
         return 0
 
 
-def check(store, ceiling, *, at=None):
-    """One tick's ceiling decision, from the log as the store holds it now."""
+def check(store, ceiling, *, at=None, holders=None):
+    """One tick's ceiling decision, from the log as the store holds it now.
+
+    `holders` is what this process can say about who holds the log: the readers
+    `wal.reader` has open (with their pids). A reader outside this process
+    cannot be listed, so an empty list beside a held log means "a reader, not
+    named here" and never "nobody".
+    """
     if ceiling is None:
         return {"state": NOT_CONFIGURED, "bytes": None, "ceiling": None}
     conn = store.connection()
     db_path = _database_path(conn) or store.path
     before = size_of(db_path)
     body = {"state": UNDER, "bytes": before, "ceiling": ceiling,
-            "cut": None, "checkpoint": None}
+            "cut": None, "checkpoint": None, "holders": list(holders or ())}
     if before <= ceiling:
         return body
     try:

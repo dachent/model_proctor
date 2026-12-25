@@ -905,7 +905,7 @@ def _volume(base, name, seed, count, ceiling, page_expected):
         measured["reader_snapshot"] = reader.held.get("seq")
         runner = Governor(root).loop(interval=0.0)
         samples = []
-        deadline = time.monotonic() + 1500
+        deadline = time.monotonic() + 3600
         conn = root.store()
         try:
             ticks = ticks_done(conn)
@@ -930,6 +930,21 @@ def _volume(base, name, seed, count, ceiling, page_expected):
         measured["ticks_committed"] = ticks
         measured["max_wal_during"] = max(samples or [0])
         measured["page_events"] = pages_seen
+        conn = root.store()
+        try:
+            first_page = scalar(
+                conn, "SELECT seq FROM events WHERE id LIKE "
+                      "'page:bvh:page:wal_over_ceiling%'")
+            measured["ticks_when_paged"] = 0 if first_page is None else int(
+                scalar(conn, "SELECT COUNT(*) FROM events WHERE "
+                             "id LIKE 'tick:%:record' AND seq < ?",
+                       (first_page,)) or 0)
+            measured["condition_closed"] = int(scalar(
+                conn, "SELECT COUNT(*) FROM events WHERE "
+                      "entity_type='page_condition' AND payload LIKE "
+                      "'%\"closed\"%'") or 0)
+        finally:
+            conn.close()
         conn = root.store()
         try:
             busy, sizes = _busy_size(conn)

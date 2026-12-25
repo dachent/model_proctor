@@ -46,10 +46,8 @@ import clock  # noqa: E402
 import host_log  # noqa: E402
 import interfaces as ifc  # noqa: E402
 
-INTERFACE = "Backups"
 #: The plan's interval: one backup an hour (3.4).
 DEFAULT_INTERVAL_SECONDS = 3600
-ENTITY = "backup"
 NAME = "control"
 #: What the tick's report calls each answer.
 TAKEN = "taken"
