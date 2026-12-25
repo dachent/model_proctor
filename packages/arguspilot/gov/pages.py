@@ -459,11 +459,22 @@ def spilled(state_root):
 
 
 def spilled_key(state_root, key):
+    """The line this key already has: a delivered one before a claim (Z3).
+
+    A claim written before the comment and a delivered line after it are two
+    lines of one condition; the delivered one answers, so a tick that can read
+    the store again does not claim the same condition a second time.
+    """
     entries, _unusable = spilled(state_root)
+    pending = None
     for entry in entries:
-        if entry.get("key") == key:
+        if entry.get("key") != key:
+            continue
+        if entry.get("comment_id"):
             return entry
-    return None
+        if pending is None:
+            pending = entry
+    return pending
 
 
 def drain(state_root, conn, store, *, at=None):
@@ -505,6 +516,8 @@ def drain(state_root, conn, store, *, at=None):
             kept.append(entry)
             continue
         recorded.append(entry["key"])
+    # a claim whose page the ledger now holds needs no line of its own (Z3)
+    pending = [one for one in pending if posted(conn, one["key"]) is None]
     if path.is_file():
         folder = path.parent
         folder.mkdir(parents=True, exist_ok=True)
