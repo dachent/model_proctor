@@ -40,17 +40,17 @@ _LIST_OR_CODE = re.compile(r"^[ \t]*(?:[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d+[.)][ 
 _STRUCK = re.compile(r"~~")
 _ESCAPED = re.compile(r"^\\")
 _ACT = {
-    "DONE": re.compile(r"^DONE[ \t]+(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)"
+    "DONE": re.compile(r"^DONE[ \t]+(?<![A-Za-z0-9_-])(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)(?![A-Za-z0-9_-])"
                        r"[ \t]+(?P<value>[0-9a-f]{8,64})$"),
-    "SCOPE": re.compile(r"^SCOPE(?:[ \t]+(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+))?"
+    "SCOPE": re.compile(r"^SCOPE(?:[ \t]+(?<![A-Za-z0-9_-])(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)(?![A-Za-z0-9_-]))?"
                         r"[ \t]*:[ \t]*(?P<value>\S.*)$"),
-    "GO": re.compile(r"^GO[ \t]+(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)$"),
-    "WAIVE": re.compile(r"^WAIVE[ \t]+(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)"
+    "GO": re.compile(r"^GO[ \t]+(?<![A-Za-z0-9_-])(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)(?![A-Za-z0-9_-])$"),
+    "WAIVE": re.compile(r"^WAIVE[ \t]+(?<![A-Za-z0-9_-])(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)(?![A-Za-z0-9_-])"
                         r"[ \t]+(?P<value>\S+)$"),
-    "LAND": re.compile(r"^LAND[ \t]+(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)"
+    "LAND": re.compile(r"^LAND[ \t]+(?<![A-Za-z0-9_-])(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)(?![A-Za-z0-9_-])"
                        r"[ \t]*:[ \t]*(?P<value>\S.*)$"),
     "WITHDRAW": re.compile(r"^WITHDRAW[ \t]+SCOPE[ \t]+"
-                           r"(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)$"),
+                           r"(?<![A-Za-z0-9_-])(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)(?![A-Za-z0-9_-])$"),
 }
 
 
@@ -139,30 +139,52 @@ def acts_in(comment, *, author_id=None):
     return found
 
 
-def acts_in_text(text):
-    """The acts of a bare text, as if the owner had written it (a ticket's own body)."""
-    return acts_in(type("Bare", (), {"author_id": "text", "body": text,
-                                     "comment_id": "text", "at": "",
-                                     "key": None})(), author_id="text")
+def acts_in_text(text, *, whole=True):
+    """The acts of a bare text, as if the owner had written it (a ticket's own body).
+
+     reads the act lines a prose text carries (a ticket's plan, where a
+    GO line stands among its sentences);  is the owner-comment rule, where
+    one prose line means no act at all.
+    """
+    bare = type("Bare", (), {"author_id": "text", "body": text,
+                             "comment_id": "text", "at": "",
+                             "key": None})()
+    if whole:
+        return acts_in(bare, author_id="text")
+    found = []
+    for line in _outside(text):
+        for kind in ACT_KINDS:
+            match = _ACT[kind].match(line.strip())
+            if not match:
+                continue
+            found.append(Line(kind, match.group("key"),
+                              match.groupdict().get("value"),
+                              "text", ""))
+            break
+    return found
 
 
 def go_keys_in_text(text):
     """The keys a whole `GO <KEY>` act line names."""
-    return [act.ticket for act in acts_in_text(text) if act.kind == "GO"]
+    return [act.ticket for act in acts_in_text(text, whole=False) if act.kind == "GO"]
 
 
-_GO_WORD = re.compile(r"\bgo\b[\s:\"'-]{0,8}(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)"
-                      r"|(?P<key2>[A-Za-z][A-Za-z0-9_]*-\d+)[\s\"']{0,3}\bgo\b",
+_GO_WORD = re.compile(r"\bgo\b[^\n]{0,12}(?<![A-Za-z0-9_-])(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)(?![A-Za-z0-9_-])"
+                      r"|(?<![A-Za-z0-9_-])(?P<key2>[A-Za-z][A-Za-z0-9_]*-\d+)(?![A-Za-z0-9_-])[^\n]{0,12}\bgo\b",
                       re.IGNORECASE)
+#: The honest forms of the word, in the same sentence as a key: no go at all.
+_GO_HONEST = re.compile(r"\bgo(?:ing|[- ]?(?:live|on|through|to))\b", re.IGNORECASE)
 _DO_NOT_START = re.compile(r"\b(?:do not|don't|must not|never)\s+start\s+"
                            r"([A-Za-z][A-Za-z0-9_]*-\d+)", re.IGNORECASE)
 
 
 def go_mentions_in_text(text):
     """Every step id a line calls a go in some other shape, and never a whole act."""
-    whole = {act.ticket for act in acts_in_text(text) if act.kind == "GO"}
+    whole = {act.ticket for act in acts_in_text(text, whole=False) if act.kind == "GO"}
     found = []
     for line in (text or "").splitlines():
+        if _GO_HONEST.search(line):
+            line = _GO_HONEST.sub("", line)
         for match in _GO_WORD.finditer(line):
             token = match.group("key") or match.group("key2")
             if token and token not in whole and token not in found:

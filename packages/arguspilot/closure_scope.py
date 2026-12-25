@@ -36,6 +36,7 @@ unreadable or incomplete sidecar is `not_measured` or refused, never "no violati
 Stdlib only, Python 3.10.
 """
 import argparse
+import hashlib
 from datetime import datetime
 import json
 import os
@@ -366,6 +367,32 @@ def _claims(claimed):
     return out
 
 
+_FLAGGED = {}
+
+
+def _flagged_once(ticket, text, kind, detail):
+    """True the first time (ticket, text hash, kind) is flagged; never a page twice."""
+    token = (ticket, hashlib.sha256((text or "").encode("utf-8")).hexdigest(),
+             kind, detail)
+    if token in _FLAGGED:
+        return False
+    _FLAGGED[token] = True
+    return True
+
+
+def _written_by_owner(register, row):
+    """A directive row whose ruling the owner wrote, read from the register."""
+    try:
+        found = register.connection().execute(
+            "SELECT author_kind FROM rulings WHERE id=?",
+            (row.get("ruling_id"),)).fetchone()
+    except sqlite3.Error as exc:
+        raise ScopeRefused("dispatch", ifc.SCHEMA_REFUSED,
+                           "the rulings table cannot be read: %s"
+                           % type(exc).__name__) from None
+    return found is not None and found[0] == "owner"
+
+
 def _ticket_key(ticket):
     """The ledger's key shape, exactly: a spelling it does not have is no ticket."""
     if not isinstance(ticket, str) or not re.fullmatch(
@@ -422,16 +449,20 @@ def dispatch_verdict(register, ticket, *, scope_ruling, changed, ticket_text="")
             "dispatched" % holds)
     go = owner_lines.go_keys_in_text(ticket_text)
     mentions = owner_lines.go_mentions_in_text(ticket_text)
-    rows = register.directives(ticket)
-    untracked = [ref for ref in mentions
-                 if ref not in go
-                 or not any(_named(row.get("text"), ref) for row in rows)]
+    rows = [row for row in register.directives(ticket)
+            if _written_by_owner(register, row)]
+    backed = [ref for ref in go
+              if any(_named(row.get("text"), ref) for row in rows)]
+    untracked = [ref for ref in mentions if ref not in backed] + \
+        [ref for ref in go if ref not in backed]
     if untracked:
+        once = _flagged_once(ticket, ticket_text, "go", tuple(sorted(untracked)))
         raise ScopeRefused(
             "dispatch", GO_UNTRACKED,
-            "the ticket's text carries go %s that is not a whole GO line with a "
-            "register row for %s; a word in a comment is data, not a directive"
-            % (untracked, ticket))
+            "the ticket's text carries go %s with no owner-written register row for "
+            "%s; a word in a comment is data, not a directive%s"
+            % (untracked, ticket,
+               "" if once else " (reported once for this text)"))
     return {"ticket": ticket, "scope_ruling": ruling["id"],
             "scope": list(paths), "changed": changed, "go": go,
             "directives": len(rows), "outside": []}

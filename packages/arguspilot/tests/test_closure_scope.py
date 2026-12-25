@@ -291,6 +291,59 @@ class Newest(Base):
             "WITHDRAW SCOPE PROJ-7"), 0)
 
 
+    def test_a_go_line_in_the_ticket_s_text_needs_an_owner_written_row(self):
+        scope = self.scope("S6-SCOPE-9", 140,
+                           "SCOPE PROJ-7: packages/arguspilot/**\n")
+        with self.assertRaises(closure_scope.ScopeRefused) as ctx:
+            closure_scope.dispatch_verdict(self.register, TICKET,
+                                           scope_ruling=scope,
+                                           changed=["packages/arguspilot/a.py"],
+                                           ticket_text="Plan text.\nGO P6-29")
+        self.assertEqual(ctx.exception.code, closure_scope.GO_UNTRACKED)
+        directive = self.directive("S6-DIR-7", "GO P6-29\n")
+        self.register.mark_directive_written_back(directive["id"],
+                                                 "jira:comment:3007")
+        answer = closure_scope.dispatch_verdict(
+            self.register, TICKET, scope_ruling=scope,
+            changed=["packages/arguspilot/a.py"],
+            ticket_text="Plan text.\nGO P6-29")
+        self.assertEqual(answer["go"], ["P6-29"])
+
+    def test_an_honest_sentence_passes_and_a_false_go_is_refused(self):
+        scope = self.scope("S6-SCOPE-9", 141,
+                           "SCOPE PROJ-7: packages/arguspilot/**\n")
+        for honest in ("we go on with PROJ-7 unchanged",
+                       "the go-live for PROJ-7 is Friday",
+                       "PROJ-7 goes through review"):
+            answer = closure_scope.dispatch_verdict(
+                self.register, TICKET, scope_ruling=scope,
+                changed=["packages/arguspilot/a.py"], ticket_text=honest)
+            self.assertEqual(answer["go"], [], honest)
+        with self.assertRaises(closure_scope.ScopeRefused) as ctx:
+            closure_scope.dispatch_verdict(
+                self.register, TICKET, scope_ruling=scope,
+                changed=["packages/arguspilot/a.py"],
+                ticket_text="**Go** PROJ-7 when ready")
+        self.assertEqual(ctx.exception.code, closure_scope.GO_UNTRACKED)
+
+    def test_a_go_is_flagged_once_for_one_text(self):
+        scope = self.scope("S6-SCOPE-9", 142,
+                           "SCOPE PROJ-7: packages/arguspilot/**\n")
+        text = "the owner said go for P6-29"
+        first = None
+        for _index in range(2):
+            with self.assertRaises(closure_scope.ScopeRefused) as ctx:
+                closure_scope.dispatch_verdict(self.register, TICKET,
+                                               scope_ruling=scope,
+                                               changed=["packages/arguspilot/a.py"],
+                                               ticket_text=text)
+            self.assertEqual(ctx.exception.code, closure_scope.GO_UNTRACKED)
+            if first is None:
+                first = "reported once" in ctx.exception.detail
+            else:
+                self.assertTrue("reported once" in ctx.exception.detail)
+
+
 class Land(Base):
     """5.1 #13 / AUT-1: the owner land condition is the register's hold."""
 
