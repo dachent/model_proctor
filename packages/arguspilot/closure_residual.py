@@ -53,6 +53,7 @@ Stdlib only, Python 3.10.
 """
 import argparse
 import json
+from datetime import datetime
 import os
 import re
 import sqlite3
@@ -67,6 +68,7 @@ for _path in (_CORE, _HERE):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
+import ab_git  # noqa: E402
 import closure_store  # noqa: E402
 import gate_base  # noqa: E402
 import incidents_store  # noqa: E402
@@ -88,6 +90,29 @@ RESIDUAL_KINDS = ("incident", "remote_write", "lease", "restore", "findings",
 GREEN = merge_train.GREEN
 RED = merge_train.RED
 GIT_TIMEOUT = 120
+#: L5: the interface carries one moment spelling, UTC with `Z`; anything else is
+#: unknown, and unknown never heals anything.
+MOMENT = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+_GIT_ENV = [None]
+
+
+def git_env():
+    """The clean git environment of `core/ab_git`, and no prompt can hang (L7)."""
+    if _GIT_ENV[0] is None:
+        env = dict(ab_git._clean_env())
+        env.update(GIT_TERMINAL_PROMPT="0", GIT_ASKPASS="", SSH_ASKPASS="")
+        _GIT_ENV[0] = env
+    return _GIT_ENV[0]
+
+
+def moment(text):
+    """A moment this interface can carry, or None (L5)."""
+    if not isinstance(text, str) or not MOMENT.match(text):
+        return None
+    try:
+        return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return None
 SHA = re.compile(r"^[0-9a-f]{40}$")
 BRANCH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 
@@ -97,6 +122,7 @@ CODES = (
     "sources_incomplete",
     "sources_not_given",
     "residual_unowned",
+    "intent_not_open",
 )
 
 
@@ -150,6 +176,7 @@ class Result(NamedTuple):
     refusals: tuple = ()
     sources: tuple = ()
     counts: dict = None
+    settling: tuple = ()
 
     @property
     def usable(self):
@@ -161,6 +188,8 @@ class Result(NamedTuple):
                 "residuals": [one.as_dict() for one in self.residuals],
                 "refusals": [{"code": code, "detail": detail}
                              for code, detail in self.refusals],
+                "settling": [{"intent_id": one[0], "kind": one[1],
+                              "state": one[2]} for one in self.settling],
                 "sources": [one.as_dict() for one in self.sources]}
 
 
@@ -263,7 +292,14 @@ def _incidents(conn, ticket, sources, residuals):
             f"incident with a record (STO-4)"))
 
 
-def _remote_writes(path, conn, ticket, sources, residuals):
+def _remote_writes(path, conn, ticket, sources, residuals, own_intents):
+    """The open writes, minus the ones the caller is settling itself.
+
+    `own_intents` names exact intent ids the caller is concluding in its own
+    unit; they are reported as `settling` and are not residuals. An id that is
+    not an open write **of this ticket** is refused: settling somebody else's
+    write would hide it from that ticket's close.
+    """
     writer = None
     try:
         writer = remote_writes.RemoteWriter(
@@ -276,15 +312,30 @@ def _remote_writes(path, conn, ticket, sources, residuals):
     finally:
         if writer is not None:
             writer.close()
-    sources.append(Source("remote_writes", "read", f"{len(pending)} open",
-                          len(pending)))
+    mine = {one.intent_id: one for one in pending}
+    settling = []
+    for intent_id in own_intents or ():
+        held = mine.get(intent_id)
+        if held is None or held.ticket_key != ticket.key:
+            raise ResidualRefused(
+                "check", "intent_not_open",
+                f"{intent_id!r} is not an open write of ticket {ticket.key!r}: a "
+                f"caller settles its own writes, never another ticket's")
+        settling.append((held.intent_id, held.kind, held.state))
+    sources.append(Source("remote_writes", "read",
+                          f"{len(pending) - len(settling)} open, "
+                          f"{len(settling)} being settled",
+                          len(pending) - len(settling)))
     for intent in pending:
+        if intent.intent_id in {one[0] for one in settling}:
+            continue
         owner = intent.ticket_key
         residuals.append(Residual(
             "remote_write", intent.intent_id,
             owner if isinstance(owner, str) else None,
             _owned(conn, owner, ticket.key),
             f"{intent.kind} for {intent.target!r} is {intent.state} (LED-4)"))
+    return settling
 
 
 def _is_this_lane(lease, ticket):
@@ -375,7 +426,7 @@ def _git(repo, *args):
     try:
         run = subprocess.run(["git", "-C", str(repo), *args],
                              capture_output=True, text=True,
-                             timeout=GIT_TIMEOUT)
+                             timeout=GIT_TIMEOUT, env=git_env())
     except (OSError, subprocess.TimeoutExpired) as exc:
         return False, f"git {args[0]} did not answer: {type(exc).__name__}: {exc}"
     if run.returncode != 0:
@@ -389,7 +440,7 @@ def _git_code(repo, *args):
     try:
         run = subprocess.run(["git", "-C", str(repo), *args],
                              capture_output=True, text=True,
-                             timeout=GIT_TIMEOUT)
+                             timeout=GIT_TIMEOUT, env=git_env())
     except (OSError, subprocess.TimeoutExpired) as exc:
         return -1, "", f"{type(exc).__name__}: {exc}"
     return run.returncode, (run.stdout or "").strip(),         (run.stderr or "").strip()
@@ -401,18 +452,68 @@ def _cannot_tell(why):
         f"cannot tell: {why}")
 
 
-def worktree_state(repo, branch, landed_commit=None):
-    """(head, remote_sha, dirty, complete) for the ledger's branch (B2, B3).
+class BranchState(NamedTuple):
+    """The worktree answer: the two heads, the dirt, and what contains what."""
 
-    `head` is `refs/heads/<branch>` of the worktree — the branch the **ledger**
-    names, never whatever the worktree happens to stand on. `complete` is true
-    only when that head is contained in the **landed commit**: a branch deleted at
-    the remote after its merge changes nothing about that, and a local commit the
-    landed commit does not contain is unpushed work whatever the remote holds.
+    head: str
+    remote: str
+    dirty: bool
+    local_landed: bool
+    remote_landed: bool
 
-    The objects needed are fetched first, bounded to the ticket's branch and the
-    remote's own head. A git that cannot answer is `cannot tell` — a **failed**
-    source with its reason, never "not contained" (B3).
+    @property
+    def complete(self):
+        """Landed contains the local head, and the remote head too if it exists."""
+        return self.local_landed and (not self.remote or self.remote_landed)
+
+
+def _has_object(repo, sha):
+    code, _out, _err = _git_code(repo, "cat-file", "-e", "%s^{commit}" % sha)
+    return code == 0
+
+
+def _is_ancestor(repo, older, newer):
+    """True / False, or None when git cannot answer (never read as False)."""
+    code, _out, _err = _git_code(repo, "merge-base", "--is-ancestor", older,
+                                 newer)
+    if code == 0:
+        return True
+    if code == 1:
+        return False
+    return None
+
+
+def _fetch_landed(repo, landed):
+    """Bring the landed commit itself (L2), then fall back to every head."""
+    code, _out, err = _git_code(repo, "fetch", "--quiet", "--no-tags", "origin",
+                                landed)
+    if code == 0:
+        return
+    code, _out, err = _git_code(repo, "fetch", "--quiet", "--no-tags", "origin",
+                                "+refs/heads/*:refs/remotes/origin/*")
+    if code == 0:
+        return
+    raise _cannot_tell(f"the landed commit could not be fetched: {err}")
+
+
+def _bring(repo, sha):
+    """The object must be here to ask a question about it."""
+    if _has_object(repo, sha):
+        return True
+    _git_code(repo, "fetch", "--quiet", "--no-tags", "origin", sha)
+    return _has_object(repo, sha)
+
+
+def worktree_state(repo, branch, landed_commit):
+    """The worktree answer for the ledger's branch, at the landed commit.
+
+    `head` is `refs/heads/<branch>`; `remote` is the remote's head of that branch
+    or "" when the branch is gone — a missing branch is an answer, not an error.
+    **With a landed commit, the only pass is: the landed commit contains the local
+    head and the remote head too when the branch still exists** (L1); a pushed
+    branch the landed commit does not contain is unpushed work by this rule.
+    The landed commit itself is fetched first (L2), bounded to it and then to every
+    head; a directory that cannot tell answers `cannot tell` (B3).
     """
     if not repo:
         raise ResidualRefused("remote_branch", "sources_not_given",
@@ -426,14 +527,9 @@ def worktree_state(repo, branch, landed_commit=None):
         raise ResidualRefused(
             "remote_branch", "sources_not_given",
             f"the ledger names no usable branch for this ticket ({branch!r})")
-    if landed_commit is not None and not SHA.fullmatch(str(landed_commit)):
-        raise ResidualRefused(
-            "remote_branch", "sources_not_given",
-            f"the landed commit is 40 lower-case hex, not {landed_commit!r} (N7)")
-    # bounded: this branch and the remote's head, nothing else
-    _git(repo, "fetch", "--quiet", "--no-tags", "origin",
-         "+refs/heads/%s:refs/remotes/origin/%s" % (branch, branch),
-         "HEAD")
+    _fetch_landed(repo, landed_commit)
+    _git_code(repo, "fetch", "--quiet", "--no-tags", "origin",
+              "+refs/heads/%s:refs/remotes/origin/%s" % (branch, branch))
     ok, head = _git(repo, "rev-parse", "--verify", "--quiet",
                     "refs/heads/%s" % branch)
     if not ok or not SHA.fullmatch(head):
@@ -443,25 +539,41 @@ def worktree_state(repo, branch, landed_commit=None):
     ok, status = _git(repo, "status", "--porcelain")
     if not ok:
         raise _cannot_tell(status)
-    dirty = bool(status)
-    ok, remote = _git(repo, "ls-remote", "origin", "refs/heads/%s" % branch)
+    ok, listing = _git(repo, "ls-remote", "origin",
+                       "refs/heads/%s" % branch)
     if not ok:
-        raise _cannot_tell(remote)
-    sha = remote.split()[0] if remote.split() else ""
-    complete = False
-    if landed_commit:
-        # git answers this three ways: 0 contained, 1 not contained, anything
-        # else is git unable to answer — and that is never "not contained" (B3)
-        code, _out, why = _git_code(repo, "merge-base", "--is-ancestor", head,
-                                    landed_commit)
-        if code == 0:
-            complete = True
-        elif code != 1:
-            raise _cannot_tell(why or f"git merge-base exited {code}")
-    return head, sha, dirty, complete
+        raise _cannot_tell(listing)
+    remote = listing.split()[0] if listing.split() else ""
+    local_landed = _is_ancestor(repo, head, landed_commit)
+    if local_landed is None:
+        raise _cannot_tell(f"git cannot say whether {landed_commit} contains "
+                           f"{head}")
+    remote_landed = False
+    if remote:
+        if not _bring(repo, remote):
+            raise _cannot_tell(f"the remote head {remote} is not here")
+        remote_landed = _is_ancestor(repo, remote, landed_commit)
+        if remote_landed is None:
+            raise _cannot_tell(f"git cannot say whether {landed_commit} "
+                               f"contains {remote}")
+    return BranchState(head=head, remote=remote, dirty=bool(status),
+                       local_landed=bool(local_landed),
+                       remote_landed=bool(remote_landed))
 
 
-def _branch(ticket, sources, residuals, outcome):
+def _as_state(value):
+    """A BranchState, or the four-part answer a caller hands in (N2/N3)."""
+    if isinstance(value, BranchState):
+        return value
+    if isinstance(value, (list, tuple)) and len(value) == 4:
+        head, remote, dirty, complete = value
+        return BranchState(head=str(head), remote=str(remote or ""),
+                           dirty=bool(dirty), local_landed=bool(complete),
+                           remote_landed=bool(complete))
+    return None
+
+
+def _branch(ticket, sources, residuals, outcome, landed_commit):
     """The worktree read, already made (N7: git is called once per check)."""
     if outcome is None:
         sources.append(Source("remote_branch", "not_given",
@@ -477,28 +589,26 @@ def _branch(ticket, sources, residuals, outcome):
         sources.append(Source("remote_branch", "failed",
                               f"{type(value).__name__}: {value}"))
         return
-    head, sha, dirty, complete = value
-    if not SHA.fullmatch(str(head)):
+    state = _as_state(value)
+    if state is None:
         sources.append(Source("remote_branch", "failed",
-                              f"the worktree's head is not a commit: {head!r}"))
+                              f"the branch read answered {value!r}, which is not "
+                              f"(head, remote, dirty, complete)"))
         return
     sources.append(Source("remote_branch", "read",
-                          f"{ticket.branch} at {sha or 'no such branch'}", 1))
-    if dirty:
+                          f"{ticket.branch} at {state.head}, remote "
+                          f"{state.remote or 'no such branch'}", 1))
+    if state.dirty:
         residuals.append(Residual(
-            "uncommitted_work", head, None, False,
+            "uncommitted_work", state.head, None, False,
             "the worktree holds changes that are in no commit (CLO-2)"))
-    if complete:
+    if state.complete:
         return
-    if not sha:
-        residuals.append(Residual(
-            "unpushed_commit", head, None, False,
-            f"branch {ticket.branch!r} is on no remote and the landed commit "
-            f"does not contain {head} (CLO-2)"))
-    elif sha != head:
-        residuals.append(Residual(
-            "unpushed_commit", head, None, False,
-            f"{ticket.branch} is at {sha} on the remote and {head} here (CLO-2)"))
+    residuals.append(Residual(
+        "unpushed_commit", state.head, None, False,
+        f"branch {ticket.branch!r} is at {state.head} here and "
+        f"{state.remote or 'gone'} on the remote, and the landed commit "
+        f"{landed_commit} does not contain both heads (CLO-2)"))
 
 
 # ---------------------------------------------------------------------------
@@ -542,8 +652,9 @@ def _run_walks(runs, residuals):
 # The check.
 # ---------------------------------------------------------------------------
 
-def check(conn, ticket, path, repo=None, host=None, claims=(), evidence=(),
-          read_branch=None, read_runs=None, landed_commit=None, run_repo=None):
+def check(conn, ticket, path, landed_commit, repo=None, host=None, claims=(),
+          evidence=(), read_branch=None, read_runs=None, run_repo=None,
+          own_intents=()):
     """The residual set, one refusal per unowned residual.
 
     `ticket` must be the key the ledger holds. `repo` is the **worktree path** git
@@ -556,6 +667,12 @@ def check(conn, ticket, path, repo=None, host=None, claims=(), evidence=(),
     them again after it** (N2, N3); without them this function makes the reads
     itself, and a read that cannot answer is a failed source.
     """
+    if not isinstance(landed_commit, str) or not SHA.fullmatch(landed_commit):
+        raise ResidualRefused(
+            "check", "sources_not_given",
+            f"the landed commit is required, 40 lower-case hex, not "
+            f"{landed_commit!r}: a close is certified at the commit it landed "
+            f"(L3)")
     ticket_row = ticket_of(conn, ticket)
     _evidence(evidence)
 
@@ -571,11 +688,13 @@ def check(conn, ticket, path, repo=None, host=None, claims=(), evidence=(),
     sources = []
     residuals = []
     _incidents(conn, ticket_row, sources, residuals)
-    _remote_writes(path, conn, ticket_row, sources, residuals)
+    settling = _remote_writes(path, conn, ticket_row, sources, residuals,
+                              own_intents)
     _leases(path, ticket_row, sources, residuals)
     _restore(conn, sources, residuals)
     _findings(conn, ticket_row, sources, residuals)
-    _branch(ticket_row, sources, residuals, branch_outcome)
+    _branch(ticket_row, sources, residuals, branch_outcome,
+            landed_commit)
     _healed(ticket_row, sources, residuals, claims, runs_outcome, landed_commit)
     counts = _counts(sources)
     failed = [one for one in sources if one.state == "failed"]
@@ -596,7 +715,8 @@ def check(conn, ticket, path, repo=None, host=None, claims=(), evidence=(),
          f"{one.detail}")
         for one in residuals if not one.owned)
     return Result(ticket=ticket_row.key, residuals=tuple(residuals),
-                  refusals=refusals, sources=tuple(sources), counts=counts)
+                  refusals=refusals, sources=tuple(sources), counts=counts,
+                  settling=tuple(settling))
 
 
 def _make_read(reader, fallback):
@@ -633,6 +753,15 @@ def _healed(ticket, sources, residuals, claims, runs_outcome, landed_commit):
         sources.append(Source("runs", "not_given",
                               f"no run of {landed_commit} was read, so nothing "
                               f"shows a check green (B1)"))
+        return
+    elsewhere = [run for run in runs
+                 if getattr(run, "sha", None) != landed_commit]
+    if elsewhere:
+        sources.append(Source(
+            "runs", "failed",
+            "a run of another tree answered for the landed commit: "
+            + ", ".join(f"{run.run_id} at {getattr(run, 'sha', None)!r}"
+                        for run in elsewhere[:3])))
         return
     red = _run_walks(runs, residuals)
     read = 0
@@ -687,10 +816,11 @@ def _heal_in(runs, check_name, failed):
                       f"{getattr(failed, 'status', None)!r}, not a red run")
     if check_name not in _jobs(failed):
         return None, f"run {failed.run_id} did not run {check_name}"
-    started = getattr(failed, "started_at", None)
-    if not started:
-        return None, (f"run {failed.run_id} does not say when it started, so "
-                      f"nothing can be shown to come after it")
+    started = moment(getattr(failed, "started_at", None))
+    if started is None:
+        return None, (f"run {failed.run_id} does not say when it started in the "
+                      f"one format the interface carries (UTC with Z), so nothing "
+                      f"can be shown to come after it (L5)")
     for run in runs:
         if run.run_id == failed.run_id:
             continue
@@ -700,8 +830,8 @@ def _heal_in(runs, check_name, failed):
             continue
         if check_name not in _jobs(run):
             continue
-        later = getattr(run, "started_at", None)
-        if not later or str(later) <= str(started):
+        later = moment(getattr(run, "started_at", None))
+        if later is None or later <= started:
             continue
         return run.run_id, None
     return None, (f"{check_name} failed in run {failed.run_id} and no later green "

@@ -55,7 +55,7 @@ import ledger as ledger_mod  # noqa: E402
 import lease_store as lease_mod  # noqa: E402
 import state_schema  # noqa: E402
 
-NOW = "2026-12-24T08:00:00"
+NOW = "2026-12-24T08:00:00Z"
 TICKET = contract_suite.SEED_TICKET
 OTHER = "PROJ-2"
 UNKNOWN = "PROJ-404"
@@ -181,16 +181,17 @@ class Base(unittest.TestCase):
             self._repo = self.pushed_repo()
         return self._repo
 
+    def runs_of(self, sha):
+        """A green run of that very tree, handed in (N3, L4)."""
+        return lambda: [view("RUN-OK", sha, "success", ("suites",), NOW)]
+
     def pushed_repo(self, branch="main"):
         template = git_template()
         target = self.dir / "work"
         shutil.copytree(template / "origin.git", self.dir / "origin.git")
         shutil.copytree(template / "work", target)
-        config = target / ".git" / "config"
-        config.write_text(
-            config.read_text(encoding="utf-8").replace(
-                str(template / "origin.git"), str(self.dir / "origin.git")),
-            encoding="utf-8")
+        git(target, "remote", "set-url", "origin",
+            str(self.dir / "origin.git"))
         return target
 
     def finding(self, finding_id="F-1", owner=None, ticket=TICKET):
@@ -228,7 +229,7 @@ class Base(unittest.TestCase):
     def check(self, **overrides):
         values = dict(conn=self.conn, ticket=TICKET, path=self.path,
                       landed_commit=LANDED,
-                      read_branch=lambda: (HEAD, HEAD, False, False),
+                      read_branch=lambda: (HEAD, HEAD, False, True),
                       read_runs=lambda: [view("RUN-OK", LANDED, "success",
                                               ("suites",), NOW)])
         values.update(overrides)
@@ -382,7 +383,8 @@ class Unpushed(Base):
     def test_the_pushed_twin_has_no_residual(self):
         head = self.real(BRANCH)
         result = self.check(repo=self.repo, read_branch=None,
-                            landed_commit=head)
+                            landed_commit=head,
+                            read_runs=self.runs_of(head))
         self.assertEqual(result.residuals, ())
         self.assertTrue(result.usable)
         sources = {one.name: one for one in result.sources}
@@ -393,22 +395,11 @@ class Unpushed(Base):
         head = self.real(BRANCH)
         (self.repo / "scratch.txt").write_text("not committed\n", encoding="utf-8")
         result = self.check(repo=self.repo, read_branch=None,
-                            landed_commit=head)
+                            landed_commit=head,
+                            read_runs=self.runs_of(head))
         self.assertFalse(result.usable)
         self.assertEqual([one.kind for one in result.residuals],
                          ["uncommitted_work"])
-
-    def test_a_branch_deleted_after_its_merge_is_complete(self):
-        head = self.real(BRANCH)
-        # merged on the platform and the branch deleted there; the worktree still
-        # has it, and the landed commit contains its head
-        subprocess.run(["git", "-C", str(self.repo), "push", "-q", "origin",
-                        "--delete", BRANCH], check=True, capture_output=True,
-                       timeout=120)
-        result = self.check(repo=self.repo, read_branch=None,
-                            landed_commit=head)
-        self.assertEqual(result.residuals, ())
-        self.assertTrue(result.usable)
 
     def test_a_branch_gone_before_its_commit_landed_refuses(self):
         result = self.check(read_branch=lambda: (HEAD, "", False, False))
@@ -434,7 +425,8 @@ class Unpushed(Base):
         git(self.repo, "add", "later.txt")
         git(self.repo, "commit", "-q", "-m", "main moves on")
         result = self.check(repo=self.repo, read_branch=None,
-                            landed_commit=head)
+                            landed_commit=head,
+                            read_runs=self.runs_of(head))
         self.assertTrue(result.usable, result.refusals)   # still reads BRANCH
         sources = {one.name: one for one in result.sources}
         self.assertIn(BRANCH, sources["remote_branch"].detail)
@@ -463,14 +455,14 @@ class Healed(Base):
         result = self.check(read_runs=self.runs(
             view("RUN-RED", LANDED, "failure", ("suites",), NOW),
             view("RUN-GREEN", LANDED, "success", ("suites",),
-                 "2026-12-24T09:00:00")))
+                 "2026-12-24T09:00:00Z")))
         self.assertEqual(result.residuals, ())
         self.assertTrue(result.usable)
 
     def test_an_earlier_green_run_does_not_heal_a_later_failure(self):
         result = self.check(read_runs=self.runs(
             view("RUN-GREEN", LANDED, "success", ("suites",),
-                 "2026-12-24T07:00:00"),
+                 "2026-12-24T07:00:00Z"),
             view("RUN-RED", LANDED, "failure", ("suites",), NOW)))
         self.assertEqual([one.kind for one in result.residuals],
                          ["healed_check"])
@@ -480,7 +472,7 @@ class Healed(Base):
         result = self.check(read_runs=self.runs(
             view("RUN-RED", LANDED, "failure", ("suites",), NOW),
             view("RUN-GREEN", LANDED, "success", ("lint",),
-                 "2026-12-24T09:00:00")))
+                 "2026-12-24T09:00:00Z")))
         self.assertEqual(result.residuals[0].kind, "healed_check")
 
     def test_a_run_that_does_not_say_when_it_started_heals_nothing(self):
@@ -712,7 +704,7 @@ class Leases(Base):
         self.assertEqual([one.kind for one in result.residuals], ["lease"])
 
     def test_a_session_in_other_letters_is_the_same_session(self):
-        result = self.check(read_branch=lambda: (HEAD, HEAD, False, False))
+        result = self.check(read_branch=lambda: (HEAD, HEAD, False, True))
         self.assertTrue(result.usable)
         self.lease(scope="s-1", kind="session")
         result = self.check()
@@ -760,3 +752,157 @@ class Reads(Base):
 
         self.check(read_branch=reader)
         self.assertEqual(len(calls), 1)
+
+
+class Landed(Base):
+    """L1, L3: a close is certified at the commit it landed."""
+
+    def test_no_landed_commit_is_refused_before_any_read(self):
+        exc = self.assertRefused("sources_not_given", self.check,
+                                 landed_commit=None)
+        self.assertIn("landed commit is required", str(exc))
+        self.assertRefused("sources_not_given", self.check, landed_commit="abc")
+
+    def test_runs_of_another_tree_are_a_failed_source(self):
+        exc = self.assertRefused(
+            "sources_incomplete", self.check,
+            read_runs=lambda: [view("G", "d" * 40, "success", ("suites",), NOW)])
+        self.assertIn("another tree", str(exc))
+
+
+class Times(Base):
+    """L5: one moment format; anything else never heals."""
+
+    def red_then_green(self, started, later):
+        return lambda: [view("R", LANDED, "failure", ("suites",), started),
+                        view("G", LANDED, "success", ("suites",), later)]
+
+    def test_a_later_green_moment_heals(self):
+        result = self.check(read_runs=self.red_then_green(
+            "2026-12-24T08:00:00Z", "2026-12-24T09:00:00Z"))
+        self.assertEqual(result.residuals, ())
+        self.assertTrue(result.usable)
+
+    def test_an_offset_time_heals_nothing(self):
+        result = self.check(read_runs=self.red_then_green(
+            "2026-12-24T08:00:00Z", "2026-12-24T09:00:00+05:00"))
+        self.assertFalse(result.usable)
+        self.assertEqual([one.kind for one in result.residuals],
+                         ["healed_check"])
+
+    def test_a_time_without_z_heals_nothing(self):
+        result = self.check(read_runs=self.red_then_green(
+            "2026-12-24T08:00:00", "2026-12-24T09:00:00"))
+        self.assertEqual([one.kind for one in result.residuals],
+                         ["healed_check"])
+        self.assertIn("UTC with Z", result.residuals[0].detail)
+
+
+class Origin(Base):
+    """L6: each test's origin is its own repository."""
+
+    def test_the_origin_is_this_test_s_own(self):
+        url = git(self.repo, "remote", "get-url", "origin")
+        self.assertIn(str(self.dir.name), url)
+        self.assertNotIn("bvh-residual-git-", url)
+
+
+class Settling(Base):
+    """The caller's own writes are reported as settling, not as residuals."""
+
+    def test_an_own_open_intent_is_settling_not_a_residual(self):
+        self.intent("W-1", ticket_key=TICKET, state="WRITTEN")
+        result = self.check(own_intents=("W-1",))
+        self.assertEqual(result.residuals, ())
+        self.assertTrue(result.usable)
+        self.assertEqual([(one[0], one[1], one[2]) for one in result.settling],
+                         [("W-1", "comment", "WRITTEN")])
+        body = result.as_dict()
+        self.assertEqual(body["settling"][0]["intent_id"], "W-1")
+
+    def test_another_ticket_s_intent_is_refused(self):
+        self.intent("W-9", ticket_key=OTHER, state="WRITTEN")
+        exc = self.assertRefused("intent_not_open", self.check,
+                                 own_intents=("W-9",))
+        self.assertIn("never another ticket", str(exc))
+
+    def test_an_id_that_is_not_open_is_refused(self):
+        self.intent("W-1", ticket_key=TICKET, state="CONFIRMED")
+        self.assertRefused("intent_not_open", self.check, own_intents=("W-1",))
+
+    def test_a_settled_intent_is_not_settled_twice(self):
+        self.intent("W-1", ticket_key=TICKET, state="WRITTEN")
+        result = self.check(own_intents=("W-1",))
+        self.assertEqual(len(result.settling), 1)
+
+
+class Merged(Base):
+    """The lead's honest-merge scenes (L1, L2): a sprint's every-day case."""
+
+    def lane(self):
+        work = self.repo
+        (work / "work.txt").write_text("work\n", encoding="utf-8")
+        git(work, "add", "work.txt")
+        git(work, "-c", "user.email=l@example.invalid", "-c", "user.name=l",
+            "commit", "-q", "-m", "work")
+        git(work, "checkout", "-q", "-b", BRANCH)
+        head = git(work, "rev-parse", "HEAD")
+        git(work, "push", "-q", "-u", "origin", BRANCH)
+        self.conn.execute("UPDATE tickets SET branch=? WHERE key=?",
+                          (BRANCH, TICKET))
+        return head
+
+    def merge_on_the_platform(self, target, delete):
+        url = git(self.repo, "remote", "get-url", "origin")
+        platform = self.dir / "platform"
+        subprocess.run(["git", "clone", "-q", url, str(platform)], check=True,
+                       capture_output=True, timeout=120)
+        if target != "main":
+            git(platform, "checkout", "-q", "-b", target, "origin/main")
+        git(platform, "-c", "user.email=p@example.invalid",
+            "-c", "user.name=p", "merge", "-q", "--no-ff", "-m", "merge",
+            "origin/" + BRANCH)
+        git(platform, "push", "-q", "origin", target)
+        landed = git(platform, "rev-parse", "HEAD")
+        if delete:
+            git(platform, "push", "-q", "origin", "--delete", BRANCH)
+        return landed
+
+    def closed(self, landed):
+        return self.check(repo=self.repo, read_branch=None,
+                          landed_commit=landed,
+                          read_runs=self.runs_of(landed))
+
+    def test_merged_into_main_with_the_branch_kept(self):
+        self.lane()
+        result = self.closed(self.merge_on_the_platform("main", False))
+        self.assertEqual(result.residuals, ())
+        self.assertTrue(result.usable)
+
+    def test_merged_into_an_integration_branch_with_the_branch_deleted(self):
+        self.lane()
+        result = self.closed(self.merge_on_the_platform("integration/s2", True))
+        self.assertEqual(result.residuals, ())
+        self.assertTrue(result.usable)
+
+    def test_pushed_but_never_merged_is_refused(self):
+        self.lane()
+        base = git(self.repo, "rev-parse", "origin/main")
+        result = self.closed(base)
+        self.assertFalse(result.usable)
+        self.assertEqual([one.kind for one in result.residuals],
+                         ["unpushed_commit"])
+        self.assertIn(base, result.residuals[0].detail)
+
+    def test_merged_then_one_more_commit_pushed_is_refused(self):
+        self.lane()
+        landed = self.merge_on_the_platform("main", False)
+        (self.repo / "more.txt").write_text("more\n", encoding="utf-8")
+        git(self.repo, "add", "more.txt")
+        git(self.repo, "-c", "user.email=l@example.invalid",
+            "-c", "user.name=l", "commit", "-q", "-m", "more")
+        git(self.repo, "push", "-q", "origin", BRANCH)
+        result = self.closed(landed)
+        self.assertFalse(result.usable)
+        self.assertEqual([one.kind for one in result.residuals],
+                         ["unpushed_commit"])
