@@ -593,6 +593,7 @@ class ClosureRecord:
             "landed_commit": landed_commit, "verdict_id": verdict.verdict_id,
             "waiver_ids": list(waivers),
             "source_id": source,
+            "serial": self._store.serial(self._conn, ticket),
             "items": [{"item": entry["item"],
                        "text_hash": closure_store.item_text_hash(entry["text"]),
                        "receipt_id": entry["receipt_id"],

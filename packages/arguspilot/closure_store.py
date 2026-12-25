@@ -72,7 +72,7 @@ FINDING_KIND = "note"
 #: What the record hash covers: the artefact the record was issued for, not the
 #: moment it was issued or who issued it.
 HASH_FIELDS = ("ticket_key", "acceptance_text_hash", "landed_commit",
-               "verdict_id", "waiver_ids", "items", "source_id")
+               "verdict_id", "waiver_ids", "items", "source_id", "serial")
 #: Every field of an item: a swapped receipt or observable is another hash, so a
 #: record made stale by one is never the record that was issued (N1, CLO-1 R24).
 ITEM_FIELDS = ("item", "text_hash", "receipt_id", "observed")
@@ -122,7 +122,8 @@ class Record:
 
     __slots__ = ("ticket_key", "revision", "action", "acceptance_text_hash",
                  "landed_commit", "verdict_id", "waiver_ids", "items",
-                 "record_hash", "issued_at", "issued_by", "source_id", "reason")
+                 "record_hash", "issued_at", "issued_by", "source_id", "reason",
+                 "serial")
 
     def __init__(self, **values):
         for name in self.__slots__:
@@ -220,7 +221,8 @@ def _hash_values(record):
             "verdict_id": record.verdict_id,
             "waiver_ids": list(record.waiver_ids or ()),
             "items": [dict(one) for one in (record.items or ())],
-            "source_id": record.source_id}
+            "source_id": record.source_id,
+            "serial": record.serial}
 
 
 def record_hash(values):
@@ -303,6 +305,12 @@ def _text_field(call, payload, name, required=True):
     return value
 
 
+def _cleared(row):
+    """Does this record event clear the ticket's record (C6's serial)?"""
+    payload, _why = _decode(row["payload"])
+    return bool(payload) and payload.get("action") == "cleared"
+
+
 def _record(call, payload, revision):
     """The one place a record event is turned into a Record (B7).
 
@@ -360,7 +368,8 @@ def _record(call, payload, revision):
         items=tuple(stamped), record_hash=_text_field(call, payload, "record_hash"),
         issued_at=_text_field(call, payload, "at", False),
         issued_by=_text_field(call, payload, "by", False),
-        source_id=_text_field(call, payload, "source_id", False))
+        source_id=_text_field(call, payload, "source_id", False),
+        serial=payload.get("serial"))
 
 
 def _finding(call, payload, revision):
@@ -482,6 +491,17 @@ class ClosureStore:
         rows = self.read_record(conn, ticket_key).require("current")
         return rows[0] if rows else None
 
+    def serial(self, conn, ticket_key):
+        """The serial a record issued now carries: the ticket's cleared records.
+
+        A record issued after a cleared one is another record even with the same
+        facts, so the owner's old DONE line never works again (C6).
+        """
+        _text("serial", "ticket_key", ticket_key, required=True)
+        conn = conn if conn is not None else self._conn
+        rows = self._events(conn, RECORD_ENTITY, ticket_key, "serial")
+        return sum(1 for row in rows if _cleared(row))
+
     def revision(self, conn, ticket_key):
         """The ticket's next expected revision: the record's, or 0."""
         conn = conn if conn is not None else self._conn
@@ -532,12 +552,13 @@ class ClosureStore:
                 "issue_record", "record_incomplete",
                 "a record without acceptance items binds nothing (CLO-1)")
         at = at if isinstance(at, str) and at.strip() else _now()
+        serial = self.serial(conn, ticket_key)
         values = {
             "ticket_key": ticket_key,
             "acceptance_text_hash": item_text_hash(acceptance_text),
             "landed_commit": landed_commit, "verdict_id": verdict_id or None,
             "waiver_ids": list(waiver_ids), "items": stamped,
-            "source_id": source_id,
+            "source_id": source_id, "serial": serial,
         }
         payload = dict(values, action="issued", at=at, by=issued_by,
                        source_id=source_id,

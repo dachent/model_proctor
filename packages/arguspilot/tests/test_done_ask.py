@@ -232,6 +232,12 @@ class World:
         comments.append(ifc.Comment(comment_id, author, "2026-12-20T09:00:00",
                                     body=body, key=ticket))
 
+    def say(self, body, ticket=TICKET, comment_id="2001", author=OWNER):
+        """A later comment of the owner on the ticket."""
+        self.tracker.comments.setdefault(ticket, []).append(
+            ifc.Comment(comment_id, author, "2026-12-20T11:00:00", body=body,
+                        key=ticket))
+
     def issue(self, ticket=TICKET, **overrides):
         values = dict(landed_commit=COMMIT, landed_tree=TREE,
                       ruling_id=self.base["ruling_id"], sprint="s2",
@@ -618,6 +624,36 @@ class Answers(Base):
         self.assertEqual(len(world.tracker.keys), written)
 
 
+class SpeakAgain(Base):
+    """A later word of the owner is the answer (C1, `owner_spoke_again`)."""
+
+    def test_a_later_no_refuses(self):
+        world = self.world()
+        issued = world.issue()
+        world.set_answer(done_ask.done_line(TICKET, issued.record.record_hash))
+        world.say("No, do not close. I take that back.", comment_id="2001")
+        refused = self.assertRefused(done_ask.OWNER_SPOKE_AGAIN, world.do_close)
+        self.assertIn("2001", refused.detail)
+        self.assertEqual(world.tracker.keys, {})
+
+    def test_a_later_edit_of_the_line_refuses(self):
+        world = self.world()
+        issued = world.issue()
+        world.set_answer(done_ask.done_line(TICKET, issued.record.record_hash))
+        world.say(done_ask.done_line(TICKET, "0" * 64), comment_id="2002")
+        self.assertRefused(done_ask.OWNER_SPOKE_AGAIN, world.do_close)
+        self.assertEqual(world.tracker.keys, {})
+
+    def test_a_later_same_line_frees_the_act(self):
+        world = self.world()
+        issued = world.issue()
+        line = done_ask.done_line(TICKET, issued.record.record_hash)
+        world.set_answer(line)
+        world.say(line, comment_id="2003")
+        closed = world.do_close()
+        self.assertTrue(closed.confirmed, closed.as_dict())
+
+
 class Shapes(Base):
     def test_a_wrong_shaped_request_is_refused(self):
         world = self.world()
@@ -820,6 +856,29 @@ def _lost_once(function):
                                        ifc.ADAPTER_UNKNOWN, intent_key)
         return function(intent_key)
     return lost
+
+
+class Serial(Base):
+    def test_a_record_after_a_clear_is_another_hash_and_the_old_line_is_dead(self):
+        world = self.world()
+        first = world.issue()
+        # the owner's line for the first record
+        world.set_answer(done_ask.done_line(TICKET, first.record.record_hash))
+        world.store.clear_record(world.conn, TICKET, "an item was amended",
+                                 expected_revision=world.store.revision(
+                                     world.conn, TICKET))
+        second = world.issue()          # the same facts, issued again
+        self.assertNotEqual(second.record.record_hash,
+                            first.record.record_hash)
+        self.assertEqual(second.record.serial, 1)
+        # the old line no longer works: it names the cleared record's hash
+        world.set_answer(done_ask.done_line(TICKET, first.record.record_hash))
+        refused = self.assertRefused(done_ask.ANSWER_OLD_RECORD, world.do_close)
+        self.assertIn("earlier ask", refused.detail)
+        # the new record's own line does
+        world.set_answer(done_ask.done_line(TICKET,
+                                           second.record.record_hash))
+        self.assertTrue(world.do_close().confirmed)
 
 
 class Ordinary(Base):
