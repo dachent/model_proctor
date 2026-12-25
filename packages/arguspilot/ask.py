@@ -216,11 +216,6 @@ def _render(question_rows, blocker, body, deadline, refused):
         lines.append(one["text"])
         for number, option in enumerate(one["options"], 1):
             lines.append("%d. %s" % (number, option))
-    for one in refused:
-        if lines:
-            lines.append("")
-        lines.append("%s %s: %s (%s)" % (REFUSED_HEAD, one["id"], one["code"],
-                                         one["detail"]))
     if body is not None:
         if lines:
             lines.append("")
@@ -357,6 +352,29 @@ def stores_context(state_root, config_path=None, repo=None, at=None, db_path=Non
     }
 
 
+def stores_for(ledger, register=None, config=None, repo=None, at=None):
+    """The stores a shipped caller already holds (the governor, the Done gate)."""
+    conn = ledger.connection()
+    rules = []
+    try:
+        loaded = rule_register.load(Path(repo) if repo else _REPO)
+        rules = [{"id": one["id"], "text": one["text"]}
+                 for one in (loaded[1] if isinstance(loaded, tuple) else loaded)]
+    except Exception:                               # noqa: BLE001
+        rules = []
+    config = config if isinstance(config, dict) else {}
+    return {"ledger": ledger, "connection": conn,
+            "register": register, "holds": register.holds() if register else [],
+            "rules": rules, "rulings": [], "answered": _event_payloads(conn, "answer"),
+            "asks": _event_payloads(conn, "ask"), "config": config,
+            "capabilities": list(config.get("agent_tools") or []),
+            "owner_only": list(config.get("owner_only_steps") or []),
+            "owner_shell": _owner_shell(config),
+            "sources": {"git_remote": {}, "config": _config_sources(config),
+                         "ledger": {}}, "owner": {"shell": _owner_shell(config)},
+            "at": at}
+
+
 def record_ask(stores, question_rows, *, ask_id=None):
     """Record the ask in the ledger, once per subject and text."""
     conn, ledger = stores["connection"], stores["ledger"]
@@ -375,6 +393,9 @@ def record_ask(stores, question_rows, *, ask_id=None):
                 ledger.current_revision(conn, "ask", str(subject)))
         except Exception as exc:                    # noqa: BLE001
             code = getattr(exc, "code", None) or "store_unreadable"
+            if code in ("duplicate_event", "event_duplicate", "duplicate"):
+                out.append({"event_id": event_id, "repeat": True})
+                continue
             raise AskRefused("record", code, str(exc)) from None
         out.append(event_id)
         stores.setdefault("asks", []).append(payload)
@@ -429,8 +450,6 @@ def _answered(question, stores):
             continue
         if subject and one.get("subject") == subject:
             return one
-        if one.get("question_id") == question["id"]:
-            return one
         if one.get("text_hash") == digest:
             return one
     return None
@@ -484,26 +503,61 @@ def _step_check(question, stores):
     return None
 
 
+#: AUT-1 R11: the owner's mandate set is fixed; a hold is not what makes an
+#: action the owner's. An action in neither this table nor the lane's is UNKNOWN.
+MANDATE_ACTIONS = (
+    "merge into main", "merge to main", "merge main", "tag", "done",
+    "ticket done", "sprint admission", "admit sprint", "waiver",
+    "plan change", "change the plan", "security setting", "council",
+    "council on code acceptance", "code acceptance",
+)
+LANE_ACTIONS = (
+    "code", "verify", "review", "test", "run tests", "commit",
+    "push branch", "merge ticket pr", "merge the ticket pull request",
+    "open pull request",
+)
+
+
+def _action_table(action):
+    """`owner`, `lane`, or None (unknown) — words, never substrings."""
+    words = " ".join(_normal_words(action))
+    if not words:
+        return None
+    tokens = words.split()
+    for phrase in MANDATE_ACTIONS:
+        if all(part in tokens for part in phrase.split()):
+            return "owner"
+    for phrase in LANE_ACTIONS:
+        if all(part in tokens for part in phrase.split()):
+            return "lane"
+    return None
+
+
 def _authority_check(question, stores):
     action = question.get("action")
     if not isinstance(action, str) or not action:
         return "ask_authority_missing", "an authority question names its action"
     subject = question.get("subject")
-    holds = [one for one in stores["holds"]
+    verdict = _action_table(action)
+    if verdict is None:
+        return "ask_action_unknown", (
+            "action %r is in neither the owner's mandate set nor the lane's "
+            "table; an unknown action is refused, never released" % (action,))
+    exact = [one for one in stores["holds"]
              if one.state in ("held", "active", "pending")
-             and (one.scope in (action, subject)
-                  or (subject and one.scope == subject)
-                  or one.scope in ("merge", "authority"))]
-    owners = bool(holds)
+             and (one.scope == action or (subject and one.scope == subject))]
+    owners = verdict == "owner" or bool(exact)
     claimed = question.get("owners")
     if claimed is not None and bool(claimed) is not owners:
         return "ask_fact_disagrees", (
-            "question %r says owners=%r; the register says %r for %r"
-            % (question["id"], claimed, owners, action))
+            "question %r says owners=%r; the table and the register say %r "
+            "for %r" % (question["id"], claimed, owners, action))
     if not owners:
         return {"released": action,
-                "reason": "no hold scopes %r; the action is the lane's" % (action,)}
-    hold = holds[0]
+                "reason": "%r is the lane's action in the closed table" % (action,)}
+    if not exact:
+        return None
+    hold = exact[0]
     source = question.get("authority_source")
     if not isinstance(source, str) or not source:
         return "ask_authority_missing", (
@@ -578,10 +632,51 @@ def _measurement_check(question, stores):
     return None
 
 
+KIND_FIELDS = {"decision": {"ruling"}, "authority": {"action"},
+               "step": {"step"}, "setting": {"setting"}, "sign-in": set()}
+AGENT_VERBS = ("git push", "push", "run tests", "run the suite", "commit",
+               "edit", "apply the patch", "run the build")
+OWNER_VERBS = ("merge into main", "merge to main", "mark done", "done",
+               "admit the sprint", "waive", "change the plan",
+               "change the setting", "security setting", "council")
+
+
+def _text_kind(text):
+    tokens = _normal_words(text)
+    for verb in AGENT_VERBS:
+        if all(part in tokens for part in verb.split()):
+            return "step"
+    for verb in OWNER_VERBS:
+        if all(part in tokens for part in verb.split()):
+            return "setting" if "setting" in verb else "authority"
+    return None
+
+
+def _kind_shape(question):
+    kind = question.get("kind")
+    allowed = KIND_FIELDS[kind]
+    for field in ("action", "step", "setting", "ruling"):
+        if field in question and field not in allowed:
+            right = next((name for name, fields in KIND_FIELDS.items()
+                          if field in fields), "decision")
+            return "ask_kind_mismatch", (
+                "question %r carries %r beside kind %r; the kind that carries "
+                "it is %r" % (question["id"], field, kind, right))
+    found = _text_kind(question["text"])
+    if found is not None and found != kind:
+        return "ask_kind_mismatch", (
+            "question %r reads as a %r question and is stated as %r"
+            % (question["id"], found, kind))
+    return None
+
+
 def _question_verdict(one, stores):
     kind = one.get("kind")
     if kind not in KINDS:
         return "ask_kind_missing", "question %r states no kind" % (one["id"],)
+    shape = _kind_shape(one)
+    if shape is not None:
+        return shape
     answered = _answered(one, stores)
     if answered is not None:
         return "ask_already_answered", (
@@ -659,10 +754,12 @@ def filter_ask(ask, stores, *, done_module=None, command_runner=None,
     recorded = []
     if record and kept:
         recorded = record_ask(stores, kept, ask_id=ask.get("ask_id"))
+    reminder = any(isinstance(one, dict) and one.get("repeat")
+                   for one in recorded)
     return {"ask": ask, "rendered": message, "blocker": blocker,
             "refused": refused, "released": released, "routed": routed,
-            "recorded": recorded, "nothing": not kept and blocker is None
-            and body is None}
+            "recorded": recorded, "reminder": reminder,
+            "nothing": not kept and blocker is None and body is None}
 
 
 def done_body(done, done_module=None):
@@ -786,14 +883,13 @@ def owner_command(command, sources, *, runner=None, token_runner=None):
                 "token %r does not match its source %r" % (name,
                                                            token.get("source")))
         values[name] = value
-    text = template
-    for name in PLACEHOLDER.findall(template):
-        if name not in values:
-            raise AskRefused("owner_command", "command_unsourced",
-                             "template placeholder %r has no sourced token"
-                             % (name,))
-    for name, value in values.items():
-        text = text.replace("{%s}" % name, value)
+    unresolved = [name for name in PLACEHOLDER.findall(template)
+                  if name not in values]
+    if unresolved:
+        raise AskRefused("owner_command", "command_unsourced",
+                         "template placeholder %r has no sourced token"
+                         % (unresolved[0],))
+    text = PLACEHOLDER.sub(lambda match: values[match.group(1)], template)
     if PLACEHOLDER.search(text):
         raise AskRefused("owner_command", "command_unsourced",
                          "an unresolved placeholder survives rendering")
@@ -807,18 +903,34 @@ def owner_command(command, sources, *, runner=None, token_runner=None):
         tokens_out = parse(text)
         if tokens_out is True:
             tokens_out = []
-        for token in tokens_out:
-            if _identifier(token) and token not in values.values():
-                raise AskRefused(
-                    "owner_command", "command_unsourced",
-                    "the command carries the identifier %r, which is typed in "
-                    "the template and read from no source" % (token,))
     else:
         for marker in ("$(", "|", ">&"):
             if marker in text:
                 raise AskRefused("owner_command", "command_cmd_syntax",
                                  "the owner's shell is cmd and the command "
                                  "carries PowerShell syntax (%r)" % (marker,))
+        tokens_out = re.findall(r'"[^"]*"|\S+', text)
+        tokens_out = [one.strip('"') for one in tokens_out]
+    for token in tokens_out:
+        if re.match(r"^[A-Z][a-zA-Z]+-[A-Z][a-zA-Z]+$", token) and \
+                shell == "cmd":
+            raise AskRefused(
+                "owner_command", "command_cmd_syntax",
+                "the owner's shell is cmd and %r is a PowerShell cmdlet"
+                % (token,))
+        value = token
+        if token.startswith("-") and "=" in token:
+            value = token.split("=", 1)[1]
+        if _identifier(token) and token not in values.values():
+            raise AskRefused(
+                "owner_command", "command_unsourced",
+                "the command carries the identifier %r, which is typed in the "
+                "template and read from no source" % (token,))
+        if value != token and _identifier(value) and value not in values.values():
+            raise AskRefused(
+                "owner_command", "command_unsourced",
+                "the option value %r is typed in the template and read from no "
+                "source" % (value,))
     command["rendered"] = text
     command["owner"] = owner
     return command

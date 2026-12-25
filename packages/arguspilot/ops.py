@@ -160,13 +160,15 @@ def init(state_root, *, config_path=None, db_path=None, holder="ops-init",
     return record
 
 
-def status(state_root, *, now=None, db_path=None):
-    return views.status(state_root, now=now, db_path=db_path)
+def status(state_root, *, now=None, db_path=None, spool_root=None):
+    return views.status(state_root, now=now, db_path=db_path,
+                        spool_root=spool_root)
 
 
-def doctor(state_root, *, now=None, db_path=None):
+def doctor(state_root, *, now=None, db_path=None, spool_root=None):
     """The status figures plus the evidence rows, each with its read time."""
-    answer = views.status(state_root, now=now, db_path=db_path)
+    answer = views.status(state_root, now=now, db_path=db_path,
+                          spool_root=spool_root)
     db = Path(db_path) if db_path else Path(state_root) / "control.db"
     rows = list(answer["rows"])
     try:
@@ -237,11 +239,13 @@ def submit(state_root, verb, *, sid=DEFAULT_SID, scope=None, ticket=None,
             "request_id": request.request_id, "path": str(path)}
 
 
-def export_evidence(state_root, *, out=None, now=None, db_path=None):
+def export_evidence(state_root, *, out=None, now=None, db_path=None,
+                    spool_root=None):
     """The ledger's own evidence rows plus the status, by id and hash."""
     root = _state(state_root)
     db = Path(db_path) if db_path else root / "control.db"
-    answer = views.status(root, now=now, db_path=db)
+    answer = views.status(root, now=now, db_path=db,
+                          spool_root=spool_root)
     try:
         ledger_rows = views.evidence(root, db_path=db)
     except views.ViewRefused as exc:
@@ -283,9 +287,11 @@ def main(argv=None):
             answer = init(args.state, config_path=args.config, db_path=args.db,
                           now=args.now)
         elif args.verb == "status":
-            answer = status(args.state, now=args.now, db_path=args.db)
+            answer = status(args.state, now=args.now, db_path=args.db,
+                            spool_root=args.spool)
         elif args.verb == "doctor":
-            answer = doctor(args.state, now=args.now, db_path=args.db)
+            answer = doctor(args.state, now=args.now, db_path=args.db,
+                            spool_root=args.spool)
         elif args.verb == "next":
             answer = next_action(args.state, sid=args.sid,
                                  tickets=_tickets(args.tickets),
@@ -296,7 +302,7 @@ def main(argv=None):
                                db_path=args.db, revision=args.revision)
         elif args.verb == "export-evidence":
             answer = export_evidence(args.state, out=args.out, now=args.now,
-                                     db_path=args.db)
+                                     db_path=args.db, spool_root=args.spool)
         else:
             answer = submit(args.state, args.verb, sid=args.sid,
                             scope=args.scope, ticket=args.ticket,

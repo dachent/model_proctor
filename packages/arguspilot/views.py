@@ -145,7 +145,7 @@ def _one(conn, sql, args=()):
     return conn.execute(sql, args).fetchone()
 
 
-def _status_rows(root, db, now):
+def _status_rows(root, db, now, spool_root=None):
     rows = []
     conn = _open(db)
     try:
@@ -171,7 +171,7 @@ def _status_rows(root, db, now):
                            "WHERE state IN ('held','active','pending')")["n"]
         rows.append(_row("open_holds", "holds still held", OK, value=holds))
         unknown = _one(conn, "SELECT COUNT(*) AS n FROM remote_write_intents "
-                             "WHERE state IN ('INTENDED','WRITTEN','OUTCOME_UNKNOWN')")["n"]
+                             "WHERE state='OUTCOME_UNKNOWN'")["n"]
         rows.append(_row("outcome_unknown", "open OUTCOME_UNKNOWN rows", OK,
                          value=unknown))
         held = _one(conn, "SELECT COUNT(*) AS n FROM leases "
@@ -207,11 +207,13 @@ def _status_rows(root, db, now):
             rows.append(_row("governor_restarts", "governor restarts", OK,
                              value=restarts["n"]))
         requests = _one(conn, "SELECT COUNT(*) AS n FROM remote_write_intents "
-                              "WHERE created_at >= datetime('now','-1 hour')")
+                              "WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%S', "
+                              "'now','-1 hour')")
         rows.append(_row("code_host_requests", "code-host requests (last hour)",
                          OK, value=requests["n"]))
         replies = _one(conn, "SELECT COUNT(*) AS n FROM events "
-                             "WHERE entity_type='code_host_429'")
+                             "WHERE entity_type='code_host_429' AND at >= "
+                             "strftime('%Y-%m-%dT%H:%M:%S','now','-1 hour')")
         if replies["n"] == 0:
             rows.append(_row("code_host_429", "code-host 429 replies (last "
                              "hour)", NOT_RECORDED, why="no 429 event",
@@ -223,7 +225,7 @@ def _status_rows(root, db, now):
         conn.close()
         raise ViewRefused("status", "store_unreadable", str(exc)) from None
     conn.close()
-    spool = Path(root) / "spool"
+    spool = Path(spool_root) if spool_root else Path(root) / "spool"
     if spool.is_dir():
         stamps = []
         failed = 0
@@ -270,13 +272,13 @@ def _status_rows(root, db, now):
     return rows
 
 
-def status(state_root, now=None, db_path=None):
+def status(state_root, now=None, db_path=None, spool_root=None):
     """Every figure from the store or the file that holds it."""
     reference = _now(now)
     root = Path(state_root)
     db = Path(db_path) if db_path else root / "control.db"
     try:
-        rows = _status_rows(root, db, reference)
+        rows = _status_rows(root, db, reference, spool_root=spool_root)
         snapshot = state_service.read_snapshot(
             root, now=reference.replace(tzinfo=None).strftime("%Y-%m-%dT%H:%M:%S"))
         snap = {"stale": bool(snapshot.stale), "reason": snapshot.reason,
@@ -286,7 +288,8 @@ def status(state_root, now=None, db_path=None):
                                                "reason": exc.code},
                 "rows": [_row(name, label, UNREADABLE, why=exc.detail,
                               step=step) for name, label, _b, step in SOURCES]}
-    return {"schema": SCHEMA, "snapshot": snap, "rows": rows}
+    return {"schema": SCHEMA, "snapshot": snap, "rows": rows,
+            "read_at": reference.strftime("%Y-%m-%dT%H:%M:%S")}
 
 
 def render_status(answer):
@@ -299,18 +302,25 @@ def render_status(answer):
     else:
         lines.append("SNAPSHOT: OK tick %s at %s"
                      % (snap.get("tick"), snap.get("tick_at")))
+    read_at = answer.get("read_at") or "unread"
     for row in answer["rows"]:
+        when = row.get("at") or read_at
         if row["state"] == OK:
-            lines.append("%s: %s" % (row["label"], row.get("value")))
+            age = row.get("age")
+            lines.append("%s: %s (read %s%s)"
+                         % (row["label"], row.get("value"), when,
+                            "; age %ds" % int(age) if age is not None else ""))
         elif row["state"] == STALE:
-            lines.append("%s: STALE %s (%s)" % (row["label"], row.get("value"),
-                                                row.get("why")))
+            lines.append("%s: STALE %s (%s; read %s)"
+                         % (row["label"], row.get("value"), row.get("why"),
+                            when))
         elif row["state"] == NOT_RECORDED:
-            lines.append("%s: NOT_RECORDED (no step records it yet; seam %s)"
-                         % (row["label"], row.get("step")))
+            lines.append("%s: NOT_RECORDED (no step records it yet; seam %s; "
+                         "read %s)" % (row["label"], row.get("step"), when))
         else:
-            lines.append("%s: %s (%s)" % (row["label"], row["state"],
-                                          row.get("why") or "unreadable"))
+            lines.append("%s: %s (%s; read %s)"
+                         % (row["label"], row["state"],
+                            row.get("why") or "unreadable", when))
     return "\n".join(lines) + "\n"
 
 

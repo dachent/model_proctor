@@ -86,6 +86,41 @@ class Status(Base):
         self.assertIn("older than 60s", self.row(answer, "last_tick")["why"])
 
 
+    def test_the_last_hour_counts_and_outcome_unknown_are_exact(self):
+        from datetime import datetime, timedelta
+
+        now = datetime.utcnow()
+        fresh = now.strftime("%Y-%m-%dT%H:%M:%S")
+        old = (now - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%S")
+        for number, stamp, state in ((1, fresh, "OUTCOME_UNKNOWN"),
+                                     (2, fresh, "INTENDED"),
+                                     (3, old, "INTENDED")):
+            self.conn.execute(
+                "INSERT INTO remote_write_intents(intent_id, key, kind, state, "
+                "target, key_placement, body_hash, created_by, created_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
+                ("i%d" % number, "bvh:%d" % number, "comment", state, "t",
+                 "body", "a" * 64, "governor", stamp))
+        self.conn.commit()
+        answer = views.status(self.root, now=now.isoformat())
+        rows = {one["name"]: one for one in answer["rows"]}
+        self.assertEqual(rows["outcome_unknown"]["value"], 1)
+        self.assertEqual(rows["code_host_requests"]["value"], 2)
+        self.assertIn("read ", views.render_status(answer))
+
+    def test_the_spool_folder_is_the_one_named_not_state_slash_spool(self):
+        other = Path(self.tmp.name) / "other-spool"
+        other.mkdir()
+        answer = views.status(self.root, now="2026-12-25T10:00:00",
+                              spool_root=other)
+        rows = {one["name"]: one for one in answer["rows"]}
+        self.assertEqual(rows["spool_oldest"]["state"], "OK")
+        (self.root / "spool").rmdir()
+        answer = views.status(self.root, now="2026-12-25T10:00:00")
+        rows = {one["name"]: one for one in answer["rows"]}
+        self.assertEqual(rows["spool_oldest"]["state"], "UNREADABLE")
+
+
 class Eta(Base):
     def test_eta_comes_from_finished_runs_and_has_no_file_basis(self):
         empty = views.eta(self.root, 2)

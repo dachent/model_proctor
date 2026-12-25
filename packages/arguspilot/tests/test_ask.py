@@ -182,7 +182,8 @@ class Filter(Base):
                           step={"what": "run it", "tool": "run_tests"})]),
             self.stores())
         self.assertIn("QUESTION q-good", out["rendered"])
-        self.assertIn("REFUSED q-bad: ask_agent_can_do", out["rendered"])
+        self.assertNotIn("REFUSED", out["rendered"])
+        self.assertEqual(out["refused"][0]["id"], "q-bad")
 
     def test_a_question_without_kind_is_refused(self):
         out = ask.filter_ask(self.ask([{"id": "q", "text": "t",
@@ -193,7 +194,7 @@ class Filter(Base):
 class Authority(Base):
     def place(self):
         return self.register.place_hold(
-            "merge", "the owner merges", "github:comment:101",
+            "merge into main", "the owner merges", "github:comment:101",
             [ifc.HoldPredicate("ticket_status", ticket_key="TIKE-1",
                                ticket_state="DONE")])
 
@@ -201,7 +202,7 @@ class Authority(Base):
         hold = self.place()
         out = ask.filter_ask(self.ask([self.question(
             kind="authority", text="May the lane merge it?",
-            options=["yes", "no"], action="merge", owners=True,
+            options=["yes", "no"], action="merge into main", owners=True,
             authority_source="github:comment:101")]), self.stores())
         self.assertEqual(out["refused"], [])
         still = [one for one in self.register.holds() if one.hold_id == hold.hold_id]
@@ -215,7 +216,7 @@ class Authority(Base):
         self.place()
         out = ask.filter_ask(self.ask([self.question(
             kind="authority", text="May the lane merge it?",
-            options=["yes", "no"], action="merge", owners=False,
+            options=["yes", "no"], action="merge into main", owners=False,
             authority_source="github:comment:101")]), self.stores())
         self.assertEqual(out["refused"][0]["code"], "ask_fact_disagrees")
         self.assertIn("owners", out["refused"][0]["detail"])
@@ -378,3 +379,94 @@ class RealGovernor(Base):
         rows = stores["connection"].execute(
             "SELECT COUNT(*) FROM events WHERE entity_type='ask'").fetchone()[0]
         self.assertEqual(rows, 1)
+
+
+class Review2(Base):
+    def test_the_owners_mandate_holds_without_a_hold(self):
+        out = ask.filter_ask(self.ask([self.question(
+            kind="authority", text="Move the ticket to Done.",
+            options=["yes", "no"], action="move the ticket to done")]),
+            self.stores())
+        self.assertEqual(out["refused"], [])
+        self.assertIn("QUESTION q-1", out["rendered"])
+
+    def test_an_unknown_action_is_refused_never_released(self):
+        out = ask.filter_ask(self.ask([self.question(
+            kind="authority", text="Teleport the ticket.",
+            options=["yes", "no"], action="teleport")]), self.stores())
+        self.assertEqual(out["refused"][0]["code"], "ask_action_unknown")
+
+    def test_a_hold_of_another_scope_owns_nothing(self):
+        self.register.place_hold(
+            "merge", "unrelated", "github:comment:101",
+            [ifc.HoldPredicate("ticket_status", ticket_key="TIKE-1",
+                               ticket_state="DONE")])
+        out = ask.filter_ask(self.ask([self.question(
+            kind="authority", text="May the lane code it?",
+            options=["yes", "no"], action="code")]), self.stores())
+        self.assertEqual(out["released"][0]["released"], "code")
+
+    def test_a_verb_under_the_wrong_kind_is_refused_by_kind(self):
+        for question, code in (
+                (self.question(text="Please run git push for me."),
+                 "ask_kind_mismatch"),
+                (self.question(text="Shall I merge into main now?"),
+                 "ask_kind_mismatch"),
+                (self.question(kind="decision", action="code",
+                               text="May it code?"), "ask_kind_mismatch")):
+            out = ask.filter_ask(self.ask([question]), self.stores())
+            self.assertEqual(out["refused"][0]["code"], code, question)
+
+    def test_an_id_alone_is_not_an_answer(self):
+        stores = self.stores()
+        ask.record_answer(stores, subject="OTHER", text="different words")
+        out = ask.filter_ask(self.ask([self.question()]), stores)
+        self.assertEqual(out["refused"], [])
+
+    def test_a_repeat_of_an_open_ask_is_a_reminder_not_a_fault(self):
+        stores = self.stores()
+        first = ask.filter_ask(self.ask(), stores)
+        self.assertFalse(first["reminder"])
+        second = ask.filter_ask(self.ask(), stores)
+        self.assertTrue(second["reminder"])
+        self.assertIn("QUESTION q-1", second["rendered"])
+        rows = stores["connection"].execute(
+            "SELECT COUNT(*) FROM events WHERE entity_type='ask'").fetchone()[0]
+        self.assertEqual(rows, 1)
+
+    def test_refused_questions_are_not_in_the_owners_message(self):
+        out = ask.filter_ask(self.ask([
+            self.question(id="a"),
+            self.question(id="b", kind="step", text="Run it.",
+                          options=["yes", "no"],
+                          step={"what": "run it", "tool": "run_tests"})]),
+            self.stores())
+        self.assertNotIn("REFUSED", out["rendered"])
+        self.assertIn("QUESTION a", out["rendered"])
+        self.assertNotIn("QUESTION b", out["rendered"])
+        self.assertEqual(out["refused"][0]["id"], "b")
+
+    def test_a_cmd_shell_refuses_a_cmdlet_and_a_typed_option_value(self):
+        for command in (
+                {"template": "Get-ChildItem {p}",
+                 "tokens": {"p": {"value": "C:\drop",
+                                  "source": {"kind": "config", "key": "p"}}},
+                 "owner": {"shell": "cmd"}},
+                {"template": "run --repo=acme-typed/x",
+                 "tokens": {}, "owner": {"shell": "cmd"}}):
+            with self.assertRaises(ask.AskRefused) as caught:
+                ask.owner_command(command,
+                                  {"config": {"p": "C:\drop"}})
+            self.assertEqual(caught.exception.code, "command_cmd_syntax"
+                             if "Get-ChildItem" in command["template"]
+                             else "command_unsourced")
+
+    def test_placeholder_values_are_expanded_once(self):
+        command = {"template": "echo {outer}",
+                   "tokens": {"outer": {"value": "{inner}",
+                                        "source": {"kind": "config",
+                                                   "key": "outer"}}},
+                   "owner": {"shell": "cmd"}}
+        with self.assertRaises(ask.AskRefused) as caught:
+            ask.owner_command(command, {"config": {"outer": "{inner}"}})
+        self.assertEqual(caught.exception.code, "command_unsourced")

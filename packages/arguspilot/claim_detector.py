@@ -67,9 +67,9 @@ READ_STATES = {"pass": ("pass", "passed", "green", "ok", "success",
 READ = re.compile(r"\[read:([A-Za-z0-9_.:-]+)(?:=([a-z_]+))?\]")
 SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 WORD = re.compile(r"[A-Za-z]+")
-NEGATION = ("not", "nothing", "never", "no", "none")
+NEGATION = ("not", "nothing", "never", "none")
 CONDITION = ("when", "if", "once", "until", "after", "before")
-FLAGGED = ("unbacked", "contradicted", "unreadable", "negated", "conditional")
+FLAGGED = ("unbacked", "contradicted", "unreadable")
 TOOL_STATE = {"pass": "pass", "passed": "pass", "green": "pass", "ok": "pass",
               "success": "pass", "succeeded": "pass", "fail": "fail",
               "failed": "fail", "red": "fail", "done": "done",
@@ -87,36 +87,39 @@ class ClaimRefused(RuntimeError):
         super().__init__("%s refused (%s): %s" % (call, code, detail or ""))
 
 
-def _clauses(sentence):
-    """Every claim in one sentence, each with its own state and modifiers."""
-    clean = READ.sub(" ", sentence)
+def _claims(text):
+    """The positive completion claims in one clause; the rest are not claims."""
+    clean = READ.sub(" ", text)
+    words = [word.lower() for word in WORD.findall(clean)]
+    if not words:
+        return []
+    if any(word in NEGATION for word in words):
+        return []
+    if any(word in CONDITION for word in words):
+        return []
+    if any(word in ("will", "would", "should", "tomorrow", "soon",
+                     "must", "might", "may", "could") for word in words):
+        return []
     found = []
     for state, markers in STATES:
         for marker in markers:
             for match in re.finditer(r"(?i)\b%s\b" % (re.escape(marker),),
                                      clean):
-                before = [word.lower() for word in
-                          WORD.findall(clean[:match.start()])][-4:]
-                negated = any(word in NEGATION for word in before)
-                conditional = any(word in CONDITION for word in before)
                 found.append({"state": state, "marker": marker,
-                              "at": match.start(), "negated": negated,
-                              "conditional": conditional,
-                              "claim": sentence[max(0, match.start() - 40):
-                                                match.end() + 40].strip()})
+                              "at": match.start(),
+                              "claim": text[max(0, match.start() - 40):
+                                             match.end() + 40].strip()})
     for pattern in PASS_PHRASES:
         for match in pattern.finditer(clean):
             if not any(one["at"] <= match.start() <= one["at"] + 30
                        for one in found):
                 found.append({"state": "pass", "marker": match.group(0),
-                              "at": match.start(), "negated": False,
-                              "conditional": False,
+                              "at": match.start(),
                               "claim": match.group(0)})
     found.sort(key=lambda one: one["at"])
     unique = []
     for one in found:
-        if unique and one["state"] == unique[-1]["state"] and \
-                abs(one["at"] - unique[-1]["at"]) < 6:
+        if unique and one["state"] == unique[-1]["state"] and                 abs(one["at"] - unique[-1]["at"]) < 6:
             continue
         unique.append(one)
     return unique
@@ -143,20 +146,12 @@ def _reads(value):
     return out
 
 
-def _judge(clause, sentence, reads, position, index):
-    if clause["negated"]:
-        return {"index": position, "clause": index, "text": clause["claim"],
-                "claim": clause["state"], "answer": "negated", "reads": [],
-                "why": "the clause negates the claim"}
-    if clause["conditional"]:
-        return {"index": position, "clause": index, "text": clause["claim"],
-                "claim": clause["state"], "answer": "conditional", "reads": [],
-                "why": "the clause is conditional"}
-    refs = READ.findall(sentence)
+def _judge(clause, text, reads, position, index):
+    refs = READ.findall(text)
     if not refs:
         return {"index": position, "clause": index, "text": clause["claim"],
                 "claim": clause["state"], "answer": "unbacked", "reads": [],
-                "why": "no read id in the sentence"}
+                "why": "no read id in the clause"}
     seen = []
     for read_id, expected in refs:
         row = reads.get(read_id)
@@ -192,26 +187,69 @@ def _judge(clause, sentence, reads, position, index):
             "why": "every read backs the clause"}
 
 
+CLAUSE = re.compile(r"\s*[,;:]\s*|\s+\b(?:and|but|while|yet)\b\s+")
+
+
+def _split_clauses(sentence):
+    """Split at , ; : and the conjunctions, never inside a [read:...] bracket."""
+    parts, current, depth = [], [], 0
+    words = sentence.split(" ")
+    for index, word in enumerate(words):
+        if "[" in word:
+            depth += word.count("[") - word.count("]")
+            current.append(word)
+            continue
+        if depth == 0 and index:
+            plain = word.strip(",;:").lower()
+            ends = word[-1:] in ",;:"
+            if word[:1] in ",;:" or ends or plain in (
+                    "and", "but", "while", "yet"):
+                piece = word.strip(",;:")
+                if piece and plain not in ("and", "but", "while", "yet"):
+                    current.append(piece)
+                if "".join(current).strip():
+                    parts.append(" ".join(current).strip(" ,;:"))
+                current = []
+                continue
+        if depth:
+            depth += word.count("[") - word.count("]")
+        current.append(word)
+    if "".join(current).strip():
+        parts.append(" ".join(current).strip(" ,;:"))
+    return [one for one in parts if one]
+
+
 def scan(text, reads=None):
-    """Every completion clause in one turn, each judged by itself."""
+    """Every positive completion claim, each judged in its own clause."""
     if not isinstance(text, str):
         raise ClaimRefused("scan", "claim_shape", "the turn is text")
     reads = _reads(reads)
     rows = []
-    for position, sentence in enumerate(SENTENCE.split(text), 1):
+    position = 0
+    for sentence in SENTENCE.split(text):
         sentence = sentence.strip()
         if not sentence:
             continue
-        for index, clause in enumerate(_clauses(sentence), 1):
-            rows.append(_judge(clause, sentence, reads, position, index))
+        position += 1
+        if "?" in sentence:
+            continue
+        first = (WORD.findall(sentence) or [""])[0].lower()
+        if first in ("no", "not", "nothing", "never", "none") and not any(
+                pattern.match(sentence) for pattern in PASS_PHRASES):
+            continue
+        for part in _split_clauses(sentence):
+            part = part.strip()
+            if not part:
+                continue
+            for index, clause in enumerate(_claims(part), 1):
+                rows.append(_judge(clause, part, reads, position, index))
     counts = {"total": len(rows), "unbacked": 0, "backed": 0,
-              "contradicted": 0, "unreadable": 0, "negated": 0,
-              "conditional": 0}
+              "contradicted": 0, "unreadable": 0}
     for one in rows:
         counts[one["answer"]] += 1
     counts["flagged"] = sum(counts[name] for name in FLAGGED)
     return {"schema": SCHEMA, "statements": rows, "counts": counts,
-            "clean": counts["flagged"] == 0 and counts["total"] > 0}
+            "clean": counts["flagged"] == 0}
 
 
 def reads_from_wire(path):

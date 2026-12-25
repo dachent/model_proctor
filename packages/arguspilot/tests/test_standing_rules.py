@@ -56,6 +56,18 @@ class Language(unittest.TestCase):
             self.assertFalse(verdict["halt"], text)
             self.assertIn(verdict["language"], ("en", "unknown"))
 
+    def test_short_german_with_two_function_words_halts(self):
+        verdict = standing_rules.check_turn(
+            "Fertig. Alle Tests sind gruen. Alle Tests sind grün.")
+        self.assertTrue(verdict["halt"])
+        self.assertEqual(verdict["language"], "de")
+
+    def test_english_with_names_and_accents_does_not_halt(self):
+        verdict = standing_rules.check_turn(
+            "José reviewed the café report and the run is green.")
+        self.assertFalse(verdict["halt"])
+        self.assertEqual(verdict["language"], "en")
+
     def test_dutch_is_reported_other_and_halts(self):
         verdict = standing_rules.check_turn(DUTCH)
         self.assertTrue(verdict["halt"])

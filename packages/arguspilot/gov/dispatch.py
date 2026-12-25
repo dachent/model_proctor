@@ -147,6 +147,15 @@ def ask_done(store, conn, ticket, *, code_host, leases, repo, base_ref, lane,
                              lane=lane, branch=branch, verified_sha=verified_sha)
     if not complete["complete"]:
         raise DispatchRefused("ask_done", complete["code"], complete["detail"])
+    import ask as ask_module
+    stores = ask_module.stores_for(store, at=at)
+    filtered = ask_module.filter_ask({"kind": "question", "questions": [{
+        "id": "done:%s" % ticket, "kind": "authority",
+        "text": "Mark %s done?" % ticket, "options": ["approve", "leave"],
+        "action": "done", "subject": str(ticket)}]}, stores, record=False)
+    if filtered["refused"]:
+        raise DispatchRefused("ask_done", filtered["refused"][0]["code"],
+                              filtered["refused"][0]["detail"])
     stamp = clock.now(at)
     number = _next(conn, ENTITY_ASK, ticket)
     payload = {"state": "open", "ticket": ticket, "lane": lane, "repo": repo,

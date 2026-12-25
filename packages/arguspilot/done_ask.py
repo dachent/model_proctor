@@ -496,6 +496,13 @@ class DoneGate:
                 "the answer names another record's hash, so it is an answer to "
                 "an earlier ask: a new record needs a new line (CLO-1 R11)")
         self._after(matches[0], comments, ticket, record_hash)
+        try:
+            import ask as ask_module
+            ask_module.record_answer(
+                ask_module.stores_for(self._ledger, self._register),
+                subject=str(ticket), text=source_id)
+        except Exception:                            # noqa: BLE001
+            pass
         return matches[0]
 
     def _after(self, act_comment, comments, ticket, record_hash):
