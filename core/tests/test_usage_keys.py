@@ -59,7 +59,8 @@ class UsageKeysTest(unittest.TestCase):
         result = schema.upgrade_with_copy(old)
         self.addCleanup(lambda: os.path.exists(result.new_path)
                         and os.unlink(result.new_path))
-        self.assertEqual((result.version_from, result.version_to), (1, 2))
+        self.assertEqual((result.version_from, result.version_to),
+                         (1, schema.CONTROL_VERSION))
         self.assertEqual(old.read_bytes(), before, "the original was rewritten")
         upgraded = sqlite3.connect(result.new_path)
         self.addCleanup(upgraded.close)

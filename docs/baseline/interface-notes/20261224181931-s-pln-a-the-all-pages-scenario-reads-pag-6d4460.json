@@ -1,0 +1,11 @@
+{
+  "at": "2026-12-24T18:19:31",
+  "consumer_tests": [],
+  "definitions": {
+    "suite:contract": "8052aa420f295a3db06fa9f21b2afe6183a97763f8908cdfa5633ea46c0a3f45"
+  },
+  "hash": "4b3ea5b3ce67248b8e6887eb8969402ec8946b5a7ffe030445c4ded32f960794",
+  "lead": "lead session, 2026-12-24 (paging ruling)",
+  "reason": "S-PLN-A: the all-pages scenario reads page/page_size to an empty page (lead ruling)",
+  "removed": []
+}

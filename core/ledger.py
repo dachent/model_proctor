@@ -932,6 +932,68 @@ class Ledger:
                           run_id))
             return made
 
+    def bind_run(self, conn, run_id, session_id, branch, expected_revision,
+                 at=""):
+        """Bind a run to its session and its ticket's branch (S6-A review 2, B4).
+
+        One place writes the two facts a close reads: `runs.session_id` and
+        `tickets.branch`. The dispatch (S7a-B) calls this when it binds a session
+        to a run; no caller supplies either column by raw SQL.
+
+        A run is bound once. The same session and branch again is the same fact
+        and is answered with the run as it stands; a **different** session or
+        branch on a run that already has one is `illegal_transition` — a run that
+        moved to another session is another run, and a branch that moved under a
+        run would make every closure record issued for it a lie. The session is
+        compared without case and without surrounding space, the way the lease
+        store compares a session; the branch is compared exactly, as git spells
+        it. `expected_revision` is the run's, compared inside the unit.
+        """
+        at = _clock(at)
+        _check_text("bind_run", "run", run_id, required=True)
+        _check_text("bind_run", "session", session_id, required=True)
+        _check_text("bind_run", "branch", branch, required=True)
+        _check_int("bind_run", "expected_revision", expected_revision)
+        if not branch.strip():
+            _refuse("bind_run", ifc.ARGUMENT_MISSING,
+                    "a branch is a name, not empty text")
+        with _Unit(conn):
+            row = self._row(conn, "runs", "id", run_id)
+            if row is None:
+                _refuse("bind_run", ifc.ARGUMENT_MISSING, f"no run {run_id!r}")
+            ticket = self._row(conn, "tickets", "key", row["ticket_key"])
+            if ticket is None:
+                _refuse("bind_run", ifc.ARGUMENT_MISSING,
+                        f"run {run_id!r} has no ticket to bind")
+            held_session = (row["session_id"] or "").strip()
+            held_branch = (ticket["branch"] or "").strip()
+            if held_session and held_session.casefold() != session_id.strip().casefold():
+                _refuse("bind_run", ifc.ILLEGAL_TRANSITION,
+                        f"run {run_id!r} is bound to session {held_session!r}, "
+                        f"not {session_id!r}: a run that moved is another run")
+            if held_branch and held_branch != branch:
+                _refuse("bind_run", ifc.ILLEGAL_TRANSITION,
+                        f"run {run_id!r} is bound to branch {held_branch!r}, "
+                        f"not {branch!r}")
+            current = self.current_revision(conn, "run", run_id)
+            if expected_revision != current:
+                _refuse("bind_run", ifc.STALE_REVISION,
+                        f"expected {expected_revision}, current {current} for "
+                        f"run {run_id}")
+            if held_session and held_branch:
+                return self._row(conn, "runs", "id", run_id)
+            conn.execute("UPDATE runs SET session_id=? WHERE id=?",
+                         (session_id.strip(), run_id))
+            conn.execute("UPDATE tickets SET branch=? WHERE key=?",
+                         (branch, row["ticket_key"]))
+            self.append(conn, ifc.Event(
+                event_id=self._event_id("run", run_id, "bind", current + 1),
+                kind="note", entity_type="run", entity_id=run_id, at=at,
+                ticket_key=row["ticket_key"],
+                payload={"session_id": session_id.strip(), "branch": branch}),
+                current)
+            return self._row(conn, "runs", "id", run_id)
+
     def record_attempt(self, conn, attempt_id, run_id, seq, state, at="",
                        reason=None):
         at = _clock(at)

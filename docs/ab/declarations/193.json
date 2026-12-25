@@ -1,0 +1,438 @@
+[
+  {
+    "test": "core/tests/adapter_doubles.py",
+    "kind": "changed"
+  },
+  {
+    "test": "core/tests/fakes/fake_code_host.py",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/fakes/fake_tracker.py",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/fakes/honest_tracker.py",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_backup_recipe.py",
+    "kind": "changed"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py",
+    "kind": "changed"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_no_fake_import.py",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_outbound_gate.py",
+    "kind": "changed"
+  },
+  {
+    "test": "core/tests/test_remote_writes.py",
+    "kind": "changed"
+  },
+  {
+    "test": "core/tests/test_state_schema.py",
+    "kind": "changed"
+  },
+  {
+    "test": "core/tests/test_usage_keys.py",
+    "kind": "changed"
+  },
+  {
+    "test": "core/tests/test_backup_recipe.py::RebuildQuotedName.test_a_create_that_names_no_table_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_backup_recipe.py::RebuildQuotedName.test_a_quoted_and_a_plain_name_both_rebuild",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_board_paged_before_it_is_filtered_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_board_that_judges_readiness_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_board_that_loses_the_state_or_the_dependencies_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_field_write_that_lies_about_what_it_wrote_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_first_publish_that_keeps_no_locator_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_fixture_with_no_cycle_fails_instead_of_skipping",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_fixture_with_no_gap_fails_instead_of_proving_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_fractional_time_is_a_time",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_host_settings_read_of_an_empty_list_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_host_that_states_zero_approvals_as_present_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_link_the_wrong_way_round_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_missing_or_empty_seed_fails_and_names_it",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_note_left_behind_by_a_refused_write_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_page_that_adds_nothing_new_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_page_that_loses_its_tail_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_pattern_answered_as_the_strongest_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_read_that_never_ends_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_run_reported_twice_with_two_times_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_run_time_that_is_not_a_date_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_second_publish_that_keeps_the_old_digest_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_settings_read_that_drops_a_name_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_settings_read_that_invents_a_state_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_a_short_page_is_not_the_end_of_the_read",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_an_adapter_that_hides_a_cycle_member_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_an_adapter_that_ignores_page_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_an_answer_for_another_key_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_an_unknown_ticket_answered_as_an_empty_home_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_an_unreadable_link_answered_as_free_fails",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::ReadinessSettingsAndReplayTest.test_the_suite_holds_a_case_and_a_scenario_for_each_new_method",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::SentencesTest.test_every_number_in_the_text_has_a_scenario",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::SentencesTest.test_every_number_names_a_scenario_that_exists",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_contract_suite.py::SentencesTest.test_every_number_names_a_wrong_adapter_in_the_step_document",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Board.test_a_page_below_one_or_a_size_below_one_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Board.test_every_page_of_the_board_is_read_until_an_empty_one",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Board.test_the_filter_runs_before_the_paging",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Board.test_the_server_caps_the_page_size_and_a_short_page_is_not_the_end",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Cycle.test_the_link_is_in_both_directions_and_both_are_offered",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::FieldWrite.test_a_field_the_adapter_will_not_write_is_refused_by_name",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::FieldWrite.test_a_spent_key_is_refused_and_the_first_write_is_returned",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::FieldWrite.test_a_stale_version_is_refused_and_writes_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::FieldWrite.test_an_unknown_ticket_is_refused_not_an_empty_field",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::FieldWrite.test_the_field_holds_the_value_and_the_key_lives_in_a_note",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::HonestTwin.test_the_honest_twin_keeps_the_behaviours_that_were_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::HonestTwin.test_the_honest_twin_passes_the_whole_suite",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::HostPins.test_a_merge_moves_the_base_and_happens_once",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::HostPins.test_a_push_to_the_head_makes_an_old_head_unmergeable",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::HostPins.test_a_second_pr_merges_on_the_base_the_first_left",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::HostPins.test_an_approval_is_of_a_head_and_shows_in_the_pr",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::HostPins.test_compare_counts_the_commits_between",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::HostPins.test_one_key_one_pull_request",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::NotInTheProduct.test_the_entry_point_loads_an_adapter_by_path_only",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Plans.test_a_planless_home_is_an_answer_and_a_first_publish_uses_it",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Plans.test_an_unknown_ticket_is_adapter_unknown_and_not_an_empty_home",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_a_constructor_that_raises_is_one_refusal_without_a_traceback",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_a_directory_is_not_an_adapter",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_a_file_that_exits_while_it_is_imported_is_one_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_a_file_that_is_not_there_is_adapter_unknown",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_a_name_that_is_not_a_frozen_interface_is_argument_missing",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_a_skip_is_a_failure",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_a_spec_with_no_attribute_is_argument_missing",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_an_adapter_that_fails_the_suite_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_an_attribute_that_is_not_callable_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_an_attribute_that_is_not_there_is_adapter_unknown",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_every_failing_point_is_named_not_only_the_first",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_the_cli_names_its_code_and_exits_non_zero",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_the_cli_passes_the_shipped_fake",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_the_cli_refuses_its_own_wrong_shape_with_a_code",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_the_entry_point_runs_as_it_ships",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Refusals.test_two_runs_of_the_entry_point_answer_the_same",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Runs.test_a_run_the_host_says_nothing_about_state_none",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Runs.test_two_runs_of_one_commit_keep_their_order_and_their_z",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Settings.test_a_ref_the_host_does_not_know_is_refused_not_unfettered",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Settings.test_a_rule_with_no_effect_is_stated_absent",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Settings.test_a_setting_whose_outcome_is_not_shown_reads_unknown",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Settings.test_the_done_category_is_named_status_by_status",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Settings.test_the_release_branch_has_its_own_restrictions",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Suite.test_the_fake_fills_the_seed_the_scenarios_read",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_fake_adapters.py::Suite.test_the_fake_passes_every_case",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_no_fake_import.py::Walker.test_no_product_module_reaches_a_fake",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_no_fake_import.py::Walker.test_the_fakes_live_under_the_test_tree_and_nowhere_else",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_no_fake_import.py::Walker.test_the_product_trees_are_the_ones_scanned",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_no_fake_import.py::Walker.test_the_walker_sees_a_fake_import",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_outbound_gate.py::FieldWriteThroughRemoteWriterTest.test_a_field_write_lands_once_and_a_lost_reply_settles_by_its_key",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_remote_writes.py::Round4Test.test_a_caller_that_hands_in_another_version_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_remote_writes.py::Round4Test.test_a_field_overwritten_by_another_is_a_settled_end_never_sent_again",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_remote_writes.py::Round4Test.test_a_field_taken_without_our_note_is_a_settled_conflict",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_remote_writes.py::Round4Test.test_a_field_write_that_landed_before_its_note_is_landed",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_remote_writes.py::Round4Test.test_a_kill_between_the_note_and_the_row_posts_no_second_note",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_remote_writes.py::Round4Test.test_a_landed_field_write_without_its_note_gets_the_note_once",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_remote_writes.py::Round4Test.test_a_status_write_reads_the_listing_before_calling_it_absent",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_remote_writes.py::Round4Test.test_a_transition_that_landed_while_the_search_lags_is_sent_once",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_state_schema.py::FieldWriteMigrationTest.test_a_store_of_the_version_before_is_refused_not_read_as_this_one",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_state_schema.py::FieldWriteMigrationTest.test_a_store_of_the_version_before_is_upgraded_by_copy",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_state_schema.py::FieldWriteMigrationTest.test_the_new_kind_is_in_the_vocabulary_and_an_unknown_one_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_state_schema.py::VersionTest.test_a_file_that_is_not_a_database_leaves_no_connection_open",
+    "kind": "added"
+  }
+]

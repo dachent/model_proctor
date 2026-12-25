@@ -1,0 +1,714 @@
+[
+  {
+    "test": "core/tests/ab_acceptance_lib.py",
+    "kind": "changed"
+  },
+  {
+    "test": "core/tests/test_ab_refusals.py",
+    "kind": "changed"
+  },
+  {
+    "test": "core/tests/test_replay_suite.py",
+    "kind": "changed"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/brief/body.md",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/brief/no-limits.md",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/count-corpus/count_rows.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/count-corpus/expected.json",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/count-corpus/rows.jsonl",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/count-corpus/wrong_category.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/count-corpus/wrong_contrary.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/count-corpus/wrong_duplicate.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/count-corpus/wrong_sum.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/launch/observed.mismatch.json",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/launch/observed.ok.json",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/launch/versions.lock.json",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/perf/claim_equal.json",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/perf/claim_ok.json",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/perf/claim_single.json",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/perf/time_pair.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/pipelines/control.record.json",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/pipelines/pipeline.main.json",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/pipelines/pipeline.pr-head.json",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/pipelines/run.claim.probe.json",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/pipelines/run.claim.proven.json",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/pipelines/run.clean.json",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/pipelines/run.closed.json",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/pipelines/run.failed.json",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/pipelines/run.pr.json",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/pipelines/run.warn.clean.json",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/pipelines/run.warn.corrupt.json",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/pipelines/scan.policy.json",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/pipelines/scan.unwired.json",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/replay/_corpus.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/replay/detectors.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/replay/detectors_dying.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/fixtures/run_lease/child.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_spec.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_verdict.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_brief.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_counts.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_launch_gate.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_perf_claim.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_publish_gate.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_replay_outputs.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_run_lease.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s10_exit.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s10_ordinary_run.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s10_steps.py",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_ab_refusals.py::Store.test_invalid_waiver_a_waiver_with_no_owner_source_before_any_write",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_ab_refusals.py::Store.test_invalid_waiver_the_spec_s_own_waiver_is_checked_too",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_replay_suite.py::Judgement.test_one_pure_judgement_of_eight_shapes",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_replay_suite.py::Sidecars.test_a_sidecar_of_another_shape_refuses_the_case",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_replay_suite.py::Sidecars.test_each_fixture_is_judged_with_its_own_sidecar",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_spec.py::Comparability.test_a_dirty_tree_is_refused_as_non_comparable",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_spec.py::Comparability.test_a_stale_a_gives_no_verdict",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_spec.py::LastRuns.test_last_runs_never_ended_well_is_named_before_the_sprint",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_spec.py::Policy.test_a_config_that_disables_ab_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_spec.py::Policy.test_a_tightened_policy_is_accepted",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_spec.py::Policy.test_an_unknown_key_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_spec.py::Policy.test_the_shipped_policy_is_accepted",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_spec.py::Preregistration.test_a_verdict_without_a_manifest_is_not_reportable",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_spec.py::Preregistration.test_the_answer_carries_no_verdict",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_spec.py::Preregistration.test_the_spec_it_accepts_is_the_one_the_compare_reads",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_spec.py::Shapes.test_a_host_file_that_cannot_be_read_is_a_counted_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_spec.py::Shapes.test_a_policy_or_a_spec_of_the_wrong_shape_is_refused_by_name",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_spec.py::SharedState.test_a_failed_restore_stops_b",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_verdict.py::Brief.test_the_pinned_summary_and_the_host_runs_are_printed_beside_it",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_verdict.py::Declarations.test_an_undeclared_changed_test_file_fails",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_verdict.py::Declarations.test_one_undeclared_change_still_fails",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_verdict.py::DoneAsk.test_a_pass_on_this_tree_closes_and_names_what_it_closed",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_verdict.py::DoneAsk.test_a_verdict_of_another_tree_does_not_close_this_one",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_verdict.py::DoneAsk.test_a_waiver_needs_an_owner_source",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_verdict.py::DoneAsk.test_an_incomplete_verdict_never_closes",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_verdict.py::DoneAsk.test_an_older_verdict_may_not_replace_the_newest",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_verdict.py::DoneAsk.test_one_waiver_does_not_cover_the_items_beside_it",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_verdict.py::DoneAsk.test_the_done_ask_is_refused_without_a_verdict_or_a_waiver",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_verdict.py::DoneAsk.test_the_newest_verdict_is_the_store_s_order_not_the_id_s_text",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_verdict.py::DoneAsk.test_the_store_name_the_shipped_command_writes_is_read_back",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_verdict.py::Host.test_a_failed_test_is_not_repeated",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_verdict.py::Host.test_a_lost_runner_is_incomplete_and_repeated",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_verdict.py::Host.test_a_rerun_after_a_fail_is_a_same_tree_flip",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_verdict.py::Planted.test_two_paths_one_missed_is_not_measured",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_verdict.py::Refusals.test_a_missing_record_and_a_missing_store_are_refused_by_name",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_verdict.py::Shipped.test_an_output_file_of_the_wrong_shape_is_named_not_crashed_on",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_verdict.py::Shipped.test_an_output_folder_that_is_not_there_is_refused_before_the_run",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_verdict.py::Shipped.test_every_shape_of_a_broken_record_is_one_typed_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_verdict.py::Shipped.test_every_wrong_shape_is_one_typed_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_verdict.py::Shipped.test_the_command_runs_as_it_ships",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_verdict.py::Verdict.test_a_declared_change_is_a_pass_at_exit_0",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_verdict.py::Verdict.test_no_output_change_when_nothing_moved",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_verdict.py::Verdict.test_not_measured_is_an_exit_3_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_ab_verdict.py::Waivers.test_an_unwaived_not_measured_item_fails",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_brief.py::Digest.test_a_brief_that_is_not_utf8_is_one_typed_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_brief.py::Digest.test_a_long_brief_arrives_whole_with_digest_output_and_limits",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_brief.py::Digest.test_crlf_and_lf_give_one_digest",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_brief.py::Digest.test_one_changed_byte_is_found",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_brief.py::Identity.test_two_same_named_sessions_get_distinct_briefs",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_brief.py::Parts.test_a_brief_without_its_parts_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_brief.py::Parts.test_a_header_that_cannot_be_written_is_refused_not_written_cut",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_brief.py::Parts.test_a_limit_reads_back_as_it_was_given",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_brief.py::Production.test_the_shipped_cli_writes_through_relative_paths",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_brief.py::Wrapper.test_a_batch_file_and_a_shell_are_refused_as_the_target",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_brief.py::Wrapper.test_bom_and_the_8191_character_window",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_counts.py::Contract.test_a_record_whose_total_disagrees_with_its_script_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_counts.py::Contract.test_a_record_with_a_total_and_no_split_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_counts.py::Contract.test_a_record_with_its_script_and_the_corpus_totals_is_registered",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_counts.py::Contract.test_a_script_that_does_not_answer_is_not_registered",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_counts.py::Contract.test_the_control_corpus_holds_a_duplicate_a_contrary_and_an_unclassifiable_row",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_counts.py::Registration.test_a_count_without_a_script_is_rejected",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_counts.py::Registration.test_a_script_that_mis_totals_the_corpus_is_not_registered",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_launch_gate.py::Config.test_an_empty_unreadable_or_odd_config_refuses",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_launch_gate.py::Config.test_every_wrong_shape_is_one_named_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_launch_gate.py::Credential.test_a_missing_credential_fails_before_launch",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_launch_gate.py::Refusal.test_a_missing_component_is_named_and_the_exit_is_documented",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_launch_gate.py::Shipped.test_the_gate_on_this_machine_is_a_report_not_a_crash",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_launch_gate.py::Shipped.test_the_shipped_config_passes_its_own_gate",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_launch_gate.py::Surfaces.test_an_enabled_surface_without_a_producer_refuses",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_perf_claim.py::Claim.test_a_claim_that_the_store_does_not_confirm_is_rejected",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_perf_claim.py::Claim.test_a_claim_without_a_paired_measurement_is_rejected",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_perf_claim.py::Claim.test_a_paired_claim_stands",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_perf_claim.py::Claim.test_a_wrong_shape_is_one_typed_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_perf_claim.py::Command.test_the_command_runs_as_it_ships",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_perf_claim.py::TimingScript.test_a_request_the_script_cannot_run_is_a_named_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_perf_claim.py::TimingScript.test_the_script_digest_is_the_one_a_ruling_registers",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_perf_claim.py::TimingScript.test_the_timing_script_counts_work_and_keeps_the_clock_as_a_note",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_publish_gate.py::Credential.test_a_pipeline_config_read_from_the_pr_head_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_publish_gate.py::Credential.test_a_pr_branch_pipeline_gets_no_publish_credential",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_publish_gate.py::Gate.test_a_seeded_failed_run_publishes_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_publish_gate.py::Gate.test_the_clean_twin_publishes",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_publish_gate.py::Inputs.test_a_missing_run_file_is_a_counted_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_publish_gate.py::Inputs.test_a_run_that_names_no_gate_result_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_publish_gate.py::PositiveControl.test_a_park_claim_without_a_positive_control_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_publish_gate.py::Scan.test_an_unwired_scan_refuses_the_publish",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_publish_gate.py::Ticket.test_a_closed_ticket_publishes_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_publish_gate.py::Warnings.test_a_warn_that_corrupts_the_output_fails",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_replay_outputs.py::Abort.test_a_path_where_the_folder_belongs_is_taken_away_whole",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_replay_outputs.py::Abort.test_an_aborted_run_leaves_no_partial_file",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_replay_outputs.py::Command.test_the_cli_writes_the_folder_and_refuses_with_a_code",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_replay_outputs.py::Command.test_the_command_runs_as_it_ships",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_replay_outputs.py::Families.test_a_family_with_one_alarm_case_and_no_twin_is_incomplete_not_a_pass",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_replay_outputs.py::Families.test_a_family_without_a_detector_is_not_measured_naming_its_step",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_replay_outputs.py::Families.test_a_family_without_an_expectation_is_not_measured_naming_its_step",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_replay_outputs.py::Judged.test_a_detector_that_fires_passes_and_one_that_never_fires_fails",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_replay_outputs.py::Notes.test_a_detector_for_another_family_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_replay_outputs.py::Notes.test_a_detector_that_ends_the_run_is_refused_by_code",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_replay_outputs.py::Notes.test_a_file_that_says_fail_makes_the_command_exit_one",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_replay_outputs.py::OneRun.test_a_leftover_staged_folder_and_an_older_run_go_in_the_same_act",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_replay_outputs.py::OneRun.test_a_refused_run_leaves_no_file_of_the_run_before",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_replay_outputs.py::OneRun.test_a_second_run_leaves_only_its_own_files",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_replay_outputs.py::OneRun.test_two_runs_on_one_tree_are_byte_equal_and_run_json_names_them",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_replay_outputs.py::Outputs.test_each_output_names_the_sidecars_it_leaned_on",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_replay_outputs.py::Outputs.test_no_row_text_reaches_an_output_file",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_replay_outputs.py::Outputs.test_the_corpus_digest_moves_when_a_fixture_moves",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_replay_outputs.py::Outputs.test_the_four_files_are_the_manifest_paths",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_replay_outputs.py::Refusals.test_an_unreadable_expectations_sidecar_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_replay_outputs.py::Refusals.test_every_refusal_names_its_rule",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_run_lease.py::Exit.test_a_briefly_busy_store_does_not_lose_the_release",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_run_lease.py::Exit.test_a_failing_child_is_a_launcher_failure",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_run_lease.py::Exit.test_a_lease_that_was_not_released_is_not_a_pass",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_run_lease.py::Exit.test_a_store_busy_through_the_release_window_is_named",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_run_lease.py::Launcher.test_a_dead_runs_lease_is_reclaimed_by_the_next_start",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_run_lease.py::Launcher.test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_run_lease.py::Launcher.test_the_lease_is_taken_before_the_first_process",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_run_lease.py::Overdue.test_a_lease_past_its_end_yields_a_page_row",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_run_lease.py::Overdue.test_status_of_a_store_that_is_not_a_store_is_typed",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_run_lease.py::Paths.test_relative_paths_reach_the_child_intact",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_run_lease.py::Record.test_a_reused_number_does_not_hold_the_lease",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_run_lease.py::Record.test_an_unrecordable_child_is_killed_with_its_tree",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_run_lease.py::Refusals.test_a_brief_that_is_not_named_or_that_rides_in_argv_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_run_lease.py::Refusals.test_a_gate_refusal_starts_nothing",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_run_lease.py::Refusals.test_a_run_without_a_ttl_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_run_lease.py::Refusals.test_every_bad_input_is_one_typed_refusal",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s10_exit.py::BadFiles.test_a_whole_file_beside_a_bad_one_still_names_the_bad_one",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s10_exit.py::BadFiles.test_the_process_the_brief_and_the_json_name_one_exit",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s10_ordinary_run.py::OrdinaryRun.test_the_ordinary_run",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s10_steps.py::Steps.test_one_changed_fact_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_s10_steps.py::Steps.test_the_ordinary_run_from_the_outputs_to_the_done",
+    "kind": "added"
+  }
+]
