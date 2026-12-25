@@ -220,10 +220,15 @@ def lives(host, settled, watched, verdicts, table, passes=2, creation_time=None,
     if table is None:
         problems.append("the process table could not be read")
         table = {}
+    read_running = running or lease_store._running
+    read_created = creation_time or ifc.process_creation_time
     for pid, identity in sorted((watched or {}).items()):
-        if identity.created_at is None:
-            if (running or lease_store._running)(pid) is not False:
-                problems.append(f"{pid}: alive and its creation time cannot "
+        now_made = read_created(pid)
+        if identity.created_at is None or now_made is None:
+            # K1: a process whose creation time cannot be read now is not dead;
+            # it is not known, and only the pid proven gone is quiet
+            if read_running(pid) is not False:
+                problems.append(f"{pid}: running and its creation time cannot "
                                 f"be read")
             continue
         if alive(identity, creation_time, running):
@@ -302,6 +307,9 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
                 verdicts = [None]
                 notes.append({"step": "job",
                               "why": f"{type(exc).__name__}: {exc}"})
+            if verdicts is None:
+                # K2: a job was given and its answer is missing: not quiet
+                verdicts = [None]
         if wait is not None:
             wait(wait_seconds)
         else:

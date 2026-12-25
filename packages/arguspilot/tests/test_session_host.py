@@ -792,10 +792,25 @@ class SlotTable(Base):
                                  "archive", "reconcile"))
             try:
                 if action == "bind" and held is not None:
-                    self.fake.lose_on = rng.choice(
-                        (None, None, ("create", "after")))
-                    self.fake.delay_listings = rng.choice((0, 0, 0, 5))
-                    self.host.bind(lane, held.lease_id, scope)
+                    fault = rng.choice(("clean", "clean", "lost-readback",
+                                        "never-lands", "refused"))
+                    self.fake.lose_on = (("create", "after")
+                                         if fault != "clean" else None)
+                    self.fake.delay_listings = (99 if fault == "never-lands"
+                                                else 0)
+                    if fault == "lost-readback":
+                        real = self.host.session
+                        self.host.session = lambda sid, instance=None: (
+                            _ for _ in ()).throw(
+                            session_host.SessionHostRefused(
+                                "session", ifc.ADAPTER_UNKNOWN, "lost",
+                                interface="session_host"))
+                        try:
+                            self.host.bind(lane, held.lease_id, scope)
+                        finally:
+                            self.host.session = real
+                    else:
+                        self.host.bind(lane, held.lease_id, scope)
                 elif action == "reconcile" and held is not None:
                     self.host.reconcile(held.lease_id, lane=lane,
                                         slot_key=scope)
@@ -862,3 +877,75 @@ class Notes(Base):
         self.assertEqual(sent.state, "not_done")
         self.assertEqual(sent.code, ifc.CHECK_REFUSED)
         self.assertEqual(len(self.fake.requests), before)
+
+
+class SlotsByFault(Base):
+    """K4 and K5, on bind()/reconcile() with faults of the strict fake."""
+
+    def test_k4_a_read_back_lost_after_a_done_create_is_unknown_and_kept(self):
+        bound_lease = self.lease("s1/lane")
+        self.host.conn = self.conn
+        real = self.host.session
+
+        def lost(sid, instance=None):
+            raise session_host.SessionHostRefused(
+                "session", ifc.ADAPTER_UNKNOWN, "the read-back was lost",
+                interface="session_host")
+
+        self.host.session = lost
+        try:
+            made = self.host.bind("s1/lane", bound_lease.lease_id, "s1/lane")
+        finally:
+            self.host.session = real
+        self.assertEqual(made.state, "unknown", made.detail)
+        self.assertTrue(made.holds_slot, "a lost read-back freed the slot")
+        self.assertEqual(len(self.fake.sessions), 1)
+        self.assertEqual([one.slot_id for one in
+                          self.leases.held_slots("s1/lane")],
+                         [made.slot_id])
+        phases = self.intents(bound_lease.lease_id)
+        self.assertIn("unknown", phases)
+        self.assertNotIn("not_created", phases,
+                         "the record says the create failed while it lives")
+        adopted = self.host.reconcile(bound_lease.lease_id, lane="s1/lane",
+                                      slot_key="s1/lane", wait=False)
+        self.assertEqual(adopted.state, "done")
+        self.assertEqual(adopted.session_id, made.session_id)
+
+    def test_k5_a_never_landed_create_closes_the_record_and_frees_the_slot(
+            self):
+        self.host.settle_s = 0.0
+        self.fake.lose_on = ("create", "after")
+        self.fake.delay_listings = 99
+        held = self.lease("s1/lane")
+        try:
+            first = self.host.bind("s1/lane", held.lease_id, "s1/lane")
+        finally:
+            self.fake.lose_on = None
+        self.assertEqual(first.state, "not_done", first.detail)
+        self.assertIn("did not land", first.detail)
+        self.assertEqual(self.leases.held_slots("s1/lane"), [],
+                         "the never-landed create kept its slot")
+        self.fake.delay_listings = 0
+        second = self.host.bind("s1/lane", held.lease_id, "s1/lane")
+        self.assertEqual(second.state, "done", second.detail)
+        self.assertEqual(self.fake.creates, 2)
+
+
+class UntypedFourOhFour(Base):
+    def test_k3_a_404_that_is_not_the_envelope_is_a_failed_read(self):
+        import stop as stop_module
+        bound = self.bind()
+        self.host.prompt(bound.session_id, "go", "p-1")
+        real = self.host.transport
+
+        def html_404(instance, method, path, body, headers):
+            if "/sessions/" in path and ":cancel" not in path:
+                return session_host._Answer(404, {}, "<html>not found</html>")
+            return real(instance, method, path, body, headers)
+
+        self.host.transport = html_404
+        with self.assertRaises(stop_module.StopRefused) as caught:
+            stop_module.stop(self.host, [{"sid": bound.session_id}],
+                             wait=lambda seconds: None, deadline_s=0.5)
+        self.assertIn("read failed", str(caught.exception))

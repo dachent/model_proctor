@@ -349,6 +349,54 @@ def slot_rule(state, event):
     return None
 
 
+class _SlotStep:
+    """One applied row of `SLOT_TABLE`: its state, its slot and its record."""
+
+    def __init__(self, host, lease_id, lane, slot_key, slot_id, state, event,
+                 agent_id=None, ttl_seconds=None, **record):
+        self.host = host
+        self.lease_id = lease_id
+        self.lane = lane
+        self.slot_key = slot_key
+        self.slot_id = slot_id
+        self.state = state
+        self.event = event
+        self.agent_id = agent_id
+        self.ttl_seconds = ttl_seconds
+        self.record = record
+
+    def run(self):
+        answer = slot_rule(self.state, self.event)
+        if answer is None:
+            raise _refuse("slot", ifc.ILLEGAL_TRANSITION,
+                          f"the slot table has no row for "
+                          f"({self.state!r}, {self.event!r})")
+        state, slot, record = answer
+        if slot == "held" and self.slot_id is None:
+            self.slot_id = self.host._slot_for(self.lane, self.slot_key)
+            if self.slot_id is None:
+                taken = self.host._take(self.lane, self.slot_key,
+                                        self.agent_id,
+                                        self.ttl_seconds
+                                        or self.host.ttl_seconds,
+                                        self.lease_id)
+                self.slot_id = taken.slot_id
+        elif slot == "own_or_new" and self.slot_id is None:
+            self.slot_id = self.host._slot_for(self.lane, self.slot_key)
+            if self.slot_id is None:
+                taken = self.host._take(self.lane, self.slot_key,
+                                        self.agent_id,
+                                        self.ttl_seconds
+                                        or self.host.ttl_seconds,
+                                        self.lease_id)
+                self.slot_id = taken.slot_id
+        elif slot == "freed":
+            self.host._release(self.slot_id, self.slot_key)
+            self.slot_id = None
+        self.host._intent(self.lease_id, record, **self.record)
+        return state, self.slot_id
+
+
 class SlotGate:
     """The default slot: the store's own row, without a cap.
 
@@ -596,9 +644,10 @@ class SessionHost:
         if answer.status in (401, 403):
             raise _refuse(name, ifc.CHECK_REFUSED, "the host refused the bearer",
                           status=answer.status)
-        if answer.status == 404:
-            raise _refuse(name, ifc.KEY_LOOKUP_MISSING,
-                          "the host has no such route", status=404)
+        if answer.status == 404 and not answer.body:
+            raise _refuse(name, ifc.ADAPTER_UNKNOWN,
+                          "a 404 that is not the host's envelope: the outcome "
+                          "is unknown", status=404)
         if answer.status < 0 or answer.status >= 500:
             raise _refuse(name, ifc.ADAPTER_UNKNOWN,
                           f"the host answered {answer.status}",
@@ -1193,40 +1242,60 @@ class SessionHost:
              ttl_seconds=None, previous_sid=None, workspace_id=None):
         """Take the slot, create once, read the name back, write the row.
 
-        The instance is read and guarded **before** the slot is taken, the lease
-        id is looked up on the host before a create is attempted, and the intent
-        is written before the call. A lost reply is settled by that look-up; a
-        proven "not created" frees the slot, an unknown keeps it.
+        Every step of this path is a row of `SLOT_TABLE`, applied by `_SlotStep`:
+        the look-up before the slot, the create's known outcomes, the read-back
+        that was lost (unknown: the slot is **kept** and the record says so),
+        the never-landed create (the record is closed and the slot freed) and
+        the refused connection (not_done, freed).
         """
         lane = _text(lane, "bind", "a full lane name")
         lease_id = _text(lease_id, "bind", "a lease id")
         slot_key = _text(slot_key, "bind", "a session key")
         title = title_for(lane, parent_title)
         inst = self._instance(instance)
-        if self._unknown_since("lease:" + lease_id) is not None:
+        def step(state, event, **kw):
+            kw.pop("lane", None)
+            return _SlotStep(self, lease_id, lane, slot_key,
+                             kw.pop("slot_id", None), state, event,
+                             agent_id=agent_id, ttl_seconds=ttl_seconds,
+                             **kw).run()
+        state = "unknown" if self._unknown_since("lease:" + lease_id) \
+            is not None else "fresh"
+        if state == "unknown":
             return self.reconcile(lease_id, lane=lane, slot_key=slot_key,
                                   instance=inst, parent_sid=parent_sid,
                                   agent_id=agent_id,
                                   previous_sid=previous_sid)
-        known = self._by_lease(inst, lease_id)
+        try:
+            known = self._by_lease(inst, lease_id)
+        except SessionHostRefused as exc:
+            step("fresh", "lookup_failed", detail=exc.code)
+            return Binding(lane=lane, lease_id=lease_id, state="unknown",
+                           code=exc.code,
+                           detail="the look-up failed; nothing is settled",
+                           slot_key=slot_key, holds_slot=False)
         if len(known) > 1:
             raise _refuse("bind", ifc.REQUEST_ID_REUSED,
                           f"{len(known)} sessions carry the lease id; none is "
                           f"adopted and the handover names them")
         if known:
+            adopted_state, slot_id = step("fresh", "lookup_found",
+                                          lane=lane, title=title)
             return self._adopt(known[0], lease_id=lease_id, lane=lane,
-                               slot_key=slot_key, slot_id=None, instance=inst,
-                               parent_sid=parent_sid, agent_id=agent_id)
-        slot = None
+                               slot_key=slot_key, slot_id=slot_id,
+                               instance=inst, parent_sid=parent_sid,
+                               agent_id=agent_id)
         try:
-            slot = self._take(lane, slot_key, agent_id,
-                              ttl_seconds or self.ttl_seconds, lease_id)
+            slot_id = self._slot_for(lane, slot_key)
+            slot_id = slot_id or self._take(
+                lane, slot_key, agent_id,
+                ttl_seconds or self.ttl_seconds, lease_id).slot_id
+            started_state, slot_id = step("fresh", "start", slot_id=slot_id,
+                                          lane=lane, title=title)
         except SessionHostRefused as exc:
             return Binding(lane=lane, lease_id=lease_id, state="not_done",
                            code=exc.code, detail=str(exc.detail),
                            slot_key=slot_key)
-        self._intent(lease_id, "creating", lane=lane, title=title,
-                     slot_key=slot_key)
         try:
             created = self.create(lane, title, instance=inst, model=model,
                                   metadata={"lease_id": lease_id,
@@ -1234,36 +1303,59 @@ class SessionHost:
                                             "session_key": slot_key},
                                   workspace_id=workspace_id)
         except SessionHostRefused as exc:
-            state = "unknown" if exc.code == ifc.ADAPTER_UNKNOWN else "not_done"
-            self._intent(lease_id, "not_created", detail=exc.code)
-            if state == "not_done":
-                self._release(slot.slot_id, slot_key)
-                return Binding(lane=lane, lease_id=lease_id, state=state,
+            if exc.code == ifc.ADAPTER_UNKNOWN or exc.status == 0:
+                state, slot_id = step("slot_taken", "create_unknown",
+                                      slot_id=slot_id, detail=exc.code)
+                return self.reconcile(
+                    lease_id, lane=lane, slot_key=slot_key, slot_id=slot_id,
+                    instance=inst, parent_sid=parent_sid, agent_id=agent_id,
+                    previous_sid=previous_sid)
+            if exc.code == ifc.ADAPTER_REFUSED and exc.status == -1:
+                step("slot_taken", "create_refused", slot_id=slot_id,
+                     detail=exc.code)
+                return Binding(lane=lane, lease_id=lease_id, state="not_done",
                                code=exc.code, detail=str(exc.detail),
                                slot_key=slot_key)
-            return self.reconcile(
-                lease_id, lane=lane, slot_key=slot_key,
-                slot_id=slot.slot_id, instance=inst,
-                parent_sid=parent_sid, agent_id=agent_id,
-                previous_sid=previous_sid)
+            step("slot_taken", "create_refused", slot_id=slot_id,
+                 detail=exc.code)
+            return Binding(lane=lane, lease_id=lease_id, state="not_done",
+                           code=exc.code, detail=str(exc.detail),
+                           slot_key=slot_key)
         try:
             name = self.session(created.session_id, instance=inst).title
-            if name != title:
-                raise _refuse("bind", ifc.ADAPTER_REFUSED,
-                              f"the host calls it {name!r}; no row was written "
-                              f"and the handover names it")
+        except SessionHostRefused as exc:
+            # the create landed; the read-back did not: unknown, slot kept
+            state, slot_id = step("slot_taken", "create_done_readback_lost",
+                                  slot_id=slot_id, sid=created.session_id,
+                                  detail=exc.code)
+            return Binding(lane=lane, lease_id=lease_id, state="unknown",
+                           detail=f"the create landed and its read-back was "
+                                  f"lost; the look-up settles it ({exc.detail})",
+                           slot_id=slot_id, slot_key=slot_key,
+                           session_id=created.session_id,
+                           instance_id=inst.server_id, title=title,
+                           holds_slot=True)
+        if name != title:
+            step("slot_taken", "create_refused", slot_id=slot_id,
+                 detail="the host named another title")
+            return Binding(lane=lane, lease_id=lease_id, state="not_done",
+                           code=ifc.ADAPTER_REFUSED,
+                           detail=f"the host calls it {name!r}; no row was "
+                                  f"written and the handover names it",
+                           slot_key=slot_key)
+        try:
             self._write_row(sid=created.session_id, title=title, lane=lane,
                             instance=inst, parent_sid=parent_sid,
                             lease_id=lease_id, slot_key=slot_key,
                             read_back=name, agent_id=agent_id,
                             previous_sid=previous_sid)
         except BaseException:
-            self._intent(lease_id, "not_created", detail="the row was refused")
-            self._release(slot.slot_id, slot_key)
+            step("slot_taken", "create_refused", slot_id=slot_id,
+                 detail="the row was refused")
             raise
         self._intent(lease_id, "created", sid=created.session_id, title=name)
         return Binding(lane=lane, lease_id=lease_id, state="done",
-                       slot_id=slot.slot_id, slot_key=slot_key,
+                       slot_id=slot_id, slot_key=slot_key,
                        session_id=created.session_id,
                        instance_id=inst.server_id, title=title, read_back=name)
 
@@ -1346,15 +1438,20 @@ class SessionHost:
                 self._unknown("lease:" + lease_id, lane=lane)
                 since = time.time()
             settled = (time.time() - since) >= self.settle_s
-            if settled and waited:
-                self._intent(lease_id, "not_landed")
-                self._release(slot_id, slot_key)
+            if settled:
+                state, slot_id = _SlotStep(
+                    self, lease_id, lane, slot_key, slot_id, "unknown",
+                    "never_landed_after_settle").run()
                 return Binding(lane=lane, lease_id=lease_id, state="not_done",
                                code=ifc.ADAPTER_UNKNOWN,
                                detail="no session carries the lease id after "
                                       "the wait and SES-1's time has passed; it "
-                                      "did not land and may be sent again",
-                               slot_key=slot_key, waited=waited)
+                                      "did not land, its record is closed and "
+                                      "its slot freed, so it may be sent again",
+                               slot_key=slot_key, waited=waited, holds_slot=False)
+            state, slot_id = _SlotStep(
+                self, lease_id, lane, slot_key, slot_id, "unknown",
+                "lookup_failed").run()
             self._page("create_unresolved", {"lease_id": lease_id, "lane": lane})
             return Binding(lane=lane, lease_id=lease_id, state="unknown",
                            detail="no session carries the lease id yet",
