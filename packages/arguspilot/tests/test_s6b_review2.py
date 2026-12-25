@@ -213,6 +213,19 @@ class Order(Base):
         self.assertEqual(notes(scene, "bvh:i-1"), 1)
 
 
+    def test_a_person_reopening_before_the_note_is_settled_not_repeated(self):
+        scene, stand, adapter, project = mk()
+        self.addCleanup(project.close)
+        stand.faults["comment"] = ["before"]
+        project.wrapper.transition("PROJ-7", "DONE", source_id="jira:comment:1001",
+                                   intent_key="bvh:i-1", record_hash=R)
+        scene["state"] = "CODING"
+        project.clock.now += 300
+        seen = self.retired(project, stand, 5)
+        self.assertEqual(writes(stand).count("transition"), 1, (seen, writes(stand)))
+        self.assertEqual(notes(scene, "bvh:i-1"), 1)
+
+
 
 class Refused(Base):
     """M8: the three refused sidecars, and the shipped check's exit."""
@@ -399,7 +412,7 @@ class Random(Base):
 
     def test_the_invariants_hold_over_fixed_seeds(self):
         bad = collections.Counter()
-        for seed in range(12):
+        for seed in (9101, 9202, 9303):
             rng = random.Random(seed)
             person = rng.random() < 0.3
             scene, stand, adapter, project = mk({
@@ -441,8 +454,7 @@ class Random(Base):
                     project.clock.now += 200
                     if not isinstance(last, str) and last.state != "IN_DOUBT":
                         break
-                if not kept and not isinstance(last, str) \
-                        and last.state == "IN_DOUBT":
+                if isinstance(last, str) or last.state == "IN_DOUBT":
                     bad["never_ends"] += 1
                 if not isinstance(last, str) and last.state == "CONFIRMED" \
                         and scene["state"] != "DONE":

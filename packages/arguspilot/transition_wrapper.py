@@ -213,7 +213,8 @@ class TransitionWrapper:
 
         out = self._writer.send(
             self._adapter, call, kind="status_write", target=key, body=note,
-            key=intent_key, ticket_key=ticket_key or key)
+            key=intent_key, ticket_key=ticket_key or key,
+            call_checks_history=True)
         intent = out.intent
         if intent.state != "CONFIRMED":
             return Outcome(key=key, requested=state, state=IN_DOUBT,
