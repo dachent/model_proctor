@@ -19,6 +19,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures" / "perf"
 OK = json.loads((FIXTURES / "claim_ok.json").read_text(encoding="utf-8"))
 SINGLE = json.loads((FIXTURES / "claim_single.json").read_text(encoding="utf-8"))
 EQUAL = json.loads((FIXTURES / "claim_equal.json").read_text(encoding="utf-8"))
+PAIR = dict(OK["measurement"]["results"])
 TIMING = FIXTURES / "time_pair.py"
 SCRIPT_SHA = perf_claim.script_digest(TIMING)
 WORK_SCRIPT = "packages/arguspilot/tests/fixtures/perf/time_pair.py"
@@ -34,14 +35,24 @@ def head():
 
 
 COMMIT, SCRIPT_SHA = head()
-PAIR = {"arm-a": {"steps": 9000, "output_sha256": "a" * 64},
-        "arm-b": {"steps": 2000, "output_sha256": "b" * 64}}
 
 
 def changed(**parts):
     """The standing claim with one part of its measurement replaced."""
-    document = json.loads(json.dumps(OK))
+    document = live(json.loads(json.dumps(OK)))
     document["measurement"].update(parts)
+    return document
+
+
+def live(document):
+    """The claim pointed at the script and the commit this tree holds now.
+
+    A recorded claim names the commit its script was registered in; in the tree
+    under test the script and the commit move with every commit, so the tests bind
+    the document to the head they run on instead of a frozen pair.
+    """
+    document["measurement"]["script_sha256"] = SCRIPT_SHA
+    document["measurement"]["script_commit"] = COMMIT
     return document
 
 
@@ -114,6 +125,9 @@ class Claim(unittest.TestCase):
             }
             for index, (name, (document, seed, said)) in enumerate(cases.items()):
                 with self.subTest(name):
+                    if isinstance(document, dict) and isinstance(
+                            document.get("measurement"), dict):
+                        document = live(document)
                     store = None
                     if seed is not None:
                         store = store_with(Path(folder) / str(index), *seed)
@@ -126,12 +140,14 @@ class Claim(unittest.TestCase):
     def test_a_paired_claim_stands(self):
         with tempfile.TemporaryDirectory(prefix="perf-") as folder:
             database = store_with(folder, "M-6d1f0a2c9b7e4a51", PAIR)
-            answer = perf_claim.claim(OK, store=database)
+            answer = perf_claim.claim(live(OK), store=database)
             self.assertTrue(answer.ok, answer.detail)
             self.assertEqual(answer.measurement_id, "M-6d1f0a2c9b7e4a51")
-            self.assertEqual(perf_claim.main(["check", "--claim",
-                                              str(FIXTURES / "claim_ok.json"),
-                                              "--store", str(database)]), 0)
+            claim_file = Path(folder) / "live.json"
+            claim_file.write_text(json.dumps(live(OK)), encoding="utf-8")
+            self.assertEqual(perf_claim.main(["check", "--claim", str(claim_file),
+                                              "--store", str(database),
+                                              "--repo", str(REPO_ROOT)]), 0)
 
     # Red: the claim file is believed as it stands -- its ids and its script's
     # digest are never looked up.
@@ -231,9 +247,11 @@ class Command(unittest.TestCase):
             answer = json.loads(run.stdout)
             self.assertEqual(answer["code"], "perf_unpaired")
             self.assertTrue(answer["detail"])
+            claim_file = Path(folder) / "live.json"
+            claim_file.write_text(json.dumps(live(OK)), encoding="utf-8")
             good = run_module("perf_claim.py", "check", "--claim",
-                              str(FIXTURES / "claim_ok.json"),
-                              "--store", str(database))
+                              str(claim_file), "--store", str(database),
+                              "--repo", str(REPO_ROOT))
             self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
             missing = run_module("perf_claim.py", "check", "--claim",
                                  str(Path(folder) / "nowhere.json"),
