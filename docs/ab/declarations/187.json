@@ -1,5 +1,9 @@
 [
   {
+    "test": "packages/arguspilot/tests/_resolved.py",
+    "kind": "added"
+  },
+  {
     "test": "packages/arguspilot/tests/fixtures/brief/body.md",
     "kind": "added"
   },
