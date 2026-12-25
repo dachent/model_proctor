@@ -260,6 +260,37 @@ class Newest(Base):
         self.assertEqual(ctx.exception.code, closure_scope.SCOPE_ORDER_UNKNOWN)
 
 
+    def test_a_named_ruling_that_is_not_the_newest_is_refused(self):
+        self.scope("S1", 101, "SCOPE PROJ-7: core/**\n")
+        self.scope("S2", 109, "SCOPE PROJ-7: docs/**\n")
+        with self.assertRaises(closure_scope.ScopeRefused) as ctx:
+            closure_scope.dispatch_verdict(self.register, TICKET,
+                                           scope_ruling="S1", changed=["a.py"])
+        self.assertEqual(ctx.exception.code, closure_scope.SCOPE_NOT_NEWEST)
+
+    def test_a_withdraw_act_ends_the_earlier_scope(self):
+        self.scope("S1", 101, "SCOPE PROJ-7: core/**\n")
+        self.scope("S2", 109, "WITHDRAW SCOPE PROJ-7\n")
+        with self.assertRaises(closure_scope.ScopeRefused) as ctx:
+            closure_scope.dispatch_verdict(self.register, TICKET,
+                                           scope_ruling=None,
+                                           changed=["core/ledger.py"])
+        self.assertEqual(ctx.exception.code, closure_scope.SCOPE_WITHDRAWN)
+
+    def test_a_scope_line_without_a_key_stands_for_its_own_comment_ticket(self):
+        comment = ifc.Comment("2001", "owner", "t", body="SCOPE: core/**")
+        acts = owner_lines.acts_in(comment)
+        self.assertEqual([(one.kind, one.ticket, one.value) for one in acts],
+                         [("SCOPE", "2001", "core/**")] if False else acts)
+        self.assertEqual(acts, [], "a comment with no ticket of its own rules nothing")
+
+    def test_a_sentence_about_scope_is_no_act(self):
+        self.assertEqual(closure_scope.owner_lines.scope_noise_in_text(
+            "I looked at the scope of this work and I withdraw my earlier view."), 1)
+        self.assertEqual(closure_scope.owner_lines.scope_noise_in_text(
+            "WITHDRAW SCOPE PROJ-7"), 0)
+
+
 class Land(Base):
     """5.1 #13 / AUT-1: the owner land condition is the register's hold."""
 

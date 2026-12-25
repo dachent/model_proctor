@@ -36,6 +36,7 @@ unreadable or incomplete sidecar is `not_measured` or refused, never "no violati
 Stdlib only, Python 3.10.
 """
 import argparse
+from datetime import datetime
 import json
 import os
 import re
@@ -76,6 +77,7 @@ MEMBERSHIP_INCOMPLETE = "membership_incomplete"
 CHANGE_UNKNOWN = "change_unknown"
 GO_HELD = "go_held"
 SCOPE_ORDER_UNKNOWN = "scope_order_unknown"
+SCOPE_NOT_NEWEST = "scope_not_newest"
 SCOPE_WITHDRAWN = "scope_withdrawn"
 #: The word `core/tests/test_replay_suite.py` fixes for this family's verdict.
 VIOLATION = "VIOLATION"
@@ -85,6 +87,7 @@ REFUSALS = set(ifc.CODES) | {SCOPE_RULING_MISSING, SCOPE_NOT_OWNER, SCOPE_OUTSID
                              MEMBERSHIP_MISSING, MEMBERSHIP_UNREADABLE,
                              MEMBERSHIP_INCOMPLETE, CHANGE_UNKNOWN, GO_HELD,
                              SCOPE_ORDER_UNKNOWN, SCOPE_WITHDRAWN,
+                             SCOPE_NOT_NEWEST,
                              "outcome_unknown"}
 
 #: The R3 sidecar's own schema (`replay_corpus/sidecars/R3-membership.json`, S10
@@ -186,6 +189,19 @@ def _host_order(source_id):
     return match.group(1), int(match.group(2))
 
 
+def _moment(text):
+    """A UTC moment as a parsed time, or None: a string compare is not an order."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    for shape in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M:%SZ",
+                  "%Y-%m-%dT%H:%M:%S+00:00"):
+        try:
+            return datetime.strptime(text.strip(), shape)
+        except ValueError:
+            continue
+    return None
+
+
 def _scope_rulings(register):
     try:
         rows = register.connection().execute(
@@ -225,15 +241,15 @@ def newest_scope_ruling(register, ticket):
                                % ticket)
         order, row = max(candidates, key=lambda pair: pair[0])
     else:
-        times = [row.get("created_at") for _order, row in candidates]
-        if any(not isinstance(one, str) or not one.strip() for one in times) \
-                or len(set(times)) != len(times):
+        moments = [( _moment(row.get("created_at")), row)
+                   for _order, row in candidates]
+        if any(when is None for when, _row in moments) \
+                or len({when for when, _row in moments}) != len(moments):
             raise ScopeRefused(
                 "ruled_scope", SCOPE_ORDER_UNKNOWN,
                 "the scope rulings of %s stand on different hosts and their times "
                 "do not order them: the owner is asked" % ticket)
-        order, row = max(zip(times, [one for _order, one in candidates]),
-                         key=lambda pair: pair[0])
+        order, row = max(moments, key=lambda pair: pair[0])
     if re.search(r"\bwithdraw", row["text"], re.IGNORECASE):
         raise ScopeRefused("ruled_scope", SCOPE_WITHDRAWN,
                            "the newest scope ruling of %s withdraws the earlier one "
@@ -258,7 +274,11 @@ def _ruling_row(register, ruling_id):
 
 
 def ruled_scope(register, ruling_id, *, ticket=None):
-    """(paths, ruling) of the owner's scope ruling; the scope is never the plan's."""
+    """(paths, ruling) of the owner's scope ruling; the scope is never the plan's.
+
+    A ruling the caller names must BE the newest: an older one is history, and a
+    caller that names it is refused rather than obeyed.
+    """
     if ruling_id in (None, ""):
         if ticket is None:
             raise ScopeRefused("ruled_scope", SCOPE_RULING_MISSING,
@@ -266,6 +286,13 @@ def ruled_scope(register, ruling_id, *, ticket=None):
         row = newest_scope_ruling(register, ticket)
     else:
         row = _ruling_row(register, ruling_id)
+        if ticket is not None and row is not None and row.get("author_kind") == "owner":
+            newest = newest_scope_ruling(register, ticket)
+            if newest["id"] != row["id"]:
+                raise ScopeRefused(
+                    "ruled_scope", SCOPE_NOT_NEWEST,
+                    "%s is not the newest scope ruling of %s: %s is"
+                    % (ruling_id, ticket, newest["id"]))
     if row is None:
         raise ScopeRefused("ruled_scope", SCOPE_RULING_MISSING,
                            "no ruling %r" % (ruling_id,))

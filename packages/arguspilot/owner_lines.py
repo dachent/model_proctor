@@ -28,7 +28,7 @@ import re
 
 import tracker_text
 
-ACT_KINDS = ("DONE", "SCOPE", "GO", "WAIVE", "LAND")
+ACT_KINDS = ("DONE", "SCOPE", "GO", "WAIVE", "LAND", "WITHDRAW")
 #: A ticket key as the tracker writes it; the ledger's row is the authority for
 #: whether the key exists, and this is the shape a line may name.
 KEY_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9_]*-\d+")
@@ -42,13 +42,15 @@ _ESCAPED = re.compile(r"^\\")
 _ACT = {
     "DONE": re.compile(r"^DONE[ \t]+(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)"
                        r"[ \t]+(?P<value>[0-9a-f]{8,64})$"),
-    "SCOPE": re.compile(r"^SCOPE[ \t]+(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)"
+    "SCOPE": re.compile(r"^SCOPE(?:[ \t]+(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+))?"
                         r"[ \t]*:[ \t]*(?P<value>\S.*)$"),
     "GO": re.compile(r"^GO[ \t]+(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)$"),
     "WAIVE": re.compile(r"^WAIVE[ \t]+(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)"
                         r"[ \t]+(?P<value>\S+)$"),
     "LAND": re.compile(r"^LAND[ \t]+(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)"
                        r"[ \t]*:[ \t]*(?P<value>\S.*)$"),
+    "WITHDRAW": re.compile(r"^WITHDRAW[ \t]+SCOPE[ \t]+"
+                           r"(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)$"),
 }
 
 
@@ -126,8 +128,11 @@ def acts_in(comment, *, author_id=None):
             if not match:
                 continue
             value = match.groupdict().get("value")
-            found.append(Line(kind, match.group("key"), value,
-                              comment.comment_id, getattr(comment, "at", "")))
+            key = match.group("key") or getattr(comment, "key", None)
+            if kind in ("SCOPE", "WITHDRAW") and not key:
+                return []
+            found.append(Line(kind, key, value, comment.comment_id,
+                              getattr(comment, "at", "")))
             break
         else:
             return []
@@ -169,6 +174,33 @@ def holds_in_text(text):
     """The step ids the owner holds with "do not start"."""
     return sorted({match.group(1) for match in
                    _DO_NOT_START.finditer(text or "")})
+
+
+_SCOPE_WORD = re.compile(r"\b(?:withdraw|scope)\b", re.IGNORECASE)
+
+
+def scope_noise_in_text(text):
+    """Lines that talk about withdraw or scope and are no act of the closed form."""
+    acts = {(act.kind, line.strip()) for line, act in _line_acts(text)}
+    count = 0
+    for line in _outside(text):
+        if not _SCOPE_WORD.search(line):
+            continue
+        if any(kind in ("SCOPE", "WITHDRAW") and text_line == line.strip()
+               for (kind, text_line) in acts):
+            continue
+        count += 1
+    return count
+
+
+def _line_acts(text):
+    """(line, act) for every line of `text` that is an act, in order."""
+    out = []
+    acts = acts_in_text(text)
+    lines = [line.strip() for line in _outside(text) if line.strip()]
+    for line, act in zip(lines, acts):
+        out.append((line, act))
+    return out
 
 
 def acts_of(comments, *, author_id):
