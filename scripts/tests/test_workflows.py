@@ -33,9 +33,12 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 PRODUCER = "packages/arguspilot/replay_outputs.py produce"
 JOIN = "scripts/run_report.py join"
 POINTER = "evals/ab/current.json"
-SPRINT_MANIFEST = "scripts/check_sprint_manifest.py"
+SPRINT_MANIFEST = "scripts/check_sprint_manifest.py check"
 AB_SPEC = "packages/arguspilot/ab_spec.py"
 GATE = "packages/arguspilot/ab_verdict.py gate"
+RECORD = "scripts/check_sprint_manifest.py record"
+#: The line ci.yml must print when the gate has no record to read (Q1b).
+NO_RECORD = "the A/B gate was NOT applied: no record yet"
 
 #: Arm A is one push and two runs: one workflow file each (W4).
 ARM_A = (("ab-arm-a.yml", "reference"), ("ab-arm-a-repeat.yml", "repeat"))
@@ -184,6 +187,7 @@ def gate_problems(jobs):
     for needle, guard in (
             (SPRINT_MANIFEST, r"if \(\$LASTEXITCODE -ne 0\) \{ .*exit 1 \}"),
             (AB_SPEC, r"if \(\$LASTEXITCODE -ne 0\) \{ .*exit 1 \}"),
+            (RECORD, r"if \(\$LASTEXITCODE -ne 0\) \{ .*exit 1 \}"),
             (GATE, r"if \(\$LASTEXITCODE -ne 0\) \{ .*exit \$LASTEXITCODE \}")):
         at = line_of(body, needle)
         if at < 0:
@@ -198,6 +202,9 @@ def gate_problems(jobs):
         problems.append("the spec is not asked at --stage before_b")
     if "--brief-out" not in text:
         problems.append("the gate's brief is not written")
+    if NO_RECORD not in text:
+        problems.append("the step does not say in plain words that the gate was "
+                        "not applied: %r" % NO_RECORD)
     kept = [(name, body) for name, body in jobs["suites"]
             if "ab-gate/" in "\n".join(body) and "upload-artifact" in "\n".join(body)]
     if not kept:
@@ -398,6 +405,10 @@ class GuardIsLoadBearing(unittest.TestCase):
             "the spec call removed": _without(AB_SPEC, text, 2),
             "the gate call removed": _without(GATE, text, 2),
             "the manifest call removed": _without(SPRINT_MANIFEST, text, 2),
+            "the record call removed": text.replace(
+                "python %s --folder" % RECORD, "Write-Host \"no record\" # ", 1),
+            "the plain line about the unapplied gate removed": text.replace(
+                NO_RECORD, "no record", 1),
             "the gate step moved behind the join": _move_step_after(
                 text, GATE_STEP, ARM_B_STEP),
             "the gate step moved behind the B run": _move_step_after(

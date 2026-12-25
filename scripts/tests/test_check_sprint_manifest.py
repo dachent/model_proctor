@@ -180,9 +180,97 @@ class Base(Run):
         self.assertEqual(answer["refused"], "sprint_manifest_base", answer)
 
 
+class Record(unittest.TestCase):
+    """Q1: a missing record is accepted only while no finished B run is there."""
+
+    def setUp(self):
+        self._folder = tempfile.TemporaryDirectory(prefix="sprint-record-")
+        self.addCleanup(self._folder.cleanup)
+        self.root = Path(self._folder.name)
+
+    def called(self, folder, head=None):
+        argv = [PY, "-B", str(SCRIPT), "record", "--folder", str(folder)]
+        if head:
+            argv += ["--head", head]
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=180)
+        return done.returncode, json.loads(done.stdout or "{}")
+
+    def run_report(self, folder, sha, status="complete", name="candidate.json"):
+        target = Path(folder) / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps({"run_id": "1", "attempt": 1, "sha": sha,
+                                      "tree_sha": sha, "manifest_sha256": "b" * 64,
+                                      "status": status, "tests": {"a.py::A.test": "pass"},
+                                      "outputs": "evals/replay/out/"}),
+                          encoding="utf-8")
+        return target
+
+    def test_no_record_and_no_b_run_is_not_a_refusal(self):
+        folder = tree(self.root, {"evals/ab/s2/manifest.json": manifest()})
+        code, answer = self.called(folder / "evals" / "ab" / "s2", head="c" * 40)
+        self.assertEqual(code, 0, answer)
+        self.assertFalse(answer["record"], answer)
+        self.assertFalse(answer["finished_b"], answer)
+
+    def test_a_finished_b_without_its_record_is_refused(self):
+        folder = tree(self.root, {"evals/ab/s2/manifest.json": manifest()})
+        sprint = folder / "evals" / "ab" / "s2"
+        self.run_report(sprint, "c" * 40)
+        code, answer = self.called(sprint, head="c" * 40)
+        self.assertEqual(code, 1, answer)
+        self.assertEqual(answer["refused"], "b_run_without_record", answer)
+        self.assertTrue(answer["finished_b"], answer)
+
+    def test_a_b_of_another_head_is_not_this_run_s(self):
+        folder = tree(self.root, {"evals/ab/s2/manifest.json": manifest()})
+        sprint = folder / "evals" / "ab" / "s2"
+        self.run_report(sprint, "d" * 40)
+        code, answer = self.called(sprint, head="c" * 40)
+        self.assertEqual(code, 0, answer)
+
+    def test_a_report_the_spec_names_counts_as_the_b(self):
+        folder = tree(self.root, {"evals/ab/s2/manifest.json": manifest()})
+        sprint = folder / "evals" / "ab" / "s2"
+        report = self.run_report(sprint, "c" * 40, name="reports/b.json")
+        (sprint / "spec.json").write_text(json.dumps(
+            {"runs": {"candidate": {"report": str(report)}}}), encoding="utf-8")
+        code, answer = self.called(sprint, head="c" * 40)
+        self.assertEqual(code, 1, answer)
+        self.assertEqual(answer["refused"], "b_run_without_record", answer)
+
+    def test_a_record_that_is_there_is_the_record(self):
+        folder = tree(self.root, {"evals/ab/s2/manifest.json": manifest(),
+                                  "evals/ab/s2/record.json": "{}"})
+        sprint = folder / "evals" / "ab" / "s2"
+        self.run_report(sprint, "c" * 40)
+        code, answer = self.called(sprint, head="c" * 40)
+        self.assertEqual(code, 0, answer)
+        self.assertTrue(answer["record"], answer)
+
+
 class Shipped(unittest.TestCase):
     """The one document this repository carries, held against the tree it is in."""
 
+    def test_a_plain_output_beside_the_four_is_a_manifest_output_too(self):
+        """Q4: a sprint may name its own output -- a plot, a table -- beside them."""
+        sys.path.insert(0, str(ROOT / "core"))
+        import replay_suite
+
+        self.assertFalse(replay_suite.is_replay_output("plots/tide.json"))
+        for one in OUTPUTS:
+            self.assertTrue(replay_suite.is_replay_output(one), one)
+        with tempfile.TemporaryDirectory(prefix="sprint-plain-") as folder:
+            root = tree(folder, {
+                "docs/ab/manifest.json": tree_manifest(outputs=OUTPUTS + ["plots/tide.json"]),
+                "gen/one.py": GENERATOR,
+                "evals/ab/s2/manifest.json": manifest(
+                    outputs=OUTPUTS + ["plots/tide.json"])})
+            done = subprocess.run(
+                [PY, "-B", str(SCRIPT), "check", "--manifest",
+                 str(root / "evals" / "ab" / "s2" / "manifest.json"),
+                 "--repo", str(root)], capture_output=True, text=True, timeout=180)
+            self.assertEqual(done.returncode, 0, done.stdout[-1500:])
+            self.assertTrue(json.loads(done.stdout)["ok"])
     def test_sprint_twos_manifest_is_current(self):
         done = subprocess.run([PY, "-B", str(SCRIPT), "check", "--manifest",
                                str(ROOT / "evals" / "ab" / "s2" / "manifest.json"),

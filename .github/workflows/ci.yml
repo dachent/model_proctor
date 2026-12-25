@@ -56,7 +56,11 @@ jobs:
           if (Test-Path "$folder/record.json") {
             python packages/arguspilot/ab_verdict.py gate --record "$folder/record.json" --brief-out ab-gate/brief.md --json-out ab-gate/gate.json 2>&1 | Tee-Object -FilePath ab-gate/gate.txt
             if ($LASTEXITCODE -ne 0) { Write-Host "the A/B gate stops this job with exit $LASTEXITCODE"; exit $LASTEXITCODE }
-          } else { Write-Host "no $folder/record.json yet: the gate has no collected record before this B run" }
+          } else {
+            python scripts/check_sprint_manifest.py record --folder "$folder" --head "$($env:GITHUB_SHA)" --json-out ab-gate/record.json 2>&1 | Tee-Object -FilePath ab-gate/record.txt
+            if ($LASTEXITCODE -ne 0) { Write-Host "a finished B run has no collected record: no B run"; exit 1 }
+            Write-Host "the A/B gate was NOT applied: no record yet"
+          }
       - name: Keep the A/B gate's brief, also when it stops the job
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

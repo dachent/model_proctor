@@ -214,6 +214,49 @@ def read(path):
         _refuse("sprint_manifest_invalid", "%s is not JSON" % path)
 
 
+def _document(path):
+    """`path` as a JSON object, or None — a file that is not one is no report."""
+    try:
+        document = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, ValueError):
+        return None
+    return document if isinstance(document, dict) else None
+
+
+def _candidates(folder):
+    """The files that can be this sprint's B report: its spec's, then the folder's own."""
+    folder = Path(folder)
+    named = []
+    spec = _document(folder / "spec.json")
+    if spec is not None:
+        run = (spec.get("runs") or {}).get("candidate") or {}
+        if isinstance(run.get("report"), str) and run["report"]:
+            named.append(run["report"])
+    named += [str(folder / "candidate.json"), str(folder / "report.json")]
+    return named
+
+
+def record_state(folder, head=None):
+    """(has_record, finished_b): is a record there, and is a finished B there without it?
+
+    The gate cannot be called before B until a collected record exists
+    (`core/sprint_ab.py collect` needs the candidate's report), so ci.yml's step
+    reads this instead: a missing record is accepted only while no finished B
+    for `head` is named by the sprint's spec or sits in its folder.
+    """
+    folder = Path(folder)
+    has_record = (folder / "record.json").is_file()
+    finished = False
+    for path in _candidates(folder):
+        report = _document(path)
+        if report is None or report.get("status") != "complete":
+            continue
+        if head and str(report.get("sha") or "") != head:
+            continue
+        finished = True
+    return has_record, finished
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -222,7 +265,38 @@ def main(argv=None):
     check_cmd.add_argument("--repo", default=".")
     check_cmd.add_argument("--head", default=None)
     check_cmd.add_argument("--json-out", default=None, dest="json_out")
+    record_cmd = commands.add_parser(
+        "record", help="is a collected record there, and a finished B without one?")
+    record_cmd.add_argument("--folder", required=True)
+    record_cmd.add_argument("--head", default=None)
+    record_cmd.add_argument("--json-out", default=None, dest="json_out")
     args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
+
+    if args.command == "record":
+        answer = {"ok": True, "folder": args.folder, "head": args.head,
+                  "record": False, "finished_b": False,
+                  "refused": None, "code": None, "detail": ""}
+        code = 0
+        try:
+            has_record, finished = record_state(args.folder, args.head)
+            answer.update(record=has_record, finished_b=finished)
+            if finished and not has_record:
+                answer.update(ok=False, refused="b_run_without_record",
+                              code="b_run_without_record",
+                              detail="a finished B run is named by %s and no collected "
+                                     "record is: the gate should have had one"
+                                     % args.folder)
+                code = 1
+        except (OSError, ValueError) as exc:
+            answer.update(ok=False, refused="sprint_manifest_invalid",
+                          code="sprint_manifest_invalid",
+                          detail="%s: %s" % (type(exc).__name__, exc))
+            code = 1
+        if args.json_out:
+            Path(args.json_out).write_text(json.dumps(answer, indent=2) + "\n",
+                                           encoding="utf-8")
+        print(json.dumps(answer, indent=2))
+        return code
 
     answer = {"ok": False, "manifest": args.manifest, "head": args.head,
               "named": [], "refused": None, "code": None, "detail": ""}
