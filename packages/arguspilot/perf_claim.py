@@ -41,6 +41,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -58,6 +59,8 @@ SCHEMA = "bvh.perf.claim/1"
 REFUSED = "perf_unpaired"
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
+#: `core/definitional.py`'s own word for a row its runner wrote.
+RUNNER_ORIGIN = "runner"
 #: What a claim must carry whatever it rests on. `measurement` is not here:
 #: a claim with none is `perf_unpaired`, not a claim of the wrong shape.
 FIELDS = ("claim_id", "statement", "arms")
@@ -101,7 +104,7 @@ def _unpaired(detail: str) -> Claim:
     return Claim(False, detail)
 
 
-def claim(document, store=None) -> Claim:
+def claim(document, store=None, repo=None) -> Claim:
     """Read one claim against the store it names; `perf_unpaired` when it fails."""
     if not isinstance(document, dict):
         raise Refused("claim_invalid", "the claim is not an object")
@@ -139,13 +142,23 @@ def claim(document, store=None) -> Claim:
         return _unpaired("unknown measurement: the store holds no %r"
                          % measurement_id)
 
+    if stored.get("origin") != RUNNER_ORIGIN:
+        return _unpaired("the store's row was written by %r, and only the "
+                         "measurement runner's own row is a measurement"
+                         % (stored.get("origin"),))
     script_sha = stored["script_sha256"]
-    if measurement.get("script_sha256") not in (None, script_sha):
+    named = measurement.get("script_sha256")
+    if not isinstance(named, str) or not HEX64.match(named):
+        return _unpaired("the measurement names no script sha256")
+    if named != script_sha:
         return _unpaired("the claim names script %r, the store %r"
-                         % (measurement.get("script_sha256"), script_sha))
+                         % (named, script_sha))
     commit = measurement.get("script_commit")
     if not isinstance(commit, str) or not HEX40.match(commit):
         return _unpaired("the measurement names no script commit")
+    problem = _script_at(commit, stored["script_path"], script_sha, repo)
+    if problem:
+        return _unpaired(problem)
     if stored["refused_reason"]:
         return _unpaired("the stored measurement was refused: %s"
                          % stored["refused_reason"])
@@ -159,6 +172,11 @@ def claim(document, store=None) -> Claim:
     results = stored["results"]
     if not isinstance(results, dict):
         return _unpaired("the stored measurement holds no results")
+    claimed = measurement.get("results")
+    if claimed is not None and canonical(claimed) != canonical(results):
+        return _unpaired("the claim's numbers are not the store's: it says %s, "
+                         "the store %s" % (canonical(claimed)[:120],
+                                           canonical(results)[:120]))
     measured = sorted(results)
     if measured != sorted(arms):
         if len(measured) < 2:
@@ -172,32 +190,36 @@ def claim(document, store=None) -> Claim:
     if canonical(results[arms[0]]) == canonical(results[arms[1]]):
         return _unpaired("equal results: %s and %s both gave %s"
                          % (arms[0], arms[1], canonical(results[arms[0]])))
-    seconds = {}
+    work = {}
     for arm in arms:
         one = results[arm]
-        value = one.get("seconds") if isinstance(one, dict) else None
+        value = one.get("steps") if isinstance(one, dict) else None
         if isinstance(value, bool) or not isinstance(value, (int, float)):
-            return _unpaired("no measured time for %s: the claim is about the "
-                             "clock, and the result carries %r" % (arm, one))
-        seconds[arm] = value
-    if seconds[arms[0]] == seconds[arms[1]]:
-        return _unpaired("equal seconds: %s and %s both took %r"
-                         % (arms[0], arms[1], seconds[arms[0]]))
-    return Claim(True, "paired over attempt %d: %s %r s, %s %r s"
-                 % (attempt, arms[0], seconds[arms[0]], arms[1],
-                    seconds[arms[1]]), measurement_id, results)
+            return _unpaired("no counted work for %s: this claim is work "
+                             "counted, and the result carries %r" % (arm, one))
+        work[arm] = value
+    if work[arms[0]] == work[arms[1]]:
+        return _unpaired("equal work: %s and %s both did %r"
+                         % (arms[0], arms[1], work[arms[0]]))
+    return Claim(True, "paired over attempt %d, work counted: %s %r steps, "
+                 "%s %r steps" % (attempt, arms[0], work[arms[0]], arms[1],
+                                  work[arms[1]]), measurement_id, results)
 
 
 def _stored(store, measurement_id):
-    """The store's own row for this measurement, or None when it holds none."""
+    """The store's own row for this measurement, with the origin of its event."""
     try:
         conn = state_schema.open_control(Path(store))
     except state_schema.SchemaRefused as exc:
         raise Refused(exc.code, exc.detail or exc.path or "") from None
     try:
         row = conn.execute(
-            "SELECT attempt_no, script_sha256, results, discriminating, "
-            "refused_reason FROM measurements WHERE id=?",
+            "SELECT attempt_no, script_path, script_sha256, results, "
+            "discriminating, refused_reason FROM measurements WHERE id=?",
+            (measurement_id,)).fetchone()
+        event = conn.execute(
+            "SELECT payload FROM events WHERE entity_type='measurement' "
+            "AND entity_id=? ORDER BY rowid DESC LIMIT 1",
             (measurement_id,)).fetchone()
     finally:
         conn.close()
@@ -209,11 +231,40 @@ def _stored(store, measurement_id):
     except (TypeError, ValueError):
         raise Refused("store_unreadable",
                       "the store's results for %r are not JSON" % measurement_id)
+    try:
+        payload = json.loads(event["payload"]) if event else {}
+    except (TypeError, ValueError):
+        payload = {}
+    out["origin"] = payload.get("origin") if isinstance(payload, dict) else None
     return out
 
 
+def _script_at(commit, path, digest, repo=None):
+    """Is `commit` a commit that holds `path` with that digest?"""
+    repo = Path(repo or _REPO)
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    try:
+        found = subprocess.run(["git", "-C", str(repo), "cat-file", "-e",
+                                "%s^{commit}" % commit], capture_output=True,
+                               env=env, timeout=120)
+        if found.returncode != 0:
+            return "the commit %s is not in %s" % (commit, repo)
+        blob = subprocess.run(["git", "-C", str(repo), "show",
+                               "%s:%s" % (commit, path)], capture_output=True,
+                              env=env, timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return "git could not read %s at %s (%s)" % (path, commit[:7],
+                                                      type(exc).__name__)
+    if blob.returncode != 0:
+        return "the commit %s holds no %s" % (commit[:7], path)
+    text = blob.stdout.replace(b"\r\n", b"\n")
+    if hashlib.sha256(text).hexdigest() != digest:
+        return "the %s at %s does not hash to %s" % (path, commit[:7], digest[:12])
+    return ""
+
+
 def script_digest(path) -> str:
-    """The sha256 a ruling registers for its timing script: its text, not its bytes."""
+    """The sha256 a ruling registers for its script: its text, not its bytes."""
     data = Path(path).read_bytes().replace(b"\r\n", b"\n")
     return hashlib.sha256(data).hexdigest()
 
@@ -225,6 +276,8 @@ def main(argv=None) -> int:
     one.add_argument("--claim", required=True)
     one.add_argument("--store", required=True,
                      help="the control.db whose measurements the claim is about")
+    one.add_argument("--repo", default=None,
+                     help="the repository the script's commit is read from")
     args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
     try:
         try:
@@ -232,7 +285,7 @@ def main(argv=None) -> int:
         except (OSError, UnicodeError, ValueError) as exc:
             raise Refused("claim_invalid",
                           "%s: %s" % (args.claim, type(exc).__name__)) from None
-        answer = claim(document, store=args.store)
+        answer = claim(document, store=args.store, repo=args.repo)
     except Refused as exc:
         print(json.dumps({"refused": exc.code, "code": exc.code,
                           "detail": exc.detail}, indent=2))
