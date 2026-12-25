@@ -1,0 +1,23 @@
+{
+  "schema": "bvh.ab.sprint/1",
+  "sprint": "s2",
+  "base": "6776bf6b69658820150f16eb1ea99807b73eb9ef",
+  "manifest": "docs/ab/manifest.json",
+  "outputs": [
+    "replay/r1.json",
+    "replay/r3.json",
+    "replay/r4.json",
+    "replay/r12.json"
+  ],
+  "generators": [
+    {
+      "path": "packages/arguspilot/replay_outputs.py",
+      "sha256": "18c1d52f8fbc9158716906302936362cf2525bf5c53d9e7cf85c4a254cb61bfa"
+    },
+    {
+      "path": "core/replay_suite.py",
+      "sha256": "ebcd6d4a3376093ba7131982cf7a4914091e537b59ca4ad519ec005e48b9bda8"
+    }
+  ],
+  "note": "Sprint 2's A/B pre-registration (AB-1 R10/R13), checked by scripts/check_sprint_manifest.py with --head, so each digest is the blob's at that commit and not the bytes of a working copy (the two differ where git checks out with another line ending). base is sprint 1's frozen head (release/s1), the tree arm A runs; the four outputs are docs/ab/manifest.json's, written by the two generator scripts bound above, so a change to either is a change of this file in the same commit. What sprint 1's manifest did by hand and no code checks is named in docs/steps/S11-s2.md: the host's saved runs and attempts, the pinned summary and the owner's waivers."
+}
