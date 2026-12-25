@@ -263,6 +263,20 @@ class Switch(GovCase):
         self.assertEqual(json.loads(rows[1]["payload"])["state"],
                          "switch_detected")
 
+    def test_a_wire_that_names_no_model_is_refused(self):
+        """Q2: red when the guard is removed and a switch is decided from a wire
+        with no model at all -- an absent reading is not "unchanged"."""
+        wire = Orchestrator.wire(self, "fireworks/model-other", at=1795400020000)
+        wire.write_text(json.dumps({"protocol_version": "1.4",
+                                    "time": 1795400020000,
+                                    "type": "metadata"}) + chr(10),
+                        encoding="utf-8")
+        with self.assertRaises(seats.SeatRefused) as caught:
+            seats.switch("orchestrator", table=table(), expected=LIVE,
+                         wire_paths=[wire])
+        self.assertEqual(caught.exception.code, ifc.CHECK_REFUSED)
+        self.assertIn("names no model", str(caught.exception))
+
     def test_a_change_without_replay_is_unproven(self):
         """Red when a change with no replayed comparison is recorded as
         anything but UNPROVEN (GOV-5: a change is justified by a replay or
@@ -396,6 +410,27 @@ class Refused(GovCase):
         self.assertEqual(page["reason"], "host_lock_mismatch", page)
         self.assertNotIn("moved on", page["body"])
         self.assertNotIn("receipt is void", page["body"])
+
+    def test_an_empty_live_roster_is_refused_not_the_installed_one(self):
+        """Q1: red when an empty list falls back to the roster given at install:
+        a seat would count as alive on a list the catalog no longer carries."""
+        governor = self.governor()
+        bound = seats.install(table(), governor=governor, models=MODELS,
+                              environ={}, lock=LOCK, observed=OBSERVED,
+                              read_profile=self.profile())
+        with self.assertRaises(seats.SeatRefused) as caught:
+            bound(models=[], ticket="PROJ-1")
+        self.assertEqual(caught.exception.code, ifc.CHECK_REFUSED)
+        self.assertIn("catalog", str(caught.exception))
+        rows = self.conn.execute(
+            "SELECT * FROM events WHERE entity_type='seat'").fetchall()
+        self.assertEqual(len(rows), 1, "the refusal was not recorded")
+        payload = json.loads(rows[0]["payload"])
+        self.assertEqual(payload["state"], "refused")
+        self.assertTrue(payload["page"].get("state"), payload["page"])
+        # an absent roster still falls back to the one given at install
+        verdict = bound(models=None, ticket="PROJ-2")
+        self.assertTrue(verdict["ok"], verdict)
 
     def test_no_lock_and_no_served_credential_are_both_refused(self):
         """Ruling 11: a seat is not run against a host nobody checked, and a leg

@@ -307,6 +307,10 @@ def preflight(name, *, table, models=None, environ=None, lock=None,
                       "shown alive; a leg that cannot be checked is not alive"
                       % (name,), [])
     roster = set(models)
+    if not roster:
+        raise refused("the live catalog is empty, so no leg of %r can be shown "
+                      "alive; an empty list is not the roster given at install"
+                      % (name,), [])
     order.append(ORDER[2])
     problems = _host_gate(lock, observed)
     routes = []
@@ -543,8 +547,11 @@ def verdict_for(table, *, models=None, environ=None, lock=None, observed=None,
         name = seat or getattr(target, "seat", None) or ORCHESTRATOR
         at = parent.now() if parent is not None else None
         key = ticket or getattr(target, "key", None)
+        # only an absent roster falls back to the one given at install: an EMPTY
+        # live list is what the catalog answered, and it refuses (Q1)
+        chosen = roster if models is None else models
         try:
-            verdict = preflight(name, table=table, models=models or roster,
+            verdict = preflight(name, table=table, models=chosen,
                                 environ=environ, lock=lock, observed=observed,
                                 read_profile=read_profile, at=at)
         except SeatRefused as exc:
