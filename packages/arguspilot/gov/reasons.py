@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""reasons — why a lane is woken, recorded before the prompt (W6, GOV-2).
+
+An idle lane is prompted **only** with a recorded reason, and one reason wakes
+once. The four kinds the review names:
+
+| kind | the fact it comes from | recorded by |
+|---|---|---|
+| `turn_ended` | the session's newest turn ended (`host.turns`) | `collect` |
+| `watch_due` | an armed watch whose deadline has passed (`liveness.watch_due`) | `collect` |
+| `new_input` | a directive or a published plan for the ticket, after the last wake | `collect` |
+| `provider_error` | a classified retry that is due, or a GOV-3 limit passed | the caller that classified it |
+
+A reason is one ledger event (`entity_type='wake_reason'`, `entity_id=<lane>`,
+payload `{reason_id, kind, text, state, at}`), and its **id** is what the wake
+carries: the prompt id is `gov-<reason_id>`, so a second attempt at the same
+reason is the same prompt id and the host answers `40927` — it landed, it was
+not sent twice. The reason is `used` only after the prompt was answered done; a
+prompt whose outcome is unknown keeps the reason pending and the same prompt id,
+which is what "one reason wakes once" means under a lost reply.
+
+No reasoning here reads a clock of its own: every time comes from `clock.now`.
+
+Stdlib only, Python 3.10.
+"""
+import json
+import os
+import sys
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_REPO = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
+for _path in (os.path.join(_REPO, "core"), _HERE):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+import clock  # noqa: E402
+import interfaces as ifc  # noqa: E402
+
+
+INTERFACE = "Reasons"
+ENTITY = "wake_reason"
+WATCH = "watch"
+WAKE = "wake"
+KINDS = ("turn_ended", "watch_due", "new_input", "provider_error")
+PENDING = "pending"
+USED = "used"
+DROPPED = "dropped"
+#: The ticket states that start and wake nothing (W6).
+QUIET_TICKET_STATES = ("DONE", "CANCELLED", "CANCELED", "BLOCKED", "CLOSED")
+
+
+class ReasonRefused(RuntimeError):
+    """A reason this module will not record or settle."""
+
+    def __init__(self, call, code, detail=None):
+        self.call = call
+        self.code = code
+        self.detail = detail
+        super().__init__("%s refused (%s): %s" % (call, code, detail or ""))
+
+
+def _text(value, call, name):
+    if not isinstance(value, str) or not value.strip():
+        raise ReasonRefused(call, ifc.ARGUMENT_MISSING, "no %s" % name)
+    return value
+
+
+def _payloads(conn, entity, lane):
+    out = []
+    for row in conn.execute(
+            "SELECT seq, payload FROM events WHERE entity_type=? AND "
+            "entity_id=? ORDER BY seq", (entity, lane)):
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            body = {"state": "unreadable"}
+        if isinstance(body, dict):
+            body = dict(body, seq=row["seq"])
+            out.append(body)
+    return out
+
+
+def _append(store, conn, entity, lane, event_id, kind, payload, at):
+    revision = store.current_revision(conn, entity, lane)
+    try:
+        store.append(conn, ifc.Event(
+            event_id=event_id, kind=kind, entity_type=entity, entity_id=lane,
+            at=clock.now(at), payload=payload), revision)
+    except ifc.InterfaceRefused as exc:
+        if exc.code == ifc.DUPLICATE_EVENT:
+            return None
+        raise
+    return payload
+
+
+def record(store, conn, lane, kind, reason_id, text, *, at=None, detail="",
+           prompt_id=None):
+    """Record one reason; the same reason twice is the same record, not a new one.
+
+    `prompt_id` names the prompt this reason must be woken with when it is not
+    the reason's own id — the first prompt of a lane carries the start's id
+    (X1), so a lost reply under it is the same prompt and never a second one.
+    """
+    lane = _text(lane, "record", "lane")
+    reason_id = _text(reason_id, "record", "reason id")
+    if kind not in KINDS:
+        raise ReasonRefused("record", ifc.REQUEST_INVALID,
+                            "%r is not one of %s" % (kind, list(KINDS)))
+    stamp = clock.now(at)
+    body = {"reason_id": reason_id, "kind": kind,
+            "text": str(text or ""), "state": PENDING, "at": stamp,
+            "detail": str(detail or "")}
+    if prompt_id:
+        body["prompt_id"] = str(prompt_id)
+    return _append(store, conn, ENTITY, lane,
+                   "reason:%s:%s" % (lane, reason_id), "note", body, at)
+
+
+def pending(conn, lane):
+    """The lane's reasons that still wait for their wake, oldest first."""
+    latest = {}
+    for body in _payloads(conn, ENTITY, lane):
+        latest[body.get("reason_id")] = body
+    return [body for body in latest.values()
+            if body.get("state") == PENDING and body.get("reason_id")]
+
+
+def consume(store, conn, lane, reason_id, prompt_id, *, at=None):
+    """Settle one reason: the prompt it named was answered done."""
+    body = {"reason_id": reason_id, "state": USED, "prompt_id": prompt_id,
+            "at": clock.now(at)}
+    return _append(store, conn, ENTITY, lane,
+                   "reason:%s:%s:used:%s" % (lane, reason_id, prompt_id),
+                   "note", body, at)
+
+
+def drop(store, conn, lane, reason_id, why, *, at=None):
+    """A reason that can never be woken (the lane ended), named as dropped."""
+    body = {"reason_id": reason_id, "state": DROPPED, "why": str(why or ""),
+            "at": clock.now(at)}
+    return _append(store, conn, ENTITY, lane,
+                   "reason:%s:%s:dropped" % (lane, reason_id), "note", body, at)
+
+
+def arm_watch(store, conn, lane, watch_id, deadline, *, at=None, event=None):
+    """One armed watch: a deadline on a row, read by the tick, never a live thread."""
+    lane = _text(lane, "arm_watch", "lane")
+    watch_id = _text(watch_id, "arm_watch", "watch id")
+    body = {"watch_id": watch_id, "state": "armed", "lens": True,
+            "deadline": clock.now(deadline), "event": event,
+            "at": clock.now(at)}
+    body.pop("lens", None)
+    return _append(store, conn, WATCH, lane,
+                   "watch:%s:%s" % (lane, watch_id), "note", body, at)
+
+
+def watches(conn, lane):
+    """The lane's watches, latest state each, in the order they were armed."""
+    latest = {}
+    for body in _payloads(conn, WATCH, lane):
+        latest[body.get("watch_id")] = body
+    return [body for body in latest.values()
+            if body.get("state") == "armed" and not body.get("event")]
+
+
+def last_wake(conn, lane):
+    """The lane's newest wake record, or None."""
+    found = _payloads(conn, WAKE, lane)
+    return found[-1] if found else None
+
+
+def _turn_ended(governor, lane, view, at):
+    """(a) the session's newest ended turn, by its own id."""
+    host = getattr(governor, "host", None)
+    if host is None or not view.session_id or not hasattr(host, "turns"):
+        return None
+    try:
+        turns = list(host.turns(view.session_id) or ())
+    except Exception:                          # noqa: BLE001 - no reason, no wake
+        return None
+    ended = [one for one in turns
+             if str((one or {}).get("status") or "").lower() == "ended"]
+    if not ended:
+        return None
+    turn = ended[-1]
+    turn_id = str(turn.get("turn_id") or turn.get("ordinal") or "")
+    if not turn_id:
+        return None
+    return {"kind": "turn_ended", "reason_id": "turn:%s:%s"
+            % (view.session_id, turn_id),
+            "text": "The lane's turn ended; the governor tells it to go on.",
+            "detail": "turn %s" % turn_id}
+
+
+def _watch_due(conn, lane, at):
+    """(b) an armed watch whose deadline has passed (`liveness.watch_due`).
+
+    The deadline was written in the store's one time spelling, so the comparison
+    is that spelling's own: the same shape, the same zone, sorted as text.
+    """
+    stamp = clock.now(at)
+    out = []
+    for body in watches(conn, lane):
+        deadline = str(body.get("deadline") or "")
+        if deadline and deadline <= stamp:
+            out.append({"kind": "watch_due",
+                        "reason_id": "watch:%s" % body.get("watch_id"),
+                        "text": "The watch the lane armed has passed its "
+                                "deadline; the governor wakes it.",
+                        "detail": "deadline %s" % deadline})
+    return out
+
+
+def _new_input(conn, lane, ticket, at):
+    """(c) a directive or a published plan for the ticket, after the last wake."""
+    if not ticket:
+        return []
+    since = (last_wake(conn, lane) or {}).get("at") or ""
+    out = []
+    for row in conn.execute(
+            "SELECT id, created_at FROM directives WHERE ticket_key=? "
+            "ORDER BY created_at, id", (ticket,)):
+        if str(row["created_at"] or "") > since:
+            out.append({"kind": "new_input",
+                        "reason_id": "directive:%s" % row["id"],
+                        "text": "The owner wrote a directive for this lane; "
+                                "the governor passes it on.",
+                        "detail": "directive %s" % row["id"]})
+    for row in conn.execute(
+            "SELECT id, published_at FROM plans WHERE ticket_key=? AND "
+            "published_at IS NOT NULL ORDER BY published_at, id", (ticket,)):
+        if str(row["published_at"] or "") > since:
+            out.append({"kind": "new_input",
+                        "reason_id": "plan:%s" % row["id"],
+                        "text": "The lane's plan is published; the governor "
+                                "tells it to go on.",
+                        "detail": "plan %s" % row["id"]})
+    return out
+
+
+def collect(governor, lane, view, ticket=None, at=None):
+    """Every reason the tick can see for this lane, recorded; returns them all."""
+    conn = governor.store().connection()
+    one = _turn_ended(governor, lane, view, at)
+    found = [one] if one else []
+    found.extend(_watch_due(conn, lane, at))
+    found.extend(_new_input(conn, lane, ticket, at))
+    for body in found:
+        record(governor.store(), conn, lane, body["kind"], body["reason_id"],
+               body.get("text"), at=at, detail=body.get("detail"))
+    return pending(conn, lane)
+
+
+def quiet_ticket(tracker, ticket):
+    """(state, code): the ticket's own state, or why it cannot be read.
+
+    A ticket whose tracker state is done, cancelled or blocked starts and wakes
+    nothing; an unreadable one is a refusal the caller pages once (W6).
+    """
+    if tracker is None:
+        return None, "no tracker"
+    try:
+        view = tracker.read_ticket(ticket)
+    except Exception as exc:                   # noqa: BLE001 - unreadable is a no
+        return None, getattr(exc, "code", type(exc).__name__)
+    state = str(getattr(view, "state", "") or "").strip().upper()
+    return state, None
+
+
+def is_quiet(state):
+    return bool(state) and state in QUIET_TICKET_STATES
