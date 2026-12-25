@@ -75,8 +75,10 @@ VERDICT = {"id": "V-1", "verdict": "PASS", "paths": ["pkg/a.py"],
 LINES = ["## Summary", "a ticket for the record", "## Acceptance",
          "- " + RULE, "- the suite is green", "## Notes", "nothing here"]
 BODY = "\n".join(LINES)
-ADF = [{"type": "paragraph", "content": [{"type": "text", "text": line}]}
-       for line in LINES]
+ADF = {"type": "doc",
+       "content": [{"type": "paragraph",
+                    "content": [{"type": "text", "text": line}]}
+                   for line in LINES]}
 GREEN = "the suite is green"
 POLICY = {"scan": "secret-engine/v1", "fail_closed": True}
 _TEMPLATE = {}
@@ -182,6 +184,18 @@ class Verbatim(Base):
 
 
 class Text(Base):
+    def test_a_plain_description_is_read_as_the_author_typed_it(self):
+        # the tracker's text form escapes a plain line that begins with one of
+        # its marks; the author typed a heading, so the reader of the record
+        # reads the heading, and the record covers the words under it
+        world = self.world()
+        body = world.built["adapter"].read_ticket(TICKET).body
+        self.assertIn("\\## Acceptance", body)
+        issued = world.issue()
+        self.assertEqual(
+            issued.record.acceptance_text_hash,
+            closure_store.item_text_hash("- " + RULE + "\n- " + GREEN))
+
     def test_the_same_text_under_both_flattenings_binds(self):
         plain = self.world(description=BODY).issue()
         adf = self.world(description=ADF).issue()

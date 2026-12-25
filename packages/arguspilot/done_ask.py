@@ -499,13 +499,14 @@ class DoneGate:
         return matches[0]
 
     def _after(self, act_comment, comments, ticket, record_hash):
-        """A later owner comment that is not this same act refuses (C1).
+        """A later owner comment refuses: the owner's **newest** word rules (C1).
 
         Read from the same listing, by the comment's position: anything the owner
-        wrote on this ticket after the act, and that is not itself the act for
-        this record, is the owner speaking again — a no, a question, a corrected
-        line. A new line of the owner after it frees it, because then the last
-        word is an act again.
+        wrote on this ticket after the act — a no, a question, a corrected line, or
+        the same line again — is the owner's newest word, so this source is not the
+        one to close on, and the close must name that later comment as its source.
+        The transition wrapper holds the same rule; this is the close's own reading
+        of it, so the refusal comes before anything is written.
         """
         later = []
         seen = False
@@ -513,19 +514,14 @@ class DoneGate:
             if one.comment_id == act_comment.comment_id:
                 seen = True
                 continue
-            if not seen or one.author_id != act_comment.author_id:
-                continue
-            acts = owner_lines.acts_in(one)
-            if owner_lines.done_for(acts, ticket, record_hash) is not None:
-                later = []
-                continue
-            later.append(one.comment_id)
+            if seen and one.author_id == act_comment.author_id:
+                later.append(one.comment_id)
         if later:
             raise DoneRefused(
                 "close", OWNER_SPOKE_AGAIN,
-                "the owner wrote again after the act (%s) and that is not this "
-                "record's line: the later word is the owner's answer"
-                % ", ".join(later[:3]))
+                "the owner wrote again on %s after %s (%s): the newest word is "
+                "read, so the close names that comment's own line"
+                % (ticket, act_comment.comment_id, later[-1]))
 
     def _findings(self, ticket, call):
         reading = self._records._store.findings(self._conn, ticket)

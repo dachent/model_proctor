@@ -721,13 +721,18 @@ class SpeakAgain(Base):
         self.assertRefused(done_ask.OWNER_SPOKE_AGAIN, world.do_close)
         self.assertEqual(world.tracker.keys, {})
 
-    def test_a_later_same_line_frees_the_act(self):
+    def test_a_later_same_line_is_the_act_itself(self):
+        # the owner's newest word rules (S6-B's one function): the same line again
+        # is the act, and the act is that comment — the older source refuses, and
+        # the close that names the newer comment goes through
         world = self.world()
         issued = world.issue()
         line = done_ask.done_line(TICKET, issued.record.record_hash)
         world.set_answer(line)
         world.say(line, comment_id="2003")
-        closed = world.do_close()
+        refused = self.assertRefused(done_ask.OWNER_SPOKE_AGAIN, world.do_close)
+        self.assertIn("2003", refused.detail)
+        closed = world.do_close(source_id="jira:comment:2003")
         self.assertTrue(closed.confirmed, closed.as_dict())
 
 
