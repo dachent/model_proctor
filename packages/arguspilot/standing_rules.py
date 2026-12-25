@@ -42,6 +42,7 @@ for _path in (str(_REPO / "core"), str(Path(__file__).resolve().parent)):
 import rule_register  # noqa: E402
 
 INTERFACE = "StandingRules"
+CONTROLS = ("ctl-s9-language-halt",)
 SCHEMA = "bvh.standing-rules/1"
 DEFAULT_LANGUAGES = ("en",)
 HALT = "OUTPUT HALTED"
@@ -221,6 +222,10 @@ def main(argv=None):
         text = Path(args.turn).read_text(encoding="utf-8")
         answer = check_turn(text, turn_id=str(args.turn))
         answer["ok"] = True
+        if answer["halt"]:
+            answer["code"] = answer["fault"]
+            print(json.dumps(answer, sort_keys=True))
+            return 1
         print(json.dumps(answer, sort_keys=True))
         return 0
     except (OSError, ValueError) as exc:

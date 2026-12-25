@@ -1,0 +1,37 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "packages/arguspilot/ops.py",
+  "controls": [
+    {
+      "id": "ctl-s9-init-config",
+      "requirement": "OPS-1",
+      "owner_step": "S9",
+      "module": "packages/arguspilot/ops.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/ops.py",
+        "init",
+        "--state",
+        "{tree}",
+        "--config",
+        "{tree}/cfg.json"
+      ],
+      "seed": {
+        "files": {
+          "cfg.json": "{not a config\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "inputs_incomplete"
+      },
+      "twin": {
+        "files": {
+          "cfg.json": "{\n  \"schema\": \"bvh.project-config/v1\",\n  \"project_id\": \"proj-fixture\",\n  \"tracker\": {\n    \"kind\": \"fixture\",\n    \"url\": \"https://tracker.invalid\",\n    \"project\": \"DEMO\",\n    \"statuses\": {\n      \"workable\": [\"CODING\"],\n      \"done\": [\"DONE\"],\n      \"held\": [\"BLOCKED\"]\n    }\n  },\n  \"code\": {\n    \"host\": \"fixture-host\",\n    \"repo\": \"org/name\"\n  },\n  \"selection\": {\n    \"keys\": [\"A-1\"]\n  },\n  \"plan_home\": {\n    \"kind\": \"comment\",\n    \"allowed_authors\": [\"owner\"]\n  },\n  \"verification\": {\n    \"trusted_commands\": [[\"make\"]],\n    \"verify_timeout_s\": 600,\n    \"stagnation_threshold\": 3,\n    \"max_dispatches\": 3\n  },\n  \"settings\": {\n    \"release_refs\": [\"refs/heads/release/*\"]\n  },\n  \"policy\": {},\n  \"data_policy\": {\n    \"scan\": \"secret-engine/v1\",\n    \"fail_closed\": true,\n    \"publish\": {\n      \"surfaces\": [\"plan\"]\n    }\n  }\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_ops.py::Verbs::test_init_and_reconcile_are_present",
+      "note": "a config that is not JSON is refused by init; a valid config creates the store and its init record"
+    }
+  ]
+}

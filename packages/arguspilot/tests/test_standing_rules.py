@@ -87,10 +87,11 @@ class Shipped(unittest.TestCase):
             turn = Path(scratch) / "turn.txt"
             turn.write_text(GERMAN, encoding="utf-8")
             done = run_module("standing_rules.py", "check", "--turn", str(turn))
-        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.returncode, 1, done.stderr)
         answer = json.loads(done.stdout)
         self.assertTrue(answer["halt"])
         self.assertEqual(answer["fault"], "model_fault")
+        self.assertEqual(answer["code"], "model_fault")
 
     def test_the_cli_renders_the_register(self):
         done = run_module("standing_rules.py", "rules",

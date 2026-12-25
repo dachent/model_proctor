@@ -49,6 +49,7 @@ for _path in (str(_CORE), str(Path(__file__).resolve().parent)):
         sys.path.insert(0, _path)
 
 INTERFACE = "Ask"
+CONTROLS = ("ctl-s9-ask-blocker-alone", "ctl-s9-ask-answered")
 #: The ask kinds the template knows. `blocker` is not a kind: any kind may
 #: carry one, and when it does that is all the owner sees.
 KINDS = ("question", "signature", "settings", "done")

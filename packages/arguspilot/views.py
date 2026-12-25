@@ -42,6 +42,7 @@ for _path in (str(_REPO / "core"), str(Path(__file__).resolve().parent)):
 import state_service  # noqa: E402
 
 INTERFACE = "Views"
+CONTROLS = ("ctl-s9-eta-basis",)
 SCHEMA = "bvh.views/1"
 UNREADABLE = "UNREADABLE"
 STALE = "STALE"

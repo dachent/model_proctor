@@ -47,6 +47,7 @@ for _path in (str(_REPO / "core"), str(Path(__file__).resolve().parent)):
 import scan_engine  # noqa: E402
 
 INTERFACE = "ClaimDetector"
+CONTROLS = ("ctl-s9-claim-contradicted",)
 SCHEMA = "bvh.claims/1"
 #: What counts as a completion statement; the first match names the claimed state.
 STATES = (("done", ("done", "complete", "completed", "finished", "shipped")),
@@ -214,6 +215,10 @@ def main(argv=None):
                           "detail": exc.detail}, sort_keys=True))
         return 1
     answer["ok"] = True
+    if answer["counts"]["flagged"]:
+        answer["code"] = "claim_flagged"
+        print(json.dumps(answer, sort_keys=True))
+        return 1
     print(json.dumps(answer, sort_keys=True))
     return 0
 
