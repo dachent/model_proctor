@@ -580,4 +580,8 @@ class Terminal(Base):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # no arguments: the tests (a test file run by hand runs its tests); any
+    # argument: the program (--double, --project, --slow-ms)
+    if len(sys.argv) > 1:
+        sys.exit(main())
+    unittest.main()

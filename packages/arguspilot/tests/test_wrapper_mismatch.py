@@ -65,7 +65,7 @@ def done_line(record_hash="a" * 64):
 class World:
     """The shipped wrapper over the real writer, with a clock this test moves."""
 
-    def __init__(self, keep_state="INTEGRATE"):
+    def __init__(self, keep_state="INTEGRATE", extra=None):
         self.directory = Path(tempfile.mkdtemp(prefix="bvh-s6-mismatch-"))
         self.now = time.time()
         scene = {"bot": "agent",
@@ -75,6 +75,7 @@ class World:
                  "comments": [comment(done_line())]}
         if keep_state is not None:
             scene["keep_state"] = keep_state
+        scene.update(dict(extra or {}))
         saved = __import__("os").environ.get(selftest_gate.ENV)
         __import__("os").environ[selftest_gate.ENV] = jira_adapter.selftest_token()
         try:
@@ -187,6 +188,61 @@ class Mismatch(unittest.TestCase):
         self.assertEqual(len(world.transitions()), 2)
         self.assertEqual(len(world.notes()), 1, "one transition, one note")
         self.assertEqual(world.ticket()["state"], "DONE")
+
+    def test_second_send_a_landed_write_with_a_lagging_lookup_is_one_transition_one_note(self):
+        # the transition landed and the note is on the ticket, but the key's
+        # search lags: the first answer is doubt. After the window the second
+        # send may not write a second transition or a second note.
+        world = self.world(keep_state=None, extra={"lag_search": True})
+        first = world.turn()
+        self.assertEqual(first.state, transition_wrapper.IN_DOUBT, first.why)
+        self.assertEqual(len(world.transitions()), 1)
+        self.assertEqual(len(world.notes()), 1)
+        world.now += 31
+        again = world.turn()
+        # the writer'''s own rule answers a listing that shows the note while the
+        # search lags: doubt, never confirmed from the listing alone. The point
+        # of this scene is the platform'''s count, not that answer.
+        self.assertIn(again.state, (transition_wrapper.IN_DOUBT,
+                                    transition_wrapper.CONFIRMED), again.why)
+        self.assertEqual(len(world.transitions()), 1,
+                         "the landed transition is not written again")
+        self.assertEqual(len(world.notes()), 1, "and the note is not posted twice")
+
+    def test_second_send_b_an_unreadable_state_is_one_outcome_and_nothing_sent(self):
+        # the second send cannot read the state: an Outcome, never a raw
+        # exception, and nothing reaches the tracker
+        world = self.world(keep_state="INTEGRATE")
+        world.turn()                       # NOT_CONFIRMED, one transition tried
+        self.assertEqual(len(world.transitions()), 1)
+        world.tracker.scene["fail"] = "view"
+        world.now += 31
+        try:
+            again = world.turn()
+        except transition_wrapper.WrapperRefused as exc:
+            self.assertIn(getattr(exc, "code", ""),
+                          (ifc.ADAPTER_UNKNOWN, "read_back_mismatch"), exc)
+            return
+        except Exception as exc:                                    # noqa: BLE001
+            self.fail("a raw exception left the wrapper: %r" % (exc,))
+        self.assertEqual(again.state, transition_wrapper.IN_DOUBT, again.why)
+        self.assertEqual(len(world.transitions()), 1, "nothing was sent")
+
+    def test_second_send_c_the_second_send_mismatches_is_not_confirmed_and_no_third(self):
+        world = self.world(keep_state="INTEGRATE")
+        world.turn()
+        world.now += 31
+        again = world.turn()
+        self.assertEqual(again.state, transition_wrapper.NOT_CONFIRMED,
+                         again.why)
+        self.assertEqual(again.code, transition_wrapper.READ_BACK_MISMATCH)
+        self.assertEqual(len(world.transitions()), 2)
+        self.assertEqual(world.notes(), [], "a returned call posts no note")
+        # and the wrapper itself does not send a third time
+        world.now += 1
+        third = world.turn()
+        self.assertEqual(third.state, transition_wrapper.IN_DOUBT, third.why)
+        self.assertEqual(len(world.transitions()), 2)
 
     def test_d_a_change_that_lands_late_by_itself_is_the_note_alone(self):
         world = self.world()
