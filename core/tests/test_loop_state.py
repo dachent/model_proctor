@@ -2617,6 +2617,30 @@ class RuleQ(_Rules):
         self.assertEqual(self.rows(commands, "SELECT session_id FROM loop_state"
                                    )[0]["session_id"], "new")
 
+    def test_a_reserve_taken_while_the_scan_runs_is_live(self):
+        """The scan reads the clock first and the files after it, so a writer
+        that starts in between has a stamp a moment ahead: it is alive."""
+        commands = self.commands()
+        self.put(commands, "loop_bind", self.bind_payload("old"), 100)
+        commands.take()
+        folder = commands.spool_root / self.sid()
+        live = folder / (".reserve-%d" % 500)
+        live.write_text("", encoding="utf-8")
+        ahead = time.time() + 20
+        os.utime(live, (ahead, ahead))
+        waiting = self.put(commands, "loop_bind", self.bind_payload("new"), 501)
+        answers, named = commands.take()
+        self.assertEqual(answers, [])
+        self.assertTrue(live.exists(), named)
+        self.assertFalse(self.answered(commands, waiting))
+        live2 = folder / (".reserve-%d" % 502)
+        live2.write_text("", encoding="utf-8")
+        os.utime(live2, (ahead, ahead))
+        listed, _why = loop_state._spool_entries(commands.spool_root, None)
+        self.assertEqual([one["name"] for one in listed
+                          if one["kind"] == "reserve"],
+                         [live.name, live2.name])
+
     def test_a_future_stamp_is_clamped_at_the_write_not_at_the_tick(self):
         commands = self.commands()
         self.put(commands, "loop_bind", self.bind_payload("old"), 100)
