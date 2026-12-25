@@ -674,9 +674,16 @@ def _free_orphans(governor):
                                        "session_id": slot.session_id})
             except ifc.InterfaceRefused as exc:
                 named.append({"slot": slot.slot_id, "code": exc.code})
+    # a session's lease belongs to the session its row names: a wake between
+    # ticks holds the lease with no slot for a moment, and that is not a leak
+    # (X2). A row that is closed or missing no longer answers for a lease.
+    rowed = {one["lease_id"] for one in conn.execute(
+        "SELECT lease_id FROM sessions WHERE lease_id IS NOT NULL AND "
+        "state IN ('active', 'idle')")}
     for row in conn.execute("SELECT * FROM leases WHERE kind='session' AND "
                             "state='held' ORDER BY rowid"):
-        if row["id"] in by_lease or row["id"] in open_leases:
+        if row["id"] in by_lease or row["id"] in open_leases \
+                or row["id"] in rowed:
             continue
         try:
             leases.release(row["id"], row["owner_id"], "no slot and no open intent")
@@ -947,9 +954,27 @@ def _wake(governor, target, view, reason, stamp, model=None):
     lease = conn.execute("SELECT * FROM leases WHERE id=?",
                          (row["lease_id"],)).fetchone() if row is not None \
         and row["lease_id"] else None
+    if lease is None or lease["state"] != "held":
+        # a wake holds the session's lease: without one the slot it takes would
+        # link to nothing and the sweep would free it under a running turn
+        # (X2). The row is moved to the new lease in the same breath.
+        ok, made = _guarded("lease %s" % target.lane, _lease, governor, stamp,
+                            target.lane)
+        if not ok:
+            return {"target": target.key, "state": "refused", "code": made.code,
+                    "detail": "no lease for the wake: %s" % made.detail}
+        _scope, lease = made
+        conn.execute("UPDATE sessions SET lease_id=? WHERE sid=?",
+                     (lease.lease_id, view.session_id))
+        conn.commit()
+        lease = conn.execute("SELECT * FROM leases WHERE id=?",
+                             (lease.lease_id,)).fetchone()
     # the slot key is the session's own held slot when it has one: a wake reuses
     # it, and a refused wake gives back the very key the take was made with
-    # (W14: the adapter releases under that key, not under the lease's scope)
+    # (W14: the adapter releases under that key, not under the lease's scope).
+    # Without one the wake takes under the lease's scope and the slot is renamed
+    # to the session id afterwards, the way a start does — a slot the session
+    # does not own is one the sweep could free under a running turn (X2).
     held = [one for one in governor.leases().held_slots()
             if str(one.session_id).casefold() == str(view.session_id).casefold()]
     if held:
@@ -971,6 +996,15 @@ def _wake(governor, target, view, reason, stamp, model=None):
         record.update(state="refused", code=sent.code, detail=sent.detail)
         return record
     state = getattr(sent, "state", "unknown")
+    if state == "done" and not held and getattr(sent, "slot_id", None):
+        ok, renamed = _guarded("rename %s" % target.lane, caps.rename_slot,
+                               governor.leases(), sent.slot_id, slot_key,
+                               view.session_id)
+        if not ok:
+            record.update(state="refused", code=renamed.code,
+                          detail="the wake's slot was not renamed: %s"
+                                 % renamed.detail)
+            return record
     if state == "done":
         _note_wake(governor, target.lane, reason, prompt_id, view.session_id,
                    stamp)
