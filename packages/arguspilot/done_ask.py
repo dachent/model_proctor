@@ -110,6 +110,14 @@ REFUSALS = set(ifc.CODES) | set(CODES) | set(transition_wrapper.REFUSALS)
 STORE_CODES = set(closure_store.CODES) | set(closure_verdict.CODES)
 
 
+class _Doubt(Exception):
+    """This close's own attempt is still open: come back, it is not a refusal."""
+
+    def __init__(self, intent_id):
+        self.intent_id = intent_id
+        super().__init__(intent_id)
+
+
 class DoneRefused(RuntimeError):
     """A named refusal: a code a consumer switches on, the call, the detail."""
 
@@ -827,10 +835,15 @@ class DoneGate:
         self._findings(ticket, "close")
         # first settle, then judge (C3): this close's own attempt is settled by
         # what stands on the ticket, so it is never a residual of its own
-        self._residuals(ticket, residual, git, "close",
-                        dict(residual_options or {},
-                             landed_commit=record.landed_commit),
-                        own_intents=(own_id,) if own_id else ())
+        try:
+            self._residuals_or_doubt(ticket, record, residual, git,
+                                     residual_options, own_id)
+        except _Doubt:
+            return Closed(ticket=ticket, state=IN_DOUBT,
+                          record_hash=record.record_hash, intent_key=key,
+                          source_id=source,
+                          why="this close's own attempt is still open: come "
+                              "back after the settle window")
         state = self._ledger.current_state(self._conn, "ticket", ticket)
         if state != "INTEGRATE":
             raise DoneRefused(
@@ -849,6 +862,23 @@ class DoneGate:
             # or another author's, or the ticket does not carry the comment
             raise DoneRefused("close", exc.code, exc.detail) from None
         if not outcome.confirmed:
+            # L1: a settle that ended NOT_FOUND leaves the attempt WRITTEN; the
+            # writer's next send under the same key sends it again — once, with
+            # the same target and status text, under the same spent approval
+            try:
+                stored = self._writer.intent(
+                    key[len(remote_writes.KEY_PREFIX):])
+            except Exception:                                  # noqa: BLE001
+                stored = None
+            if stored is not None and stored.state in ("WRITTEN", "NOT_FOUND"):
+                try:
+                    outcome = self._wrapper.transition(
+                        ticket, "DONE", source_id=source, intent_key=key,
+                        ticket_key=ticket, evidence=evidence,
+                        record_hash=record.record_hash)
+                except transition_wrapper.WrapperRefused as exc:
+                    raise DoneRefused("close", exc.code, exc.detail) from None
+        if not outcome.confirmed:
             return Closed(ticket=ticket, state=IN_DOUBT if outcome.state
                           == transition_wrapper.IN_DOUBT else NOT_CONFIRMED,
                           observed=outcome.observed, why=outcome.why,
@@ -862,7 +892,7 @@ class DoneGate:
             self._residuals(ticket, residual, git, "close",
                             dict(residual_options or {},
                                  landed_commit=record.landed_commit),
-                            own_intents=(own_id,) if own_id else ())
+                            own_intents=())
             expected = self._ledger.current_revision(self._conn, "ticket",
                                                      ticket)
             made = self._ledger.advance_ticket(self._conn, ticket, "DONE",
@@ -899,6 +929,34 @@ class DoneGate:
                       source_id=source, intent_key=key,
                       evidence=outcome.evidence,
                       revision=getattr(made, "revision_after", None))
+
+    def _residuals_or_doubt(self, ticket, record, residual, git,
+                            residual_options, own_id):
+        """The residual set, with this close's own open attempt never a residual.
+
+        P03 takes an intent it still sees as open as `settling`; one it has
+        already settled refuses `intent_not_open`, and the close then reads the
+        set without it — and if the set still names our own attempt, the answer
+        is IN_DOUBT (come back), never `residual_unowned` (L1).
+        """
+        options = dict(residual_options or {},
+                       landed_commit=record.landed_commit)
+        access = (own_id,) if own_id else ()
+        try:
+            return self._residuals(ticket, residual, git, "close", options,
+                                   own_intents=access)
+        except DoneRefused as exc:
+            named_ours = bool(own_id) and own_id in (exc.detail or "")
+            if exc.code != INTENT_NOT_OPEN and not (
+                    exc.code == RESIDUAL_UNOWNED and named_ours):
+                raise
+            try:
+                return self._residuals(ticket, residual, git, "close", options,
+                                       own_intents=())
+            except DoneRefused as again:
+                if own_id and own_id in (again.detail or ""):
+                    raise _Doubt(own_id) from None
+                raise
 
     def _settle_asks(self, ticket):
         """Settle this ticket's open asks: a killed ask blocks nothing (L4)."""
