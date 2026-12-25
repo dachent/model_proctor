@@ -791,3 +791,211 @@ class LeakOnce(GovCase):
         self.assertIn(ifc.LOCK_HELD, said, said)
         self.assertNotEqual(report.dispatch["state"], "ok", report.dispatch)
         self._healed(governor)
+
+
+class SeatsWire(GovCase):
+    """S7a-C's seat table is wired into the tick when a config names it."""
+
+    TABLE = {"seats": {"orchestrator": {"model_scoped": True,
+                                        "routes": [{"model": "fake/one"}]}}}
+
+    def test_a_configured_table_registers_the_real_seat_and_its_refusal_is_named(self):
+        import gov
+        self.addCleanup(gov.register, "seats", None)
+        governor = self.governor(seats=False, seats_table=self.TABLE)
+        self.assertIsNotNone(gov.hook("seats"), "the table was installed")
+        report = self.tick(governor)
+        # no host-capability lock is configured here, and S7a-C's preflight
+        # refuses rather than run against a host nobody checked: the refusal is
+        # the tick's, with its own code, and nothing starts
+        self.assertEqual(report.dispatch["started"], [], report.dispatch)
+        refused = report.dispatch["refused"]
+        self.assertEqual([one["code"] for one in refused], [ifc.CHECK_REFUSED],
+                         refused)
+        self.assertEqual(self.host(governor).sessions, {})
+
+    def test_a_table_nobody_can_read_refuses_the_start(self):
+        governor = None
+        with self.assertRaises(tick.GovRefused) as caught:
+            governor = tick.Governor(self.roots.config(
+                seats={"seats": {"nobody": {}}}))
+        self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED,
+                         str(caught.exception))
+        self.assertIn("route chain", str(caught.exception.detail))
+        if governor is not None:
+            governor.close()
+
+
+class SeatReal(GovCase):
+    """Y2: the REAL seats module, a lock and readings, through the shipped tick."""
+
+    LOCK = {"schema": "bvh.versions/v1",
+            "components": {
+                "kimi_code": {"version": "2.10.2", "licence": "proprietary",
+                              "sha256": None},
+                "superpowers": {"version": "7.0.1", "licence": "MIT",
+                                "sha256": None},
+                "gitleaks": {"version": "8.28.0", "licence": "MIT",
+                             "sha256": None},
+                "python": {"version": "3.10", "licence": "PSF-2.0",
+                           "sha256": None}}}
+    SEEN = {name: {"version": entry["version"], "sha256": None}
+            for name, entry in LOCK["components"].items()}
+
+    def _lock(self):
+        path = self.roots.tmp / "lock.json"
+        path.write_text(json.dumps(self.LOCK), encoding="utf-8")
+        return path
+
+    def _observe(self, seen=None):
+        """Readings injected for the observers: a measurement, not a stand-in."""
+        import preflight
+        real = preflight.observe_all
+        readings = dict(self.SEEN if seen is None else seen)
+        preflight.observe_all = lambda environ=None: dict(readings)
+        self.addCleanup(setattr, preflight, "observe_all", real)
+        return readings
+
+    def _table(self, routes=None):
+        return {"seats": {"orchestrator": {
+            "model_scoped": True,
+            "routes": routes or [{"model": "fake/one"}]}}}
+
+    def test_the_lane_starts_on_the_seats_model_and_the_record_is_written(self):
+        self._observe()
+        governor = self.governor(seats=False, seats_table=self._table(),
+                                 lock=str(self._lock()))
+        report = self.tick(governor)
+        started = report.dispatch["started"]
+        self.assertEqual([one["target"] for one in started], ["t-1"],
+                         report.dispatch)
+        self.assertEqual(started[0]["model"], "fake/one", started[0])
+        records = [json.loads(row["payload"]) for row in self.conn.execute(
+            "SELECT payload FROM events WHERE entity_type='seat'")]
+        self.assertTrue(records, "the seat verdict is in the ledger")
+        self.assertEqual(records[-1]["state"], "model_recorded", records[-1])
+        self.assertEqual(records[-1]["model"], "fake/one", records[-1])
+
+    def test_one_component_out_of_step_starts_nothing_and_pages_once(self):
+        seen = dict(self.SEEN)
+        seen["kimi_code"] = {"version": "9.9.9", "sha256": None}
+        self._observe(seen)
+        governor = self.governor(seats=False, seats_table=self._table(),
+                                 lock=str(self._lock()))
+        report = self.tick(governor)
+        self.assertEqual(report.dispatch["started"], [], report.dispatch)
+        self.assertEqual([one["code"] for one in report.dispatch["refused"]],
+                         [ifc.CHECK_REFUSED], report.dispatch["refused"])
+        self.tick(governor)
+        bodies = [one.body for one in governor._raw_tracker.comments.get(
+            adapter_doubles.TICKET, [])]
+        self.assertEqual(len(bodies), 1, "one page for the condition")
+
+    def test_a_dead_first_leg_is_skipped_and_the_second_model_is_recorded(self):
+        self._observe()
+        table = self._table([{"model": "not/in-the-roster"},
+                             {"model": "fake/two"}])
+        governor = self.governor(seats=False, seats_table=table,
+                                 lock=str(self._lock()))
+        report = self.tick(governor)
+        started = report.dispatch["started"]
+        self.assertEqual(len(started), 1, report.dispatch)
+        self.assertEqual(started[0]["model"], "fake/two", started[0])
+        records = [json.loads(row["payload"]) for row in self.conn.execute(
+            "SELECT payload FROM events WHERE entity_type='seat'")]
+        self.assertEqual(records[-1]["model"], "fake/two", records[-1])
+
+    def test_an_empty_catalog_refuses(self):
+        """An empty live list is what the catalog answered: nothing starts."""
+        self._observe()
+        real = dispatch.roster
+        dispatch.roster = lambda timeout=1, catalog=None: []
+        self.addCleanup(setattr, dispatch, "roster", real)
+        governor = self.governor(seats=False, seats_table=self._table(),
+                                 lock=str(self._lock()), roster=None)
+        report = self.tick(governor)
+        self.assertEqual(report.dispatch["started"], [], report.dispatch)
+        self.assertEqual(report.dispatch["state"], "no_roster", report.dispatch)
+
+
+class SeatMissing(GovCase):
+    """Y3: no seat table and no hook — a named refusal, never a start."""
+
+    def test_a_start_without_any_seat_is_refused(self):
+        import gov
+        gov.register("seats", None)
+        self.addCleanup(gov.register, "seats", None)
+        report = self.tick(self.governor(seats=False))
+        self.assertEqual(report.dispatch["started"], [], report.dispatch)
+        refused = report.dispatch["refused"]
+        self.assertEqual([one["code"] for one in refused],
+                         [ifc.POLICY_REFUSED], refused)
+        self.assertIn("GOV-5", refused[0]["detail"])
+
+    def test_a_hook_of_another_shape_is_one_named_refusal(self):
+        """One call, one refusal: no TypeError loop guessing what it wanted.
+
+        The old loop retried the hook with fewer arguments, so a hook that took
+        two arguments was called with `models=` alone and its own TypeError was
+        hidden; here the single call's TypeError is the refusal's own words.
+        """
+        import gov
+
+        def wrong(target, models=None):
+            return {"ok": True, "model": "fake/one"}
+
+        gov.register("seats", wrong)
+        self.addCleanup(gov.register, "seats", None)
+        report = self.tick(self.governor(seats=False))
+        self.assertEqual(report.dispatch["started"], [], report.dispatch)
+        refused = report.dispatch["refused"]
+        self.assertEqual([one["code"] for one in refused],
+                         [ifc.ADAPTER_REFUSED], refused)
+        self.assertIn("(target, models, lock, observed)",
+                      refused[0]["detail"], refused)
+
+
+class PageKeyAcrossProcesses(GovCase):
+    """Y4: the page key is the same in every process, not Python's salted hash."""
+
+    def _key(self):
+        import seats
+        return seats._host_page(["superpowers: locked 7.0.1, observed 7.0.2"],
+                                {"components": {"kimi_code": {"version": "1"}}},
+                                {"kimi_code": {"version": "2"}})["key"]
+
+    def test_the_key_is_the_same_in_two_processes(self):
+        import subprocess
+        script = Path(self.roots.tmp) / "key.py"
+        script.write_text(
+            "import sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "sys.path.insert(0, sys.argv[2])\n"
+            "import seats\n"
+            "print(seats._host_page(['superpowers: locked 7.0.1, observed 7.0.2'],\n"
+            "      {'components': {'kimi_code': {'version': '1'}}},\n"
+            "      {'kimi_code': {'version': '2'}})['key'])\n", encoding="utf-8")
+        keys = []
+        for _ in range(2):
+            done = subprocess.run(
+                [sys.executable, "-X", "utf8", str(script), str(gov_kit.PKG),
+                 str(gov_kit.GOV)], capture_output=True, text=True, timeout=120)
+            self.assertEqual(done.returncode, 0, done.stderr[-400:])
+            keys.append(done.stdout.strip())
+        self.assertEqual(keys[0], keys[1],
+                         "two processes must make one key: %r" % (keys,))
+        self.assertEqual(keys[0], self._key(), "and this process too")
+        self.assertTrue(keys[0].startswith("bvh:host-lock-"), keys[0])
+
+    def test_no_module_in_the_governor_uses_hash(self):
+        """The same rule, read from the syntax of every module in the package."""
+        import ast
+        offenders = []
+        for path in sorted(gov_kit.GOV.glob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and \
+                        isinstance(node.func, ast.Name) and \
+                        node.func.id == "hash":
+                    offenders.append((path.name, node.lineno))
+        self.assertEqual(offenders, [])

@@ -259,7 +259,12 @@ def manifest_path_of(manifest):
     return manifest.get("path") or RELEASE_MANIFEST
 
 
-def _extra(manifest_files, root, cap=2000, ignore=()):
+#: A full release is a whole tree (3,000 files and up); the walk is bounded so
+#: a wrong root cannot run for ever, and the bound is far above any real release.
+EXTRA_CAP = 50_000
+
+
+def _extra(manifest_files, root, cap=EXTRA_CAP, ignore=()):
     """Files under the release folder the manifest does not name, sorted."""
     named = {name.replace("\\", "/") for name in manifest_files}
     found, seen = [], 0

@@ -214,10 +214,19 @@ class GovCase(unittest.TestCase):
         """
         import gov
         if over.pop("seats", True):
-            gov.register("seats", lambda target, models=None: {
-                "ok": True, "model": (models or ["fake/one"])[0],
-                "state": "passed", "reason": "the kit's stand-in for S7a-C"})
+            # the kit's stand-in takes the seam's one contract (Y1): a test's
+            # seat is the test's, and a governor without one starts nothing
+            gov.register("seats", lambda target, *, models=None, lock=None,
+                         observed=None: {
+                             "ok": True, "model": (models or ["fake/one"])[0],
+                             "state": "passed",
+                             "reason": "the kit's stand-in for S7a-C",
+                             "lock": "checked" if lock is not None else "none",
+                             "observed": bool(observed)})
+        seats_table = over.pop("seats_table", None)
         body = self.roots.config(**over)
+        if seats_table is not None:
+            body["seats"] = seats_table
         governor = tick.Governor(body)
         self.addCleanup(governor.close)
         return governor

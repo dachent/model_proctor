@@ -149,7 +149,7 @@ class Record(Base):
             "landed_commit": LANDED, "verdict_id": "V-1", "waiver_ids": [],
             "items": [dict(one, text_hash=one["text_hash"])
                       for one in record.items],
-            "source_id": None})
+            "source_id": None, "serial": 0})
         self.assertEqual(record.record_hash, expected)
         read = self.store.read_record(self.conn, TICKET)
         self.assertTrue(read.ok)

@@ -1,0 +1,34 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "core/plan_home.py",
+  "controls": [
+    {
+      "id": "ctl-pln-1-plan-home",
+      "requirement": "PLN-1",
+      "owner_step": "S-PLN",
+      "module": "core/plan_home.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/plan_home.py",
+        "--plan",
+        "{tree}/plan.json"
+      ],
+      "seed": {
+        "files": {
+          "plan.json": "{\n  \"home\": {\"kind\": \"comment\"},\n  \"ticket\": {\"key\": \"DEMO-1\"},\n  \"plan\": {\n    \"locator\": \"tracker:DEMO-1/comment/1\",\n    \"digest\": \"0000000000000000000000000000000000000000000000000000000000000001\",\n    \"version\": \"v1\",\n    \"body\": \"## Implementation Plan\\n1. Ship it.\\n\"\n  }\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "plan_not_actionable"
+      },
+      "twin": {
+        "files": {
+          "plan.json": "{\n  \"home\": {\"kind\": \"comment\"},\n  \"ticket\": {\"key\": \"DEMO-1\"},\n  \"plan\": {\n    \"locator\": \"tracker:DEMO-1/comment/1\",\n    \"digest\": \"0000000000000000000000000000000000000000000000000000000000000002\",\n    \"version\": \"v1\",\n    \"body\": \"## Implementation Plan\\nStatus: APPROVED\\n1. Ship it.\\n\"\n  }\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_plan_home.py::Read::test_a_body_without_the_marker_is_refused",
+      "note": "PLN-2: a plan body without the port's approved marker is refused with plan_not_actionable and is not used; the twin is the same plan with its line-anchored approved status, which the same entry point consumes as-is."
+    }
+  ]
+}
