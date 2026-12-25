@@ -72,7 +72,8 @@ CONFIG_REQUIRED = ("db", "spool", "state", "custody", "gov", "manifest",
                    "authorized", "adapters")
 CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
                    "instance_id", "host_pages", "installed", "roster",
-                   "profile", "seats", "lock")
+                   "profile", "seats", "lock", "fake_host", "fake_tracker",
+                   "host_ttl_seconds")
 ERROR_ALREADY_EXISTS = 183
 MARKER_KEYS = ("sid", "log", "trace")
 #: A marker that cannot be read is paged after this many ticks (Z1).
@@ -640,15 +641,31 @@ class Governor:
             commands.close()
 
     def _heartbeat(self, report):
+        """The end of a completed tick: the dead-man's evidence, or a hook's.
+
+        GOV-1: the heartbeat exists only for a tick that completed, so this is
+        the last call of `_tick` and nothing on a refused or killed tick writes
+        it. A registered `heartbeat` seam answers instead (a test's or a
+        later lane's), exactly as before; with no seam the governor writes its
+        own line through `gov/deadman.write_heartbeat`, which is the file the
+        dead-man reads. Before this, no shipped process wrote one at all and the
+        dead-man's `absent` verdict paged a healthy governor as UNKNOWN.
+        """
         try:
             import gov
         except ImportError:
             return {"state": "not_installed"}
         call = gov.hook("heartbeat")
-        if call is None:
-            return {"state": "not_installed"}
-        body = call(report)
-        return body if isinstance(body, dict) else {"state": "emitted"}
+        if call is not None:
+            body = call(report)
+            return body if isinstance(body, dict) else {"state": "emitted"}
+        import deadman
+        record = deadman.write_heartbeat(
+            self.state, pid=os.getpid(), stage="tick_complete",
+            tick=report.tick, at=report.at)
+        return {"state": "written", "at": record.get("ts"),
+                "tick": record.get("tick"), "path":
+                str(deadman.heartbeat_path(self.state))}
 
     def _recover(self, report, code):
         """After a fault: page where a page is possible, record where it can be."""

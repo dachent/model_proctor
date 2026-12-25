@@ -89,6 +89,14 @@ def _fake(*, conn=None, leases=None, config=None, wait=None):
 
     The fake host is S7a-A's loopback server; the adapter speaks to it through
     the shipped `HTTPTransport`, so the path under test is the shipped one.
+
+    Two config keys let a *process* outside this one own the two things a kill
+    takes with it (S7b-1): `fake_host` names a host already serving (host, port,
+    token, server_id) instead of starting one in this process, and
+    `fake_tracker` names a durable tracker file (`durable_tracker.DurableTracker`)
+    instead of the in-memory double, so a comment written before a kill is
+    still there after it. Both are absent by default and the default is the
+    in-process pair every other test uses.
     """
     import adapter_doubles
     import fake_host
@@ -96,14 +104,28 @@ def _fake(*, conn=None, leases=None, config=None, wait=None):
     import session_host
 
     token = "tok-fake-0123456789"
-    fake = fake_host.FakeHost(server_id=config.get("instance_id") or "srv-fake",
-                              host_version="2.10.2", token=token)
-    fake.start()
-    instance = host_instances.Instance(
-        server_id=fake.server_id if hasattr(fake, "server_id") else "srv-fake",
-        host="127.0.0.1", port=fake.port, pid=os.getpid(),
-        token=token, host_version="2.10.2", started_at=0.0,
-        path="<memory>")
+    external = config.get("fake_host")
+    fake = None
+    if external:
+        instance = host_instances.Instance(
+            server_id=str(external.get("server_id") or "srv-fake"),
+            host=str(external.get("host") or "127.0.0.1"),
+            port=int(external["port"]),
+            pid=int(external.get("pid") or 0),
+            token=str(external.get("token") or token),
+            host_version=str(external.get("host_version") or "2.10.2"),
+            started_at=float(external.get("started_at") or 0.0),
+            path=str(external.get("path") or "<external>"))
+    else:
+        fake = fake_host.FakeHost(
+            server_id=config.get("instance_id") or "srv-fake",
+            host_version="2.10.2", token=token)
+        fake.start()
+        instance = host_instances.Instance(
+            server_id=fake.server_id if hasattr(fake, "server_id") else "srv-fake",
+            host="127.0.0.1", port=fake.port, pid=os.getpid(),
+            token=token, host_version="2.10.2", started_at=0.0,
+            path="<memory>")
 
     class Fixed:
         def read(self):
@@ -112,15 +134,23 @@ def _fake(*, conn=None, leases=None, config=None, wait=None):
         def alive(self, one):
             return True
 
+    tracker = adapter_doubles.StrictTracker()
+    durable = config.get("fake_tracker")
+    if durable:
+        import durable_tracker
+        tracker = durable_tracker.DurableTracker(**dict(durable))
+    options = {}
+    ttl = config.get("host_ttl_seconds")
+    if ttl is not None:
+        options["ttl_seconds"] = float(ttl)
     adapter = session_host.SessionHost(
         Fixed(), transport=session_host.HTTPTransport(), conn=conn,
         slots=getattr(session_host, "SlotGate")(leases) if leases is not None
         else None, pages=config.get("host_pages"),
-        wait=wait or (lambda seconds: None))
+        wait=wait or (lambda seconds: None), **options)
     adapter.fake = fake
     adapter.instance = instance
-    return Adapters("fake", adapter_doubles.StrictTracker(),
-                    adapter_doubles.StrictCodeHost(), adapter)
+    return Adapters("fake", tracker, adapter_doubles.StrictCodeHost(), adapter)
 
 
 def _kimi_code(*, conn=None, leases=None, config=None, wait=None):
