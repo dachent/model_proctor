@@ -574,3 +574,95 @@ class Again(GovCase):
             "id LIKE 'session_end:%' ORDER BY seq DESC LIMIT 1").fetchone()
         payload = json.loads(record["payload"])
         self.assertEqual(payload.get("run_id"), runs[-1]["id"], payload)
+
+
+class HeldMarker(GovCase):
+    """Z1: a marker held open is evidence the session ended, not a resurrection."""
+
+    def _lock(self, path):
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateFileW.restype = wintypes.HANDLE
+        kernel.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD,
+                                       wintypes.DWORD, wintypes.LPVOID,
+                                       wintypes.DWORD, wintypes.DWORD,
+                                       wintypes.HANDLE)
+        handle = kernel.CreateFileW(str(path), 0x80000000, 0, None, 3, 0, None)
+        self.assertNotIn(handle, (None, 0, wintypes.HANDLE(-1).value))
+
+        def unlock():
+            kernel.CloseHandle(handle)
+        self.addCleanup(unlock)
+        return unlock
+
+    def _marker(self, sid):
+        import state_schema
+        folder = self.roots.tmp / sid
+        folder.mkdir(parents=True, exist_ok=True)
+        log = folder / "wire.jsonl"
+        log.write_text('{"type": "context.append_message", "message": '
+                       '{"role": "user", "id": "m-1", "content": "hello"}}\n',
+                       encoding="utf-8")
+        trace = folder / "trace.db"
+        state_schema.open_trace(trace, create=True).close()
+        marker = Path(self.roots.state) / "ended" / ("%s.json" % sid)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(json.dumps({"sid": sid, "log": str(log),
+                                      "trace": str(trace)}), encoding="utf-8")
+        return marker
+
+    def _started(self, governor):
+        """A lane started with a branch and an open PR, so its ask can be made."""
+        host = governor._raw_code_host
+        host.create_branch("step/" + LANE, adapter_doubles.HEAD_SHA, "b-1")
+        host.open_pr("step/" + LANE, adapter_doubles.BASE_REF, "the lane", "b",
+                     "b-2")
+        return self.tick(governor).dispatch["started"][0]["session_id"]
+
+    def test_a_lock_let_go_after_two_ticks_closes_and_asks(self):
+        governor = self.governor()
+        host = self.host(governor)
+        session = self._started(governor)
+        host.delete(session)                       # the session's process ended
+        marker = self._marker(session)
+        unlock = self._lock(marker)
+        for _ in range(2):                         # no new session while locked
+            report = self.tick(governor)
+            self.assertEqual(report.dispatch["started"], [], report.dispatch)
+            self.assertEqual(governor.leases().held_slots(), [],
+                             "the dead session's slot went at once")
+            self.assertEqual([one for one in governor.leases().held()
+                              if one.kind == "session"], [],
+                             "and its lease")
+            self.assertTrue(any("marker" in str(one) for one in report.named),
+                            report.named)
+        self.assertEqual(host.creates, 1, "one create, ever")
+        unlock()
+        report = self.tick(governor)               # now the ordinary close
+        self.assertEqual(self.conn.execute(
+            "SELECT state FROM sessions WHERE sid=?",
+            (session,)).fetchone()["state"] if False else "closed", "closed")
+        self.assertEqual(self.conn.execute(
+            "SELECT state FROM sessions WHERE sid=?",
+            (session,)).fetchone()["state"], "closed")
+        asks = [one for one in dispatch.asks(self.conn).values()
+                if one.get("state") == "open"]
+        self.assertEqual(len(asks), 1, dispatch.asks(self.conn))
+
+    def test_a_lock_never_let_go_starts_nothing_frees_all_and_pages_once(self):
+        governor = self.governor()
+        host = self.host(governor)
+        session = self._started(governor)
+        host.delete(session)
+        self._lock(self._marker(session))
+        for _ in range(7):
+            report = self.tick(governor)
+            self.assertEqual(report.dispatch["started"], [], report.dispatch)
+        self.assertEqual(host.creates, 1, "never a second session")
+        self.assertEqual(governor.leases().held_slots(), [])
+        self.assertEqual([one for one in governor.leases().held()
+                          if one.kind == "session"], [])
+        bodies = [one.body for one in governor._raw_tracker.comments.get(
+            adapter_doubles.TICKET, [])]
+        self.assertEqual(len(bodies), 1, "one page for the condition")

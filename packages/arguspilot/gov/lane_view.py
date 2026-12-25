@@ -161,7 +161,41 @@ def host_view(host, lane):
     return answer
 
 
-def _state_of(conn, lane, host):
+def held_markers(conn):
+    """The session ids whose marker cannot be read now, latest state each (Z1)."""
+    latest = {}
+    for row in conn.execute("SELECT payload FROM events WHERE "
+                            "entity_type='marker' ORDER BY seq"):
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        if isinstance(body, dict) and body.get("sid"):
+            latest[body["sid"]] = body
+    return {sid: body for sid, body in latest.items()
+            if body.get("state") == "held"}
+
+
+def pending_markers(governor):
+    """The session ids a marker file names, readable or not (Z1).
+
+    The file's own name is the evidence: `<sid>.json` in the ended folder means
+    that session's process is gone, so its lane is closed even while the marker
+    itself cannot be read. A lane never starts again on a moment's lock.
+    """
+    root = getattr(governor, "state", None)
+    if not root:
+        return set()
+    folder = os.path.join(str(root), "ended")
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return set()
+    return {name[:-5] for name in names
+            if name.endswith(".json") and len(name) > 5}
+
+
+def _state_of(conn, lane, host, pending=()):
     """One lane's state: the ledger's facts, then the host's own answer."""
     body = intent(conn, lane)
     rows = _rows(conn, lane)
@@ -179,6 +213,22 @@ def _state_of(conn, lane, host):
                     slot_id=(slot or {}).get("id"),
                     row=newest["sid"], host=None,
                     detail="the session-end pair closed it")
+    if newest is not None and newest["sid"] in pending:
+        return View(lane, ENDED, session_id=newest["sid"],
+                    slot_id=(slot or {}).get("id"), row=newest["sid"],
+                    host=None,
+                    detail="its end marker is in the ended folder; the close is "
+                           "pending")
+    if newest is not None:
+        # a marker that names the session is evidence it ended, readable or
+        # not: the lane never starts again while that close is pending (Z1)
+        held = held_markers(conn).get(newest["sid"])
+        if held is not None:
+            return View(lane, ENDED, session_id=newest["sid"],
+                        slot_id=(slot or {}).get("id"), row=newest["sid"],
+                        host=None,
+                        detail="its end marker is held open by another program "
+                               "(%d tick(s))" % int(held.get("ticks") or 1))
     answer = host_view(host, lane)
     host_state = answer.get("state")
     if host_state == FOUND:
@@ -221,6 +271,7 @@ def read(governor, configured=None):
     """{lane: View} for every lane to answer for; one read, one answer each."""
     conn = governor.store().connection()
     host = getattr(governor, "host", None)
+    pending = pending_markers(governor)
     lanes = _lanes(conn, configured if configured is not None else ())
     out = {}
     for lane in lanes:
@@ -228,7 +279,7 @@ def read(governor, configured=None):
             out[lane] = View(lane, UNKNOWN, detail="no session adapter")
             continue
         try:
-            out[lane] = _state_of(conn, lane, host)
+            out[lane] = _state_of(conn, lane, host, pending)
         except Exception as exc:               # noqa: BLE001 - unknown, never NONE
             out[lane] = View(lane, UNKNOWN,
                              detail="the view raised %s: %s"

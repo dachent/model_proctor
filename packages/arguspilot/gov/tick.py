@@ -75,6 +75,8 @@ CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
                    "profile")
 ERROR_ALREADY_EXISTS = 183
 MARKER_KEYS = ("sid", "log", "trace")
+#: A marker that cannot be read is paged after this many ticks (Z1).
+MARKER_PAGE_AFTER = 5
 
 
 class GovRefused(RuntimeError):
@@ -667,10 +669,11 @@ class Governor:
             try:
                 raw = marker.read_text(encoding="utf-8")
             except OSError as exc:
-                # a sharing violation is not a fault of the marker: retry it
-                report.named.append({"marker": marker.name,
-                                     "code": ifc.LOCK_HELD,
-                                     "detail": str(exc)[:200]})
+                # a marker that names a session is evidence that it ended,
+                # readable or not (Z1): no new session for that lane, the dead
+                # session's slot and lease at once, the marker named, one page
+                # after five ticks. A lock is a moment, not a resurrection.
+                self._hold_marker(marker.stem, report, exc)
                 continue
             try:
                 body = json.loads(raw)
@@ -696,8 +699,105 @@ class Governor:
             if closed.get("state") in ("closed", "already_closed"):
                 import dispatch
                 dispatch.note_close_ask(self, closed.get("sid"), at=report.at)
+                self._release_marker(body["sid"], report)
                 self._aside_marker(marker, report)
         return done
+
+    # -- a marker held open by another program (Z1) -----------------------
+    def _marker_events(self, sid=None):
+        """Every marker record, oldest first; one sid's when it is named."""
+        sql = ("SELECT seq, payload FROM events WHERE entity_type='marker'")
+        args = ()
+        if sid is not None:
+            sql += " AND entity_id=?"
+            args = (sid,)
+        out = []
+        for row in self._store().connection().execute(sql + " ORDER BY seq",
+                                                      args):
+            try:
+                body = json.loads(row["payload"] or "{}")
+            except ValueError:
+                continue
+            if isinstance(body, dict):
+                out.append(dict(body, seq=row["seq"]))
+        return out
+
+    def _hold_marker(self, sid, report, exc):
+        """A marker that cannot be read: the lane is ended all the same."""
+        conn = self._store().connection()
+        seen = [one for one in self._marker_events(sid)
+                if one.get("state") == "held"]
+        count = len(seen) + 1
+        body = {"state": "held", "sid": sid, "ticks": count,
+                "why": "%s: %s" % (type(exc).__name__, str(exc)[:160]),
+                "at": report.at}
+        revision = self._store().current_revision(conn, "marker", sid)
+        try:
+            self._store().append(conn, ifc.Event(
+                event_id="marker:%s:held:%d" % (sid, count), kind="hold",
+                entity_type="marker", entity_id=sid, at=report.at,
+                payload=body), revision)
+        except ifc.InterfaceRefused as refused:
+            report.named.append({"marker": "%s.json" % sid,
+                                 "code": refused.code,
+                                 "detail": str(refused.detail)[:200]})
+        # the dead session's slot and lease go at once
+        released = self._free_session(sid)
+        report.named.append({"marker": "%s.json" % sid, "code": ifc.LOCK_HELD,
+                             "detail": "the marker is held open; the lane is "
+                                       "ended and its slot and lease go: %r"
+                                       % (released,)})
+        if count >= MARKER_PAGE_AFTER:
+            import dispatch
+            dispatch.page_condition(
+                self, report, "marker_held", [("marker", sid)],
+                "An ended session's marker is held open by another program; "
+                "the governor keeps waiting for it and starts no new session "
+                "for that lane.", report.at)
+        return body
+
+    def _release_marker(self, sid, report):
+        """The marker could be read: its record says so, once."""
+        conn = self._store().connection()
+        if not [one for one in self._marker_events(sid)
+                if one.get("state") == "held"]:
+            return None
+        revision = self._store().current_revision(conn, "marker", sid)
+        body = {"state": "read", "sid": sid, "at": report.at}
+        try:
+            self._store().append(conn, ifc.Event(
+                event_id="marker:%s:read:%d" % (sid, revision + 1), kind="state",
+                entity_type="marker", entity_id=sid, at=report.at,
+                payload=body), revision)
+        except ifc.InterfaceRefused:
+            return None
+        return body
+
+    def _free_session(self, sid):
+        """One session's held slot and its lease, freed together."""
+        conn = self._store().connection()
+        released = {"slot": None, "lease": None}
+        for slot in self.leases().held_slots():
+            if str(slot.session_id).casefold() != str(sid).casefold():
+                continue
+            try:
+                self.leases().release_slot(slot.slot_id, slot.session_id)
+                released["slot"] = slot.slot_id
+            except ifc.InterfaceRefused as exc:
+                released["slot"] = {"code": exc.code}
+        row = conn.execute("SELECT lease_id FROM sessions WHERE sid=?",
+                           (sid,)).fetchone()
+        if row is not None and row["lease_id"]:
+            lease = conn.execute("SELECT * FROM leases WHERE id=?",
+                                 (row["lease_id"],)).fetchone()
+            if lease is not None and lease["state"] == "held":
+                try:
+                    self.leases().release(lease["id"], lease["owner_id"],
+                                          "the marker says the session ended")
+                    released["lease"] = lease["id"]
+                except ifc.InterfaceRefused as exc:
+                    released["lease"] = {"code": exc.code}
+        return released
 
     def _aside_marker(self, marker, report):
         """Move one marker whole, under its own name, and record that it went."""
