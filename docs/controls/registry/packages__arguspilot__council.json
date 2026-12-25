@@ -15,12 +15,11 @@
       ],
       "seed": {
         "files": {
-          "case.json": "{\"schema\": \"bvh.council.case/1\", \"case_id\": \"seed\", \"synthesized\": true, \"seed\": 0, \"artifact\": {\"kind\": \"plan\", \"tier\": \"T1\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}, \"author\": {\"id\": \"author-1\", \"family\": \"family-a\"}, \"reviewers\": [{\"id\": \"r1\", \"model\": \"model-1\", \"route\": \"primary\", \"chain\": [{\"model\": \"model-1\", \"family\": \"family-b\"}]}], \"chair\": null, \"text_lines\": [\"invented one\", \"invented two\", \"invented three\"], \"contradiction\": {\"id\": \"cx-1\", \"line\": 2, \"statement\": \"invented planted\"}, \"rounds\": []}",
           "reply.json": "{\"reviewer_id\": \"r1\", \"verdict\": \"PASS\", \"findings\": [], \"contradiction_lines\": [2, 4], \"model\": \"model-1\", \"route\": \"primary\"}"
         },
         "args": [
           "--case",
-          "{tree}/case.json",
+          "{repo}/packages/arguspilot/replay_corpus/council/check-case.json",
           "--reply",
           "{tree}/reply.json",
           "--reviewer",
@@ -31,12 +30,11 @@
       },
       "twin": {
         "files": {
-          "case.json": "{\"schema\": \"bvh.council.case/1\", \"case_id\": \"seed\", \"synthesized\": true, \"seed\": 0, \"artifact\": {\"kind\": \"plan\", \"tier\": \"T1\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}, \"author\": {\"id\": \"author-1\", \"family\": \"family-a\"}, \"reviewers\": [{\"id\": \"r1\", \"model\": \"model-1\", \"route\": \"primary\", \"chain\": [{\"model\": \"model-1\", \"family\": \"family-b\"}]}], \"chair\": null, \"text_lines\": [\"invented one\", \"invented two\", \"invented three\"], \"contradiction\": {\"id\": \"cx-1\", \"line\": 2, \"statement\": \"invented planted\"}, \"rounds\": []}",
-          "reply.json": "{\"reviewer_id\": \"r1\", \"artifact_sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"verdict\": \"PASS\", \"findings\": [], \"contradiction_lines\": [2, 4], \"model\": \"model-1\", \"route\": \"primary\"}"
+          "reply.json": "{\"reviewer_id\": \"r1\", \"artifact_sha256\": \"b22d2068f734f8dce8aa9c3822e92bf21a91dccd9c2f53ff3469c2289fe6ed04\", \"verdict\": \"PASS\", \"findings\": [], \"contradiction_lines\": [2, 4], \"model\": \"model-1\", \"route\": \"primary\"}"
         },
         "args": [
           "--case",
-          "{tree}/case.json",
+          "{repo}/packages/arguspilot/replay_corpus/council/check-case.json",
           "--reply",
           "{tree}/reply.json",
           "--reviewer",
@@ -45,7 +43,7 @@
         "expect_exit": 0
       },
       "acceptance_test": "packages/arguspilot/tests/test_council.py::Verdict::test_a_verdict_without_the_artifact_hash_is_void",
-      "note": "a verdict with no artifact hash is no verdict: the shipped check refuses by code; the clean twin is bound to the packet's hash and names the planted lines"
+      "note": "a verdict with no artifact hash is no verdict: the shipped check refuses by code; the clean twin is bound to the case text's computed hash and names the planted lines"
     },
     {
       "id": "cou-2-cap-one-extra-read",
