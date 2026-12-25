@@ -31,6 +31,43 @@ and the one shipped installer entry point `scripts/install.py`.
 | AC28 | `test_gov_probes.Channel::test_each_channel_has_its_three_statements` | three statements per channel; `enforced` only on `refused`; an unknown channel is never enforced |
 | export / switch / task | `test_gov_install.Export`, `Switch` | the commit, not the work tree; the switch waits for one completed tick and rolls back |
 
+## The release: one order, one switch (review 1)
+
+`gov/install_release.py` builds a release on a clean base and proves it before it
+authorizes it, and `scripts/install.py --governor-release` is the one shipped
+entry point (exit 0 installed/upgraded, 2 refused, 3 installed with an unproven
+lock and nothing authorized, 4 the first tick did not complete and the previous
+revision is authorized again):
+
+1. export the **commit** into `<gov>/releases/<rev>.partial` (names from
+   `git ls-tree`, hashes from the files that landed); a partial folder from a
+   killed install is finished, a folder that is not the commit is refused;
+2. copy the **runtime** (`runtime/python.exe`, `Lib`, `DLLs`, ...) and rename the
+   partial folder to `<rev>`; write `config.json` (absolute paths, the adapter
+   family) and `release-manifest.json` — so the manifest describes what is on disk;
+3. **lock** it (`scripts/lock_release.py`) and prove it: a write, a delete and a
+   rename of a real release file, each refused; **only access denied (WinError 5)
+   counts**, and a success is put back or the install refuses. The lock record —
+   including the deny entries that existed before — is stored in
+   `<gov>/locks/<rev>.json`, which `remove --state` reads;
+4. compare the folder with its manifest again, then authorize (first install) or
+   point (`previous` is only ever a released-and-locked revision);
+5. an upgrade runs the definition's own command once; `confirm` keeps the switch
+   only on a completed tick and checks the authorized revision is the one it
+   confirms; two points in a row keep the revision that ran.
+
+The **task definition** names `"<release>/runtime/python.exe" -B
+"<release>/packages/arguspilot/gov/tick.py" --config "<release>/config.json"
+--once` — absolute, quoted, no interpreter outside the lock — and is never
+registered (S11f). A test starts exactly that command from a foreign folder with a
+space in the path and gets one completed tick.
+
+Known, reported to the lead: `gov/release.py`'s `inside` asks whether the entry's
+own folder *is* the release root, so a nested release (every tree cut from a
+commit) reports `inside: False` and `ok` false although every file was read and
+none differs; and its `sha256_of` cannot open the runtime's deep paths without
+the `\?\` spelling, which the installer's own comparison uses.
+
 ## When the host app has moved on by itself
 
 `versions.lock.json` names `kimi_code`; that entry is the **host-capability gate**
