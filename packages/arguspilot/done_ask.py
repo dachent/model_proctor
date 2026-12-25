@@ -97,14 +97,17 @@ ANSWER_OLD_RECORD = "answer_old_record"
 OWNER_SPOKE_AGAIN = "owner_spoke_again"
 LANDED_NOT_MERGED = "landed_not_merged"
 INTENT_NOT_OPEN = "intent_not_open"
+# P07's own code (closure_invalidate.FINDING_MISSING), travelling unchanged
+# through the close and the ask: the finding rule has one version, in P07.
+FINDING_MISSING = "finding_missing"
 ALREADY_CLOSED = "ALREADY_CLOSED"
 
 CODES = (BATCH_REFUSED, RECORD_UNISSUED, RECORD_STALE, VERDICT_NOT_USABLE,
-         FINDINGS_UNREADABLE, RESIDUAL_NOT_GIVEN, RESIDUAL_UNREADABLE,
-         RESIDUAL_UNOWNED, CLOSE_AT_OWN_MERGE, DONE_WITHOUT_PR,
-         ASK_NOT_DELIVERED, TICKET_NOT_READY, ANSWER_NOT_GIVEN,
-         ANSWER_WRONG_TICKET, ANSWER_OLD_RECORD, OWNER_SPOKE_AGAIN,
-         LANDED_NOT_MERGED, INTENT_NOT_OPEN)
+         FINDINGS_UNREADABLE, FINDING_MISSING, RESIDUAL_NOT_GIVEN,
+         RESIDUAL_UNREADABLE, RESIDUAL_UNOWNED, CLOSE_AT_OWN_MERGE,
+         DONE_WITHOUT_PR, ASK_NOT_DELIVERED, TICKET_NOT_READY,
+         ANSWER_NOT_GIVEN, ANSWER_WRONG_TICKET, ANSWER_OLD_RECORD,
+         OWNER_SPOKE_AGAIN, LANDED_NOT_MERGED, INTENT_NOT_OPEN)
 REFUSALS = set(ifc.CODES) | set(CODES) | set(transition_wrapper.REFUSALS)
 #: Codes the stores and the register raise, which travel unchanged.
 STORE_CODES = set(closure_store.CODES) | set(closure_verdict.CODES)
@@ -259,6 +262,33 @@ def _residual_answer(answer):
     return tuple(answer or ()), {}, True, refusals
 
 
+def _finding_inventory(gate, ticket, request):
+    """P07's inventory, with its refusal travelling as this module's code (R11).
+
+    P07 owns the rule (which sources hold, which findings the lead closed, what
+    is absent from the request); this function only reads its answer, so there
+    is one version of the rule.
+    """
+    try:
+        import closure_invalidate
+    except ImportError as exc:
+        raise DoneRefused(
+            "findings", FINDINGS_UNREADABLE,
+            "the finding inventory is P07's module and it is not in this tree "
+            "(%s): an unread inventory is not an empty one" % type(exc).__name__) \
+            from None
+    try:
+        return closure_invalidate.refuse(gate._conn, ticket, request,
+                                         store=gate._records._store)
+    except closure_invalidate.InvalidRefused as exc:
+        code = exc.code
+        if code not in REFUSALS:
+            code = FINDINGS_UNREADABLE
+        raise DoneRefused("findings", code,
+                          "%s: %s" % (exc.code, exc.detail),
+                          counts=exc.counts) from None
+
+
 def _tickets(value, call, batch=False):
     """One ticket, or a batch where the act allows one (the ask does, a Done does not)."""
     if isinstance(value, str):
@@ -312,12 +342,13 @@ def done_line(ticket, record_hash):
     return "DONE %s %s" % (ticket, record_hash or "")
 
 
-def ask_body(ticket, record, verdict, items):
+def ask_body(ticket, record, verdict, items, findings=()):
     """One ask: every item with its text and receipt, the commit, the verdict.
 
     Posted as the adapter's `comment` note (its first token is the object's
     kind), and the last two lines are the exact line to answer with and what
-    else is not an answer (C1, C5).
+    else is not an answer (C1, C5). `findings` are P07's inventory lines: what
+    still holds the ticket, and what the lead closed with a reason (R11).
     """
     lines = ["landed commit: %s" % (record.landed_commit if record else "-"),
              "verdict: %s" % (verdict.verdict if verdict else "-")]
@@ -327,6 +358,9 @@ def ask_body(ticket, record, verdict, items):
     for one in items or ():
         lines.append("- %s — receipt %s" % (one.get("text"),
                                            one.get("receipt_id")))
+    if findings:
+        lines.append("findings:")
+        lines.extend(findings)
     lines.extend([
         "",
         "Answer in one comment on this ticket, from the owner account, whose "
@@ -691,7 +725,8 @@ class DoneGate:
 
     # -- the ask -----------------------------------------------------------
     def ask(self, tickets, *, ask_id=None, ruling_id=None, residual=None,
-            residual_options=None, git=None, merged_pr=None):
+            residual_options=None, git=None, merged_pr=None,
+            findings_request=None):
         """One ask command for the batch: the checks first, then the posts.
 
         Every check the close makes, except the owner's act (C5): a current
@@ -702,6 +737,8 @@ class DoneGate:
         that fails stops the batch before anything is posted; a batch posted one
         by one names what landed and what did not, and the next call posts only
         the rest — each ticket's ask, "each once", never "all or none".
+        `findings_request` is P07's inventory: the finding ids the ask is made
+        with, listed in it, and a holding finding it omits refuses the ask.
         """
         keys = _tickets(tickets, "ask", batch=True)
         # L4: this ticket's earlier asks are settled first, like a close's own
@@ -735,6 +772,9 @@ class DoneGate:
                     "ticket %r: the merged pull request is not the record's "
                     "landed commit (AR1-17)" % (ticket,))
             self._findings(ticket, "ask")
+            found = None
+            if findings_request is not None:
+                found = _finding_inventory(self, ticket, findings_request)
             self._residuals(ticket, residual, git, "ask", dict(residual_options or {}, landed_commit=record.landed_commit))
             state = self._ledger.current_state(self._conn, "ticket", ticket)
             if state != "INTEGRATE":
@@ -745,7 +785,8 @@ class DoneGate:
             plan.append({"ticket": ticket, "record_hash": record.record_hash,
                          "intent_key": ask_key(ticket, record.record_hash),
                          "body": ask_body(ticket, record, verdict,
-                                          record.items or ())})
+                                          record.items or (),
+                                          found.lines() if found else ())})
         if self._writer is None:
             raise DoneRefused("ask", ifc.ARGUMENT_MISSING,
                               "an ask is a keyed write: no writer")
@@ -816,7 +857,7 @@ class DoneGate:
     # -- the close ---------------------------------------------------------
     def close(self, tickets, source_id, *, ruling_id, intent_key=None,
               evidence=None, residual=None, residual_options=None, git=None,
-              merged_pr=None, at=""):
+              merged_pr=None, at="", findings_request=None):
         """One Done, for one ticket, on the owner's own comment.
 
         First settle, then judge (C3): this close's own key is
@@ -878,6 +919,10 @@ class DoneGate:
                 "commit %r (AR1-17)"
                 % (getattr(merged_pr, "merge_sha", None), record.landed_commit))
         self._findings(ticket, "close")
+        if findings_request is not None:
+            # R11: the close request carries its findings; one that holds the
+            # ticket and is absent from it refuses, before anything is written
+            _finding_inventory(self, ticket, findings_request)
         # first settle, then judge (C3): this close's own attempt is settled by
         # what stands on the ticket, so it is never a residual of its own
         try:
