@@ -647,7 +647,7 @@ def tick(governor, report, comparison, at=None):
     cache = {}
     for target in good:
         one = _decide(governor, target, views, active_now, stamp,
-                      models=body["models"], cache=cache)
+                      models=body["models"], cache=cache, report=report)
         for state in ("started", "woken", "running", "ready"):
             if one.get("state") == state:
                 body[state].append(one)
@@ -764,11 +764,12 @@ def _release_idle(governor, good, views):
 
 
 def _decide(governor, target, views, active_holds, stamp, models=None,
-            cache=None):
+            cache=None, report=None):
     """One target's decision, and the slot of an idle lane it does not wake."""
     view = lane_view.of(views, target.lane)
     one = _one_target(governor, target, views, active_holds, stamp,
-                      models=models, cache=cache if cache is not None else {})
+                      models=models, cache=cache if cache is not None else {},
+                      report=report)
     if view.state == lane_view.IDLE and one.get("state") != "woken"             and view.slot_id:
         ok, released = _guarded("release idle slot %s" % target.lane,
                                 governor.leases().release_slot, view.slot_id,
@@ -781,7 +782,7 @@ def _decide(governor, target, views, active_holds, stamp, models=None,
 
 # -- one target's decision -------------------------------------------------
 def _one_target(governor, target, views, active_holds, stamp, models=None,
-                cache=None):
+                cache=None, report=None):
     """One target end to end, from the lane view; every fault is that target's."""
     conn = governor.store().connection()
     view = lane_view.of(views, target.lane)
@@ -819,8 +820,12 @@ def _one_target(governor, target, views, active_holds, stamp, models=None,
         return {"target": target.key, "state": "ready", "lane": target.lane,
                 "gated_by": getattr(held, "hold_id", None)}
     if view.state == lane_view.RUNNING:
-        return {"target": target.key, "state": "running", "lane": target.lane,
-                "session_id": view.session_id, "detail": "the turn is running"}
+        stalled = _missed_progress(governor, target, view, stamp, report)
+        one = {"target": target.key, "state": "running", "lane": target.lane,
+               "session_id": view.session_id, "detail": "the turn is running"}
+        if stalled is not None:
+            one["missed_progress"] = stalled
+        return one
     if view.state not in (lane_view.NONE, lane_view.IDLE):
         return {"target": target.key, "state": "no_start", "lane": target.lane,
                 "detail": "the lane is %s, so nothing starts" % view.state}
@@ -1047,16 +1052,30 @@ def _wake_with_reason(governor, target, view, stamp, model=None, plan=None):
     if not view.session_id:
         return {"target": target.key, "state": "no_start", "lane": target.lane,
                 "detail": "the lane is idle with no session to wake"}
+    retry_config = governor.config.get("retry") if isinstance(
+        governor.config.get("retry"), dict) else {}
     ok, waiting = _guarded("reasons %s" % target.lane, reasons.collect, governor,
-                           target.lane, view, target.tracker_ticket, stamp)
+                           target.lane, view, target.tracker_ticket, stamp,
+                           retry_config.get("wait_base_s"))
     if not ok:
         return {"target": target.key, "state": "refused", "code": waiting.code,
                 "detail": "the reasons cannot be read: %s" % waiting.detail}
+    conn = governor.store().connection()
     if not waiting:
+        held = reasons.held(conn, target.lane)
+        if held:
+            # a classified failure retried no further: the lane is held, and the
+            # tick names why instead of waking it again (GOV-2, GOV-3)
+            return {"target": target.key, "state": "held",
+                    "lane": target.lane, "session_id": view.session_id,
+                    "reason_id": held[-1].get("reason_id"),
+                    "code": ifc.POLICY_REFUSED,
+                    "detail": "held: %s" % (held[-1].get("why") or "a failure "
+                                            "the retry rule does not retry")}
         # a lane that has never had its first prompt is due, whatever else is
         # quiet here (X1): the reason carries the start's own prompt id
         first_reason(governor, target.lane, view.session_id, at=stamp)
-        waiting = reasons.pending(governor.store().connection(), target.lane)
+        waiting = reasons.due(conn, target.lane, stamp)
     if not waiting:
         return {"target": target.key, "state": "no_start", "lane": target.lane,
                 "reason_id": None,
@@ -1268,9 +1287,48 @@ def page_condition(governor, report, code, parts, text, at=None):
     ok, entry = _guarded("page %s" % code, governor._page, code,
                          pages_module.digest_of(list(parts)), text, report,
                          at=at)
-    if ok and isinstance(entry, dict):
+    if ok and isinstance(entry, dict) and report is not None:
         report.pages.append(entry)
     return entry if ok else entry.as_dict()
+
+
+def _missed_progress(governor, target, view, stamp, report=None):
+    """GOV-2's missed-progress page: a running turn whose progress stands still.
+
+    The progress fact is the host's own `updated_at` for the session — the one
+    timestamp the host moves while its turn does work; a session whose progress
+    cannot be read is UNKNOWN and pages nothing, because an unreadable answer is
+    not a stall. One page per stall episode: the condition's key carries the
+    progress stamp it stalled at, so a lane that moves again and stalls later is
+    a new condition, and the ledger's own record is what stops a second page.
+    """
+    import liveness
+    host = getattr(governor, "host", None)
+    if host is None or not view.session_id or not hasattr(host, "session"):
+        return None
+    try:
+        record = host.session(view.session_id)
+    except Exception:                          # noqa: BLE001 - unreadable is not a stall
+        return None
+    progress = getattr(record, "updated_at", None)
+    if isinstance(progress, bool) or not isinstance(progress, (int, float)):
+        return None
+    now_s = clock.epoch(stamp)
+    if now_s is None:
+        return None
+    last = float(progress) / 1000.0
+    turn = liveness.Turn(lane=target.lane, turn_id=view.session_id,
+                         started_at=last, last_progress_at=last)
+    flag = liveness.flag(turn, now_s)
+    if flag is None:
+        return None
+    return page_condition(
+        governor, report, "missed_progress",
+        [("lane", target.lane), ("session", view.session_id),
+         ("since", int(progress))],
+        "The governor has seen no progress from this lane for %d s (its window "
+        "is %d s): the lane is watched, not restarted."
+        % (int(flag["silent_s"]), int(flag["window_s"])), stamp)
 
 
 # -- the ask as its own open item (W9, B14) --------------------------------

@@ -72,7 +72,8 @@ CONFIG_REQUIRED = ("db", "spool", "state", "custody", "gov", "manifest",
                    "authorized", "adapters")
 CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
                    "instance_id", "host_pages", "installed", "roster",
-                   "profile", "seats", "lock")
+                   "profile", "seats", "lock", "fake_host", "fake_tracker",
+                   "heartbeat_ticket", "retry")
 ERROR_ALREADY_EXISTS = 183
 MARKER_KEYS = ("sid", "log", "trace")
 #: A marker that cannot be read is paged after this many ticks (Z1).
@@ -156,6 +157,7 @@ class TickReport:
     sessions: list = field(default_factory=list)
     asks: dict = field(default_factory=dict)
     pages: list = field(default_factory=list)
+    incidents: dict = field(default_factory=dict)
     conditions: list = field(default_factory=list)
     drain: dict = field(default_factory=dict)
     moved_aside: list = field(default_factory=list)
@@ -168,8 +170,8 @@ class TickReport:
         return {name: getattr(self, name) for name in
                 ("at", "tick", "adapters", "release", "schema", "env", "spool",
                  "hold", "cap", "dispatch", "sweep", "sessions", "pages",
-                 "conditions", "drain", "moved_aside", "named", "heartbeat",
-                 "asks", "elapsed_ns", "refused")}
+                 "incidents", "conditions", "drain", "moved_aside", "named",
+                 "heartbeat", "asks", "elapsed_ns", "refused")}
 
 
 def _path(config, name, required):
@@ -207,6 +209,11 @@ class Governor:
         self.authorized = _path(config, "authorized", True)
         self.sessions_root = _path(config, "sessions", False)
         self.page_ticket = config.get("page_ticket")
+        # the beat has its own issue: putting it on the page issue would make
+        # every "one page per condition" reading of that channel wrong
+        self.heartbeat_ticket = config.get("heartbeat_ticket")
+        self.retry_config = config.get("retry") if isinstance(
+            config.get("retry"), dict) else {}
         self.targets = config.get("targets") or ()
         self.cap_config = config.get("cap")
         self.policy = config.get("policy")
@@ -291,8 +298,18 @@ class Governor:
 
     def meter(self):
         if self._meter is None and self.cap_config is not None:
-            self._meter = cap_meter.CapMeter(self.db, self.leases(),
-                                             self.cap_config, clock=self.now)
+            body = dict(self.cap_config)
+            # GOV-6's rule is "the reading already holds the running agents; a
+            # slot is never compared with all held ones". This tick measures the
+            # reading itself and counts every running session in
+            # `provider_in_flight`, so the settle window — the protection for an
+            # *injected* reading that cannot see the newest starts — would count
+            # the same sessions twice and keep a slot freed since the reading
+            # idle until the window ends. It is 0 unless the config names one.
+            body.setdefault("settle_seconds", 0)
+            body.setdefault("max_reading_age_seconds", 60)
+            self._meter = cap_meter.CapMeter(self.db, self.leases(), body,
+                                             clock=self.now)
         return self._meter
 
     def writer(self):
@@ -412,6 +429,7 @@ class Governor:
         report.hold = self._holds(report)
         seen.extend(report.hold.pop("_conditions", []))
         report.cap = self._cap()
+        report.incidents = self._incidents(report)
         report.dispatch = self._dispatch(comparison, report)
         seen.extend(report.dispatch.pop("_conditions", []))
         report.sweep = self._sweep()
@@ -640,15 +658,69 @@ class Governor:
             commands.close()
 
     def _heartbeat(self, report):
+        """The beat of a completed tick: the off-machine rule's only input.
+
+        Written last in `_tick`, so a tick that did not complete leaves the beat
+        where it was (GOV-1, R11). A seam still answers first when one is
+        registered; without one the governor writes the beat to the tracker's
+        heartbeat issue, which is the one place a scheduled rule off this machine
+        can read. The write is best effort — a tracker that refuses it is named
+        in the record and never fails the tick.
+        """
         try:
-            import gov
+            import deadman
         except ImportError:
             return {"state": "not_installed"}
+        import gov
         call = gov.hook("heartbeat")
-        if call is None:
-            return {"state": "not_installed"}
-        body = call(report)
-        return body if isinstance(body, dict) else {"state": "emitted"}
+        if call is not None:
+            body = call(report)
+            return body if isinstance(body, dict) else {"state": "emitted"}
+        ticket = self.heartbeat_ticket
+        if not ticket:
+            return {"state": "not_configured", "why": "no heartbeat_ticket"}
+        epoch = clock.epoch(report.at)
+        if epoch is None:
+            return {"state": "not_written", "why": "the tick's own time"}
+        try:
+            return deadman.write_tracker_heartbeat(
+                self.tracker, ticket, epoch=epoch, at=report.at,
+                pid=os.getpid())
+        except Exception as exc:               # noqa: BLE001 - named, never raised
+            return {"state": "not_written", "why": "%s: %s"
+                    % (type(exc).__name__, str(exc)[:200])}
+
+    def _incidents(self, report):
+        """One page per open incident (STO-4; 4.10's third page type).
+
+        An incident holds until the owner closes it, so the condition is the
+        incident itself: its own id is the digests' subject, and the ledger's
+        page record is what makes a repeat tick, and a restarted governor, say
+        nothing more. A store that cannot be read is UNKNOWN and pages nothing —
+        the gate refuses the writes, which is where the block is enforced.
+        """
+        import dispatch
+        try:
+            import incidents_store
+            rows = incidents_store.open_incidents(self._store().connection())
+        except Exception as exc:               # noqa: BLE001 - unknown, never "none"
+            return {"state": "unknown", "why": "%s: %s"
+                    % (type(exc).__name__, str(exc)[:200])}
+        paged = []
+        for row in rows or ():
+            incident = row.get("id") if isinstance(row, dict) else None
+            if not incident:
+                continue
+            lane = row.get("lane") if isinstance(row, dict) else None
+            entry = dispatch.page_condition(
+                self, report, "open_incident",
+                [("incident", str(incident))] + ([("lane", lane)] if lane else []),
+                "A scan incident is open and only the owner closes it. Dispatch "
+                "to its lane stays refused until the close is recorded.",
+                report.at)
+            paged.append({"incident": incident,
+                          "state": (entry or {}).get("state")})
+        return {"state": "read", "open": len(rows or ()), "paged": paged}
 
     def _recover(self, report, code):
         """After a fault: page where a page is possible, record where it can be."""
@@ -944,17 +1016,15 @@ def reading_now(state_root, leases=None, host=None, policy=None):
             rows = leases.held_slots()
         except Exception:                  # noqa: BLE001 - unreadable holds
             rows = []
-    if host is not None and hasattr(host, "activity"):
+    if host is not None:
         for slot in rows:
             seen += 1
-            try:
-                activity = host.activity(slot.session_id)
-            except Exception:              # noqa: BLE001 - unreadable is not busy
+            state = _activity_of(host, slot.session_id)
+            if state is None:
+                # unreadable is not busy: the term stays as it is and the source
+                # says how many of the slots could not be read
                 continue
-            state = getattr(activity, "activity", None)
-            if state is None and isinstance(activity, dict):
-                state = activity.get("state")
-            if str(state or "").lower() not in ("idle", ""):
+            if str(state).lower() not in ("idle", "completed", "interrupted", ""):
                 busy += 1
     row = {"free_bytes": int(usage.free), "ram_bytes": _free_ram(),
            "wt_bytes": _folder_bytes(_root("wt")),
@@ -965,6 +1035,31 @@ def reading_now(state_root, leases=None, host=None, policy=None):
            "provider_source": "tick: %d busy of %d slots; tokens unmeasured "
                               "(counted 0, GOV-5 owns them)" % (busy, seen)}
     return row
+
+
+def _activity_of(host, session_id):
+    """One session's activity word, through the adapter's own two calls.
+
+    `SessionHost` answers a session's activity in its `session()` record; an
+    adapter with a bare `activity()` call answers there. A call that raises is
+    None — unreadable, which is never counted as busy and never as idle.
+    """
+    try:
+        if hasattr(host, "activity"):
+            activity = host.activity(session_id)
+            state = getattr(activity, "activity", None)
+            if state is None and isinstance(activity, dict):
+                state = activity.get("state")
+            return state
+        if hasattr(host, "session"):
+            record = host.session(session_id)
+            state = getattr(record, "activity", None)
+            if state:
+                return state
+            return "idle" if getattr(record, "busy", None) is False else "busy"
+    except Exception:                  # noqa: BLE001 - an unreadable slot is unknown
+        return None
+    return None
 
 
 def _root(name):
