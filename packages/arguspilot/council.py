@@ -1,31 +1,35 @@
 """council.py — the council runner (COU-2) and its off-the-approval-path rule (COU-4).
 
 A council round is blind: each reviewer gets the pinned artifact and one seeded
-contradiction, never the author and never another reviewer's verdict. A verdict
-is bound to the artifact hash it was sent; a verdict without it, with another
-hash, off the reviewer's configured route chain, or missing the seeded
-contradiction is VOID. A provider timeout or a malformed reply is a reviewer
-failure, never a verdict. Rounds stop at the tier's cap (3.3 table): a clean
-round ends the loop; at the cap, a change nobody has read gets exactly one more
-read bound to its hash, and no round follows; the record is then NOT CONVERGED
-with every open finding, the chair's summary and the dissent. Two rounds in a
-row with a blocker of the same class ask for a REDESIGN on a plan and are
-ADVICE on code.
+contradiction planted in the text, with numbered lines; the packet says only
+"name the two lines that contradict each other". The expected lines stay with
+the runner and never enter a packet, a request body or a header. A verdict is
+bound to the artifact hash it was sent; it is VOID with no hash, another hash,
+an off-chain model, or wrong/missing lines (a reply that names the whole packet
+is an echo, not a read). A provider timeout or a malformed reply is a reviewer
+failure, never a verdict. Each chain leg carries its family; the family counted
+is the family of the model that answered, so three fallbacks to one model are
+one family.
 
-Rows are written only by the runner: a plan round goes through
-`Ledger.record_plan_round` behind a module-private authority. COU-4 holds by
-construction: this module is imported by no approval path (proved by
-`tests/test_cou4_import_scan.py`), a council PASS never grants an approval, and
-code councils write no row at all.
+Rounds stop at the tier's cap (3.3 table). A clean round ends the loop. At the
+cap, and after any clean round whose artifact has since changed, a text nobody
+has read gets exactly one more read bound to its hash; the record is then NOT
+CONVERGED. The chair gets its own packet (rounds, anonymous verdicts, findings,
+the extra read) through the same HTTP function and answers {summary, dissent};
+a dissent must name a finding or a verdict that exists. The record and
+`Ledger.plan_digest` agree in every ending: a plan row is PASS only when the
+whole council passed.
 
-The provider call is one small stdlib HTTP function, `http_post_json`. Only
-recorded replies run through it here (R10, R16: no live council before GD).
+Rows are written only by the runner, in one transaction, behind a
+module-private authority. COU-4 holds by construction: no approval path imports
+this module (tests/test_cou4_import_scan.py), a council PASS never grants an
+approval, and code councils write no row.
 
 Stdlib only, Python 3.10.
 
 CLI:
-  python packages/arguspilot/council.py check --packet p.json --reply r.json
-  python packages/arguspilot/council.py replay --case case.json [--db db --plan-id id]
+  python packages/arguspilot/council.py check --case c.json --reply r.json --reviewer r1
+  python packages/arguspilot/council.py replay --case c.json [--db db --plan-id id]
   python packages/arguspilot/council.py fuzz --seed 3 --count 25
 """
 from __future__ import annotations
@@ -34,6 +38,7 @@ import argparse
 import json
 import random
 import socket
+import sqlite3
 import sys
 import urllib.error
 import urllib.request
@@ -47,6 +52,7 @@ for _path in (str(_REPO / "core"), str(_HERE)):
 
 import falsifier  # noqa: E402
 import gate_base  # noqa: E402
+import interfaces  # noqa: E402
 
 CONTROLS = (
     "cou-2-verdict-without-hash-refused",
@@ -57,10 +63,6 @@ VERDICTS = ("PASS", "FAIL", "NOT CONVERGED", "VOID")
 REVIEW_VERDICTS = ("PASS", "FAIL")
 SEVERITIES = ("blocker", "note")
 
-# 3.3 table: council shape by tier. T0 has none; T1 is one disproof from
-# another family and no chair; T2 is two blind reviewers and a chair, one
-# round; T3 is three blind reviewers from at least two families and a chair,
-# cap two rounds.
 REVIEWERS = {"T0": 0, "T1": 1, "T2": 2, "T3": 3}
 ROUND_CAP = {"T0": 0, "T1": 1, "T2": 1, "T3": 2}
 MIN_FAMILIES = {"T0": 0, "T1": 1, "T2": 2, "T3": 2}
@@ -68,27 +70,37 @@ CHAIR = {"T0": False, "T1": False, "T2": True, "T3": True}
 
 DEFAULT_TIMEOUT_S = 30
 DEFAULT_URL = "http://council.invalid/v1/review"
+INSTRUCTIONS = "Name the two line numbers whose statements contradict each other."
 
 COUNCIL_VERDICT_REFUSED = "council_verdict_refused"
 COUNCIL_VERDICT_HASH_MISMATCH = "council_verdict_hash_mismatch"
 COUNCIL_CONTRADICTION_MISSING = "council_contradiction_missing"
+COUNCIL_CONTRADICTION_ECHO = "council_contradiction_echo"
 COUNCIL_OFF_CHAIN = "council_off_chain"
 COUNCIL_REPLY_MALFORMED = "council_reply_malformed"
 COUNCIL_PROVIDER_FAILED = "council_provider_failed"
+COUNCIL_CHAIR_FAILED = "council_chair_failed"
+COUNCIL_CHAIR_DISSENT = "council_chair_dissent"
 COUNCIL_ROW_REFUSED = "council_row_refused"
+COUNCIL_ROWS_EXIST = "council_rows_exist"
 COUNCIL_CASE_REFUSED = "council_case_refused"
+COUNCIL_CASE_INCOMPLETE = "council_case_incomplete"
+COUNCIL_POOL_REFUSED = "council_pool_refused"
 COUNCIL_PACKET_REFUSED = "council_packet_refused"
 COUNCIL_AUTHOR_REVIEWER = "council_author_reviewer"
 COUNCIL_REPLAY_MISMATCH = "council_replay_mismatch"
 
+_LEG_FIELDS = {"model", "family"}
+_REVIEWER_FIELDS = {"id", "model", "route", "chain"}
 _REPLY_FIELDS = {"reviewer_id", "artifact_sha256", "verdict", "findings",
-                 "contradiction", "model", "route"}
+                 "contradiction_lines", "model", "route"}
+_CHAIR_FIELDS = {"summary", "dissent", "model", "route"}
 _FINDING_FIELDS = {"id", "class", "severity", "claim"}
-_CASE_FIELDS = {"schema", "case_id", "synthesized", "note", "artifact",
-                "author", "reviewers", "chair", "contradiction",
-                "packet_text", "rounds", "final_artifact_sha256",
-                "chair_reply", "chair_summary", "extra_reply", "expected"}
-_REVIEWER_FIELDS = {"id", "family", "model", "route", "chain"}
+_CASE_FIELDS = {"schema", "case_id", "synthesized", "note", "seed", "artifact",
+                "author", "reviewers", "chair", "text_lines", "contradiction",
+                "rounds", "final_artifact_sha256", "chair_reply", "extra_reply",
+                "expected"}
+_EXPECTED_FIELDS = {"rounds", "calls", "verdict", "action", "extra_read"}
 
 
 class ProviderFailure(RuntimeError):
@@ -161,21 +173,45 @@ def _foreign(payload, allowed, name, code):
                 % (name, unknown), fields=unknown)
 
 
+def _legs(raw):
+    if not isinstance(raw, list) or not raw:
+        _refuse(COUNCIL_CASE_REFUSED, "a chain is a non-empty list of legs")
+    legs = []
+    for item in raw:
+        if not isinstance(item, dict):
+            _refuse(COUNCIL_CASE_REFUSED, "a chain leg is an object")
+        _foreign(item, _LEG_FIELDS, "chain leg", COUNCIL_CASE_REFUSED)
+        legs.append({"model": _check_text(item.get("model"), "leg.model"),
+                     "family": _check_text(item.get("family"), "leg.family")})
+    return legs
+
+
 def _reviewer(spec):
     if not isinstance(spec, dict):
         _refuse(COUNCIL_CASE_REFUSED, "a reviewer is an object")
     _foreign(spec, _REVIEWER_FIELDS, "reviewer", COUNCIL_CASE_REFUSED)
-    rid = _check_text(spec.get("id"), "reviewer.id")
-    family = _check_text(spec.get("family"), "reviewer.family")
-    model = _check_text(spec.get("model"), "reviewer.model")
-    route = _check_text(spec.get("route"), "reviewer.route")
-    chain = spec.get("chain")
-    if not isinstance(chain, list) or not all(isinstance(x, str) and x.strip()
-                                              for x in chain):
-        _refuse(COUNCIL_CASE_REFUSED,
-                "reviewer.chain is a list of route legs")
-    return {"id": rid, "family": family, "model": model, "route": route,
-            "chain": list(chain)}
+    return {"id": _check_text(spec.get("id"), "reviewer.id"),
+            "model": _check_text(spec.get("model"), "reviewer.model"),
+            "route": _check_text(spec.get("route"), "reviewer.route"),
+            "chain": _legs(spec.get("chain"))}
+
+
+def _leg(spec, model):
+    for leg in spec["chain"]:
+        if leg["model"] == model:
+            return leg
+    return None
+
+
+def _family_map(reviewers, chair):
+    """A model belongs to one family; a case that says otherwise is refused."""
+    families = {}
+    for spec in reviewers + ([chair] if chair else []):
+        for leg in spec["chain"]:
+            if families.setdefault(leg["model"], leg["family"]) != leg["family"]:
+                _refuse(COUNCIL_CASE_REFUSED,
+                        "model %r is in two families" % leg["model"])
+    return families
 
 
 def _case(document):
@@ -191,8 +227,8 @@ def _case(document):
         _refuse(COUNCIL_CASE_REFUSED, "artifact.kind is plan or code")
     tier = artifact.get("tier")
     if tier not in REVIEWERS:
-        _refuse(COUNCIL_CASE_REFUSED, "artifact.tier is one of %s"
-                % list(REVIEWERS))
+        _refuse(COUNCIL_CASE_REFUSED,
+                "artifact.tier is one of %s" % list(REVIEWERS))
     sha = _hash(artifact.get("sha256"), "artifact.sha256")
     author = document.get("author")
     if not isinstance(author, dict):
@@ -214,27 +250,44 @@ def _case(document):
         _refuse(COUNCIL_CASE_REFUSED,
                 "%s needs %d reviewers, the case has %d"
                 % (tier, REVIEWERS[tier], len(pool)))
-    if tier == "T1" and pool[0]["family"] == author["family"]:
-        _refuse(COUNCIL_AUTHOR_REVIEWER,
-                "a T1 disproof comes from another family than the author")
     chair = document.get("chair")
     if CHAIR[tier]:
         if not isinstance(chair, dict):
             _refuse(COUNCIL_CASE_REFUSED, "%s names its chair" % tier)
-        _foreign(chair, _REVIEWER_FIELDS, "chair", COUNCIL_CASE_REFUSED)
         chair = _reviewer(chair)
     else:
         chair = None
+    _family_map(pool, chair)
+    text_lines = document.get("text_lines")
+    if not isinstance(text_lines, list) or not text_lines or \
+            not all(isinstance(line, str) and line.strip()
+                    for line in text_lines):
+        _refuse(COUNCIL_CASE_REFUSED, "text_lines is a non-empty list of text")
     contradiction = document.get("contradiction")
     if not isinstance(contradiction, dict):
         _refuse(COUNCIL_CASE_REFUSED,
                 "a packet carries one seeded contradiction")
-    contradiction = {
-        "id": _check_text(contradiction.get("id"), "contradiction.id"),
-        "statement": _check_text(contradiction.get("statement"),
-                                 "contradiction.statement"),
-    }
-    packet_text = _check_text(document.get("packet_text"), "packet_text")
+    _foreign(contradiction, {"id", "line", "statement"}, "contradiction",
+             COUNCIL_CASE_REFUSED)
+    line = contradiction.get("line")
+    if not isinstance(line, int) or isinstance(line, bool) or \
+            not 1 <= line <= len(text_lines):
+        _refuse(COUNCIL_CASE_REFUSED,
+                "contradiction.line is a line of text_lines")
+    seed = document.get("seed", 0)
+    if not isinstance(seed, int) or isinstance(seed, bool):
+        _refuse(COUNCIL_CASE_REFUSED, "seed is an integer")
+    inserted_at = random.Random(seed).randrange(0, len(text_lines) + 1)
+    statement = _check_text(contradiction.get("statement"),
+                            "contradiction.statement")
+    lines = list(text_lines)
+    lines.insert(inserted_at, statement)
+    inserted_no = inserted_at + 1
+    original_no = line + (1 if inserted_at <= line - 1 else 0)
+    expected_lines = tuple(sorted((inserted_no, original_no)))
+    if expected_lines[0] == expected_lines[1]:
+        _refuse(COUNCIL_CASE_REFUSED,
+                "the seeded contradiction has one line, not two")
     rounds = document.get("rounds")
     if not isinstance(rounds, list):
         _refuse(COUNCIL_CASE_REFUSED, "rounds is a list")
@@ -260,16 +313,30 @@ def _case(document):
             "synthesized": bool(document.get("synthesized")),
             "artifact": {"kind": kind, "tier": tier, "sha256": sha},
             "author": author, "reviewers": pool, "chair": chair,
-            "contradiction": contradiction, "packet_text": packet_text,
+            "lines": lines, "expected_lines": expected_lines,
+            "contradiction": {"id": contradiction.get("id"),
+                              "statement": statement},
             "rounds": clean_rounds, "final_artifact_sha256": final,
             "chair_reply": document.get("chair_reply"),
-            "chair_summary": document.get("chair_summary"),
             "extra_reply": document.get("extra_reply")}
 
 
+def _pool_refusal(case):
+    tier = case["artifact"]["tier"]
+    possible = {leg["family"] for spec in case["reviewers"][:REVIEWERS[tier]]
+                for leg in spec["chain"]}
+    if len(possible) < MIN_FAMILIES[tier]:
+        _refuse(COUNCIL_POOL_REFUSED,
+                "%s needs %d distinct families; the pool can reach %d"
+                % (tier, MIN_FAMILIES[tier], len(possible)))
+    if tier == "T1" and possible == {case["author"]["family"]}:
+        _refuse(COUNCIL_AUTHOR_REVIEWER,
+                "a T1 disproof comes from another family than the author")
+
+
 def build_packet(case, reviewer_id, round_no, artifact_sha256):
-    """The blind packet: artifact, tier, round, one seeded contradiction. No
-    author, no reviewer list, no earlier verdict."""
+    """The blind packet: numbered lines and one instruction. No author, no
+    reviewer list, no expected answer, no contradiction id."""
     return {
         "schema": "bvh.council.packet/1",
         "reviewer_id": reviewer_id,
@@ -277,8 +344,50 @@ def build_packet(case, reviewer_id, round_no, artifact_sha256):
         "artifact": {"kind": case["artifact"]["kind"],
                      "tier": case["artifact"]["tier"],
                      "sha256": artifact_sha256},
-        "text": case["packet_text"],
-        "contradiction": dict(case["contradiction"]),
+        "instructions": INSTRUCTIONS,
+        "lines": [{"n": index + 1, "text": text}
+                  for index, text in enumerate(case["lines"])],
+    }
+
+
+def chair_packet(rounds, extra, artifact_sha256):
+    """The chair's own packet: anonymous verdicts, findings, both rounds, the
+    extra read. Never the artifact text and never the expected answer."""
+    packet_rounds = []
+    for record in rounds:
+        labels = {item["reviewer_id"]: "reviewer-%d" % (index + 1)
+                  for index, item in enumerate(record["verdicts"] +
+                                               record["void"] +
+                                               record["failures"])}
+        packet_rounds.append({
+            "round_no": record["round_no"],
+            "verdicts": [{"reviewer": labels[item["reviewer_id"]],
+                          "verdict": item["verdict"],
+                          "findings": [{"id": finding["id"],
+                                        "class": finding["class"],
+                                        "severity": finding["severity"]}
+                                       for finding in item["findings"]]}
+                         for item in record["verdicts"]],
+            "void": [{"reviewer": labels[item["reviewer_id"]],
+                      "code": item["code"]} for item in record["void"]],
+            "failures": [{"reviewer": labels[item["reviewer_id"]],
+                          "code": item["code"]}
+                         for item in record["failures"]]})
+    extra_read = None
+    if extra is not None:
+        extra_read = {"artifact_sha256": extra["artifact_sha256"],
+                      "kind": extra["kind"], "findings": []}
+        if extra["kind"] == "verdict":
+            extra_read["findings"] = [{"id": finding["id"],
+                                       "class": finding["class"]}
+                                      for finding in extra["result"]["findings"]]
+    return {
+        "schema": "bvh.council.chair/1",
+        "artifact_sha256": artifact_sha256,
+        "instructions": "Summarise. A dissent must name a finding id or a "
+                        "reviewer verdict that exists.",
+        "rounds": packet_rounds,
+        "extra_read": extra_read,
     }
 
 
@@ -299,7 +408,7 @@ def _finding(finding):
             "severity": severity, "claim": claim["claim"]}
 
 
-def _review(reply, packet, spec):
+def _review(reply, packet, spec, expected_lines):
     """One reply to one packet: a valid verdict, a VOID, or a malformed refusal."""
     _foreign(reply, _REPLY_FIELDS, "reply", COUNCIL_REPLY_MALFORMED)
     reviewer_id = reply.get("reviewer_id")
@@ -315,34 +424,51 @@ def _review(reply, packet, spec):
         _refuse(COUNCIL_VERDICT_HASH_MISMATCH,
                 "the verdict is for %r, the packet is %r"
                 % (sha, packet["artifact"]["sha256"]))
-    if reply.get("contradiction") != packet["contradiction"]["id"]:
+    lines = reply.get("contradiction_lines")
+    if not isinstance(lines, list):
         _refuse(COUNCIL_CONTRADICTION_MISSING,
-                "the verdict misses the packet's seeded contradiction %r"
-                % packet["contradiction"]["id"])
+                "a verdict names the two lines that contradict")
+    if len(lines) > 2:
+        _refuse(COUNCIL_CONTRADICTION_ECHO,
+                "naming %d lines is an echo of the packet, not a read"
+                % len(lines))
+    if len(lines) != 2 or not all(isinstance(n, int) and not isinstance(n, bool)
+                                  for n in lines) or lines[0] == lines[1]:
+        _refuse(COUNCIL_CONTRADICTION_MISSING,
+                "a verdict names exactly two different line numbers")
+    if set(lines) != set(expected_lines):
+        _refuse(COUNCIL_CONTRADICTION_MISSING,
+                "the named lines are not the pair that contradicts")
     verdict = reply.get("verdict")
     if verdict not in REVIEW_VERDICTS:
         _refuse(COUNCIL_REPLY_MALFORMED,
                 "verdict is one of %s, found %r"
                 % (list(REVIEW_VERDICTS), verdict))
     model = reply.get("model")
-    route = reply.get("route")
-    if not isinstance(model, str) or model not in spec["chain"]:
+    leg = _leg(spec, model) if isinstance(model, str) else None
+    if leg is None:
         _refuse(COUNCIL_OFF_CHAIN,
                 "model %r is not in the reviewer's route chain %s"
-                % (model, spec["chain"]))
+                % (model, [item["model"] for item in spec["chain"]]))
+    route = reply.get("route")
     if not isinstance(route, str) or not route.strip():
         _refuse(COUNCIL_OFF_CHAIN, "route is a non-empty string")
     findings = reply.get("findings")
     if not isinstance(findings, list):
         _refuse(COUNCIL_REPLY_MALFORMED, "findings is a list")
-    return {"reviewer_id": spec["id"], "family": spec["family"],
+    good, refused = [], []
+    for index, item in enumerate(findings):
+        try:
+            good.append(_finding(item))
+        except (CouncilRefused, falsifier.ClaimRefused) as exc:
+            refused.append({"index": index, "code": exc.code,
+                            "detail": exc.detail})
+    return {"reviewer_id": spec["id"], "family": leg["family"],
             "verdict": verdict, "model": model, "route": route,
-            "findings": [_finding(item) for item in findings]}
+            "findings": good, "refused_findings": refused}
 
 
-def _reply(call, round_no, packet, spec, opener):
-    """Call one provider and judge the shape. Never returns a verdict for a
-    failure: the caller records it as a failure row."""
+def _reply(call, round_no, packet, spec, expected_lines, opener):
     body = {"call": call, "reviewer_id": spec["id"], "round_no": round_no,
             "packet": packet}
     headers = {"Content-Type": "application/json"}
@@ -367,16 +493,77 @@ def _reply(call, round_no, packet, spec, opener):
                            "code": COUNCIL_REPLY_MALFORMED,
                            "detail": "the body is not an object"}
     try:
-        return "verdict", _review(reply, packet, spec)
+        return "verdict", _review(reply, packet, spec, expected_lines)
     except CouncilRefused as exc:
         if exc.code in (COUNCIL_REPLY_MALFORMED,):
             return "failure", {"reviewer_id": spec["id"], "code": exc.code,
                                "detail": exc.detail}
         return "void", {"reviewer_id": spec["id"], "code": exc.code,
                         "detail": exc.detail}
-    except falsifier.ClaimRefused as exc:
-        return "void", {"reviewer_id": spec["id"], "code": exc.code,
-                        "detail": exc.detail}
+
+
+def _chair_call(packet, spec, opener):
+    body = {"call": "chair", "reviewer_id": spec["id"], "round_no": 0,
+            "packet": packet}
+    headers = {"Content-Type": "application/json"}
+    try:
+        status, raw = http_post_json(DEFAULT_URL, headers, body,
+                                     DEFAULT_TIMEOUT_S, opener)
+    except ProviderFailure as exc:
+        return None, {"code": exc.code, "detail": exc.detail}
+    if not 200 <= status < 300:
+        return None, {"code": COUNCIL_PROVIDER_FAILED,
+                      "detail": "status %s" % status}
+    try:
+        reply = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None, {"code": COUNCIL_CHAIR_FAILED,
+                      "detail": "the body is not JSON"}
+    try:
+        return _chair_review(reply, packet, spec), None
+    except CouncilRefused as exc:
+        return None, {"code": exc.code, "detail": exc.detail}
+
+
+def _chair_review(reply, packet, spec):
+    if not isinstance(reply, dict):
+        _refuse(COUNCIL_CHAIR_FAILED, "the chair replies with an object")
+    _foreign(reply, _CHAIR_FIELDS, "chair reply", COUNCIL_CHAIR_FAILED)
+    summary = reply.get("summary")
+    if not isinstance(summary, str) or not summary.strip():
+        _refuse(COUNCIL_CHAIR_FAILED, "a summary is a non-empty string")
+    dissent = reply.get("dissent")
+    if not isinstance(dissent, list):
+        _refuse(COUNCIL_CHAIR_FAILED, "dissent is a list")
+    findings = set()
+    verdicts = set()
+    for record in packet["rounds"]:
+        for item in record["verdicts"]:
+            verdicts.add((item["reviewer"], item["verdict"]))
+            for finding in item["findings"]:
+                findings.add(finding["id"])
+    for entry in dissent:
+        if not isinstance(entry, dict):
+            _refuse(COUNCIL_CHAIR_DISSENT, "a dissent is an object")
+        if set(entry) == {"finding_id"}:
+            if entry["finding_id"] not in findings:
+                _refuse(COUNCIL_CHAIR_DISSENT,
+                        "dissent names no finding %r" % entry["finding_id"])
+        elif set(entry) == {"reviewer", "verdict"}:
+            if (entry["reviewer"], entry["verdict"]) not in verdicts:
+                _refuse(COUNCIL_CHAIR_DISSENT,
+                        "dissent names no verdict %r" % (entry,))
+        else:
+            _refuse(COUNCIL_CHAIR_DISSENT,
+                    "a dissent names a finding or a verdict")
+    model = reply.get("model")
+    leg = _leg(spec, model) if isinstance(model, str) else None
+    if leg is None:
+        _refuse(COUNCIL_CHAIR_FAILED,
+                "model %r is not in the chair's route chain" % (model,))
+    return {"reviewer_id": spec["id"], "model": model,
+            "route": reply.get("route"), "summary": summary.strip(),
+            "dissent": dissent}
 
 
 def _evaluate(round_no, artifact_sha256, results, tier):
@@ -388,11 +575,10 @@ def _evaluate(round_no, artifact_sha256, results, tier):
     clean = (len(verdicts) == need and
              len(families) >= MIN_FAMILIES[tier] and
              all(item["verdict"] == "PASS" for item in verdicts) and
-             not any(item["findings"] for item in verdicts))
+             not any(item["findings"] or item["refused_findings"]
+                     for item in verdicts))
     if clean:
         round_verdict = "PASS"
-    elif verdicts and any(item["verdict"] == "FAIL" for item in verdicts):
-        round_verdict = "FAIL"
     elif verdicts:
         round_verdict = "FAIL"
     else:
@@ -411,23 +597,27 @@ def _blocker_classes(round_record):
 
 
 class RecordedOpener:
-    """A recorded transport: the same `http_post_json` path, no network.
+    """A recorded transport through the same `http_post_json` path, no network.
 
-    `replies` maps `(round_no, reviewer_id)` to a list of recorded replies, so
-    a repeat can be recorded as a second item. A reply is one of
-    `{"type": "review", "review": {...}}`, `{"type": "timeout"}`,
+    `replies` maps `(call, round_no, reviewer_id)` to a list of recorded items.
+    An item is `{"type": "review", "review": {...}}` (the reply body),
+    `{"type": "chair", "reply": {...}}`, `{"type": "timeout"}`,
     `{"type": "status", "status": 500, "body": "..."}` or
     `{"type": "malformed", "body": "not json"}`.
     """
 
     def __init__(self, replies):
         self.calls = []
+        self.requests = []
         self._replies = {key: list(value) for key, value in replies.items()}
 
     def open(self, request, timeout=None):
         body = json.loads(request.data.decode("utf-8"))
         key = (body.get("call"), body.get("round_no"), body["reviewer_id"])
         self.calls.append(key)
+        self.requests.append({"url": request.full_url,
+                              "headers": dict(request.headers),
+                              "body": body})
         queue = self._replies.get(key)
         if not queue:
             raise urllib.error.URLError("no recorded reply for %r" % (key,))
@@ -440,6 +630,8 @@ class RecordedOpener:
                                   str(item.get("body", "")).encode())
         if kind == "malformed":
             return _RecordedReply(200, str(item.get("body", "not json")).encode())
+        if kind == "chair":
+            return _RecordedReply(200, json.dumps(item["reply"]).encode())
         return _RecordedReply(200, json.dumps(item["review"]).encode())
 
 
@@ -463,12 +655,7 @@ _RUNNER = object()
 
 def record_round(authority, ledger, conn, plan_id, round_no, artifact_sha256,
                  verdict, reviewer_count):
-    """The one row writer. Only the runner's own authority passes.
-
-    The limit is stated in the step report: under one login another process can
-    call `Ledger.record_plan_round` directly. This gate is the module's rule,
-    not an OS wall.
-    """
+    """The one row writer. Only the runner's own authority passes."""
     if authority is not _RUNNER:
         _refuse(COUNCIL_ROW_REFUSED,
                 "a verdict row is written by the runner, not by %r"
@@ -476,52 +663,88 @@ def record_round(authority, ledger, conn, plan_id, round_no, artifact_sha256,
     if verdict not in VERDICTS:
         _refuse(COUNCIL_ROW_REFUSED,
                 "%r is not a council verdict" % (verdict,))
-    round_id = "round:%s:%d" % (plan_id, round_no)
+    round_id = "round:%s:%d:%s" % (plan_id, round_no, artifact_sha256[:8])
     return ledger.record_plan_round(conn, round_id, plan_id, round_no,
                                     artifact_sha256, verdict, reviewer_count)
 
 
 class _Rows:
-    """A plan's rows, written only through the runner's authority."""
+    """A plan's rows, written only through the runner's authority, in one
+    transaction: a kill before the commit leaves no half run."""
 
     def __init__(self, ledger, conn, plan_id):
         self.ledger = ledger
         self.conn = conn
         self.plan_id = plan_id
-        self.written = []
+        self.pending = []
 
     def write(self, round_no, artifact_sha256, verdict, reviewer_count):
-        answer = record_round(_RUNNER, self.ledger, self.conn, self.plan_id,
-                              round_no, artifact_sha256, verdict,
-                              reviewer_count)
-        self.written.append((round_no, artifact_sha256, verdict,
+        self.pending.append((round_no, artifact_sha256, verdict,
                              reviewer_count))
-        return answer
+
+    def flush(self):
+        try:
+            with self.ledger.unit(self.conn):
+                for item in self.pending:
+                    record_round(_RUNNER, self.ledger, self.conn,
+                                 self.plan_id, *item)
+        except (sqlite3.IntegrityError, sqlite3.OperationalError) as exc:
+            raise CouncilRefused(COUNCIL_ROWS_EXIST,
+                                 "the plan already has these rows: %s" % exc
+                                 ) from None
+        except interfaces.InterfaceRefused as exc:
+            raise CouncilRefused(COUNCIL_ROWS_EXIST,
+                                 "the plan already has these rows: %s" % exc
+                                 ) from None
+        return list(self.pending)
+
+
+def _open_rows(db_path, plan_id):
+    import state_schema
+    from ledger import Ledger
+    conn = state_schema.open_control(db_path, create=False)
+    led = Ledger(conn=conn)
+    return led, conn, _Rows(led, conn, plan_id)
+
+
+def _expectations(document, record):
+    expected = document.get("expected")
+    if not isinstance(expected, dict) or set(expected) != _EXPECTED_FIELDS:
+        _refuse(COUNCIL_REPLAY_MISMATCH,
+                "a replayed case states all of %s" % sorted(_EXPECTED_FIELDS))
+    known = {"rounds": record["rounds_run"], "calls": record["calls"],
+             "verdict": record["verdict"], "action": record["action"],
+             "extra_read": record["extra_read"] is not None}
+    for name, actual in known.items():
+        if expected[name] != actual:
+            _refuse(COUNCIL_REPLAY_MISMATCH,
+                    "expected %s=%r, the replay shows %r"
+                    % (name, expected[name], actual))
 
 
 def run_case(document, opener, rows=None):
     """One council over a recorded case. Returns the record; writes plan rows
-    only when `rows` is a runner's writer."""
+    only when `rows` is a writer (the runner's own, in production)."""
     case = _case(document)
     tier = case["artifact"]["tier"]
     cap = ROUND_CAP[tier]
     need = REVIEWERS[tier]
     pool = case["reviewers"][:need]
-    calls = 0
-    rounds = []
-    valid_total = 0
-    clean = False
-    action = "NONE"
-    last_classes = None
+    _pool_refusal(case)
     if tier == "T0":
-        return {"schema": "bvh.council.record/1",
-                "case_id": case["case_id"],
+        return {"schema": "bvh.council.record/1", "case_id": case["case_id"],
                 "synthesized": case["synthesized"],
                 "artifact": dict(case["artifact"]), "rounds": [],
                 "rounds_run": 0, "calls": 0, "extra_read": None, "chair": None,
                 "open_findings": [], "action": "NONE", "verdict": "PASS",
                 "council": "none", "converged": True, "holds_approval": False,
                 "approval_effect": "none"}
+    calls = 0
+    rounds = []
+    valid_total = 0
+    clean = False
+    action = "NONE"
+    last_classes = None
     for index in range(min(cap, len(case["rounds"]))):
         round_doc = case["rounds"][index]
         round_no = len(rounds) + 1
@@ -529,51 +752,52 @@ def run_case(document, opener, rows=None):
         results = []
         for spec in pool:
             packet = build_packet(case, spec["id"], round_no, sha)
-            kind, item = _reply("review", round_no, packet, spec, opener)
+            kind, item = _reply("review", round_no, packet, spec,
+                                case["expected_lines"], opener)
             calls += 1
             results.append((kind, item))
         record = _evaluate(round_no, sha, results, tier)
         rounds.append(record)
         valid_total += len(record["verdicts"])
-        if rows is not None and case["artifact"]["kind"] == "plan":
-            rows.write(round_no, sha, record["round_verdict"],
-                       len(record["verdicts"]))
         if record["clean"]:
             clean = True
             break
         classes = _blocker_classes(record)
-        if last_classes is not None and classes and classes == last_classes:
+        if last_classes is not None and classes & last_classes:
             action = "REDESIGN" if case["artifact"]["kind"] == "plan" else "ADVICE"
             break
         last_classes = classes or None
+    if not clean and len(rounds) < cap:
+        _refuse(COUNCIL_CASE_INCOMPLETE,
+                "the case records %d rounds; %s needs up to %d"
+                % (len(rounds), tier, cap))
     final_sha = case["final_artifact_sha256"] or \
         (rounds[-1]["artifact_sha256"] if rounds else case["artifact"]["sha256"])
-    extra = None
     read_hashes = {record["artifact_sha256"] for record in rounds}
-    if not clean and cap and len(rounds) == cap and final_sha not in read_hashes:
+    extra = None
+    if cap and final_sha not in read_hashes and (clean or len(rounds) == cap):
         spec = pool[0]
         packet = build_packet(case, spec["id"], len(rounds), final_sha)
-        kind, item = _reply("extra", len(rounds), packet, spec, opener)
+        kind, item = _reply("extra", len(rounds), packet, spec,
+                            case["expected_lines"], opener)
         calls += 1
         extra = {"artifact_sha256": final_sha, "reviewer_id": spec["id"],
                  "kind": kind, "result": item}
     chair_record = None
     chair_ok = True
     if CHAIR[tier] and case["chair"] is not None:
-        packet = build_packet(case, case["chair"]["id"], 0, final_sha)
-        kind, item = _reply("chair", 0, packet, case["chair"], opener)
+        packet = chair_packet(rounds, extra, final_sha)
+        chair_record, failure = _chair_call(packet, case["chair"], opener)
         calls += 1
-        if kind == "verdict":
-            chair_record = _chair_from(case, item, final_sha)
-            if "failure" in chair_record:
-                chair_ok = False
-        else:
+        if failure is not None:
             chair_ok = False
             chair_record = {"reviewer_id": case["chair"]["id"],
-                            "failure": item}
-    if clean and chair_ok:
+                            "failure": failure}
+    passed = clean and chair_ok and extra is None and \
+        final_sha in read_hashes
+    if passed:
         verdict = "PASS"
-    elif valid_total:
+    elif valid_total or clean:
         verdict = "NOT CONVERGED"
     else:
         verdict = "VOID"
@@ -582,19 +806,43 @@ def run_case(document, opener, rows=None):
     for record in rounds:
         for item in record["verdicts"]:
             for finding in item["findings"]:
-                if finding["id"] in seen:
+                key = (record["round_no"], item["reviewer_id"], finding["id"])
+                if key in seen:
                     continue
-                seen.add(finding["id"])
+                seen.add(key)
                 open_findings.append(finding)
     if extra and extra["kind"] == "verdict":
         for finding in extra["result"]["findings"]:
-            if finding["id"] in seen:
+            key = ("extra", extra["reviewer_id"], finding["id"])
+            if key not in seen:
+                seen.add(key)
+                open_findings.append(finding)
+    if rows is not None and case["artifact"]["kind"] == "plan":
+        clean_round = next((r for r in rounds if r["clean"]), None)
+        for record in rounds:
+            if record["clean"]:
                 continue
-            seen.add(finding["id"])
-            open_findings.append(finding)
-    if rows is not None and case["artifact"]["kind"] == "plan" \
-            and not clean and verdict == "NOT CONVERGED":
-        rows.write(len(rounds) + 1, final_sha, "NOT CONVERGED", valid_total)
+            rows.write(record["round_no"], record["artifact_sha256"],
+                       record["round_verdict"], len(record["verdicts"]))
+        if verdict == "PASS":
+            rows.write(clean_round["round_no"],
+                       clean_round["artifact_sha256"], "PASS",
+                       len(clean_round["verdicts"]))
+        elif clean_round is not None:
+            if clean_round["artifact_sha256"] == final_sha:
+                rows.write(clean_round["round_no"], final_sha,
+                           "NOT CONVERGED", len(clean_round["verdicts"]))
+            else:
+                rows.write(clean_round["round_no"],
+                           clean_round["artifact_sha256"], "PASS",
+                           len(clean_round["verdicts"]))
+                rows.write(len(rounds) + 1, final_sha, "NOT CONVERGED",
+                           valid_total)
+        else:
+            rows.write(len(rounds) + 1, final_sha, verdict, valid_total)
+        flush = getattr(rows, "flush", None)
+        if flush is not None:
+            flush()
     out = {"schema": "bvh.council.record/1",
            "case_id": case["case_id"],
            "synthesized": case["synthesized"],
@@ -613,70 +861,18 @@ def run_case(document, opener, rows=None):
     return out
 
 
-def _chair_from(case, item, final_sha):
-    """The chair's summary and dissent from the recorded chair reply."""
-    reply = case.get("chair_summary")
-    if not isinstance(reply, dict):
-        return {"reviewer_id": item["reviewer_id"], "family": item["family"],
-                "model": item["model"], "route": item["route"],
-                "summary": "", "dissent": [],
-                "failure": {"code": COUNCIL_REPLY_MALFORMED,
-                            "detail": "the case records no chair reply"}}
-    summary = reply.get("summary")
-    dissent = reply.get("dissent")
-    if not isinstance(summary, str) or not summary.strip() or \
-            not isinstance(dissent, list):
-        return {"reviewer_id": item["reviewer_id"], "family": item["family"],
-                "model": item["model"], "route": item["route"],
-                "summary": "", "dissent": [],
-                "failure": {"code": COUNCIL_REPLY_MALFORMED,
-                            "detail": "summary or dissent is malformed"}}
-    return {"reviewer_id": item["reviewer_id"], "family": item["family"],
-            "model": item["model"], "route": item["route"],
-            "summary": summary.strip(), "dissent": dissent,
-            "artifact_sha256": final_sha}
-
-
-def _expect(document, record):
-    """A replayed case must state what its own replay shows. The runner counts
-    its rounds and calls; a disagreement is a typed refusal, so a case cannot
-    pass by trusting its own number or by leaving the check out."""
-    expected = document.get("expected")
-    if not isinstance(expected, dict):
-        _refuse(COUNCIL_REPLAY_MISMATCH,
-                "a replayed case states the numbers its replay must show")
-    known = {"rounds": record["rounds_run"], "calls": record["calls"],
-             "verdict": record["verdict"], "action": record["action"],
-             "extra_read": record["extra_read"] is not None}
-    unknown = sorted(set(expected) - set(known))
-    if unknown:
-        _refuse(COUNCIL_REPLAY_MISMATCH,
-                "the case expects fields this runner does not check: %s"
-                % unknown)
-    for name, actual in known.items():
-        if name in expected and expected[name] != actual:
-            _refuse(COUNCIL_REPLAY_MISMATCH,
-                    "expected %s=%r, the replay shows %r"
-                    % (name, expected[name], actual))
-
-
-def check_reply(packet, reply, spec):
+def check_reply(case, reply, reviewer_id):
     """The shipped single-reply check: a verdict, or a typed refusal."""
-    if not isinstance(packet, dict):
-        _refuse(COUNCIL_PACKET_REFUSED, "a packet is an object")
-    sha = packet.get("artifact")
-    if not isinstance(sha, dict) or not _is_hash(sha.get("sha256")):
-        _refuse(COUNCIL_PACKET_REFUSED,
-                "a packet is bound to a 64-hex artifact hash")
-    contradiction = packet.get("contradiction")
-    if not isinstance(contradiction, dict) or \
-            not isinstance(contradiction.get("id"), str):
-        _refuse(COUNCIL_PACKET_REFUSED,
-                "a packet carries one seeded contradiction")
-    spec = _reviewer(spec)
+    _pool_refusal(case)
+    spec = next((item for item in case["reviewers"]
+                 if item["id"] == reviewer_id), None)
+    if spec is None:
+        _refuse(COUNCIL_CASE_REFUSED,
+                "%r is not a configured reviewer" % (reviewer_id,))
+    packet = build_packet(case, spec["id"], 1, case["artifact"]["sha256"])
     if not isinstance(reply, dict):
         _refuse(COUNCIL_REPLY_MALFORMED, "a reply is an object")
-    return _review(reply, packet, spec)
+    return _review(reply, packet, spec, case["expected_lines"])
 
 
 def _read(path, kind="json-object", name="input"):
@@ -688,104 +884,138 @@ def _read(path, kind="json-object", name="input"):
     return row.payload
 
 
-def _open_rows(db_path, plan_id):
-    import state_schema
-    from ledger import Ledger
-    conn = state_schema.open_control(db_path, create=False)
-    led = Ledger(conn=conn)
-    return led, conn, _Rows(led, conn, plan_id)
+def _recorded(case_path):
+    """Build the recorded opener's reply map from the case document on disk."""
+    document = json.loads(Path(case_path).read_text(encoding="utf-8"))
+    replies = {}
+    for index, round_doc in enumerate(document.get("rounds") or ()):
+        for reviewer_id, item in (round_doc.get("replies") or {}).items():
+            replies[("review", index + 1, reviewer_id)] = [item]
+    chair = document.get("chair")
+    if isinstance(chair, dict) and document.get("chair_reply"):
+        replies[("chair", 0, chair.get("id"))] = [
+            {"type": "chair", "reply": document["chair_reply"]}]
+    if document.get("extra_reply"):
+        reviewers = document.get("reviewers") or [{}]
+        replies[("extra", len(document.get("rounds") or ()),
+                 reviewers[0].get("id"))] = [document["extra_reply"]]
+    return replies
 
 
 def _fuzz(seed, count):
     rng = random.Random(seed)
     steps = 0
-    families = ["family-a", "family-b", "family-c"]
+    families = ["family-a", "family-b", "family-c", "family-shared"]
     for _ in range(count):
         tier = rng.choice(["T1", "T2", "T3"])
         need = REVIEWERS[tier]
-        pool = [{"id": "r%d" % i,
-                 "family": families[(i + 1) % len(families)],
-                 "model": "model-%d" % i, "route": "primary",
-                 "chain": ["model-%d" % i]}
-                for i in range(need)]
-        contradiction = {"id": "cx-1", "statement": "invented planted line"}
+        pool = []
+        for i in range(need):
+            family = families[(i + 1) % len(families)]
+            chain = [{"model": "model-%d" % i, "family": family}]
+            if rng.random() < 0.4:
+                chain.append({"model": "model-shared",
+                              "family": "family-shared"})
+            pool.append({"id": "r%d" % i, "model": chain[0]["model"],
+                         "route": "primary", "chain": chain})
+        author = {"id": "author", "family": "family-a"}
+        chair = ({"id": "chair", "model": "chair-model", "route": "primary",
+                  "chain": [{"model": "chair-model", "family": "family-z"}]}
+                 if CHAIR[tier] else None)
+        text_lines = ["invented line one", "invented line two",
+                      "invented line three"]
+        contradiction = {"id": "cx-1", "line": 2,
+                         "statement": "invented contradictory line"}
+        inserted_at = random.Random(0).randrange(0, len(text_lines) + 1)
+        original_no = 2 + (1 if inserted_at <= 1 else 0)
+        expected_lines = tuple(sorted((inserted_at + 1, original_no)))
         rounds = []
         for r in range(ROUND_CAP[tier]):
             replies = {}
             for spec in pool:
                 roll = rng.random()
-                if roll < 0.2:
+                if roll < 0.15:
                     replies[spec["id"]] = {"type": "timeout"}
-                elif roll < 0.3:
+                elif roll < 0.25:
                     replies[spec["id"]] = {"type": "malformed"}
                 else:
                     findings = []
                     if rng.random() < 0.4:
-                        findings = [{"id": "f-%s-%d" % (spec["id"], r),
+                        findings = [{"id": rng.choice(["f1", "f2"]),
                                      "class": rng.choice(["tests", "gates"]),
                                      "severity": rng.choice(["blocker", "note"]),
                                      "claim": {"kind": "root_cause",
                                                "text": "a defect",
-                                               "falsifier": "run the seed and show it green"}}]
+                                               "falsifier": "run the seed and show it red"}}]
+                        if rng.random() < 0.3:
+                            findings.append({"id": "bad", "class": "tests",
+                                             "severity": "blocker",
+                                             "claim": {"kind": "root_cause",
+                                                       "text": "no falsifier"}})
+                    leg = rng.choice(spec["chain"])
                     replies[spec["id"]] = {"type": "review", "review": {
                         "reviewer_id": spec["id"],
                         "artifact_sha256": "a" * 64,
                         "verdict": rng.choice(["PASS", "FAIL"]),
                         "findings": findings,
-                        "contradiction": contradiction["id"],
-                        "model": spec["model"], "route": "primary"}}
-                    if rng.random() < 0.1:
-                        replies[spec["id"]]["review"]["surprise"] = True
+                        "contradiction_lines": list(expected_lines),
+                        "model": leg["model"], "route": "primary"}}
             rounds.append({"artifact_sha256": "a" * 64, "replies": replies})
         final = rng.choice(["a" * 64, "b" * 64])
         case = {"schema": "bvh.council.case/1",
                 "case_id": "fuzz-%d" % rng.random(), "synthesized": True,
-                "artifact": {"kind": rng.choice(["plan", "code"]), "tier": tier,
-                             "sha256": "a" * 64},
-                "author": {"id": "author", "family": "family-a"},
-                "reviewers": pool,
-                "chair": {"id": "chair", "family": "family-c",
-                          "model": "chair-model", "route": "primary",
-                          "chain": ["chair-model"]} if CHAIR[tier] else None,
-                "contradiction": contradiction, "packet_text": "invented text",
-                "rounds": rounds, "final_artifact_sha256": final}
+                "seed": 0, "artifact": {"kind": rng.choice(["plan", "code"]),
+                                        "tier": tier, "sha256": "a" * 64},
+                "author": author, "reviewers": pool, "chair": chair,
+                "text_lines": text_lines, "contradiction": contradiction,
+                "rounds": rounds, "final_artifact_sha256": final,
+                "expected": {"rounds": 0, "calls": 0, "verdict": "VOID",
+                             "action": "NONE", "extra_read": False}}
         opener_replies = {("review", r + 1, spec["id"]):
                           [rounds[r]["replies"][spec["id"]]]
                           for r in range(len(rounds)) for spec in pool}
         if CHAIR[tier]:
-            opener_replies[("chair", 0, "chair")] = [{"type": "review", "review": {
-                "reviewer_id": "chair", "artifact_sha256": final,
-                "verdict": "PASS", "findings": [],
-                "contradiction": contradiction["id"],
+            chair_findings = []
+            opener_replies[("chair", 0, "chair")] = [{"type": "chair", "reply": {
+                "summary": "invented summary",
+                "dissent": [{"reviewer": "reviewer-1", "verdict": "FAIL"}]
+                if rng.random() < 0.5 else [],
                 "model": "chair-model", "route": "primary"}}]
-            case["chair_reply"] = opener_replies[("chair", 0, "chair")][0]
-            case["chair_summary"] = {"summary": "invented summary",
-                                     "dissent": []}
-        opener_replies[("extra", len(rounds), pool[0]["id"])] = [
+            case["chair_reply"] = opener_replies[("chair", 0, "chair")][0]["reply"]
+        first = pool[0]
+        opener_replies[("extra", len(rounds), first["id"])] = [
             {"type": "review", "review": {
-                "reviewer_id": pool[0]["id"], "artifact_sha256": final,
+                "reviewer_id": first["id"], "artifact_sha256": final,
                 "verdict": "PASS", "findings": [],
-                "contradiction": contradiction["id"],
-                "model": pool[0]["model"], "route": "primary"}}]
+                "contradiction_lines": list(expected_lines),
+                "model": first["chain"][0]["model"], "route": "primary"}}]
         case["extra_reply"] = opener_replies[
-            ("extra", len(rounds), pool[0]["id"])][0]
+            ("extra", len(rounds), first["id"])][0]
         opener = RecordedOpener(opener_replies)
         steps += 1
-        record = run_case(case, opener)
+        try:
+            record = run_case(case, opener)
+        except CouncilRefused as exc:
+            assert exc.code in (COUNCIL_CASE_INCOMPLETE,
+                                COUNCIL_POOL_REFUSED,
+                                COUNCIL_AUTHOR_REVIEWER), exc.code
+            continue
         assert record["calls"] == len(opener.calls), (record["calls"], opener.calls)
-        assert record["rounds_run"] <= ROUND_CAP[tier], record
-        assert record["verdict"] in VERDICTS, record
+        assert record["rounds_run"] <= ROUND_CAP[tier]
+        assert record["verdict"] in VERDICTS
         assert record["holds_approval"] is False
-        assert record["approval_effect"] == "none"
+        if record["verdict"] == "PASS":
+            assert record["converged"] and record["extra_read"] is None
+            assert not record["open_findings"]
+            assert record["chair"] and "summary" in record["chair"]
+        if record["verdict"] == "NOT CONVERGED":
+            assert record["chair"] is not None or not CHAIR[tier]
         for round_record in record["rounds"]:
             assert len(round_record["families"]) == \
                 len(set(round_record["families"]))
-            for item in round_record["verdicts"]:
-                assert item["findings"] is not None
             for item in round_record["failures"] + round_record["void"]:
                 assert "verdict" not in item
         if record["extra_read"]:
-            assert record["rounds_run"] == ROUND_CAP[tier]
             seen_extra = False
             for call in opener.calls:
                 if call[0] == "extra":
@@ -794,12 +1024,14 @@ def _fuzz(seed, count):
                 if seen_extra:
                     assert call[0] == "chair", call
         steps += 1
-        again = run_case(case, RecordedOpener(opener_replies))
+        try:
+            again = run_case(case, RecordedOpener(opener_replies))
+        except CouncilRefused:
+            continue
         assert {k: again[k] for k in ("verdict", "rounds_run", "open_findings",
                                       "action", "extra_read")} == \
             {k: record[k] for k in ("verdict", "rounds_run", "open_findings",
                                     "action", "extra_read")}, "not repeatable"
-    # unreadable input: a case file that is not there is a typed refusal
     steps += 1
     try:
         _read("no-such-dir/no-such-case.json", name="case")
@@ -818,10 +1050,9 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="council.py")
     sub = parser.add_subparsers(dest="command", required=True)
     check = sub.add_parser("check")
-    check.add_argument("--packet", required=True)
+    check.add_argument("--case", required=True)
     check.add_argument("--reply", required=True)
-    check.add_argument("--reviewer", default=None,
-                       help="a reviewer spec JSON; defaults to the reply's id")
+    check.add_argument("--reviewer", required=True)
     replay = sub.add_parser("replay")
     replay.add_argument("--case", required=True)
     replay.add_argument("--db", default=None)
@@ -832,13 +1063,9 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "check":
-            packet = _read(args.packet, name="packet")
+            case = _case(_read(args.case, name="case"))
             reply = _read(args.reply, name="reply")
-            spec = _read(args.reviewer, name="reviewer") if args.reviewer \
-                else {"id": reply.get("reviewer_id"), "family": "family-a",
-                      "model": reply.get("model"), "route": "primary",
-                      "chain": [reply.get("model")]}
-            answer = check_reply(packet, reply, spec)
+            answer = check_reply(case, reply, args.reviewer)
             _print({"ok": True, "verdict": answer})
             return 0
         if args.command == "replay":
@@ -846,12 +1073,11 @@ def main(argv=None) -> int:
             rows = None
             if args.db:
                 if not args.plan_id:
-                    _refuse(COUNCIL_CASE_REFUSED,
-                            "--db needs --plan-id")
+                    _refuse(COUNCIL_CASE_REFUSED, "--db needs --plan-id")
                 ledger, conn, rows = _open_rows(args.db, args.plan_id)
             record = run_case(document, RecordedOpener(_recorded(args.case)),
                               rows=rows)
-            _expect(document, record)
+            _expectations(document, record)
             _print(record)
             return 0
         _print(_fuzz(args.seed, args.count))
@@ -864,23 +1090,6 @@ def main(argv=None) -> int:
                 "code": COUNCIL_CASE_REFUSED,
                 "detail": "%s: %s" % (type(exc).__name__, exc)})
         return 2
-
-
-def _recorded(case_path):
-    """Build the recorded opener's reply map from the case document on disk."""
-    document = json.loads(Path(case_path).read_text(encoding="utf-8"))
-    replies = {}
-    for index, round_doc in enumerate(document.get("rounds") or ()):
-        for reviewer_id, item in (round_doc.get("replies") or {}).items():
-            replies[("review", index + 1, reviewer_id)] = [item]
-    chair = document.get("chair")
-    if isinstance(chair, dict) and document.get("chair_reply"):
-        replies[("chair", 0, chair.get("id"))] = [document["chair_reply"]]
-    if document.get("extra_reply"):
-        reviewers = document.get("reviewers") or [{}]
-        replies[("extra", len(document.get("rounds") or ()),
-                 reviewers[0].get("id"))] = [document["extra_reply"]]
-    return replies
 
 
 if __name__ == "__main__":

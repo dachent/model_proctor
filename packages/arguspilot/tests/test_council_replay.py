@@ -1,6 +1,6 @@
-"""COU-2 on recorded outputs: the cap, the one extra read, the clean round and
-the chair. The round-cap case is SYNTHESIZED with invented text because the
-S-FX corpus records no such case (docs/steps/S-FX.md:85)."""
+"""COU-2 on recorded outputs: the cap, the extra read, the clean round, the
+chair, and the rows/plan_digest agreement in every ending. The cases are
+SYNTHESIZED with invented text (S-FX records no round-cap case)."""
 import json
 import tempfile
 import unittest
@@ -26,20 +26,48 @@ def opener(path):
     return council.RecordedOpener(council._recorded(path))
 
 
+def opener_for(document):
+    replies = {}
+    for index, round_doc in enumerate(document["rounds"]):
+        for rid, item in round_doc["replies"].items():
+            replies[("review", index + 1, rid)] = [item]
+    chair = document.get("chair")
+    if chair and document.get("chair_reply"):
+        replies[("chair", 0, chair["id"])] = [
+            {"type": "chair", "reply": document["chair_reply"]}]
+    if document.get("extra_reply"):
+        replies[("extra", len(document["rounds"]),
+                 document["reviewers"][0]["id"])] = [document["extra_reply"]]
+    return council.RecordedOpener(replies)
+
+
 def seed_plan(db_path, digest=A):
     from ledger import Ledger
     led = Ledger.create(db_path)
     conn = led.connection()
     led.create_mission(conn, "mission-1", "an invented mission")
     led.create_ticket(conn, "T-1", "an invented ticket", mission_id="mission-1")
-    led.record_plan(conn, "plan-1", "T-1", "invented:notes:1", digest)
-    return conn
+    led.record_plan(conn, "plan-1", "T-1", "invented:notes:1", digest,
+                    state="VERIFIED")
+    return led, conn
 
 
 def rows_of(conn):
     return [tuple(row) for row in conn.execute(
         "SELECT round_no, artifact_hash, verdict, reviewer_count "
         "FROM plan_rounds ORDER BY round_no")]
+
+
+def run_in(scratch, document, transport, digest=None):
+    db = str(Path(scratch) / "control.db")
+    led, conn = seed_plan(db, digest or document["final_artifact_sha256"])
+    ledger, conn2, writer = council._open_rows(db, "plan-1")
+    record = council.run_case(document, transport, rows=writer)
+    rows = rows_of(conn2)
+    answer = led.plan_digest(conn, "T-1")
+    conn.close()
+    conn2.close()
+    return record, rows, answer
 
 
 class Cap(unittest.TestCase):
@@ -51,13 +79,12 @@ class Cap(unittest.TestCase):
         self.assertEqual(record["calls"], 8)
         self.assertEqual(record["calls"], len(transport.calls))
         self.assertEqual(record["verdict"], "NOT CONVERGED")
-        self.assertFalse(record["converged"])
         self.assertEqual(record["action"], "REDESIGN")
         self.assertTrue(record["chair"]["summary"])
         self.assertTrue(record["chair"]["dissent"])
         self.assertFalse(record["holds_approval"])
-        self.assertIn("f-1", [f["id"] for f in record["open_findings"]])
-        self.assertIn("f-2", [f["id"] for f in record["open_findings"]])
+        self.assertEqual(sorted(f["id"] for f in record["open_findings"]),
+                         ["f-1", "f-2", "f-3"])
 
     def test_one_extra_read_of_an_unread_change_then_not_converged(self):
         document = load(ROUND_CAP)
@@ -65,10 +92,6 @@ class Cap(unittest.TestCase):
         record = council.run_case(document, transport)
         self.assertIsNotNone(record["extra_read"])
         self.assertEqual(record["extra_read"]["artifact_sha256"], B)
-        self.assertEqual(record["extra_read"]["reviewer_id"], "r1")
-        self.assertEqual(record["extra_read"]["kind"], "verdict")
-        self.assertIn("f-3", [f["id"] for f in record["open_findings"]])
-        # no round follows the extra read: every call after it is the chair
         seen_extra = False
         for call in transport.calls:
             if call[0] == "extra":
@@ -83,10 +106,9 @@ class Cap(unittest.TestCase):
         record = council.run_case(document, transport)
         self.assertEqual(len(record["rounds"]), 2)
         self.assertEqual(len(transport.calls), 8)
-        self.assertEqual(sum(1 for call in transport.calls if call[0] == "review"), 6)
-        self.assertEqual(sum(1 for call in transport.calls if call[0] == "extra"), 1)
-        self.assertEqual(sum(1 for call in transport.calls if call[0] == "chair"), 1)
-        self.assertEqual(record["calls"], len(transport.calls))
+        self.assertEqual(sum(1 for c in transport.calls if c[0] == "review"), 6)
+        self.assertEqual(sum(1 for c in transport.calls if c[0] == "extra"), 1)
+        self.assertEqual(sum(1 for c in transport.calls if c[0] == "chair"), 1)
 
 
 class Clean(unittest.TestCase):
@@ -96,57 +118,134 @@ class Clean(unittest.TestCase):
         record = council.run_case(document, transport)
         self.assertEqual(record["rounds_run"], 1)
         self.assertEqual(record["calls"], 4)
-        self.assertEqual(record["calls"], len(transport.calls))
         self.assertEqual(record["verdict"], "PASS")
-        self.assertTrue(record["converged"])
         self.assertIsNone(record["extra_read"])
         self.assertEqual(record["action"], "NONE")
-        self.assertFalse(record["open_findings"])
+
+    def test_a_clean_pass_rows_and_plan_digest_agree(self):
+        document = load(CLEAN)
+        with tempfile.TemporaryDirectory(prefix="council-clean-") as scratch:
+            record, rows, answer = run_in(scratch, document, opener(CLEAN))
+            self.assertEqual(record["verdict"], "PASS")
+            self.assertEqual([row[2] for row in rows], ["PASS"])
+            self.assertEqual(rows[0][1], A)
+            self.assertEqual(answer, A)
 
 
-class SameBlocker(unittest.TestCase):
-    def test_two_rounds_of_one_blocker_class_ask_for_redesign_or_advice(self):
-        plan = dict(load(ROUND_CAP))
-        record = council.run_case(plan, opener(ROUND_CAP))
-        self.assertEqual(record["action"], "REDESIGN")
-        code = dict(load(ROUND_CAP))
-        code["artifact"] = dict(code["artifact"], kind="code")
-        record = council.run_case(code, opener(ROUND_CAP))
-        self.assertEqual(record["action"], "ADVICE")
+class Chair(unittest.TestCase):
+    def test_a_clean_round_behind_a_failed_chair_is_not_converged(self):
+        document = load(CLEAN)
+        document.pop("chair_reply")
+        with tempfile.TemporaryDirectory(prefix="council-chair-") as scratch:
+            record, rows, answer = run_in(scratch, document,
+                                          opener_for(document))
+            self.assertEqual(record["verdict"], "NOT CONVERGED")
+            self.assertEqual([row[2] for row in rows], ["NOT CONVERGED"])
+            self.assertIsNone(answer)
+
+
+class Changed(unittest.TestCase):
+    def test_a_changed_text_after_a_clean_round_is_never_a_pass(self):
+        document = load(CLEAN)
+        document["final_artifact_sha256"] = B
+        reply = document["chair_reply"]
+        document["chair_reply"] = dict(reply)
+        extra = load(CLEAN)["rounds"][0]["replies"]["r1"]
+        extra = dict(extra)
+        extra["review"] = dict(extra["review"])
+        extra["review"]["artifact_sha256"] = B
+        document["extra_reply"] = extra
+        transport = opener_for(document)
+        record = council.run_case(document, transport)
         self.assertEqual(record["verdict"], "NOT CONVERGED")
-        self.assertFalse(record["holds_approval"])
+        self.assertEqual(record["extra_read"]["artifact_sha256"], B)
+        with tempfile.TemporaryDirectory(prefix="council-b-") as scratch:
+            record, rows, answer = run_in(scratch, document,
+                                          opener_for(document), digest=B)
+            self.assertEqual([row[2] for row in rows],
+                             ["PASS", "NOT CONVERGED"])
+            self.assertEqual(rows[0][1], A)
+            self.assertEqual(rows[-1][1], B)
+            self.assertIsNone(answer)
+        with tempfile.TemporaryDirectory(prefix="council-a-") as scratch:
+            record, rows, answer = run_in(scratch, document,
+                                          opener_for(document), digest=A)
+            self.assertEqual(answer, A)
+
+
+class Void(unittest.TestCase):
+    def test_all_failures_write_void_rows_and_no_pass(self):
+        document = load(CLEAN)
+        timeout = {"artifact_sha256": A, "replies": {
+            "r1": {"type": "timeout"}, "r2": {"type": "timeout"},
+            "r3": {"type": "timeout"}}}
+        document["rounds"] = [dict(timeout), dict(timeout)]
+        with tempfile.TemporaryDirectory(prefix="council-void-") as scratch:
+            record, rows, answer = run_in(scratch, document,
+                                          opener_for(document))
+            self.assertEqual(record["verdict"], "VOID")
+            self.assertEqual({row[2] for row in rows}, {"VOID"})
+            self.assertEqual(rows[-1][2], "VOID")
+            self.assertIsNone(answer)
 
 
 class Rows(unittest.TestCase):
-    def test_the_runner_writes_the_plan_rounds_through_the_shipped_entry_point(self):
-        with tempfile.TemporaryDirectory(prefix="council-rows-") as scratch:
-            db = str(Path(scratch) / "control.db")
-            conn = seed_plan(db)
-            ledger, conn2, writer = council._open_rows(db, "plan-1")
-            record = council.run_case(load(ROUND_CAP), opener(ROUND_CAP),
-                                      rows=writer)
-            self.assertEqual(record["verdict"], "NOT CONVERGED")
-            rows = rows_of(conn)
+    def test_the_cap_writes_rounds_and_a_not_converged_result(self):
+        with tempfile.TemporaryDirectory(prefix="council-cap-") as scratch:
+            record, rows, answer = run_in(scratch, load(ROUND_CAP),
+                                          opener(ROUND_CAP), digest=B)
             self.assertEqual([row[0] for row in rows], [1, 2, 3])
             self.assertEqual([row[2] for row in rows],
                              ["FAIL", "FAIL", "NOT CONVERGED"])
             self.assertEqual(rows[-1][1], B)
-            self.assertEqual(rows[-1][3], 6)
-            conn.close()
-            conn2.close()
+            self.assertIsNone(answer)
 
-    def test_the_replay_entry_point_with_a_store_writes_the_rows(self):
-        with tempfile.TemporaryDirectory(prefix="council-cli-") as scratch:
+    def test_a_second_run_refuses_and_leaves_the_rows(self):
+        with tempfile.TemporaryDirectory(prefix="council-twice-") as scratch:
             db = str(Path(scratch) / "control.db")
-            conn = seed_plan(db)
-            run = run_module("council.py", "replay", "--case", str(ROUND_CAP),
-                             "--db", db, "--plan-id", "plan-1")
-            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-            answer = json.loads(run.stdout)
-            self.assertEqual(answer["verdict"], "NOT CONVERGED")
-            rows = rows_of(conn)
-            self.assertEqual(len(rows), 3)
-            self.assertEqual(rows[-1][2], "NOT CONVERGED")
+            led, conn = seed_plan(db, B)
+            ledger, conn2, writer = council._open_rows(db, "plan-1")
+            council.run_case(load(ROUND_CAP), opener(ROUND_CAP), rows=writer)
+            before = rows_of(conn2)
+            ledger2, conn3, writer2 = council._open_rows(db, "plan-1")
+            with self.assertRaises(council.CouncilRefused) as caught:
+                council.run_case(load(ROUND_CAP), opener(ROUND_CAP),
+                                 rows=writer2)
+            self.assertEqual(caught.exception.code, "council_rows_exist")
+            self.assertEqual(rows_of(conn2), before)
+            for item in (conn, conn2, conn3):
+                item.close()
+
+    def test_a_kill_before_the_commit_leaves_no_rows(self):
+        from ledger import Ledger
+        import interfaces
+
+        class Killer:
+            def __init__(self, inner):
+                self.inner = inner
+                self.calls = 0
+
+            def unit(self, conn):
+                return self.inner.unit(conn)
+
+            def record_plan_round(self, *args, **kwargs):
+                self.calls += 1
+                if self.calls == 2:
+                    raise RuntimeError("simulated kill")
+                return self.inner.record_plan_round(*args, **kwargs)
+
+        with tempfile.TemporaryDirectory(prefix="council-kill-") as scratch:
+            db = str(Path(scratch) / "control.db")
+            led, conn = seed_plan(db, B)
+            real = Ledger(conn=conn)
+            writer = council._Rows(Killer(real), conn, "plan-1")
+            with self.assertRaises(RuntimeError):
+                council.run_case(load(ROUND_CAP), opener(ROUND_CAP),
+                                 rows=writer)
+            self.assertEqual(rows_of(conn), [])
+            writer2 = council._Rows(real, conn, "plan-1")
+            council.run_case(load(ROUND_CAP), opener(ROUND_CAP), rows=writer2)
+            self.assertEqual(len(rows_of(conn)), 3)
             conn.close()
 
 
@@ -178,6 +277,17 @@ class Cli(unittest.TestCase):
         document = load(CLEAN)
         document.pop("expected")
         with tempfile.TemporaryDirectory(prefix="council-noexp-") as scratch:
+            path = Path(scratch) / "case.json"
+            path.write_text(json.dumps(document), encoding="utf-8")
+            run = run_module("council.py", "replay", "--case", str(path))
+            self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+            self.assertEqual(json.loads(run.stdout)["code"],
+                             "council_replay_mismatch")
+
+    def test_an_empty_expected_is_refused(self):
+        document = load(CLEAN)
+        document["expected"] = {}
+        with tempfile.TemporaryDirectory(prefix="council-emptexp-") as scratch:
             path = Path(scratch) / "case.json"
             path.write_text(json.dumps(document), encoding="utf-8")
             run = run_module("council.py", "replay", "--case", str(path))

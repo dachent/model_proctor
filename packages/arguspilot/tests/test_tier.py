@@ -1,3 +1,4 @@
+import json
 """COU-1: the materiality tier at admission and at merge, from the actual diff."""
 import json
 import os
@@ -62,12 +63,50 @@ class PathTable(unittest.TestCase):
         self.assertEqual(tier.merge("T1", diff)["tier"], "T1")
         classes = tier.path_classes(
             {"extend": [{"tier": "T3", "pattern": r"(^|/)vendor/"}]})
-        self.assertEqual(len(classes), len(tier.PATH_CLASSES) + 1)
+        self.assertEqual(len(classes), len(tier.PATH_CLASSES_ALL) + 1)
         self.assertEqual(tier.merge("T1", diff, classes)["tier"], "T3")
         with self.assertRaises(tier.TierRefused) as caught:
             tier.path_classes({"replace": []})
         self.assertEqual(caught.exception.code, "tier_declaration_refused")
         self.assertIn("never replaces", caught.exception.detail)
+
+    def test_a_config_can_raise_a_tier_but_never_lower_it(self):
+        lowering = tier.path_classes({"extend": [{"tier": "T0", "pattern": ".*"}]})
+        diff = {"paths": ["src/app.py"], "data": "none", "undo_hours": "<=0.25"}
+        base = tier.merge("T0", diff)["tier"]
+        lowered = tier.merge("T0", diff, lowering)["tier"]
+        self.assertGreaterEqual(tier.TIER_RANK[lowered], tier.TIER_RANK[base])
+        self.assertEqual(tier._path_tier("src/app.py", lowering), "T1")
+        self.assertEqual(tier._path_tier("scratch/x.py", lowering), "T0")
+
+    def test_the_data_and_undo_rows_are_stated_not_derived(self):
+        result = tier.merge("T1", {"paths": ["src/app.py"],
+                                   "data": "repo_code", "undo_hours": "<=2"})
+        self.assertEqual(result["derived"], ["blast_radius"])
+        self.assertEqual(result["stated"], ["data", "undo_hours"])
+
+    def test_the_repository_gates_and_every_registry_module_are_t3(self):
+        repo = Path(__file__).resolve().parents[3]
+        names = [
+            "core/dispatch_gate.py", "core/gate_base.py",
+            "core/outbound_gate.py", "packages/arguspilot/bar/evaluator.py",
+            "core/merge_train.py", "core/seed_runner.py",
+            "core/control_registry.py", "core/grant_register.py",
+            "core/tests/fakes/x.py", "bitbucket-pipelines.yml",
+            ".pre-commit-config.yaml", "conftest.py",
+            "docs/baseline/baseline.json", "evals/ab/s2/manifest.json",
+            ".gitattributes", "scripts/count_tests.py",
+            "core/state_schema.py",
+        ]
+        for name in names:
+            self.assertEqual(tier._path_tier(name), "T3", name)
+        modules = set()
+        for path in (repo / "docs" / "controls" / "registry").glob("*.json"):
+            document = json.loads(path.read_text(encoding="utf-8"))
+            modules.add(document["module"])
+        self.assertTrue(modules)
+        for module in sorted(modules):
+            self.assertEqual(tier._path_tier(module), "T3", module)
 
 
 class Merge(unittest.TestCase):
@@ -79,7 +118,7 @@ class Merge(unittest.TestCase):
         self.assertEqual(result["declared"], "T1")
 
     def test_a_matching_diff_stays_at_its_tier(self):
-        result = tier.merge("T1", {"paths": ["core/ledger.py"],
+        result = tier.merge("T1", {"paths": ["src/app.py"],
                                    "data": "repo_code", "undo_hours": "<=2"})
         self.assertEqual(result["tier"], "T1")
         self.assertFalse(result["retiered"])

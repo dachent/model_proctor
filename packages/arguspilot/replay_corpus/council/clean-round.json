@@ -2,56 +2,54 @@
   "schema": "bvh.council.case/1",
   "case_id": "clean-round-t3-plan",
   "synthesized": true,
-  "note": "SYNTHESIZED with invented text: the S-FX corpus has no round-cap recording (docs/steps/S-FX.md:85). No provider was called. A second round is recorded so that a runner which failed to stop after a clean round would run it and be caught.",
+  "note": "SYNTHESIZED with invented text: the S-FX corpus has no round-cap recording (docs/steps/S-FX.md:85). No provider was called. A second round is recorded so a runner that failed to stop after a clean round would run it and be caught.",
+  "seed": 0,
   "artifact": {
     "kind": "plan",
     "tier": "T3",
     "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   },
-  "author": {
-    "id": "author-9",
-    "family": "family-a"
-  },
+  "author": {"id": "author-9", "family": "family-a"},
   "reviewers": [
-    {"id": "r1", "family": "family-a", "model": "model-m1", "route": "primary", "chain": ["model-m1"]},
-    {"id": "r2", "family": "family-b", "model": "model-m2", "route": "primary", "chain": ["model-m2"]},
-    {"id": "r3", "family": "family-c", "model": "model-m3", "route": "primary", "chain": ["model-m3"]}
+    {"id": "r1", "model": "model-m1", "route": "primary",
+     "chain": [{"model": "model-m1", "family": "family-a"}]},
+    {"id": "r2", "model": "model-m2", "route": "primary",
+     "chain": [{"model": "model-m2", "family": "family-b"}]},
+    {"id": "r3", "model": "model-m3", "route": "primary",
+     "chain": [{"model": "model-m3", "family": "family-c"}]}
   ],
-  "chair": {"id": "chair-1", "family": "family-d", "model": "model-chair", "route": "primary", "chain": ["model-chair"]},
-  "contradiction": {
-    "id": "cx-2",
-    "statement": "The packet says one row in one place and two rows in another."
-  },
-  "packet_text": "Invented plan text: one row. Invented appendix: two rows.",
+  "chair": {"id": "chair-1", "model": "model-chair", "route": "primary",
+            "chain": [{"model": "model-chair", "family": "family-z"}]},
+  "text_lines": ["Invented line one: one row.",
+                 "Invented line two: two rows.",
+                 "Invented line three: nothing else."],
+  "contradiction": {"id": "cx-2", "line": 2,
+                    "statement": "Invented planted line: one row and two rows."},
   "rounds": [
     {
       "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "replies": {
-        "r1": {"type": "review", "review": {"reviewer_id": "r1", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction": "cx-2", "model": "model-m1", "route": "primary"}},
-        "r2": {"type": "review", "review": {"reviewer_id": "r2", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction": "cx-2", "model": "model-m2", "route": "primary"}},
-        "r3": {"type": "review", "review": {"reviewer_id": "r3", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction": "cx-2", "model": "model-m3", "route": "primary"}}
+        "r1": {"type": "review", "review": {"reviewer_id": "r1", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction_lines": [2, 4], "model": "model-m1", "route": "primary"}},
+        "r2": {"type": "review", "review": {"reviewer_id": "r2", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction_lines": [2, 4], "model": "model-m2", "route": "primary"}},
+        "r3": {"type": "review", "review": {"reviewer_id": "r3", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction_lines": [2, 4], "model": "model-m3", "route": "primary"}}
       }
     },
     {
       "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "replies": {
-        "r1": {"type": "review", "review": {"reviewer_id": "r1", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction": "cx-2", "model": "model-m1", "route": "primary"}},
-        "r2": {"type": "review", "review": {"reviewer_id": "r2", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction": "cx-2", "model": "model-m2", "route": "primary"}},
-        "r3": {"type": "review", "review": {"reviewer_id": "r3", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction": "cx-2", "model": "model-m3", "route": "primary"}}
+        "r1": {"type": "review", "review": {"reviewer_id": "r1", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction_lines": [2, 4], "model": "model-m1", "route": "primary"}},
+        "r2": {"type": "review", "review": {"reviewer_id": "r2", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction_lines": [2, 4], "model": "model-m2", "route": "primary"}},
+        "r3": {"type": "review", "review": {"reviewer_id": "r3", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction_lines": [2, 4], "model": "model-m3", "route": "primary"}}
       }
     }
   ],
   "final_artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-  "chair_reply": {"type": "review", "review": {"reviewer_id": "chair-1", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction": "cx-2", "model": "model-chair", "route": "primary"}},
-  "chair_summary": {
+  "chair_reply": {
     "summary": "Invented chair summary: the one round was clean and no finding is open.",
-    "dissent": []
+    "dissent": [],
+    "model": "model-chair",
+    "route": "primary"
   },
-  "expected": {
-    "rounds": 1,
-    "calls": 4,
-    "verdict": "PASS",
-    "action": "NONE",
-    "extra_read": false
-  }
+  "expected": {"rounds": 1, "calls": 4, "verdict": "PASS",
+               "action": "NONE", "extra_read": false}
 }

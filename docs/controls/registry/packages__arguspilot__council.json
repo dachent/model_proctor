@@ -15,33 +15,37 @@
       ],
       "seed": {
         "files": {
-          "packet.json": "{\"schema\": \"bvh.council.packet/1\", \"reviewer_id\": \"r1\", \"round_no\": 1, \"artifact\": {\"kind\": \"plan\", \"tier\": \"T2\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}, \"text\": \"invented\", \"contradiction\": {\"id\": \"cx-1\", \"statement\": \"invented\"}}",
-          "reply.json": "{\"reviewer_id\": \"r1\", \"verdict\": \"PASS\", \"findings\": [], \"contradiction\": \"cx-1\", \"model\": \"model-1\", \"route\": \"primary\"}"
+          "case.json": "{\"schema\": \"bvh.council.case/1\", \"case_id\": \"seed\", \"synthesized\": true, \"seed\": 0, \"artifact\": {\"kind\": \"plan\", \"tier\": \"T1\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}, \"author\": {\"id\": \"author-1\", \"family\": \"family-a\"}, \"reviewers\": [{\"id\": \"r1\", \"model\": \"model-1\", \"route\": \"primary\", \"chain\": [{\"model\": \"model-1\", \"family\": \"family-b\"}]}], \"chair\": null, \"text_lines\": [\"invented one\", \"invented two\", \"invented three\"], \"contradiction\": {\"id\": \"cx-1\", \"line\": 2, \"statement\": \"invented planted\"}, \"rounds\": []}",
+          "reply.json": "{\"reviewer_id\": \"r1\", \"verdict\": \"PASS\", \"findings\": [], \"contradiction_lines\": [2, 4], \"model\": \"model-1\", \"route\": \"primary\"}"
         },
         "args": [
-          "--packet",
-          "{tree}/packet.json",
+          "--case",
+          "{tree}/case.json",
           "--reply",
-          "{tree}/reply.json"
+          "{tree}/reply.json",
+          "--reviewer",
+          "r1"
         ],
         "expect_exit": 2,
         "expect_code": "council_verdict_refused"
       },
       "twin": {
         "files": {
-          "packet.json": "{\"schema\": \"bvh.council.packet/1\", \"reviewer_id\": \"r1\", \"round_no\": 1, \"artifact\": {\"kind\": \"plan\", \"tier\": \"T2\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}, \"text\": \"invented\", \"contradiction\": {\"id\": \"cx-1\", \"statement\": \"invented\"}}",
-          "reply.json": "{\"reviewer_id\": \"r1\", \"artifact_sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"verdict\": \"PASS\", \"findings\": [], \"contradiction\": \"cx-1\", \"model\": \"model-1\", \"route\": \"primary\"}"
+          "case.json": "{\"schema\": \"bvh.council.case/1\", \"case_id\": \"seed\", \"synthesized\": true, \"seed\": 0, \"artifact\": {\"kind\": \"plan\", \"tier\": \"T1\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}, \"author\": {\"id\": \"author-1\", \"family\": \"family-a\"}, \"reviewers\": [{\"id\": \"r1\", \"model\": \"model-1\", \"route\": \"primary\", \"chain\": [{\"model\": \"model-1\", \"family\": \"family-b\"}]}], \"chair\": null, \"text_lines\": [\"invented one\", \"invented two\", \"invented three\"], \"contradiction\": {\"id\": \"cx-1\", \"line\": 2, \"statement\": \"invented planted\"}, \"rounds\": []}",
+          "reply.json": "{\"reviewer_id\": \"r1\", \"artifact_sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"verdict\": \"PASS\", \"findings\": [], \"contradiction_lines\": [2, 4], \"model\": \"model-1\", \"route\": \"primary\"}"
         },
         "args": [
-          "--packet",
-          "{tree}/packet.json",
+          "--case",
+          "{tree}/case.json",
           "--reply",
-          "{tree}/reply.json"
+          "{tree}/reply.json",
+          "--reviewer",
+          "r1"
         ],
         "expect_exit": 0
       },
       "acceptance_test": "packages/arguspilot/tests/test_council.py::Verdict::test_a_verdict_without_the_artifact_hash_is_void",
-      "note": "a verdict with no artifact hash is no verdict: the shipped check refuses by code; the clean twin is bound to the packet's hash"
+      "note": "a verdict with no artifact hash is no verdict: the shipped check refuses by code; the clean twin is bound to the packet's hash and names the planted lines"
     },
     {
       "id": "cou-2-cap-one-extra-read",
@@ -76,7 +80,7 @@
         "expect_exit": 0
       },
       "acceptance_test": "packages/arguspilot/tests/test_council_replay.py::Cap::test_one_extra_read_of_an_unread_change_then_not_converged",
-      "note": "the runner counts its rounds and calls; a case whose stated count disagrees is refused, so the cap replay's numbers cannot come from the case itself. The clean twin is the synthesized round-cap replay, which stops at the cap, reads the unread change once, and records NOT CONVERGED"
+      "note": "the runner counts its rounds and calls; a case whose stated numbers disagree is refused. The clean twin stops at the cap, reads the changed text once and records NOT CONVERGED"
     }
   ]
 }

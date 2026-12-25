@@ -3,56 +3,55 @@
   "case_id": "round-cap-t3-plan",
   "synthesized": true,
   "note": "SYNTHESIZED with invented text: the S-FX corpus has no round-cap recording (docs/steps/S-FX.md:85). No provider was called.",
+  "seed": 0,
   "artifact": {
     "kind": "plan",
     "tier": "T3",
     "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   },
-  "author": {
-    "id": "author-7",
-    "family": "family-a"
-  },
+  "author": {"id": "author-7", "family": "family-a"},
   "reviewers": [
-    {"id": "r1", "family": "family-a", "model": "model-m1", "route": "primary", "chain": ["model-m1"]},
-    {"id": "r2", "family": "family-b", "model": "model-m2", "route": "primary", "chain": ["model-m2"]},
-    {"id": "r3", "family": "family-c", "model": "model-m3", "route": "primary", "chain": ["model-m3"]}
+    {"id": "r1", "model": "model-m1", "route": "primary",
+     "chain": [{"model": "model-m1", "family": "family-a"},
+               {"model": "model-shared", "family": "family-a"}]},
+    {"id": "r2", "model": "model-m2", "route": "primary",
+     "chain": [{"model": "model-m2", "family": "family-b"}]},
+    {"id": "r3", "model": "model-m3", "route": "primary",
+     "chain": [{"model": "model-m3", "family": "family-c"}]}
   ],
-  "chair": {"id": "chair-1", "family": "family-d", "model": "model-chair", "route": "primary", "chain": ["model-chair"]},
-  "contradiction": {
-    "id": "cx-7",
-    "statement": "The packet says the list is empty in one place and has three rows in another."
-  },
-  "packet_text": "Invented plan text: the list is empty. Invented appendix: the list has three rows.",
+  "chair": {"id": "chair-1", "model": "model-chair", "route": "primary",
+            "chain": [{"model": "model-chair", "family": "family-z"}]},
+  "text_lines": ["Invented line one: the list is empty.",
+                 "Invented line two: the list has three rows.",
+                 "Invented line three: nothing else is claimed."],
+  "contradiction": {"id": "cx-7", "line": 2,
+                    "statement": "Invented planted line: the list is empty and has three rows."},
   "rounds": [
     {
       "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "replies": {
-        "r1": {"type": "review", "review": {"reviewer_id": "r1", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "FAIL", "findings": [{"id": "f-1", "class": "tests", "severity": "blocker", "claim": {"kind": "root_cause", "text": "the seed is inert", "falsifier": "remove the guard and watch the seed go red"}}], "contradiction": "cx-7", "model": "model-m1", "route": "primary"}},
-        "r2": {"type": "review", "review": {"reviewer_id": "r2", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction": "cx-7", "model": "model-m2", "route": "primary"}},
-        "r3": {"type": "review", "review": {"reviewer_id": "r3", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction": "cx-7", "model": "model-m3", "route": "primary"}}
+        "r1": {"type": "review", "review": {"reviewer_id": "r1", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "FAIL", "findings": [{"id": "f-1", "class": "tests", "severity": "blocker", "claim": {"kind": "root_cause", "text": "the seed is inert", "falsifier": "remove the guard and watch the seed go red"}}], "contradiction_lines": [2, 4], "model": "model-m1", "route": "primary"}},
+        "r2": {"type": "review", "review": {"reviewer_id": "r2", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction_lines": [2, 4], "model": "model-m2", "route": "primary"}},
+        "r3": {"type": "review", "review": {"reviewer_id": "r3", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction_lines": [2, 4], "model": "model-m3", "route": "primary"}}
       }
     },
     {
       "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "replies": {
-        "r1": {"type": "review", "review": {"reviewer_id": "r1", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "FAIL", "findings": [{"id": "f-2", "class": "tests", "severity": "blocker", "claim": {"kind": "root_cause", "text": "the seed is inert again", "falsifier": "run the seed on the merged tree and show it red"}}], "contradiction": "cx-7", "model": "model-m1", "route": "primary"}},
-        "r2": {"type": "review", "review": {"reviewer_id": "r2", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction": "cx-7", "model": "model-m2", "route": "primary"}},
-        "r3": {"type": "review", "review": {"reviewer_id": "r3", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction": "cx-7", "model": "model-m3", "route": "primary"}}
+        "r1": {"type": "review", "review": {"reviewer_id": "r1", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "FAIL", "findings": [{"id": "f-2", "class": "tests", "severity": "blocker", "claim": {"kind": "root_cause", "text": "the seed is inert again", "falsifier": "run the seed on the merged tree and show it red"}}], "contradiction_lines": [2, 4], "model": "model-m1", "route": "primary"}},
+        "r2": {"type": "review", "review": {"reviewer_id": "r2", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction_lines": [2, 4], "model": "model-m2", "route": "primary"}},
+        "r3": {"type": "review", "review": {"reviewer_id": "r3", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction_lines": [2, 4], "model": "model-m3", "route": "primary"}}
       }
     }
   ],
   "final_artifact_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-  "extra_reply": {"type": "review", "review": {"reviewer_id": "r1", "artifact_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "verdict": "FAIL", "findings": [{"id": "f-3", "class": "tests", "severity": "blocker", "claim": {"kind": "root_cause", "text": "the new line leaves the seed inert", "falsifier": "run the changed seed alone and show it red"}}], "contradiction": "cx-7", "model": "model-m1", "route": "primary"}},
-  "chair_reply": {"type": "review", "review": {"reviewer_id": "chair-1", "artifact_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "verdict": "PASS", "findings": [], "contradiction": "cx-7", "model": "model-chair", "route": "primary"}},
-  "chair_summary": {
+  "extra_reply": {"type": "review", "review": {"reviewer_id": "r1", "artifact_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "verdict": "FAIL", "findings": [{"id": "f-3", "class": "tests", "severity": "blocker", "claim": {"kind": "root_cause", "text": "the new line leaves the seed inert", "falsifier": "run the changed seed alone and show it red"}}], "contradiction_lines": [2, 4], "model": "model-m1", "route": "primary"}},
+  "chair_reply": {
     "summary": "Invented chair summary: two rounds found the same inert-seed blocker; the change after round two was read once and still failed.",
-    "dissent": [{"reviewer_id": "r1", "note": "Invented dissent: the change after the cap is not solved by the same class of patch."}]
+    "dissent": [{"finding_id": "f-1"}],
+    "model": "model-chair",
+    "route": "primary"
   },
-  "expected": {
-    "rounds": 2,
-    "calls": 8,
-    "verdict": "NOT CONVERGED",
-    "action": "REDESIGN",
-    "extra_read": true
-  }
+  "expected": {"rounds": 2, "calls": 8, "verdict": "NOT CONVERGED",
+               "action": "REDESIGN", "extra_read": true}
 }

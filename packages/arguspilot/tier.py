@@ -127,6 +127,15 @@ PATH_CLASSES = (
     ("T3", r"(^|/)grants?"),
     ("T3", r"(^|/)rule[-_]register"),
     ("T3", r"(^|/)scripts/install"),
+    ("T3", r"(^|/)bitbucket-pipelines\.ya?ml$"),
+    ("T3", r"(^|/)azure-pipelines\.ya?ml$"),
+    ("T3", r"(^|/)\.gitlab-ci\.ya?ml$"),
+    ("T3", r"(^|/)\.pre-commit-config\.ya?ml$"),
+    ("T3", r"(^|/)conftest\.py$"),
+    ("T3", r"(^|/)gate_[^/]*\.py$"),
+    ("T3", r"(^|/)[^/]*_gate\.py$"),
+    ("T3", r"(^|/)bar/"),
+    ("T3", r"(^|/)\.gitattributes$"),
     ("T2", r"(^|/)integration/"),
     ("T2", r"(^|/)versions\.lock\.json$"),
     ("T2", r"(^|/)pyproject\.toml$"),
@@ -174,7 +183,7 @@ def _highest(rows, reasons):
 
 
 def _result(rows, declared, reasons, *, retiered, unread=False, code=None,
-            input_code=None):
+            input_code=None, stated=()):
     computed = _highest(rows, reasons)
     tier = max((declared, computed), key=TIER_RANK.__getitem__)
     if TIER_RANK[computed] > TIER_RANK[declared]:
@@ -192,6 +201,10 @@ def _result(rows, declared, reasons, *, retiered, unread=False, code=None,
         "retiered": retiered,
         "reasons": reasons,
         "unread": unread,
+        # the path rows are derived from the diff; data and undo cost are
+        # stated by the caller, not read out of the diff
+        "derived": ["blast_radius"],
+        "stated": sorted(stated),
     }
     if code:
         out["code"] = code
@@ -229,14 +242,33 @@ def _declaration_rows(declaration):
     return rows, reasons
 
 
+def _load_repo_classes():
+    """The classes only this repository needs, from a shipped extension file."""
+    path = _HERE / "path_classes_repo.json"
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ()
+    out = []
+    for item in document.get("classes") or ():
+        if isinstance(item, dict) and item.get("tier") in TIERS and \
+                isinstance(item.get("pattern"), str) and item["pattern"]:
+            out.append((item["tier"], item["pattern"]))
+    return tuple(out)
+
+
+REPO_PATH_CLASSES = _load_repo_classes()
+PATH_CLASSES_ALL = PATH_CLASSES + REPO_PATH_CLASSES
+
+
 def path_classes(config=None):
     """The one path table, optionally extended by a project config.
 
     The config may append `{"extend": [{"tier": ..., "pattern": ...}]}`. A
     `replace` (or any attempt to state a shorter table) is refused: a project
-    may tighten, never shorten, the classes this module ships.
+    may tighten, never shorten or lower, the classes this module ships.
     """
-    table = list(PATH_CLASSES)
+    table = list(PATH_CLASSES_ALL)
     if config is None:
         return tuple(table)
     if not isinstance(config, dict):
@@ -269,21 +301,30 @@ def path_classes(config=None):
     return tuple(table)
 
 
-def _path_tier(rel, classes=None):
+def _tier_for(rel, table):
     text = rel.replace("\\", "/").strip()
     while text.startswith("./"):
         text = text[2:]
     if not text or text.startswith("/") or (len(text) > 1 and text[1] == ":"):
         return "unknown"
-    parts = text.split("/")
-    if ".." in parts:
+    if ".." in text.split("/"):
         return "unknown"
     best = None
-    for tier, pattern in (classes or PATH_CLASSES):
+    for tier, pattern in table:
         if re.search(pattern, text, re.IGNORECASE):
             if best is None or TIER_RANK[tier] > TIER_RANK[best]:
                 best = tier
-    return best or "T1"
+    return best
+
+
+def _path_tier(rel, classes=None):
+    """A config may raise a path's tier, never lower it: the shipped table's
+    answer (and the default T1 of an unmatched path) is a floor."""
+    base = _tier_for(rel, PATH_CLASSES_ALL) or "T1"
+    extended = _tier_for(rel, classes or PATH_CLASSES_ALL) or "T1"
+    if base == "unknown" or extended == "unknown":
+        return "unknown"
+    return base if TIER_RANK[base] >= TIER_RANK[extended] else extended
 
 
 def _diff_rows(diff, classes=None):
@@ -293,6 +334,7 @@ def _diff_rows(diff, classes=None):
     _foreign(diff, _DIFF_FIELDS, "diff", TIER_DIFF_UNREADABLE)
     paths = diff.get("paths")
     reasons = []
+    stated = []
     if not isinstance(paths, list) or not paths:
         reasons.append("paths: absent or empty -> T3")
         blast = "T3"
@@ -301,7 +343,7 @@ def _diff_rows(diff, classes=None):
         for rel in paths:
             if not isinstance(rel, str):
                 return None, ["a path is text, found %s -> T3"
-                              % type(rel).__name__]
+                              % type(rel).__name__], []
             hit = _path_tier(rel, classes)
             if hit == "unknown":
                 reasons.append("path %r is outside the repository -> T3" % rel)
@@ -314,12 +356,13 @@ def _diff_rows(diff, classes=None):
             reasons.append("%s: absent from the diff -> T3" % name)
             rows[name] = "T3"
             continue
+        stated.append(name)
         value = diff[name]
         if not isinstance(value, str):
             return None, ["%s is a string, found %s -> T3"
-                          % (name, type(value).__name__)]
+                          % (name, type(value).__name__)], []
         rows[name] = _row_tier(value, table, name, reasons)
-    return rows, reasons
+    return rows, reasons, stated
 
 
 def admission(declared, declaration):
@@ -330,12 +373,12 @@ def admission(declared, declaration):
 
 def merge(declared, diff, classes=None):
     _check_declared(declared)
-    rows, reasons = _diff_rows(diff, classes)
+    rows, reasons, stated = _diff_rows(diff, classes)
     if rows is None:
         return _result({"blast_radius": "T3", "data": "T3", "undo_hours": "T3"},
                        declared, reasons, retiered=True, unread=True,
                        code=TIER_DIFF_UNREADABLE)
-    return _result(rows, declared, reasons, retiered=False)
+    return _result(rows, declared, reasons, retiered=False, stated=stated)
 
 
 def _read(path, kind="json-object", name="input"):
@@ -353,9 +396,10 @@ def admission_path(declared, path):
 
 def merge_path(declared, path, classes=None):
     _check_declared(declared)
+    stated = []
     try:
         diff = _read(path, name="diff")
-        rows, reasons = _diff_rows(diff, classes)
+        rows, reasons, stated = _diff_rows(diff, classes)
     except TierRefused as exc:
         if exc.code == TIER_DIFF_UNREADABLE:
             rows, reasons = None, ["diff: %s -> T3" % exc.detail]
@@ -369,7 +413,7 @@ def merge_path(declared, path, classes=None):
         return _result({"blast_radius": "T3", "data": "T3", "undo_hours": "T3"},
                        declared, reasons, retiered=True, unread=True,
                        code=TIER_DIFF_UNREADABLE)
-    out = _result(rows, declared, reasons, retiered=False)
+    out = _result(rows, declared, reasons, retiered=False, stated=stated)
     out["unread"] = False
     return out
 
@@ -411,6 +455,14 @@ def _fuzz(seed, count):
         for name, tier in out["rows"].items():
             assert tier in TIERS, (name, tier)
         assert out["rows"]["blast_radius"] in TIERS, out
+
+    lowering = path_classes({"extend": [{"tier": "T0", "pattern": ".*"}]})
+    for rel in paths:
+        base = _path_tier(rel)
+        if base == "unknown":
+            continue
+        raised = _path_tier(rel, lowering)
+        assert TIER_RANK[raised] >= TIER_RANK[base], (rel, base, raised)
 
     for _ in range(count):
         declared = rng.choice(TIERS)
