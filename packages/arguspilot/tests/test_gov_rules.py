@@ -666,3 +666,54 @@ class HeldMarker(GovCase):
         bodies = [one.body for one in governor._raw_tracker.comments.get(
             adapter_doubles.TICKET, [])]
         self.assertEqual(len(bodies), 1, "one page for the condition")
+
+
+class NewerStore(GovCase):
+    """Z3: an unreadable store is one page, and the ledger gets it once."""
+
+    def _family(self):
+        """One adapter family for the whole case: its tracker outlives a restart."""
+        import adapters as adapters_module
+        # no store open in the family: the case swaps the file under it
+        return adapters_module.build("fake", conn=None, leases=None)
+
+    def _newer(self):
+        import sqlite3
+        self.conn.close()
+        self.roots.newer_store().close()
+        # a plain connection: the case's own reads must survive the version
+        self.conn = sqlite3.connect(str(self.roots.db))
+        self.conn.row_factory = sqlite3.Row
+
+    def _back(self):
+        self.conn.close()
+        if self.roots.db.exists():
+            self.roots.db.unlink()
+        self.conn = self.roots.store()
+
+    def _one(self, family):
+        governor = tick.Governor(self.roots.config(), adapters=family)
+        try:
+            return governor.run_tick()
+        except tick.GovRefused as exc:
+            return exc.report
+        finally:
+            governor.host.fake = None          # the family lives on
+            governor.close()
+
+    def test_three_ticks_and_a_restart_are_one_comment_and_one_event(self):
+        family = self._family()
+        self.addCleanup(family.session_host.fake.stop)
+        tracker = family.tracker
+        self._newer()
+        for _ in range(3):
+            self._one(family)
+        self.assertEqual(len(tracker.comments.get(adapter_doubles.TICKET, [])),
+                         1, "one condition, one comment, whatever the ticks")
+        self._back()
+        self._one(family)
+        events = self.conn.execute(
+            "SELECT COUNT(*) FROM events WHERE id LIKE 'page:%'").fetchone()[0]
+        self.assertEqual(events, 1, "one page event in the ledger, not six")
+        self.assertEqual(len(tracker.comments.get(adapter_doubles.TICKET, [])),
+                         1, "and no second comment when the store is back")
