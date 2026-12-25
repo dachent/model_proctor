@@ -346,6 +346,7 @@ def _record(call, payload, revision):
         receipt_id = _text_field(call, one, "receipt_id", False)
         observed = _text_field(call, one, "observed", False)
         stamped.append({"item": item_id, "text_hash": digest,
+                        "text": _text_field(call, one, "text", False),
                         "receipt_id": receipt_id or None,
                         "observed": observed or None})
     waivers = payload.get("waiver_ids", [])
@@ -653,15 +654,16 @@ class ClosureStore:
                     f"two acceptance items carry the id {item_id!r}")
             seen.add(item_id)
             digest = item_text_hash(text)
+            stamped.append({"item": item_id, "text_hash": digest,
+                            "text": text,
+                            "receipt_id": receipt_id or None,
+                            "observed": observed or None})
             given = entry.get("text_hash") if isinstance(entry, dict) else None
             if given is not None and given != digest:
                 raise ClosureRefused(
                     "issue_record", "record_incomplete",
                     f"item {item_id!r} carries a text hash that is not its "
                     f"text's: {given!r} is not {digest!r}")
-            stamped.append({"item": item_id, "text_hash": digest,
-                            "receipt_id": receipt_id or None,
-                            "observed": observed or None})
         return stamped
 
     # -- findings ----------------------------------------------------------

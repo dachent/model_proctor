@@ -960,6 +960,35 @@ class Moved(Base):
         self.assertIn("F-LATE", open_now)
 
 
+class WholeAsk(Base):
+    def test_the_posted_ask_is_the_whole_text_letter_for_letter(self):
+        world = self.world()
+        issued = world.issue()
+        record = issued.record
+        self.do_ask_delivers(world)
+        body = [one for one in world.tracker.comments[TICKET]
+                if (one.body or "").startswith("comment: %s" % TICKET)][-1].body
+        expected = "\n".join([
+            "comment: %s " % TICKET,
+            "landed commit: %s" % record.landed_commit,
+            "verdict: PASS",
+            "acceptance items:",
+            "- %s — receipt R-1" % closure_record.SCENE_RULE,
+            "- the suite is green — receipt R-2",
+            "",
+            "Answer in one comment on this ticket, from the owner account, "
+            "whose whole text is the next line and nothing else; a quote, a "
+            "code block, a list mark or one other word is not an answer, and a "
+            "comment of yours after it is the answer instead:",
+            "DONE %s %s" % (TICKET, record.record_hash),
+        ])
+        self.assertEqual(body, expected)
+
+    def do_ask_delivers(self, world):
+        ask = world.do_ask(TICKET)
+        self.assertTrue(ask.delivered, ask.as_dict())
+
+
 class Ordinary(Base):
     def test_the_normal_way(self):
         world = self.world()
