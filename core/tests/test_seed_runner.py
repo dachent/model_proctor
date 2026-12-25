@@ -404,6 +404,15 @@ class Cli(Base):
         self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
         self.assertEqual(json.loads(run.stdout)["code"], "seed_passed_on_violation")
 
+    def test_a_name_no_control_has_is_refused_never_an_empty_pass(self):
+        self.write()
+        run = subprocess.run(
+            [sys.executable, str(MODULE), "--only", "no-such-control",
+             "--root", str(self.tmp), "--no-at-tests"],
+            capture_output=True, text=True, timeout=300)
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertEqual(json.loads(run.stdout)["code"], "control_unknown")
+
 
 if __name__ == "__main__":
     unittest.main()

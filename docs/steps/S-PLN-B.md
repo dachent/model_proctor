@@ -103,6 +103,10 @@ floor is read from the module that owns it, never repeated as a literal:
 | `verification.dispatch_timeout_s` + `grace_s` | `timeout_stack.stack_layers` / `validate_stack` | only values whose stack nests with `MIN_REPORT_MARGIN_S` |
 | `verification.lanes` | `decisions.LANES` | a subset, never a lane the plan does not have |
 
+Three optional top-level keys are read by the ask filter (S9): `owner_shell`
+(`powershell` or `cmd`), `agent_tools` and `owner_only_steps` (lists of names).
+The last adds to the owner's fixed mandate and never narrows it.
+
 `settings.release_refs` is the one key the CFG-2/MRG-4 ruling of 2026-12-24
 (point 1) adds here: the release refs a project's settings are read on, as full
 `refs/heads/...` names by git's own rules with at most one trailing `*`
