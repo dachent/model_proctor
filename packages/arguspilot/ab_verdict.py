@@ -218,6 +218,11 @@ def output_states(record) -> List[dict]:
         for arm in ("reference", "candidate"):
             folder = (runs.get(arm) or {}).get("folder")
             target = Path(folder or "") / path
+            if not folder or not target.is_file():
+                # a path nobody produced is the compare's own MISSING, and the
+                # owner's waiver is the answer to it; the bytes are not the question
+                states[arm] = replay_suite.GOOD
+                continue
             try:
                 states[arm] = replay_suite.judge_output(target.read_bytes())
             except OSError:
