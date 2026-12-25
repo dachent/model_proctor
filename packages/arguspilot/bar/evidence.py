@@ -15,7 +15,7 @@ import sys
 from typing import NamedTuple
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_REPO = os.path.dirname(os.path.dirname(_HERE))
+_REPO = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
 _CORE = os.path.join(_REPO, "core")
 if _CORE not in sys.path:
     sys.path.insert(0, _CORE)
@@ -135,6 +135,21 @@ class Read(NamedTuple):
         }
 
 
+def _code(exc):
+    """The refusal code of anything that came out of a read, never a traceback."""
+    code = getattr(exc, "code", None)
+    if code:
+        return code
+    return ifc.ADAPTER_UNKNOWN
+
+
+def _why(exc):
+    code = getattr(exc, "code", None)
+    if code:
+        return code
+    return "%s (not a documented refusal)" % type(exc).__name__
+
+
 def _later(left, right):
     """True when `left` is a later host time; a time the host does not state is
     not ordered at all (MRG-1: refuse rather than guess)."""
@@ -174,18 +189,18 @@ def read(host, number, *, trees=("head", "base"), source=""):
     pr = None
     try:
         pr = host.pr_state(number)
-    except ifc.InterfaceRefused as exc:
+    except Exception as exc:                       # noqa: BLE001 - one refusal
         log.append(refusal.make("adapter_unknown", "PR %s" % (number,),
-                                "pr_state: %s" % exc.code))
+                                "pr_state: %s" % _why(exc)))
     if pr is None:
         return Read(None, reasons=tuple(log), source=source)
 
     runs, run, earlier = (), None, ()
     try:
         runs = tuple(host.runs_for_commit(pr.repo, pr.head_sha) or ())
-    except ifc.InterfaceRefused as exc:
+    except Exception as exc:                       # noqa: BLE001
         log.append(refusal.make("run_unreadable", pr.head_sha,
-                                "runs_for_commit: %s" % exc.code))
+                                "runs_for_commit: %s" % _why(exc)))
     run, why, earlier = choose(runs)
     if why is not None:
         log.append(why)
@@ -194,9 +209,9 @@ def read(host, number, *, trees=("head", "base"), source=""):
     for one in runs:
         try:
             answered.append(host.read_run(one.run_id))
-        except ifc.InterfaceRefused as exc:
+        except Exception as exc:                   # noqa: BLE001
             log.append(refusal.make("run_unreadable", one.run_id,
-                                    "read_run: %s" % exc.code))
+                                    "read_run: %s" % _why(exc)))
             answered.append(one)
     for one in answered:
         if run is not None and one.run_id == run.run_id:
@@ -213,17 +228,17 @@ def read(host, number, *, trees=("head", "base"), source=""):
         checks = tuple(host.required_checks(pr.base_ref) or ())
         settings = tuple(host.read_settings(pr.base_ref) or ())
         rule = RuleRead(pr.base_ref, checks, settings, "read")
-    except ifc.InterfaceRefused as exc:
+    except Exception as exc:                       # noqa: BLE001
         log.append(refusal.make("rule_unread", pr.base_ref,
-                                "the rule at %s: %s" % (pr.base_ref, exc.code)))
+                                "the rule at %s: %s" % (pr.base_ref, _why(exc))))
         rule = RuleRead(pr.base_ref, (), (), "unknown")
 
     comments = ()
     try:
         comments = tuple(host.read_pr_comments(number) or ())
-    except ifc.InterfaceRefused as exc:
+    except Exception as exc:                       # noqa: BLE001
         log.append(refusal.make("adapter_unknown", "PR %s comments" % (number,),
-                                "read_pr_comments: %s" % exc.code))
+                                "read_pr_comments: %s" % _why(exc)))
 
     pairs = []
     for rev in trees:
@@ -235,15 +250,15 @@ def read(host, number, *, trees=("head", "base"), source=""):
             continue
         try:
             pairs.append((rev, host.tree_of(rev)))
-        except ifc.InterfaceRefused as exc:
+        except Exception as exc:                   # noqa: BLE001
             log.append(refusal.make("adapter_unknown", rev,
-                                    "tree_of: %s" % exc.code))
+                                    "tree_of: %s" % _why(exc)))
     if pr.merge_sha:
         try:
             pairs.append((pr.merge_sha, host.tree_of(pr.merge_sha)))
-        except ifc.InterfaceRefused as exc:
+        except Exception as exc:                   # noqa: BLE001
             log.append(refusal.make("adapter_unknown", pr.merge_sha,
-                                    "tree_of: %s" % exc.code))
+                                    "tree_of: %s" % _why(exc)))
 
     return Read(pr, run, tuple(answered), approvals, rule, comments,
                 tuple(pairs), tuple(log), source)

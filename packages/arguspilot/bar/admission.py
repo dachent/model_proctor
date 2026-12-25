@@ -22,7 +22,7 @@ import sys
 from typing import NamedTuple
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_REPO = os.path.dirname(os.path.dirname(_HERE))
+_REPO = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
 _CORE = os.path.join(_REPO, "core")
 _PKG = os.path.dirname(_HERE)
 for _path in (_CORE, _PKG):
@@ -34,6 +34,9 @@ import evaluator  # noqa: E402
 import refusal  # noqa: E402
 
 INTERFACE = "Admission"
+
+#: The controls this module is the live implementation of (CTL-1).
+CONTROLS = ("ctl-mrg-5-admission-needs-verdict",)
 MAIN = "main"
 PASSING = ("PASS", "NO OUTPUT CHANGE")
 
@@ -170,3 +173,8 @@ def merge(host, number, *, expected_head, expected_base, message, intent_key):
         "merge", ifc.ADAPTER_REFUSED,
         "the harness never merges into %r: an admission is merged by the owner "
         "(MRG-5)" % MAIN)
+
+
+if __name__ == "__main__":
+    import cli
+    sys.exit(cli.main(['check'] + sys.argv[1:]))

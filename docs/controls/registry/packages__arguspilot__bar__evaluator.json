@@ -1,0 +1,35 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "packages/arguspilot/bar/evaluator.py",
+  "controls": [
+    {
+      "id": "ctl-mrg-1-required-jobs",
+      "requirement": "MRG-1",
+      "owner_step": "S5",
+      "module": "packages/arguspilot/bar/evaluator.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/bar/evaluator.py",
+        "check",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\n  \"approvals\": [\n    \"governor\"\n  ],\n  \"author\": \"agent-bot\",\n  \"base_ref\": \"integration/s1\",\n  \"check_authors\": {},\n  \"checks\": [],\n  \"contains\": true,\n  \"declared_tier\": \"T2\",\n  \"diff_paths\": [],\n  \"head_ref\": \"topic\",\n  \"manifest\": [\n    \"suites\",\n    \"registry\"\n  ],\n  \"name\": \"the seeded violation\",\n  \"rulings\": [],\n  \"run\": {\n    \"jobs\": [\n      \"suites:success\"\n    ],\n    \"started_at\": \"2026-12-24T10:00:00Z\",\n    \"status\": \"success\"\n  },\n  \"runs\": [],\n  \"settings\": {\n    \"required_approvals\": [\n      \"present\",\n      \"required: 1\"\n    ]\n  },\n  \"steps\": [\n    {\n      \"command\": [\n        \"python\",\n        \"-c\",\n        \"pass\"\n      ],\n      \"cost_s\": 8,\n      \"job\": \"suites\",\n      \"name\": \"registry\"\n    }\n  ],\n  \"texts\": [],\n  \"trees\": {}\n}"
+        },
+        "expect_exit": 1,
+        "expect_code": "job_missing"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\n  \"approvals\": [\n    \"governor\"\n  ],\n  \"author\": \"agent-bot\",\n  \"base_ref\": \"integration/s1\",\n  \"check_authors\": {},\n  \"checks\": [],\n  \"contains\": true,\n  \"declared_tier\": \"T2\",\n  \"diff_paths\": [],\n  \"head_ref\": \"topic\",\n  \"manifest\": [\n    \"suites\",\n    \"registry\"\n  ],\n  \"name\": \"the clean twin\",\n  \"rulings\": [],\n  \"run\": {\n    \"jobs\": [\n      \"suites:success\",\n      \"registry:success\"\n    ],\n    \"started_at\": \"2026-12-24T10:00:00Z\",\n    \"status\": \"success\"\n  },\n  \"runs\": [],\n  \"settings\": {\n    \"required_approvals\": [\n      \"present\",\n      \"required: 1\"\n    ]\n  },\n  \"steps\": [\n    {\n      \"command\": [\n        \"python\",\n        \"-c\",\n        \"pass\"\n      ],\n      \"cost_s\": 8,\n      \"job\": \"suites\",\n      \"name\": \"registry\"\n    }\n  ],\n  \"texts\": [],\n  \"trees\": {}\n}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_bar_suite.py::Suite::test_the_red_pr_and_its_twin",
+      "note": "a green run that does not name a job the base's manifest requires is not green, and the same scene with a green build is approved: a bar that refuses everything fails its own suite"
+    }
+  ]
+}

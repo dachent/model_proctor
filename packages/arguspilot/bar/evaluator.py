@@ -16,7 +16,7 @@ import sys
 from typing import NamedTuple
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_REPO = os.path.dirname(os.path.dirname(_HERE))
+_REPO = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
 _CORE = os.path.join(_REPO, "core")
 if _CORE not in sys.path:
     sys.path.insert(0, _CORE)
@@ -27,6 +27,9 @@ import inventory as inventory_module  # noqa: E402
 import refusal  # noqa: E402
 
 INTERFACE = "Evaluator"
+
+#: The controls this module is the live implementation of (CTL-1).
+CONTROLS = ("ctl-mrg-1-required-jobs",)
 #: Path classes whose diff needs a ruling naming the file (CTL-3, plan 3.3).
 T3_PATHS = (
     ".github/**", "docs/baseline/**", "docs/controls/**", "docs/steps/**",
@@ -233,7 +236,9 @@ def evaluate(read, cfg=None):
         log.add("paths_unruled", path, "a T3 path with no ruling in scope")
     reached = reached_tier(paths)
     declared = cfg.get("declared_tier")
-    if reached and declared in TIERS and TIERS.index(declared) < TIERS.index(reached):
+    if reached and declared in TIERS and TIERS.index(declared) < TIERS.index(reached)             and not unruled:
+        # an unruled path is already the sharper reason; this one is for a ruling
+        # that covers the file but a tier declared below what the diff reaches
         log.add("tier_unruled", str(declared),
                 "the diff reaches %s" % reached)
     if cfg.get("pipeline_edit"):
@@ -281,3 +286,8 @@ def evaluate(read, cfg=None):
 
     approved = not log.reasons
     return Verdict(approved, tuple(log.reasons), necessity, read, tuple(checks))
+
+
+if __name__ == "__main__":
+    import cli
+    sys.exit(cli.main(['check'] + sys.argv[1:]))

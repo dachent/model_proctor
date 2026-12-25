@@ -21,7 +21,7 @@ import sys
 from typing import NamedTuple
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_REPO = os.path.dirname(os.path.dirname(_HERE))
+_REPO = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
 _CORE = os.path.join(_REPO, "core")
 if _CORE not in sys.path:
     sys.path.insert(0, _CORE)
@@ -37,7 +37,7 @@ PREPUSH_PATH = ".bvh/prepush.json"
 MANIFEST_SCHEMA = "bvh.ab.manifest/1"
 JOBS_KEY = "workflows"
 KNOWN = ("schema", "python", "jobs")
-JOB_KEYS = ("name", "cost_s", "prepush", "command")
+JOB_KEYS = ("job", "name", "cost_s", "command")
 #: What the plan fixes for the harness repo's own pushes (MRG-2 R24).
 HARNESS_PYTHON = "3.10"
 
@@ -53,35 +53,48 @@ class InventoryRefused(RuntimeError):
 
 
 class Job(NamedTuple):
-    """One required job: its host name, its cost, and whether a push runs it."""
+    """One required job, by the name the manifest gives it."""
 
     name: str
+
+    def as_dict(self):
+        return {"name": self.name}
+
+
+class Step(NamedTuple):
+    """One cheap check a push runs first, and the required job it stands for."""
+
+    job: str
+    name: str
     cost_s: int = 0
-    prepush: bool = False
     command: tuple = ()
 
     def as_dict(self):
-        out = {"name": self.name, "cost_s": self.cost_s, "prepush": self.prepush}
-        if self.command:
-            out["command"] = list(self.command)
-        return out
+        return {"job": self.job, "name": self.name, "cost_s": self.cost_s,
+                "command": list(self.command)}
 
 
 class Inventory(NamedTuple):
     """What the base branch requires, with every entry that did not parse."""
 
     jobs: tuple
-    python: str
+    python: str = ""
     source: str = ""
     problems: tuple = ()
+    steps: tuple = ()
 
     def names(self):
         return tuple(job.name for job in self.jobs)
 
     def cheap(self):
-        """The jobs a push runs, cheapest first, ties in the file's own order."""
-        runs = [job for job in self.jobs if job.prepush]
-        return tuple(sorted(runs, key=lambda job: job.cost_s))
+        """The pre-push steps, cheapest first, ties in the file's own order."""
+        return tuple(sorted(self.steps, key=lambda one: one.cost_s))
+
+    def step(self, name):
+        for one in self.steps:
+            if one.name == name:
+                return one
+        return None
 
     def job(self, name):
         for one in self.jobs:
@@ -92,6 +105,7 @@ class Inventory(NamedTuple):
     def as_dict(self):
         return {"python": self.python, "source": self.source,
                 "jobs": [job.as_dict() for job in self.jobs],
+                "steps": [one.as_dict() for one in self.steps],
                 "problems": [one.as_dict() for one in self.problems]}
 
 
@@ -161,7 +175,7 @@ def parse(manifest_body, prepush_body=None, source=PATH,
     """The inventory: the manifest's jobs, then the pre-push facts about them."""
     names, problems = names_of(manifest_body, source)
     problems = list(problems)
-    python, cheap = "", {}
+    python, steps = "", []
     if prepush_body is not None:
         body, why = _load(prepush_body, prepush_source)
         if why is not None:
@@ -204,15 +218,16 @@ def parse(manifest_body, prepush_body=None, source=PATH,
                     problems.append(refusal.make("inventory_item", where,
                                                  "unknown key %r" % (key,)))
             try:
+                job = _text(raw.get("job"), "job")
                 name = _text(raw.get("name"), "name")
             except ValueError as exc:
                 problems.append(refusal.make("inventory_item", where, str(exc)))
                 continue
-            if name not in names:
+            if job not in names:
                 problems.append(refusal.make(
                     "inventory_item", where,
                     "%r is not a job of %s: the pre-push file adds facts, "
-                    "never a job" % (name, source)))
+                    "never a job" % (job, source)))
                 continue
             cost = raw.get("cost_s", 0)
             if isinstance(cost, bool) or not isinstance(cost, int) or cost < 0:
@@ -220,12 +235,6 @@ def parse(manifest_body, prepush_body=None, source=PATH,
                                              "cost_s is %r, not a whole number "
                                              "of seconds" % (cost,)))
                 cost = 0
-            prepush = raw.get("prepush", False)
-            if not isinstance(prepush, bool):
-                problems.append(refusal.make("inventory_item", where,
-                                             "prepush is %r, not a boolean"
-                                             % (prepush,)))
-                prepush = False
             command = raw.get("command", [])
             if not isinstance(command, (list, tuple)) or \
                     any(not isinstance(part, str) or not part for part in command):
@@ -233,12 +242,12 @@ def parse(manifest_body, prepush_body=None, source=PATH,
                                              "command is %r, not a list of texts"
                                              % (command,)))
                 command = []
-            if prepush and not command:
+            if not command:
                 problems.append(refusal.make("inventory_item", where,
-                                             "a pre-push job states no command"))
-            cheap[name] = Job(name, cost, prepush, tuple(command))
-    jobs = tuple(cheap.get(name) or Job(name) for name in names)
-    return Inventory(jobs, python, source, tuple(problems))
+                                             "a pre-push step states no command"))
+            steps.append(Step(job, name, cost, tuple(command)))
+    jobs = tuple(Job(name) for name in names)
+    return Inventory(jobs, python, source, tuple(problems), tuple(steps))
 
 
 def read(host, base_ref, call="read"):

@@ -1,0 +1,35 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "packages/arguspilot/bar/admission.py",
+  "controls": [
+    {
+      "id": "ctl-mrg-5-admission-needs-verdict",
+      "requirement": "MRG-5",
+      "owner_step": "S5",
+      "module": "packages/arguspilot/bar/admission.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/bar/admission.py",
+        "check",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\n  \"ab_verdict\": \"FAIL\",\n  \"approvals\": [\n    \"governor\"\n  ],\n  \"author\": \"agent-bot\",\n  \"base_ref\": \"main\",\n  \"check_authors\": {},\n  \"checks\": [],\n  \"contains\": true,\n  \"declared_tier\": \"T2\",\n  \"diff_paths\": [],\n  \"head_ref\": \"integration/s2\",\n  \"manifest\": [\n    \"suites\",\n    \"registry\"\n  ],\n  \"name\": \"an admission without its pass\",\n  \"rulings\": [],\n  \"run\": {\n    \"jobs\": [\n      \"suites:success\",\n      \"registry:success\"\n    ],\n    \"started_at\": \"2026-12-24T10:00:00Z\",\n    \"status\": \"success\"\n  },\n  \"runs\": [],\n  \"settings\": {\n    \"required_approvals\": [\n      \"present\",\n      \"required: 1\"\n    ]\n  },\n  \"steps\": [\n    {\n      \"command\": [\n        \"python\",\n        \"-c\",\n        \"pass\"\n      ],\n      \"cost_s\": 8,\n      \"job\": \"suites\",\n      \"name\": \"registry\"\n    }\n  ],\n  \"texts\": [],\n  \"trees\": {}\n}"
+        },
+        "expect_exit": 1,
+        "expect_code": "verdict_failed"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\n  \"ab_verdict\": \"PASS\",\n  \"approvals\": [\n    \"governor\"\n  ],\n  \"author\": \"agent-bot\",\n  \"base_ref\": \"main\",\n  \"check_authors\": {},\n  \"checks\": [],\n  \"contains\": true,\n  \"declared_tier\": \"T2\",\n  \"diff_paths\": [],\n  \"head_ref\": \"integration/s2\",\n  \"manifest\": [\n    \"suites\",\n    \"registry\"\n  ],\n  \"name\": \"the same admission with its pass\",\n  \"rulings\": [],\n  \"run\": {\n    \"jobs\": [\n      \"suites:success\",\n      \"registry:success\"\n    ],\n    \"started_at\": \"2026-12-24T10:00:00Z\",\n    \"status\": \"success\"\n  },\n  \"runs\": [],\n  \"settings\": {\n    \"required_approvals\": [\n      \"present\",\n      \"required: 1\"\n    ]\n  },\n  \"steps\": [\n    {\n      \"command\": [\n        \"python\",\n        \"-c\",\n        \"pass\"\n      ],\n      \"cost_s\": 8,\n      \"job\": \"suites\",\n      \"name\": \"registry\"\n    }\n  ],\n  \"texts\": [],\n  \"trees\": {}\n}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_bar_admission.py::Verdict::test_a_verdict_that_is_not_a_pass_is_not_a_check",
+      "note": "a PR into main gets no governor check without a passing sprint A/B verdict; the same scene with the pass is approved. The merge verb's refusal of main is covered by Main::test_the_harness_never_merges_main"
+    }
+  ]
+}

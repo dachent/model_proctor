@@ -107,6 +107,8 @@ MEANINGS = {
     "lease_held": ("write", "a full run holds the suite lease; the push goes "
                             "through without taking it"),
     "check_refused": ("write", "the host refused the check"),
+    "council_read": ("rule", "a council or disproof module reached the approval "
+                             "path: councils never pass code (COU-4)"),
 }
 
 CODES = tuple(MEANINGS)
