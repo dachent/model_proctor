@@ -683,7 +683,7 @@ class JiraTrackerAdapter:
         if kind == "field":
             key, field = _field_of(note)
             current = self.read_field(key, field)
-            return ifc.Found(key=intent_key, remote_id=remote_id, kind=kind,
+            return ifc.Found(key=intent_key, kind=kind,
                              body_hash=_digest(current.value or ""))
         return ifc.Found(key=intent_key, remote_id=remote_id, kind=kind,
                          body_hash=_digest(body))
@@ -853,7 +853,12 @@ class JiraTrackerAdapter:
             "the plan reads back digest %r, not %r" % (written.digest, plan.digest))
 
     def set_field(self, key, field, value, expected_version, intent_key):
-        """Write one field over the version read; the key is a note after it."""
+        """Write one field over the version read; the *writer* posts its note.
+
+        S-PLN-A's writer owns the note that carries the key (LED-4), so this call
+        writes the field and reads it back, and posts nothing of its own -- a second
+        comment under one key would be two objects for one intent.
+        """
         self._require_write_args(key, intent_key)
         for name, item in (("field", field), ("value", value)):
             if not _text(item).strip():
@@ -869,29 +874,24 @@ class JiraTrackerAdapter:
             raise ifc.InterfaceRefused(INTERFACE, "set_field", ifc.VERSION_CONFLICT,
                                        "the field %r on %s is at another version"
                                        % (field, key))
-        note = field_note(key, field, value)
-        spent = [one for one in self._notes(key)
-                 if one["kind"] == "field" and one["note"] == note]
-        if spent:
+        try:
+            self.lookup_by_key(intent_key)
+        except ifc.InterfaceRefused as exc:
+            if exc.code != ifc.KEY_LOOKUP_MISSING:
+                raise
+        else:
             return ifc.Delivery("read_back", key=intent_key,
-                                remote_id=spent[-1]["id"], read_back=value)
-        for row in _listing(self._transport.search(intent_key)) or ():
-            if intent_key_in(_body_of(row)) == intent_key:
-                raise ifc.InterfaceRefused(
-                    INTERFACE, "set_field", ifc.DUPLICATE_EVENT,
-                    "%s was spent on another write" % intent_key)
+                                read_back=before.value)
         try:
             self._transport.set_field(key, field, value)
         except Exception as exc:
             raise _refused("set_field", ifc.ADAPTER_REFUSED, exc, key) from None
-        posted = self._post(key, note, intent_key, "field")
         now = self.read_field(key, field)
         if now.value != value:
             raise ifc.InterfaceRefused(INTERFACE, "set_field", ifc.ADAPTER_UNKNOWN,
                                        "the field %r on %s reads back %r"
                                        % (field, key, now.value))
-        return ifc.Delivery("read_back", key=intent_key,
-                            remote_id=posted.remote_id, read_back=now.value)
+        return ifc.Delivery("read_back", key=intent_key, read_back=now.value)
 
     def validate_delivery(self, key, expected):
         if not _text(key).strip() or expected is None:
