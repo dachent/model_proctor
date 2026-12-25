@@ -708,6 +708,32 @@ class Shipped(unittest.TestCase):
         met = self.scene("finding-met")
         self.assertEqual(met.returncode, 0, met.stderr)
 
+    def test_the_findings_gate_runs_from_its_cli(self):
+        # the shipped command line names the close request, so the rule fires
+        # there too: no request at all is an empty request, and it refuses
+        world = World()
+        self.addCleanup(world.close)
+        world.issue()
+        world.store.record_finding(world.conn, "F-1", TICKET, "governor",
+                                   "a finding", owner_ticket=SECOND,
+                                   at=closure_record.SCENE_NOW)
+        env = dict(__import__("os").environ, TEMP=str(world.directory),
+                   TMP=str(world.directory), TMPDIR=str(world.directory),
+                   PYTHONIOENCODING="utf-8")
+        command = [sys.executable, str(REPO / "packages" / "arguspilot"
+                                       / "closure_invalidate.py"),
+                   "--db", str(world.path), "--ticket", TICKET, "--findings"]
+        refused = subprocess.run(command, cwd=str(world.directory), env=env,
+                                 capture_output=True, text=True, timeout=120)
+        self.assertEqual(refused.returncode, 1, refused.stderr)
+        self.assertEqual(json.loads(refused.stdout)["code"],
+                         closure_invalidate.FINDING_MISSING)
+        named = subprocess.run(command + ["--request", "F-1"],
+                               cwd=str(world.directory), env=env,
+                               capture_output=True, text=True, timeout=120)
+        self.assertEqual(named.returncode, 0, named.stderr)
+        self.assertEqual(json.loads(named.stdout)["holding"], ["F-1"])
+
 
 if __name__ == "__main__":
     unittest.main()

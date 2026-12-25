@@ -630,10 +630,37 @@ def _scene_main(path):
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Compare a closure record with the ticket as it is now.")
-    parser.add_argument("--scene", required=True,
+    parser.add_argument("--scene",
                         help="the shipped check's own scene")
+    parser.add_argument("--db", help="a control.db to read the findings from")
+    parser.add_argument("--ticket", help="the ticket whose findings are read")
+    parser.add_argument("--findings", action="store_true",
+                        help="run the finding gate (the close's own rule)")
+    parser.add_argument("--request", action="append", default=[],
+                        help="a finding the close request names (repeatable)")
     args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
-    return _scene_main(args.scene)
+    if args.scene:
+        return _scene_main(args.scene)
+    if not (args.db and args.ticket and args.findings):
+        parser.error("name --scene, or --db, --ticket and --findings")
+    import closure_store
+    ledger = None
+    try:
+        ledger = closure_store.open_ledger(args.db)
+        found = refuse(ledger.connection(), args.ticket, args.request,
+                       store=closure_store.ClosureStore(ledger))
+    except InvalidRefused as exc:
+        print(json.dumps({"ok": False, "code": exc.code, "detail": exc.detail,
+                          "counts": exc.counts}, indent=2, sort_keys=True))
+        return 1
+    except ifc.InterfaceRefused as exc:
+        print(json.dumps({"ok": False, "code": exc.code, "detail": exc.detail}))
+        return 2
+    finally:
+        if ledger is not None:
+            ledger.close()
+    print(json.dumps(dict(found.as_dict(), ok=True), indent=2, sort_keys=True))
+    return 0
 
 
 if __name__ == "__main__":
