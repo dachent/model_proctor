@@ -416,6 +416,10 @@ def membership_document(source):
     if not isinstance(confirmed, str) or not confirmed.strip():
         raise ScopeRefused("membership", MEMBERSHIP_UNREADABLE,
                            "the sidecar names no owner that confirmed it")
+    if confirmed.strip().casefold() != "owner":
+        raise ScopeRefused("membership", MEMBERSHIP_UNREADABLE,
+                           "the sidecar is confirmed by %r, not by the owner"
+                           % (confirmed,))
     rows = document.get("members")
     if not isinstance(rows, list) or not rows:
         raise ScopeRefused("membership", MEMBERSHIP_UNREADABLE,
@@ -435,7 +439,7 @@ def membership_document(source):
                 "membership", MEMBERSHIP_UNREADABLE,
                 "%s's state is %r, not one of %s"
                 % (key, row.get("state"), list(MEMBER_STATES)))
-        members[key] = dict(row)
+        members[key] = _member_state(key, row)
     return {"schema": schema_name, "family": document["family"],
             "fixture": document.get("fixture"),
             "confirmed_by": confirmed,
@@ -477,22 +481,44 @@ def scope_reduction(membership, *, expected=()):
             if members[key].get("state") not in LIVE_STATES]
 
 
+def _member_state(key, row):
+    """A member's state, with a waiver counting only when the owner gave it."""
+    state = row.get("state")
+    if state == "waived":
+        who = row.get("waived_by")
+        if not isinstance(who, str) or who.strip().casefold() != "owner":
+            raise ScopeRefused(
+                "membership", MEMBERSHIP_UNREADABLE,
+                "%s is waived by %r, not by the owner: an agent's waiver is no "
+                "waiver" % (key, who))
+    return dict(row)
+
+
 def _member_order(key):
     return (0, int(key)) if str(key).isdigit() else (1, str(key))
 
 
-def membership_from(keys, state, confirmed_by):
-    """The sidecar from the tracker's ready list and the ledger's assignments."""
-    members = []
-    for key in keys:
-        row = {"id": key}
+def membership_from(members, state, confirmed_by):
+    """The sidecar from the owner's own member list and the ledger's assignments.
+
+    `members` are the ids the owner confirmed -- never the tracker's ready list: a
+    member that has left the board is still a member, and one whose state the
+    ledger holds as open is a violation even while the board has forgotten it.
+    """
+    rows = []
+    for member in members:
+        key = member.get("id") if isinstance(member, dict) else member
+        if not isinstance(key, str) or not key.strip():
+            raise ScopeRefused("membership", MEMBERSHIP_UNREADABLE,
+                               "a confirmed member carries no id")
+        row = {"id": key.strip()}
         row.update({name: value for name, value in (state.get(key) or {}).items()
                     if name == "state" or name in ("waived_by",)
                     or name.endswith("_at_ms")})
         row.setdefault("state", "open")
-        members.append(row)
+        rows.append(row)
     return {"schema": MEMBERSHIP_SCHEMA, "family": "R3",
-            "confirmed_by": confirmed_by, "members": members}
+            "confirmed_by": confirmed_by, "members": rows}
 
 
 def reduction_detector(membership, *, expected=()):
