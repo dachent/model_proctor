@@ -8,7 +8,9 @@ GOV-4 has one shape, one order, and one answer to "quiet":
    recorded. A stop with no observation is an idle host read as quiet.
 2. **Abort each queued prompt by id.** The host's cancel starts the next queued
    prompt as a new turn (S3's finding 1), so a queue that outlives the cancel is
-   work that outlives the stop.
+   work that outlives the stop. An abort refused for any reason but `40402`
+   (the prompt is already gone) is a standing problem: whether the queued work
+   was dropped is unknown, so that answer never counts as quiet.
 3. **Cancel every session of the tree, children first**, `include_background`.
 4. **Read back.** Quiet means **every session was read successfully and is idle**
    (a failed read is never quiet) **and nothing is left of any started tree** —
@@ -258,7 +260,7 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
     if not settled:
         raise StopRefused("stop", ifc.ARGUMENT_MISSING,
                           "a stop names the tree it stops")
-    notes, aborted = [], []
+    notes, aborted, refused = [], [], {}
     before = {}
     for sid in settled:
         state = _read_state(host, sid)
@@ -283,14 +285,27 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
                               "why": f"{type(exc).__name__}: {exc}"})
                 queue = None
             for prompt_id in list(getattr(queue, "queued", ()) or ()):
+                key = (sid, prompt_id)
                 try:
                     result = host.abort(sid, prompt_id)
                     aborted.append({"sid": sid, "prompt_id": prompt_id,
-                                    "state": _outcome_state(result)})
+                                    "state": _outcome_state(result),
+                                    "code": getattr(result, "code", None),
+                                    "host_code": getattr(result, "host_code",
+                                                         None)})
+                    if _outcome_state(result) == "done" or _abort_gone(result):
+                        refused.pop(key, None)
+                    else:
+                        refused[key] = (getattr(result, "detail", None)
+                                        or _outcome_state(result))
                 except Exception as exc:
                     notes.append({"sid": sid, "step": "abort",
                                   "prompt_id": prompt_id,
                                   "why": f"{type(exc).__name__}: {exc}"})
+                    if _abort_gone(exc):
+                        refused.pop(key, None)
+                    else:
+                        refused[key] = f"{type(exc).__name__}: {exc}"
             try:
                 result = host.cancel(sid)
                 if _outcome_state(result) != "done" and not _is_idle_answer(
@@ -317,6 +332,9 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
         table = lease_store._process_table()
         problems = lives(host, settled, watched, verdicts, table,
                          creation_time=creation_time, running=running)
+        for (sid, prompt_id), why in sorted(refused.items()):
+            problems.append(f"{sid}: the abort of {prompt_id} was refused "
+                            f"({why})")
         if not problems:
             break
         if time.monotonic() - started >= deadline_s:
@@ -325,12 +343,27 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
                               _read_state(host, sid)))
                 for sid in settled}
     report = {"settled": settled, "before": before, "aborted": aborted,
+              "abort_refusals": [{"sid": sid, "prompt_id": prompt_id,
+                                  "why": why}
+                                 for (sid, prompt_id), why in
+                                 sorted(refused.items())],
               "notes": notes, "readback": readback, "failures": problems,
               "killed": verdicts, "quiet": not problems}
     if not report["quiet"]:
         raise StopRefused("readback", ifc.POLICY_REFUSED,
                           f"the stop is not quiet: {report_kept(report)}")
     return report
+
+
+def _abort_gone(result):
+    """40402 is the prompt already gone; any other refusal is not quiet.
+
+    An abort that was refused for any reason but "no such prompt" leaves it
+    unknown whether the queued work was dropped, so the stop must not read
+    quiet on that answer alone.
+    """
+    return (getattr(result, "host_code", None) == 40402
+            or getattr(result, "code", None) == ifc.KEY_LOOKUP_MISSING)
 
 
 def _is_idle_answer(result):

@@ -117,15 +117,22 @@ never does:
 
 On 2026-12-25 the app updated itself from 2.10.2 to 2.11.0 and the preflight
 refused again. The measurement (lane S-LOCK) found no used call with a changed
-route, method, body or error code. The table had already been made from the
-2.11.0 description (S7a-A), so regenerating it from the running host plus the
-2.10.2 description reproduced the committed file; the answer changes it carries
-are `meta`'s new `prompt_submit_ack` capability, `prompt`'s answer (the status
-enum is now only `queued`, `submitted` is required, `aborted` is added,
-`turn_id` is dropped), and `turns`' typed `prompt_ids`. One S3 difference was
-corrected by measurement: on 2.11.0 `:abort` of a *running* prompt answers
-`{"aborted": true}` and its turn reads `interrupted`, where S3 measured
-`aborted: false` on 2.10.1; an id that already ended answers 40402.
+route, method or body schema. The table had already been made from the 2.11.0
+description (S7a-A), so regenerating it from the running host plus the 2.10.2
+description reproduced the committed file; the answer changes it carries are
+`meta`'s new `prompt_submit_ack` capability, `prompt`'s answer (the status enum
+is now only `queued`, `submitted` is required, `aborted` is added, `turn_id` is
+dropped), and `turns`' typed `prompt_ids`.
+
+One request rule changed and broke the stop: 2.11.0 refuses a POST with an
+empty body under a JSON content-type (`50001`), so the adapter's `abort`, which
+sent no body, never reached the host and every queued prompt survived. `abort`
+now sends `{}`; the fake refuses an empty JSON body the same way and answers an
+abort of the running prompt as 2.11.0 does (`{"aborted": true}`, turn
+`interrupted`), and the test is red before the repair and green after. S3's
+`abort` difference sentence stays as the 2.10.1 fact: a started prompt answered
+`aborted: false` there; on 2.11.0 it answers `{"aborted": true}` and its turn
+reads `interrupted`, and an id that already ended answers 40402.
 
 The stop line still has the shape S3 found: a bare `:cancel` stops the blocked
 turn and its process tree but leaves the prompt queue to start a new turn, and
@@ -148,7 +155,12 @@ lock by itself:
    measured is not a pass.
 3. Drive `session_host` against the running host with a session of your own:
    `meta`, `create`, `bind`, `prompt`, `session`, `cancel`, `release`; a cancel
-   of a running blocked turn must read `interrupted` and leave no helper.
+   of a running blocked turn must read `interrupted` and leave no helper; and
+   aborting the running prompt must read `done`. Then drive the shipped
+   `gov.stop.stop` with two queued marker prompts: every queued prompt gone,
+   activity quiet and no marker at +305 s; a third prompt sent between its
+   listing and its cancel must be seen by the read-back (not quiet is not
+   done).
 4. Only then move `versions.lock.json` and the `core__preflight` control seed
    (the old version locked, the new one observed, the twin on the new version)
    in one reviewed commit. Nothing here writes the lock.
