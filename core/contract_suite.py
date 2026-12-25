@@ -1338,7 +1338,7 @@ def _scenario_assignment_replay(impl):
         raise ContractError("Found.body_hash is not the hash of the field's "
                             f"current value ({found.body_hash!r}): a note line "
                             "must never be hashed with it")
-    notes = [one for one in impl.read_comments(key) if one.key == "bvh:suite-assign-1"]
+    notes = _listed(impl, key, "bvh:suite-assign-1")
     if not notes:
         raise ContractError("no note comment carries the field write's key: the "
                             "key lives in a note written after the field")
@@ -1346,6 +1346,14 @@ def _scenario_assignment_replay(impl):
     if again.read_back != value:
         raise ContractError(f"the same key and arguments read back "
                             f"{again.read_back!r}: one write answered one value")
+    if len(_listed(impl, key, "bvh:suite-assign-1")) != 1:
+        raise ContractError("a replay of one intent key left a second note: one "
+                            "key writes one note")
+    impl.comment(key, "a body", "bvh:suite-one-comment")
+    impl.comment(key, "a body", "bvh:suite-one-comment")
+    if len(_listed(impl, key, "bvh:suite-one-comment")) != 1:
+        raise ContractError("one intent key made two comments: a write is "
+                            "idempotent on its key")
     try:
         impl.set_field(key, field, "arguspilot.assignment/v1:nonce-2",
                        after.version, "bvh:suite-assign-1")
@@ -1367,8 +1375,7 @@ def _scenario_assignment_replay(impl):
     if impl.read_field(key, field).value != value:
         raise ContractError("a stale write changed the field: nothing is "
                             "written when the version is not the one read")
-    notes = [one for one in impl.read_comments(key)
-             if one.key == "bvh:suite-assign-stale"]
+    notes = _listed(impl, key, "bvh:suite-assign-stale")
     if notes:
         raise ContractError("a refused write left its note behind: the note is "
                             "written after the field, and a write that wrote "
@@ -1383,6 +1390,14 @@ def _scenario_assignment_replay(impl):
     else:
         raise ContractError("one intent key wrote the same value to another "
                             "ticket")
+    try:
+        impl.read_field("PROJ-404", field)
+    except ifc.InterfaceRefused as exc:
+        if exc.code not in (ifc.ADAPTER_UNKNOWN, ifc.ADAPTER_REFUSED):
+            raise ContractError(f"an unknown ticket's field refused as {exc.code}")
+    else:
+        raise ContractError("an unknown ticket answered a field value: 'not "
+                            "known' is never an empty value")
     unwritable = seeds["unwritable_field"]
     try:
         impl.set_field(key, unwritable, "3", "0", "bvh:suite-unwritable")
@@ -1697,6 +1712,18 @@ def _scenario_merge_is_pinned(impl):
 # text carries the number; this table says which scenario runs it, and
 # `core/tests/test_contract_suite.py` compares the two lists both ways. Each
 # number's wrong adapter is listed in docs/steps/S-PLN-A.md.
+# Every seed a scenario of an interface reads (review2 A2): a missing or empty
+# one fails the run and names the seed, instead of letting the check it carries
+# vanish. `check_scenarios` enforces it before each scenario.
+SEED_REQUIRED = {
+    "TrackerAdapter": ("ticket_key", "planless_key", "board_keys", "open_keys",
+                       "cycle_keys", "blocked_pairs", "unreadable_link_key",
+                       "tracker_settings", "field_name", "unwritable_field",
+                       "second_ticket_key"),
+    "CodeHost": ("base_ref", "repo", "host_settings", "host_patterns",
+                 "count_settings", "run_ids", "run_commit"),
+}
+
 SENTENCES = {
     "T1": "every page of the board is offered, nothing judged",
     "T2": "every page of the board is offered, nothing judged",
@@ -2091,6 +2118,41 @@ def _settle(impl):
     return window, min(0.02, window / 2 or 0.0)
 
 
+def _with_wait(impl, call):
+    """Call `call` again while it refuses `key_lookup_missing`, within the window.
+
+    Every ask the suite makes — a lookup, a listing, an adapter's own
+    `validate_delivery` — may come back before a platform's index has caught up,
+    so each is polled inside the adapter's declared `settle_seconds` (review2 A4).
+    """
+    import time
+    window, gap = _settle(impl)
+    deadline = time.monotonic() + window
+    while True:
+        try:
+            return call()
+        except ifc.InterfaceRefused as exc:
+            if exc.code != ifc.KEY_LOOKUP_MISSING or time.monotonic() >= deadline:
+                raise
+            time.sleep(gap)
+
+
+def _listed(impl, key, intent_key):
+    """The comments a listing answers for one intent key, polled (review2 A4)."""
+    def ask():
+        comments = impl.read_comments(key)
+        found = [one for one in comments if one.key == intent_key]
+        if not found:
+            # a missing key is a lagging listing: ask again inside the window
+            raise ifc.InterfaceRefused("TrackerAdapter", "read_comments",
+                                       ifc.KEY_LOOKUP_MISSING, intent_key)
+        return found
+    try:
+        return _with_wait(impl, ask)
+    except ifc.InterfaceRefused:
+        return []
+
+
 def _found(impl, intent_key):
     """A lookup that misses is polled within the adapter's own window (LED-4).
 
@@ -2160,6 +2222,7 @@ def _call_host_settings(impl):
 def _call_tracker_validate(impl):
     key = _ticket(impl)
     delivery = impl.comment(key, "the body", "bvh:suite-validate")
+    _with_wait(impl, lambda: impl.validate_delivery(key, delivery))
     return (key, delivery)
 
 
@@ -2508,6 +2571,18 @@ def _fresh(impl, factory, interface):
     return None
 
 
+def _require_seeds(impl, interface):
+    """The seeds this interface reads, all present and non-empty (review2 A2)."""
+    seeds = seed_values(impl)
+    for name in SEED_REQUIRED.get(interface, ()):
+        value = seeds.get(name)
+        if value is None or value == "" or (isinstance(value, (list, tuple, dict))
+                                            and not value):
+            raise ContractError(f"the fixture declares no `{name}` (or an empty "
+                                f"one), and the checks that read it would vanish "
+                                f"in silence")
+
+
 def check_scenarios(tc, interface, impl=None, factory=None):
     for scenario in SCENARIOS:
         if scenario.interface != interface:
@@ -2515,6 +2590,7 @@ def check_scenarios(tc, interface, impl=None, factory=None):
         with tc.subTest(interface=interface, scenario=scenario.name):
             fresh = _fresh(impl, factory, interface)
             try:
+                _require_seeds(fresh, interface)
                 scenario.run(fresh)
             except ContractError as exc:
                 tc.fail(str(exc))

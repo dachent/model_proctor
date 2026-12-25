@@ -175,14 +175,18 @@ class Project:
 
 
 def send(writer, adapter, *, key=None, body="a note", kind="comment",
-         target="PROJ-1", ttl_seconds=60, call=None):
+         target="PROJ-1", ttl_seconds=60, call=None, expected_version=None):
     if call is None:
         def call(gated, intent_key):
             return gated.comment(target, remote_writes.body_with_key(
                 body, intent_key), intent_key)
 
+    options = {}
+    if kind == "field_write":
+        options.update(expected_version=expected_version,
+                       key_placement="field:assignment")
     return writer.send(adapter, call, kind=kind, target=target, body=body,
-                       key=key, ttl_seconds=ttl_seconds)
+                       key=key, ttl_seconds=ttl_seconds, **options)
 
 
 class _Base(unittest.TestCase):
@@ -396,8 +400,12 @@ class KindTableTest(_Base):
                 return a.comment(target, remote_writes.body_with_key(
                     "a note", k), k)
 
+        options = {}
+        if kind == "field_write":
+            options.update(expected_version=version,
+                           key_placement="field:assignment")
         outcome = case.writer.send(adapter, call, kind=kind, target=target,
-                                   body=body, key=key)
+                                   body=body, key=key, **options)
         self.assertEqual(outcome.intent.state, "CONFIRMED",
                          (kind, outcome.why))
         self.assertEqual(outcome.result.outcome, "LANDED", kind)
