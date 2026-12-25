@@ -518,13 +518,20 @@ def write(writer, adapter, one, *, field=FIELD, run_id=None, now=None):
                 "the field on %s read back without a version token: there is "
                 "nothing to write over" % one.ticket_key)
 
+    # the same key again stands on the version its first attempt read: a write is
+    # never re-based by reading again (the writer refuses that by name)
+    stored = writer.intent_by_key(one.intent_key)
+    if stored is not None and stored.expected_version is not None:
+        expected = stored.expected_version
+
     def call(watched, key):
         return watched.set_field(one.ticket_key, field, value, expected, key)
 
     outcome = writer.send(adapter, call, kind=FIELD_WRITE,
                           target=one.ticket_key, body=value,
                           key=one.intent_key, ticket_key=one.ticket_key,
-                          run_id=run_id or one.run_id)
+                          run_id=run_id or one.run_id,
+                          expected_version=expected)
     intent = getattr(outcome, "intent", None)
     state = str(getattr(intent, "state", "") or "")
     why = str(getattr(outcome, "why", "") or "")

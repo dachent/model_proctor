@@ -77,6 +77,11 @@ def fixture(**over):
     return project_config.validate(dict(base, settings=settings))
 
 
+def plain():
+    """The fixture as the file states it: a validated config is read-only."""
+    return project_config._thaw(dict(fixture()))
+
+
 SHORT = {"refs/heads/main": "main",
          "refs/heads/integration/s1": "integration/s1",
          "refs/heads/release/1.0": "release/1.0"}
@@ -157,7 +162,7 @@ class Refs(unittest.TestCase):
                          [MAIN, INTEGRATION, RELEASE, "refs/heads/release/2.0"])
 
     def test_a_config_without_the_key_is_refused(self):
-        one = fixture()
+        one = plain()
         del one["settings"]
         with self.assertRaises(ifc.InterfaceRefused) as caught:
             settings_preflight.governed_refs(one)
@@ -457,7 +462,7 @@ class Drift(_Store):
         first = self.run_preflight(host, tracker)
         self.assertTrue(first.ok, first.as_dict())
         host.settings[RELEASE]["required_checks"] = ("present", "required: 1")
-        without = fixture()
+        without = plain()
         without["settings"]["release_refs"] = []
         report = settings_preflight.refuse_or_run(
             self.ledger, host, tracker, without, integration=(INTEGRATION,),
@@ -628,7 +633,7 @@ class Tracker(_Store):
 
     def test_a_config_without_the_statuses_is_refused(self):
         host, tracker = complete()
-        one = fixture()
+        one = plain()
         del one["tracker"]["statuses"]
         with self.assertRaises(ifc.InterfaceRefused) as caught:
             self.run_preflight(host, tracker, config=one)
@@ -692,7 +697,7 @@ class Store(_Store):
         rows = self.ledger.events(settings_preflight.ENTITY, PROJECT)
         self.assertEqual(len(rows), 1)
         for name in (None, ["proj"], 7, ""):
-            broken = fixture()
+            broken = plain()
             broken["project_id"] = name
             with self.assertRaises(ifc.InterfaceRefused) as caught:
                 settings_preflight.refuse_or_run(self.ledger, host, tracker,
