@@ -40,6 +40,17 @@ MEANINGS = {
     "texts_unread": ("read", "the head's own texts were not read"),
     "accounts_unread": ("read", "the project's accounts were not read: whose "
                                 "approval counts cannot be decided"),
+    "account_ambiguous": ("rule", "one account stands in two of the project's "
+                                  "lists, so a vote cannot be counted for one"),
+    "contains_unread": ("read", "whether the head contains its base was not "
+                                "read: the host answered nothing"),
+    "merge_pending": ("read", "the host has not computed the merge result yet: "
+                              "looked at again on the next tick"),
+    "merge_conflict": ("rule", "the host states the merge conflicts, so there is "
+                               "no tested merge result"),
+    "prs_unread": ("read", "the open pull requests could not be listed: named, "
+                           "and asked again on the next tick"),
+    "check_author_unread": ("read", "who posted a check was not read"),
     "approval_unread": ("read", "the re-read after the write did not answer, or "
                                 "did not show the approval: unknown, tried again "
                                 "on the next tick"),

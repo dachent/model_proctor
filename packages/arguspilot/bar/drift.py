@@ -80,6 +80,14 @@ class Drift(NamedTuple):
                 "next_at": self.next_at}
 
 
+def page_key(reason):
+    """The key a page condition is opened under: one per code, ref and detail."""
+    import hashlib
+    digest = hashlib.sha256(("%s|%s|%s" % (reason.code, reason.subject,
+                                           reason.detail)).encode("utf-8"))
+    return "bvh:page:bar:%s:%s" % (reason.code, digest.hexdigest()[:16])
+
+
 def _stamp(seconds):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
 
@@ -246,7 +254,7 @@ class Reader:
                 self.first_at = now
             self.elapsed = max(0.0, now - self.first_at)
         for one in order:
-            key = "%s:%s:%s" % (one.code, one.subject, one.detail[:80])
+            key = page_key(one)
             if self._posted(key):
                 continue
             if self._page is not None:

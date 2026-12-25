@@ -117,6 +117,10 @@ def clean(name="a clean head", base_ref=BASE_REF, jobs=None, **over):
         "rulings": [],
         "texts": [],
         "check_authors": {},
+        "accounts": {"agent": ["agent-bot"], "owner": ["owner-acct"],
+                     "governor": ["gov-bot"]},
+        "merge_sha": None,
+        "mergeable": True,
         "commit_message": "a change",
         "pr_title": "a change",
         "pr_body": "",
@@ -190,8 +194,12 @@ class SceneHost:
         view = ifc.PrView("example/repo", int(number),
                           scene.get("head_ref") or "topic", head,
                           scene.get("base_ref") or BASE_REF, self.base_sha,
-                          scene.get("author") or "agent-bot", "open", True,
-                          None, tuple(one for one, _h in self._approved.values()),
+                          scene.get("author") or "agent-bot", "open",
+                          scene.get("mergeable", True),
+                          (self.head_sha if scene.get("merge_sha") == "head"
+                           else scene.get("merge_sha")),
+                          tuple(account for account, _h in self._approved.values())
+                          or tuple(scene.get("approvals") or ()),
                           tuple(scene.get("checks") or ()))
         return view
 
@@ -207,8 +215,18 @@ class SceneHost:
         if not out and self.scene.get("approvals"):
             for account in self.scene["approvals"]:
                 out.append((type("A", (), {"id": account})(),
-                            self.head_sha))
+                            self.scene.get("approved_at") or self.head_sha))
         return tuple(out)
+
+    def compare(self, base, head):
+        """The host's own answer: up to date, or behind, or unreadable."""
+        if self.scene.get("contains") == "unread":
+            raise ifc.InterfaceRefused("CodeHost", "compare",
+                                       ifc.ADAPTER_UNKNOWN, "down")
+        return ifc.Compare(base, head,
+                           up_to_date=bool(self.scene.get("contains", True)),
+                           ahead=0, behind=0 if self.scene.get("contains", True)
+                           else 7)
 
     def runs_for_commit(self, repo, sha):
         return [one for one in self.host.runs.values() if one.sha == sha]
@@ -304,8 +322,9 @@ def _absent(scene, key):
 
 def stores_for(scene, host):
     absent = scene.get("absent") or ()
-    accounts = {"agent": ("agent-bot",), "owner": ("owner-acct",),
-                "governor": ("gov-bot",)}
+    accounts = scene.get("accounts") or {
+        "agent": ("agent-bot",), "owner": ("owner-acct",),
+        "governor": ("gov-bot",)}
     return decision.Stores(
         diff=None if "diff" in absent else host.changed_paths,
         tested_tree=None if "tested_tree" in absent else (
@@ -328,7 +347,8 @@ def evaluate_scene(scene, injections=None):
     import admission
     host = SceneHost(scene, injections=injections)
     domains = stores_for(scene, host)
-    cfg = {"contains": scene.get("contains", True)}
+    contains = scene.get("contains", True)
+    cfg = {"contains": None if contains == "unread" else contains}
     read, bar, _unread, _stock = decision.read_all(host, host.number, domains,
                                                    cfg=cfg)
     if (scene.get("base_ref") or BASE_REF) == MAIN:
@@ -425,6 +445,11 @@ def CASES():
                         absent=["check_authors"]))
     out.append(red_case("no accounts were read", ("accounts_unread",),
                         absent=["accounts"]))
+    out.append(red_case("an account stands in two lists", ("account_ambiguous",),
+                        accounts={"agent": ["gov-bot"], "owner": ["gov-bot"],
+                                  "governor": ["gov-bot"]}))
+    out.append(red_case("the base is not read", ("contains_unread",),
+                        contains="unread"))
     out.append(red_case("the base moved", ("base_moved",), contains=False))
     out.append(red_case("a T3 path with no ruling", ("paths_unruled",),
                         diff_paths=["core/paths.py"]))
@@ -436,6 +461,16 @@ def CASES():
                         pr_body="fixes #12"))
     out.append(red_case("a check from another app", ("forged_status",),
                         check_authors={"governor-bar": "impostor"}))
+    out.append(red_case("the merge result is not computed", ("merge_pending",),
+                        base_ref=MAIN, expect_contains=True, merge_sha=None,
+                        mergeable=True))
+    out.append(red_case("the merge conflicts", ("merge_conflict",),
+                        base_ref=MAIN, expect_contains=True, merge_sha=None,
+                        mergeable=False))
+    out.append(red_case("a Jira smart commit", ("smart_commit",),
+                        commit_message="WK-12 #resolve"))
+    out.append(red_case("a skip mark in its other spelling", ("skip_ci",),
+                        pr_body="***NO_CI***"))
     out.append(red_case("the inventory is absent", ("inventory_missing",),
                         manifest=None))
 
@@ -462,21 +497,27 @@ def run_case(case, injections=None):
 
 
 def _twin(scene):
-    twin = dict(scene)
-    twin["name"] = scene.get("name", "") + ", its twin"
-    run = dict(scene.get("run") or {})
-    run["jobs"] = ["suites:success", "registry:success"]
-    run["status"] = "success"
-    twin["run"] = run
-    twin["runs"] = []
+    """The same scene with every fault put right: the build and every input."""
+    twin = clean(name=scene.get("name", "") + ", its twin",
+                 base_ref=scene.get("base_ref") or BASE_REF)
+    for key in ("head_ref", "author", "manifest", "python", "steps",
+                "commit_message", "pr_title", "pr_body"):
+        if key in scene:
+            twin[key] = scene[key]
+    twin["run"] = {"status": "success",
+                   "jobs": ["suites:success", "registry:success"],
+                   "started_at": "2026-12-24T10:00:00Z"}
+    twin["settings"] = {"required_approvals": ["present", "required: 1"]}
+    twin["approvals"] = ["gov-bot"]
+    twin["absent"] = []
     twin["contains"] = True
     twin["diff_paths"] = []
-    twin["commit_message"] = "a change"
-    twin["pr_title"] = "a change"
-    twin["pr_body"] = ""
     twin["check_authors"] = {}
-    twin["settings"] = {"required_approvals": ["present", "required: 1"]}
-    twin["absent"] = []
+    twin["trees"] = {}
+    twin["merge_sha"] = "head" if (twin.get("base_ref") == MAIN) else None
+    twin["mergeable"] = True
+    twin["expect_contains"] = False
+    twin.pop("ab_verdict", None)
     return twin
 
 
@@ -509,16 +550,29 @@ def _diff_only_the_build(left, right):
     return a == b and a_run == b_run and a_jobs != b_jobs
 
 
+BUILD_CODES = ("job_missing", "job_not_success")
+
+
+def _build_twin(scene):
+    """Only the build put right: the twin the plan names, one field changed."""
+    twin = dict(scene)
+    run = dict(scene.get("run") or {})
+    run["jobs"] = ["suites:success", "registry:success"]
+    run["status"] = "success"
+    twin["run"] = run
+    return twin
+
+
 def twin_diff(cases=None):
-    """The red case and its twin, compared field by field."""
+    """The build cases and their twins, compared field by field."""
     cases = tuple(cases or CASES())
     out = []
     for case in cases:
-        if not case.twin_of:
+        if not case.twin_of or (case.expect and case.expect[0] not in BUILD_CODES):
             continue
         out.append({"red": case.name,
                     "differs_in_the_build_only":
-                    _diff_only_the_build(case.scene, _twin(case.scene))})
+                    _diff_only_the_build(case.scene, _build_twin(case.scene))})
     return out
 
 
@@ -547,12 +601,12 @@ def trouble():
     one = run_case(Case(foreign["name"], (), foreign))
     out.append({"name": "foreign fields are read past",
                 "ok": one["approved"], "codes": one["codes"]})
-    moved = clean(name="an approval on a head that moved",
-                  moved_to="d" * 40)
-    one = run_case(Case(moved["name"], ("approval_of_another_head",), moved))
-    out.append({"name": "an approval of another head is not counted",
-                "ok": "approval_of_another_head" in one["codes"],
-                "codes": one["codes"]})
+    other = clean(name="an approval on another head", approved_at="d" * 40)
+    answer, _host = evaluate_scene(other)
+    notes = [one.code for one in getattr(answer.verdict, "notes", ())]
+    out.append({"name": "an approval of another head is a note, not a refusal",
+                "ok": "approval_of_another_head" in notes and answer.approved,
+                "codes": notes})
     return out
 
 
@@ -644,6 +698,15 @@ FAULTS = (
                        "run": {"status": "success",
                                "jobs": ["suites:success", "registry:success"],
                                "started_at": "2026-12-24T10:00:00Z"}}),
+    ("accounts_unread", {"absent": ["accounts"]}),
+    ("account_ambiguous", {"accounts": {"agent": ["gov-bot"],
+                                        "owner": ["gov-bot"],
+                                        "governor": ["gov-bot"]}}),
+    ("contains_unread", {"contains": "unread"}),
+    ("merge_pending", {"base_ref": MAIN, "expect_contains": True,
+                       "merge_sha": None, "mergeable": True}),
+    ("merge_conflict", {"base_ref": MAIN, "expect_contains": True,
+                        "merge_sha": None, "mergeable": False}),
     ("job_state_unknown", {"run": {"status": "success",
                                    "jobs": ["suites", "registry:success"],
                                    "started_at": "2026-12-24T10:00:00Z"}}),

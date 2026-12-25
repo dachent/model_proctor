@@ -12,6 +12,7 @@ is the CFG-2 outcome (the rule can be met by an account the agent profile can
 use), `owner_override` is the plan's 'override by <account>, actor unknown'.
 """
 import os
+import re
 import sys
 from typing import NamedTuple
 
@@ -22,6 +23,7 @@ if _CORE not in sys.path:
     sys.path.insert(0, _CORE)
 
 import decisions  # noqa: E402
+import tier as tier_module  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import inventory as inventory_module  # noqa: E402
 import refusal  # noqa: E402
@@ -30,19 +32,32 @@ INTERFACE = "Evaluator"
 
 #: The controls this module is the live implementation of (CTL-1).
 CONTROLS = ("ctl-mrg-1-required-jobs",)
-#: Path classes whose diff needs a ruling naming the file (CTL-3, plan 3.3).
-T3_PATHS = (
-    ".github/**", "docs/baseline/**", "docs/controls/**", "docs/steps/**",
-    "core/interfaces.py", "core/contract_suite.py", "core/outbound_gate.py",
-    "core/state_schema.py", "core/paths.py", "core/decisions.py",
-    "core/grant_register.py", "core/interface_freeze.py",
-    "harnesses/kimi-code/hooks/**", "scripts/install.py",
-    "packages/arguspilot/bar/**",
-)
 TIERS = ("T0", "T1", "T2", "T3")
-SKIP_MARKS = ("[skip ci]", "[ci skip]", "[no ci]", "[skip actions]")
-DONE_MARKS = ("#done", "#close", "#wontfix")
-SMART_MARKS = ("fixes #", "closes #", "resolves #")
+#: One table of the marks that act, each with the page that documents it. Words,
+#: not letters: `this prefix #12` is a sentence, not a link.
+MARKERS = (
+    ("smart_commit",
+     re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+"
+                r"(?:(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+|"
+                r"https?://[^\s]+/issues/)?#\d+|"
+                r"https?://[^\s]+/issues/\d+)", re.IGNORECASE),
+     "GitHub: linking a pull request to an issue (keywords close/closes/closed, "
+     "fix/fixes/fixed, resolve/resolves/resolved, with a colon, a repository or "
+     "an address before the number)"),
+    ("smart_commit",
+     re.compile(r"\b[A-Z][A-Z0-9]+-\d+\s+#(?:comment|time|[A-Za-z][A-Za-z0-9_-]+)"
+                r"\b"),
+     "Jira: processing smart commits (KEY-1 #<transition>, #comment, #time)"),
+    ("skip_ci", re.compile(r"\[skip[ -]ci\]|\[ci[ -]skip\]|\[no[ -]ci\]|"
+                           r"\[skip[ -]actions\]|\*\*\*NO_CI\*\*\*|"
+                           r"\bskip-checks\s*:\s*true\b", re.IGNORECASE),
+     "GitHub Actions: skipping workflow runs ([skip ci], [skip-ci], ***NO_CI***, "
+     "skip-checks: true)"),
+    ("done_marker", re.compile(r"(?<![A-Za-z0-9_])#(?:done|close|wontfix)\b",
+                               re.IGNORECASE),
+     "the plan's closure markers (#done, #close, #wontfix): a transition is not a "
+     "merge decision"),
+)
 CHECK_NAME = "governor-bar"
 #: "Not given" is not "read and empty": the inputs are compared against this.
 UNSET = object()
@@ -103,17 +118,19 @@ def job_states(jobs):
 
 
 def tier_of(paths):
-    """The tier the diff reaches, from the one path table this step owns.
+    """The tier the diff reaches, from S8's one classifier (`tier._path_tier`).
 
-    SEAM: `packages/arguspilot/tier.py` (S8) holds the tier classifier, and this
-    function becomes `tier.merge(...)` when both are in one tree; until then it
-    is the only place `T3_PATHS` is read, so that change is one function.
+    An unknown answer is T3 (`tier.TIERS`' rule: an unknown value is T3 for that
+    row), so a path the classifier cannot read is never a low tier.
     """
+    best = None
     for path in paths or ():
-        for pattern in T3_PATHS:
-            if decisions.in_scope(str(path), [pattern]):
-                return "T3"
-    return None
+        one = tier_module._path_tier(str(path))
+        if one == "unknown":
+            return "T3"
+        if best is None or tier_module.TIER_RANK[one] > tier_module.TIER_RANK[best]:
+            best = one
+    return best
 
 
 def reached_tier(paths):
@@ -122,7 +139,7 @@ def reached_tier(paths):
 
 
 def _ruled(paths, rulings):
-    """The paths that reach a T3 class and no ruling's scope covers."""
+    """The paths that reach T3 and no ruling's scope covers."""
     out = []
     scopes = []
     for one in rulings or ():
@@ -133,9 +150,7 @@ def _ruled(paths, rulings):
             scope = [scope]
         scopes.append(list(scope or ()))
     for path in paths or ():
-        hit = [pattern for pattern in T3_PATHS
-               if decisions.in_scope(str(path), [pattern])]
-        if not hit:
+        if tier_module._path_tier(str(path)) != "T3":
             continue
         if any(decisions.in_scope(str(path), scope) for scope in scopes if scope):
             continue
@@ -207,6 +222,8 @@ def evaluate(read, cfg=None):
     if cfg.get("accounts_given") is False:
         log.add("accounts_unread", "the project",
                 "no accounts were handed in: whose approval counts is unknown")
+    for one in cfg.get("account_problems") or ():
+        log.add(one.code, one.subject, one.detail)
     agents = tuple(str(one) for one in cfg.get("agent_accounts") or ())
     owners = tuple(str(one) for one in cfg.get("owner_accounts") or ())
     counted, agent_votes, owner_votes, seen = [], [], [], set()
@@ -219,9 +236,9 @@ def evaluate(read, cfg=None):
                     "cannot count it")
             continue
         if head != pr.head_sha:
-            log.add("approval_of_another_head", one.author_id,
-                    "given at %s, the head is %s" % (head[:12],
-                                                     (pr.head_sha or "")[:12]))
+            notes.append(refusal.make("approval_of_another_head", one.author_id,
+                                      "given at %s, the head is %s: not counted"
+                                      % (head[:12], (pr.head_sha or "")[:12])))
             continue
         if (one.author_id, head) in seen:
             continue
@@ -305,11 +322,21 @@ def evaluate(read, cfg=None):
             elif not same:
                 log.add("tree_not_tested", pr.merge_sha[:12],
                         "the merge result is not the tested head's tree")
+    elif cfg.get("contains", UNSET) in (UNSET, None):
+        log.add("contains_unread", pr.base_ref,
+                "whether the head contains its base was not read")
     elif cfg.get("contains") is False:
         log.add("base_moved", pr.base_ref,
                 "the head no longer contains the base it would merge into")
     # A merge result on another tree than the head was tested on is never the
     # tested tree, whatever mode this PR is (MRG-3).
+    if not pr.merge_sha and cfg.get("expect_contains"):
+        if pr.mergeable is False:
+            log.add("merge_conflict", "PR %s" % pr.number,
+                    "the host states the merge conflicts")
+        else:
+            log.add("merge_pending", "PR %s" % pr.number,
+                    "the host states no merge result yet")
     if pr.merge_sha and not cfg.get("expect_contains"):
         head_tree = read.tree_of(pr.head_sha)
         merge_tree = read.tree_of(pr.merge_sha)
@@ -362,16 +389,10 @@ def evaluate(read, cfg=None):
                 "the head's commit message, title and body were not read")
         texts = ()
     for source, text in list(texts or ()):
-        lowered = str(text or "").lower()
-        for mark in SKIP_MARKS:
-            if mark in lowered:
-                log.add("skip_ci", str(source), mark)
-        for mark in DONE_MARKS:
-            if mark in lowered:
-                log.add("done_marker", str(source), mark)
-        for mark in SMART_MARKS:
-            if mark in lowered:
-                log.add("smart_commit", str(source), mark)
+        for code, pattern, _docs in MARKERS:
+            for found in set(match.group(0) for match in
+                             pattern.finditer(str(text or ""))):
+                log.add(code, str(source), "%r (%s)" % (found, _docs))
     checks.append("text")
 
     # -- a check carrying the governor's name from another app ------------

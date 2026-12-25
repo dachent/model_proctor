@@ -33,6 +33,8 @@ import inventory as inventory_module  # noqa: E402
 import refusal  # noqa: E402
 
 INTERFACE = "Decide"
+#: "Not given" and "not read" are one value the verdict refuses by name.
+UNSET = evaluator.UNSET
 #: The controls this module is the live implementation of (CTL-1).
 CONTROLS = ("ctl-cfg-2-every-input-read",)
 
@@ -94,13 +96,72 @@ def _call(reader, *args):
     return value, ""
 
 
+LISTS = ("agent", "owner", "governor")
+
+
 def _accounts(stores):
+    """(mapping, why, problems): given only when the reader answered a full map."""
     value, why = _call(stores.accounts)
     if value is None:
-        return {}, why
+        return {}, why or "not given", ()
     if not isinstance(value, dict):
-        return {}, "the accounts are not a mapping"
-    return value, ""
+        return {}, "the accounts are not a mapping", ()
+    problems, seen = [], {}
+    for name in LISTS:
+        listed = value.get(name)
+        if not isinstance(listed, (list, tuple)) or not listed:
+            problems.append(refusal.make("accounts_unread", name,
+                                         "the project's %r list is absent" % name))
+            continue
+        for account in listed:
+            text = str(getattr(account, "id", account))
+            if text in seen:
+                if seen[text] != name and not any(
+                        one.code == "account_ambiguous" and one.subject == text
+                        for one in problems):
+                    problems.append(refusal.make(
+                        "account_ambiguous", text,
+                        "in the %r list and in the %r list" % (seen[text], name)))
+                continue
+            seen[text] = name
+    return value, "", tuple(problems)
+
+
+def _contains(host, pr, want_tree):
+    """Does the head contain its base? Read it, or say it was not read."""
+    if want_tree:
+        return decision_tree(host, pr)
+    reader = getattr(host, "compare", None)
+    if not callable(reader):
+        return UNSET
+    try:
+        answer = reader(pr.base_ref, pr.head_sha)
+    except Exception:                              # noqa: BLE001 - not read
+        return UNSET
+    return bool(getattr(answer, "up_to_date", UNSET)) if answer is not None \
+        else UNSET
+
+
+def decision_tree(host, pr):
+    """The admission's contains is the tree test; `None` means "not read"."""
+    tested = getattr(host, "tree_of", None)
+    if not callable(tested):
+        return UNSET
+    try:
+        return tested(pr.head_sha) == tested(pr.base_sha) if pr.base_sha else UNSET
+    except Exception:                              # noqa: BLE001 - not read
+        return UNSET
+
+
+def _check_authors(host, pr):
+    """Who posted the checks on this head, as the host states it."""
+    reader = getattr(host, "check_authors", None)
+    if not callable(reader):
+        return None
+    try:
+        return dict(reader(pr.head_sha) or {})
+    except Exception:                              # noqa: BLE001 - not read
+        return None
 
 
 def read_all(host, number, stores=None, *, cfg=None):
@@ -136,11 +197,17 @@ def read_all(host, number, stores=None, *, cfg=None):
             bar["receipts"] = (lambda _pr, _found=tuple(receipts): _found)
         else:
             unread.append("receipts: %s" % why)
-        authors, why = _call(stores.check_authors, pr)
+        authors = None
+        if stores.check_authors is not None:
+            authors, why = _call(stores.check_authors, pr)
+            if authors is None:
+                unread.append("check_authors: %s" % why)
+        else:
+            authors = _check_authors(host, pr)
+            if authors is None:
+                unread.append("check_authors: the host states none")
         if authors is not None:
             bar["check_authors"] = dict(authors)
-        else:
-            unread.append("check_authors: %s" % why)
         texts, why = _call(stores.texts, pr)
         if texts is not None:
             bar["texts"] = tuple(texts)
@@ -148,15 +215,21 @@ def read_all(host, number, stores=None, *, cfg=None):
             unread.append("texts: %s" % why)
     rulings, why = _call(stores.rulings)
     bar["rulings"] = tuple(rulings or ()) if rulings is not None else ()
-    accounts, why_accounts = _accounts(stores)
-    bar["accounts_given"] = stores.accounts is not None
+    accounts, why_accounts, account_problems = _accounts(stores)
+    bar["accounts_given"] = why_accounts == "" and bool(accounts)
+    bar["account_problems"] = account_problems
     bar["agent_accounts"] = tuple(accounts.get("agent") or ())
     bar["owner_accounts"] = tuple(accounts.get("owner") or ())
     bar["governor_accounts"] = tuple(accounts.get("governor") or ())
-    bar["contains"] = cfg.get("contains", True)
+    read_contains = _contains(host, pr, bool(stores.expected_contains)) \
+        if pr is not None else UNSET
     bar["expect_contains"] = bool(stores.expected_contains)
     bar["check_name"] = cfg.get("check_name", evaluator.CHECK_NAME)
     bar.update(cfg)
+    # the host's own answer wins: a caller's `contains` is never a default that
+    # says yes, and `None` is "not read"
+    bar["contains"] = read_contains \
+        if cfg.get("contains", UNSET) in (UNSET, None) else cfg["contains"]
     return read, bar, tuple(unread), stock
 
 

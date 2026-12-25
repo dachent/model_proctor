@@ -541,7 +541,10 @@ class Governor:
             import bar_hook
             hook = bar_hook.build(self.config, host=self.code_host,
                                   writer=self.writer(), state_root=self.state,
-                                  gate=self.gate())
+                                  gate=self.gate(), page=self._bar_page(),
+                                  posted=self._bar_posted(),
+                                  conn=self._store().connection(),
+                                  ledger=self._ledger)
             if hook is not None:
                 gov.register("bar", hook.tick)
                 call = hook.tick
@@ -549,6 +552,25 @@ class Governor:
             return {"state": "absent"}
         out = call(self, report, now=report.at)
         return out if isinstance(out, dict) else {"state": "called"}
+
+    def _bar_page(self):
+        """The governor's own page path: one comment per condition, read back."""
+        if not self.page_ticket:
+            return None
+
+        def page(reason, key):
+            return pages.page(self._store(), self._store().connection(),
+                              self.writer(), self.tracker,
+                              ticket=self.page_ticket, key=key,
+                              code=reason.code, text=reason.text(),
+                              state_root=self.state)
+        return page
+
+    def _bar_posted(self):
+        def posted(key):
+            return pages.posted(self._store().connection(),
+                                "page:%s" % key) is not None
+        return posted
 
     def _sweep(self):
         try:
