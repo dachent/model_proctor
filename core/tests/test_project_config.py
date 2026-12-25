@@ -378,10 +378,12 @@ class Schema(_Base):
                 self.assertIn("unknown key at", str(self.refused(config)))
 
     def test_an_unknown_key_in_the_publish_policy_is_refused(self):
+        # G4: the path and the rule, never the unknown key's text
         config = valid()
         config["data_policy"]["publish"]["threads"] = 2
         error = self.refused(config, code=ifc.POLICY_REFUSED)
-        self.assertIn("threads", str(error))
+        self.assertIn("data_policy", str(error))
+        self.assertNotIn("threads", str(error))
 
     def test_an_object_of_the_wrong_type_says_so(self):
         for name in ("tracker", "policy", "settings"):
@@ -557,6 +559,7 @@ class Policy(_Base):
         config["data_policy"]["publish_everywhere"] = True
         error = self.refused(config, code=ifc.POLICY_REFUSED)
         self.assertIn("unknown_key", str(error))
+        self.assertNotIn("publish_everywhere", str(error))
 
     def test_an_unwired_scan_is_refused(self):
         config = valid()
@@ -986,6 +989,62 @@ class ThirdConfig(unittest.TestCase):
                 config["plan_home"]["allowed_authors"] = [author]
                 self.assertEqual(project_config.validate(config)["plan_home"]
                                  ["allowed_authors"], (author,))
+
+
+class LeadRoundConfig(unittest.TestCase):
+    """The lead's round: G3, G4 and G5."""
+
+    def test_g3_a_whole_word_is_a_credential_but_a_longer_one_is_not(self):
+        honest = ("git log --author=me@x.invalid", "--authority=owner",
+                  "--token-file=notes.txt", "--password-file p.txt",
+                  "sha256:" + "a" * 64)
+        for value in honest:
+            with self.subTest(honest=value):
+                config = valid()
+                config["verification"]["trusted_commands"] = [["make", value]]
+                project_config.validate(config)
+        secret = ("--auth-token=x", "--authToken x", "--password x",
+                  "--apikey=abc", "--access-key=abc", "--client-secret=abc",
+                  "--credential=x")
+        for value in secret:
+            with self.subTest(secret=value):
+                config = valid()
+                config["verification"]["trusted_commands"] = [["make", value]]
+                with self.assertRaises(ifc.InterfaceRefused):
+                    project_config.validate(config)
+
+    def test_g4_no_refusal_quotes_a_value(self):
+        cases = []
+        selection = valid()
+        selection["selection"] = {"keys": ["not a key "]}
+        cases.append(("selection.keys", selection))
+        scan_name = valid()
+        scan_name["data_policy"]["scan"] = "secret-engine/v9"
+        cases.append(("data_policy.scan", scan_name))
+        surface = valid()
+        surface["data_policy"]["publish"] = {"surfaces": ["everything"]}
+        cases.append(("publish.surfaces", surface))
+        for name, config in cases:
+            with self.subTest(field=name):
+                with self.assertRaises(ifc.InterfaceRefused) as ctx:
+                    project_config.validate(config)
+                message = str(ctx.exception)
+                self.assertNotIn("secret-engine/v9", message)
+                self.assertNotIn("everything", message)
+                self.assertNotIn("not a key", message)
+
+    def test_g5_a_branch_name_carries_no_space(self):
+        for branch in ("my main", " main", "main "):
+            with self.subTest(branch=branch):
+                config = valid()
+                config["code"]["default_branch"] = branch
+                self.assertIn("code.default_branch", str(self.refused(config)))
+
+    def refused(self, config, code=ifc.SCHEMA_REFUSED):
+        with self.assertRaises(ifc.InterfaceRefused) as ctx:
+            project_config.validate(config)
+        return ctx.exception
+
 
 if __name__ == "__main__":
     unittest.main()

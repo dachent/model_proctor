@@ -78,6 +78,9 @@ UNUSABLE_KEY = "unusable_key"
 
 KNOWN_REASONS = (UNREADABLE, UNUSABLE_KEY, BLOCKER_UNKNOWN, BLOCKER_NOT_READ,
                  SELECTED_KEY_MISSING, READ_FAULT)
+# G1: a row says where it came from, and only a board row or a keys selection
+# can ever be ready
+SOURCES = ("board", "selected", "offboard")
 CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 ZERO_WIDTH = re.compile("[\u200b\u200c\u200d\u2060\ufeff]")
 # A state is kept whole for comparing; only a text this long is not a state.
@@ -209,7 +212,7 @@ def digest_of(read):
 
 
 # -- the one door -----------------------------------------------------------
-def normalise(raw, kind, asked=None):
+def normalise(raw, kind, asked=None, source="board"):
     """The only ticket form. Returns (row, reason) — `reason` is a scan fault.
 
     A row always carries `key`, `state` and `dependencies`; one that cannot be
@@ -221,22 +224,21 @@ def normalise(raw, kind, asked=None):
     key = getattr(raw, "key", None)
     if asked is not None and key != asked:
         return {"key": asked, "state": None, "dependencies": [],
-                "reason": UNREADABLE,
-                "cause": "the tracker answered with another ticket"},\
-            None
+                "source": source, "reason": UNREADABLE,
+                "cause": "the tracker answered with another ticket"}, None
     if not project_config.key_ok(kind, key):
         # a key nobody can name stops a board read; for a single read the asked
         # key is the subject and only the answer is at fault
         if asked is not None:
             return {"key": asked, "state": None, "dependencies": [],
-                    "reason": UNREADABLE,
+                    "source": source, "reason": UNREADABLE,
                     "cause": "the tracker answered with a key of the wrong "
                              "shape"}, None
         return {"key": printable(key), "state": None, "dependencies": [],
-                "reason": UNUSABLE_KEY,
-                "cause": "the key is not a key of a %r tracker" % (kind,)},\
+                "source": source, "reason": UNUSABLE_KEY,
+                "cause": "the key is not a key of a %r tracker" % (kind,)}, \
             UNUSABLE_KEY
-    row = {"key": key, "state": None, "dependencies": []}
+    row = {"key": key, "state": None, "dependencies": [], "source": source}
     state = getattr(raw, "state", None)
     if isinstance(state, str) and (CONTROL.search(state) or
                                    ZERO_WIDTH.search(state) or
@@ -387,40 +389,44 @@ def scan(adapter, config, *, page_size=PAGE_SIZE, max_pages=MAX_PAGES,
     for position, key in enumerate(wanted):
         if position >= wait:
             offboard[key] = {"key": key, "state": None, "dependencies": [],
-                             "reason": BLOCKER_NOT_READ,
+                             "source": "offboard", "reason": BLOCKER_NOT_READ,
                              "cause": "the scan's bound was reached"}
             continue
-        offboard[key] = _read_one(adapter, key, kind, missing=BLOCKER_UNKNOWN)
+        offboard[key] = _read_one(adapter, key, kind, missing=BLOCKER_UNKNOWN,
+                                  source="offboard")
     selected = {}
     if name == "keys":
         for key in value:
             if key in on_board:
                 continue
             selected[key] = _read_one(adapter, key, kind,
-                                      missing=SELECTED_KEY_MISSING)
+                                      missing=SELECTED_KEY_MISSING,
+                                      source="selected")
     return Read(kind=kind, statuses=statuses, selection=selection,
                 tickets=board, offboard=offboard, selected=selected,
                 pages=pages, board_reads=agreeing)
 
 
-def _read_one(adapter, key, kind, missing):
+def _read_one(adapter, key, kind, missing, source="offboard"):
     """One ticket read singly, through the same door, with its own cause."""
     try:
         raw = adapter.read_ticket(key)
     except ifc.InterfaceRefused as exc:
         return {"key": key, "state": None, "dependencies": [],
-                "reason": READ_FAULT, "cause": safe(str(exc))}
+                "source": source, "reason": READ_FAULT, "cause": safe(str(exc))}
     except Exception as exc:
         # a timeout is a timeout, not a missing ticket
         return {"key": key, "state": None, "dependencies": [],
-                "reason": READ_FAULT,
+                "source": source, "reason": READ_FAULT,
                 "cause": safe("%s: %s" % (type(exc).__name__, exc))}
     if raw is None:
         return {"key": key, "state": None, "dependencies": [],
-                "reason": missing, "cause": "the tracker has no such ticket"}
-    row, shape = normalise(raw, kind, asked=key)
+                "source": source, "reason": missing,
+                "cause": "the tracker has no such ticket"}
+    row, shape = normalise(raw, kind, asked=key, source=source)
     if row is None or row.get("reason") is not None:
-        return dict(row or {"key": key, "state": None, "dependencies": []},
+        return dict(row or {"key": key, "state": None, "dependencies": [],
+                            "source": source},
                     reason=UNREADABLE,
                     cause=(row or {}).get("cause") or "the answer is not a "
                                                       "ticket")
@@ -439,9 +445,10 @@ def _rows_by_key(read):
     return out
 
 
-def _blockers(rows):
+def _blockers(rows, done):
+    """{key: {blocker}}: a finished ticket's own links are no edges (G2)."""
     return {key: set(row.get("dependencies") or ()) for key, row in rows.items()
-            if row.get("reason") is None}
+            if row.get("reason") is None and row.get("state") not in done}
 
 
 def _cycles(blockers):
@@ -530,7 +537,7 @@ def judge(read, *, ledger_states=None):
     rows = _rows_by_key(read)
     keys_selection = read.selection.get("keys")
     selected = set(keys_selection) if keys_selection is not None else None
-    blockers = _blockers(rows)
+    blockers = _blockers(rows, done)
     dependents = _dependents(blockers)
     members, downstream = {}, {}
     for cycle in _cycles(blockers):
@@ -569,7 +576,10 @@ def judge(read, *, ledger_states=None):
             blocked.append({"key": key, "reason": CYCLE, "blocker": None,
                             "cycle": downstream[key], "state": row.get("state")})
             continue
-        if selected is not None and key not in selected:
+        source = row.get("source")
+        if source == "offboard" or (selected is not None and
+                                    key not in selected):
+            # a ticket read only because it blocks somebody is never offered
             blocked.append({"key": key, "reason": NOT_SELECTED, "blocker": None,
                             "state": row.get("state")})
             continue
@@ -695,14 +705,17 @@ def _read_row(row, kind, where):
     if not isinstance(row, dict):
         _refuse_read("%s: every ticket is an object" % where)
     extra = sorted(set(row) - {"key", "state", "dependencies", "reason",
-                               "cause"})
+                               "cause", "source"})
     if extra:
         _refuse_read("%s: unknown key at tickets" % where)
+    if row.get("source") not in SOURCES:
+        # G1: a row says where it came from; the digest covers it
+        _refuse_read("%s: the row does not say where it came from" % where)
     key = row.get("key")
     if not project_config.key_ok(kind, key):
         if row.get("reason") == UNUSABLE_KEY:
             return {"key": printable(key), "state": None, "dependencies": [],
-                    "reason": UNUSABLE_KEY,
+                    "source": row.get("source"), "reason": UNUSABLE_KEY,
                     "cause": "the key is not a key of a %r tracker" % (kind,)}
         _refuse_read("%s: a key of the wrong shape" % where)
     deps = row.get("dependencies", [])
@@ -710,7 +723,8 @@ def _read_row(row, kind, where):
                                          for dep in deps):
         return {"key": key, "state": row.get("state") if isinstance(
             row.get("state"), str) else None, "dependencies": [],
-            "reason": UNREADABLE, "cause": "a link list nobody can read"}
+            "source": row.get("source"), "reason": UNREADABLE,
+            "cause": "a link list nobody can read"}
     state = row.get("state")
     if state is not None and (not isinstance(state, str) or
                               len(state) > MAX_STATE or CONTROL.search(state)
@@ -718,11 +732,13 @@ def _read_row(row, kind, where):
                               any(0xD800 <= ord(char) <= 0xDFFF
                                   for char in state)):
         return {"key": key, "state": None, "dependencies": sorted(set(deps)),
-                "reason": UNREADABLE, "cause": "its state is not a text"}
+                "source": row.get("source"), "reason": UNREADABLE,
+                "cause": "its state is not a text"}
     reason = row.get("reason")
     if reason is not None and reason not in KNOWN_REASONS:
         _refuse_read("%s: a reason nobody defined" % where)
-    out = {"key": key, "state": state, "dependencies": sorted(set(deps))}
+    out = {"key": key, "state": state, "dependencies": sorted(set(deps)),
+           "source": row.get("source")}
     if reason is not None:
         out["reason"] = reason
         out["cause"] = row.get("cause")
@@ -789,6 +805,9 @@ def read_from(document):
                 _refuse_read("%s[%d]: a ticket is an object" % (name, position))
             checked = _read_row(dict(row, key=key), kind,
                                 "%s[%d]" % (name, position))
+            if checked.get("source") != name:
+                _refuse_read("%s[%d]: says it came from somewhere else"
+                             % (name, position))
             value[key] = checked
     faults = document.get("faults") or []
     if not isinstance(faults, list) or any(

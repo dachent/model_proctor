@@ -631,6 +631,10 @@ class Concurrency(_Store):
         self.assertEqual(len(self.events()), 2)
 
 
+SEEDS = 20261224
+MORE_SEEDS = tuple(range(101, 121))
+
+
 class Property(unittest.TestCase):
     """Q7: 1,000 boards through scan, judge, read_from and the handler."""
 
@@ -652,12 +656,27 @@ class Property(unittest.TestCase):
                     links[key] = [away if one == dep else one
                                   for one in links[key]]
                     offboard[away] = rng.choice(["DONE", "CODING", "odd"])
+        # G2: a ring with a finished member, now and then
+        if size >= 3 and rng.random() < 0.25:
+            ring = rng.sample(keys, 3)
+            links[ring[0]] = [ring[1]]
+            links[ring[1]] = [ring[2]]
+            links[ring[2]] = [ring[0]]
+            states[ring[1]] = "DONE"
+        # G1: a blocker of another selection, still in work
+        if size >= 1 and rng.random() < 0.35:
+            away = "X-%d" % (size + 1)
+            links[keys[0]] = [away]
+            offboard[away] = rng.choice(["CODING", "CODING", "DONE"])
+        # an epic selection and a keys selection are exclusive: the config
+        # carries one, and the plain calculation has to read the same one
+        epic = bool(keys) and rng.random() < 0.25
         selected = [key for key in keys if rng.random() < 0.6]
         missing = [key for key in self.KEYS[size:] if rng.random() < 0.4]
-        selection = selected + missing
-        if not selection and keys and rng.random() < 0.5:
+        selection = [] if epic else selected + missing
+        if not selection and keys and not epic and rng.random() < 0.5:
             selection = [keys[0]]
-        return {"keys": keys, "states": states, "links": links,
+        return {"keys": keys, "states": states, "links": links, "epic": epic,
                 "unreadable": unreadable, "offboard": offboard,
                 "selection": selection,
                 "ledger": {key: rng.choice(["DONE", "CODING"])
@@ -730,8 +749,12 @@ class Property(unittest.TestCase):
 
     def plain(self, scenario):
         """A second calculation: reachability, then a transitive block."""
+        epic = scenario["epic"] or not scenario["selection"]
         keys = [key for key in scenario["keys"]
-                if key not in scenario["unreadable"]]
+                if key not in scenario["unreadable"]
+                and not (epic and scenario["states"].get(key) == "DONE")]
+        done_keys = {key for key in scenario["keys"]
+                     if scenario["states"].get(key) == "DONE"}
         workable, done = ("CODING",), ("DONE",)
         states = dict(scenario["states"])
         for key in scenario["unreadable"]:
@@ -747,7 +770,9 @@ class Property(unittest.TestCase):
                 states[key] = one.state
             else:
                 states[key] = None
-        links = {key: list(scenario["links"][key]) for key in keys}
+        # G2: a finished ticket waits for nobody
+        links = {key: [] if scenario["states"].get(key) == "DONE" else
+                 list(scenario["links"][key]) for key in keys}
 
         def reachable(start):
             seen, stack = set(), list(links.get(start, ()))
@@ -771,12 +796,13 @@ class Property(unittest.TestCase):
                     blocked_by_cycle.add(key)
                     changed = True
         ready = []
-        chosen = set(scenario["selection"])
+        chosen = None if epic else set(scenario["selection"])
         for key in keys:
-            # an empty selection is an epic or milestone one: every ticket counts
+            # G1: an epic selection takes the board's own rows; a keys selection
+            # takes the keys it names; a blocker read singly is never offered
             if key in blocked_by_cycle:
                 continue
-            if chosen and key not in chosen:
+            if chosen is not None and key not in chosen:
                 continue
             if states.get(key) not in workable:
                 continue
@@ -785,15 +811,74 @@ class Property(unittest.TestCase):
                    for dep in links.get(key, ())):
                 continue
             ready.append(key)
-        for key in scenario["selection"]:
-            if key in keys:
-                continue
-            if states.get(key) in workable:
-                ready.append(key)
+        if not epic:
+            for key in scenario["selection"]:
+                if key in keys or key in scenario["unreadable"]:
+                    continue
+                if states.get(key) in workable:
+                    ready.append(key)
         return ready
 
+    def check_board(self, case, rng, commands=None, number=0):
+        """One random board through scan, judge, read_from and the handler."""
+        scenario = self.scenario(rng)
+        body = {"schema": "bvh.project-config/v1",
+                "project_id": "proj-fixture",
+                "tracker": {"kind": "fixture",
+                            "statuses": {"workable": ["CODING"],
+                                         "done": ["DONE"],
+                                         "held": ["BLOCKED"]}},
+                "code": {"host": "fixture-host"},
+                "selection": {"epic": "E-1"} if (scenario["epic"] or not
+                                                 scenario["selection"]) else
+                {"keys": scenario["selection"]},
+                "plan_home": {"kind": "comment"},
+                "verification": {"trusted_commands": [["make"]]},
+                "settings": {"release_refs": []}, "policy": {},
+                "data_policy": {"scan": "secret-engine/v1",
+                                "fail_closed": True}}
+        config = project_config.validate(body)
+        read = readiness.scan(self.adapter(scenario, rng), config,
+                              page_size=scenario["page_size"])
+        again = readiness.read_from(read.as_dict())
+        case.assertEqual(again.digest, read.digest, number)
+        answer = readiness.judge(read, ledger_states=scenario["ledger"])
+        if read.faults:
+            case.assertEqual(answer.status, "BLOCKED", number)
+        else:
+            plain = self.plain(scenario)
+            case.assertEqual(sorted(answer.keys()), sorted(set(plain)), number)
+            case.assertTrue(not scenario["selection"] or all(
+                one in scenario["selection"] for one in answer.keys()), number)
+            seen = [one["key"] for one in answer.ready] + \
+                [one["key"] for one in answer.blocked]
+            case.assertEqual(len(seen), len(set(seen)), number)
+            for key in scenario["selection"]:
+                if key in scenario["keys"]:
+                    case.assertIn(key, seen, (number, key))
+        other = readiness.scan(self.adapter(scenario, rng), config,
+                               page_size=scenario["other_size"])
+        second = readiness.judge(other, ledger_states=scenario["ledger"])
+        case.assertEqual(sorted(second.keys()), sorted(answer.keys()), number)
+        # Q7: the same answer for any order, order included (a fault names
+        # its page, and that page depends on the page size)
+        if not read.faults and not other.faults:
+            case.assertEqual(second.as_dict()["blocked"],
+                             answer.as_dict()["blocked"], number)
+            case.assertEqual(second.as_dict()["ready"],
+                             answer.as_dict()["ready"], number)
+        if commands is not None:
+            request = ifc.StateRequest(
+                request_id="%020d-p%d" % (number + 1, number), sid="sid-pln",
+                verb="readiness_scan", register_revision=0,
+                payload={"project_id": "proj-fixture", "read": read.as_dict()},
+                requested_at="2026-12-24T00:00:00")
+            recorded = commands.apply(request)
+            case.assertTrue(recorded.ok, (number, recorded.code))
+        return answer
+
     def test_a_thousand_boards_through_the_whole_way(self):
-        rng = random.Random(20261224)
+        rng = random.Random(SEEDS)
         started = time.time()
         root = Path(tempfile.mkdtemp(prefix="rd-"))
         self.addCleanup(shutil.rmtree, root, True)
@@ -809,63 +894,9 @@ class Property(unittest.TestCase):
         commands._conn.execute("PRAGMA journal_mode=MEMORY")
         self.addCleanup(commands.close)
         for number in range(1000):
-            scenario = self.scenario(rng)
-            body = {"schema": "bvh.project-config/v1",
-                    "project_id": "proj-fixture",
-                    "tracker": {"kind": "fixture",
-                                "statuses": {"workable": ["CODING"],
-                                             "done": ["DONE"],
-                                             "held": ["BLOCKED"]}},
-                    "code": {"host": "fixture-host"},
-                    "selection": {"keys": scenario["selection"]} if
-                    scenario["selection"] else {"epic": "E-1"},
-                    "plan_home": {"kind": "comment"},
-                    "verification": {"trusted_commands": [["make"]]},
-                    "settings": {"release_refs": []}, "policy": {},
-                    "data_policy": {"scan": "secret-engine/v1",
-                                    "fail_closed": True}}
-            config = project_config.validate(body)
-            read = readiness.scan(self.adapter(scenario, rng), config,
-                                  page_size=scenario["page_size"])
-            again = readiness.read_from(read.as_dict())
-            self.assertEqual(again.digest, read.digest, number)
-            answer = readiness.judge(read, ledger_states=scenario["ledger"])
-            if read.faults:
-                self.assertEqual(answer.status, "BLOCKED", number)
-            else:
-                plain = self.plain(scenario)
-                self.assertEqual(sorted(answer.keys()), sorted(set(plain)),
-                                 number)
-                self.assertTrue(not scenario["selection"] or all(
-                    one in scenario["selection"] for one in answer.keys()),
-                    number)
-                seen = [one["key"] for one in answer.ready] + \
-                    [one["key"] for one in answer.blocked]
-                self.assertEqual(len(seen), len(set(seen)), number)
-                for key in scenario["selection"]:
-                    if key in scenario["keys"]:
-                        self.assertIn(key, seen, (number, key))
-            other = readiness.scan(self.adapter(scenario, rng), config,
-                                   page_size=scenario["other_size"])
-            second = readiness.judge(other, ledger_states=scenario["ledger"])
-            self.assertEqual(sorted(second.keys()), sorted(answer.keys()),
-                             number)
-            # Q7: the same answer for any order, order included (a fault names
-            # its page, and that page depends on the page size)
-            if not read.faults and not other.faults:
-                self.assertEqual(second.as_dict()["blocked"],
-                                 answer.as_dict()["blocked"], number)
-                self.assertEqual(second.as_dict()["ready"],
-                                 answer.as_dict()["ready"], number)
-            request = ifc.StateRequest(
-                request_id="%020d-p%d" % (number + 1, number), sid="sid-pln",
-                verb="readiness_scan", register_revision=0,
-                payload={"project_id": "proj-fixture",
-                         "read": read.as_dict()},
-                requested_at="2026-12-24T00:00:00")
-            recorded = commands.apply(request)
-            self.assertTrue(recorded.ok, (number, recorded.code))
+            self.check_board(self, rng, commands=commands, number=number)
         self.assertLess(time.time() - started, 30.0)
+
 
 
 class Cli(unittest.TestCase):
@@ -881,6 +912,8 @@ class Cli(unittest.TestCase):
                               cwd=str(self.tmp))
 
     def document(self, tickets):
+        tickets = [dict(one, source=one.get("source", "board"))
+                   for one in tickets]
         body = readiness.Read(kind="fixture",
                               statuses={"workable": ["CODING"], "done": ["DONE"],
                                         "held": []},
@@ -1066,6 +1099,7 @@ class ThirdCli(unittest.TestCase):
                               cwd=str(self.tmp))
 
     def document(self, rows, selection=None):
+        rows = [dict(one, source=one.get("source", "board")) for one in rows]
         return readiness.Read(
             kind="fixture",
             statuses={"workable": ["CODING"], "done": ["DONE"], "held": []},
@@ -1090,6 +1124,85 @@ class ThirdCli(unittest.TestCase):
         done = self.run_cli(document)
         self.assertIn(done.returncode, (2, 3), done.stdout + done.stderr)
         self.assertNotIn("Traceback", done.stderr)
+
+
+class LeadRound(unittest.TestCase):
+    """The lead's round: G1 and G2 as small scenes, and the 20 seeds."""
+
+    def config(self, selection):
+        return config(selection=selection)
+
+    def scan(self, selection, board, offboard=None):
+        class Adapter(object):
+            def list_ready(inner, query):
+                size = query["page_size"]
+                start = (query["page"] - 1) * size
+                return board[start:start + size]
+
+            def read_ticket(inner, key):
+                return (offboard or {}).get(key)
+        return readiness.judge(readiness.scan(Adapter(),
+                                             self.config(selection)))
+
+    def test_g1_a_blocker_in_work_is_never_offered(self):
+        # a blocker of another epic, still in work: no false READY
+        for selection in ({"epic": "E-1"}, {"milestone": "M-1"},
+                          {"keys": ["A-1"]}):
+            with self.subTest(selection=selection):
+                answer = self.scan(selection,
+                                   [ticket("A-1", dependencies=("Z-9",))],
+                                   {"Z-9": ticket("Z-9", state="CODING")})
+                self.assertEqual(answer.keys(), [])
+                reasons = {one["key"]: one["reason"] for one in answer.blocked}
+                self.assertEqual(reasons["Z-9"], "not_selected")
+                self.assertEqual(reasons["A-1"], "blocker_not_complete")
+
+    def test_g1_the_read_says_where_each_row_came_from(self):
+        body = self.scan({"epic": "E-1"},
+                         [ticket("A-1", dependencies=("Z-9",))],
+                         {"Z-9": ticket("Z-9", state="CODING")})
+        self.assertTrue(body.digest)
+        document = readiness.scan(
+            type("A", (object,), {"list_ready": lambda inner, q: [
+                ticket("A-1", dependencies=("Z-9",))][
+                    (q["page"] - 1) * q["page_size"]:q["page"] * q["page_size"]],
+             "read_ticket": lambda inner, key: ticket(key, state="CODING")})(),
+            self.config({"epic": "E-1"})).as_dict()
+        self.assertEqual(document["tickets"][0]["source"], "board")
+        self.assertEqual(document["offboard"]["Z-9"]["source"], "offboard")
+        without = json.loads(json.dumps(document))
+        del without["tickets"][0]["source"]
+        with self.assertRaises(ifc.InterfaceRefused):
+            readiness.read_from(without)
+
+    def test_g2_a_ring_through_a_finished_ticket_is_not_a_cycle(self):
+        answer = self.scan({"epic": "E-1"},
+                           [ticket("A-1", dependencies=("A-2",)),
+                            ticket("A-2", state="DONE", dependencies=("A-3",)),
+                            ticket("A-3", dependencies=("A-1",))])
+        self.assertEqual(answer.keys(), ["A-1"])
+        reasons = {one["key"]: one["reason"] for one in answer.blocked}
+        self.assertEqual(reasons["A-3"], "blocker_not_complete")
+
+    def test_g2_the_same_ring_with_an_unreadable_member(self):
+        broken = ticket("A-3")
+        object.__setattr__(broken, "dependencies", None)
+        answer = self.scan({"epic": "E-1"},
+                           [ticket("A-1", dependencies=("A-2",)),
+                            ticket("A-2", state="DONE", dependencies=("A-3",)),
+                            broken])
+        self.assertEqual(answer.keys(), ["A-1"])
+        reasons = {one["key"]: one["reason"] for one in answer.blocked}
+        self.assertEqual(reasons["A-3"], "unreadable")
+
+    def test_the_twenty_seeds(self):
+        for seed in MORE_SEEDS:
+            with self.subTest(seed=seed):
+                rng = random.Random(seed)
+                case = Property("test_a_thousand_boards_through_the_whole_way")
+                for number in range(50):
+                    case.check_board(self, rng, number=number)
+
 
 if __name__ == "__main__":
     unittest.main()

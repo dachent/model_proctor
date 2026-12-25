@@ -95,8 +95,8 @@ CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 ZERO_WIDTH = re.compile("[\u200b\u200c\u200d\u2060\ufeff]")
 # A query or an argument that carries a credential by its name (R10).
 # R10/Q5: the words a flag or a NAME=value that carries a credential has in it.
-SECRET_WORDS = ("password", "passwd", "secret", "token", "api-key", "api_key",
-                "apikey", "access-key", "access_key", "credential", "auth")
+SECRET_WORDS = ("password", "passwd", "secret", "token", "api", "access",
+                "key", "apikey", "credential", "auth")
 # A URL query name that carries a credential: one closed list.
 SECRET_QUERY = ("token", "private_token", "access_token", "auth", "sig",
                 "signature", "key", "api_key", "apikey", "x-amz-signature")
@@ -299,15 +299,34 @@ def _user_info(text):
     return False
 
 
+def _words(name):
+    """A flag name's words: split at - and _ and where the case changes (G3)."""
+    out, word = [], ""
+    for char in name:
+        if char in "-_":
+            if word:
+                out.append(word)
+            word = ""
+            continue
+        if word and char.isupper() and (word[-1].islower() or word[-1].isdigit()):
+            out.append(word)
+            word = ""
+        word += char
+    if word:
+        out.append(word)
+    return [one.lower() for one in out]
+
+
 def _credential_shaped(text):
     """A flag, a NAME=value, an Authorization header or a curl -u, by its name."""
     for match in SECRET_FLAG.finditer(text):
-        name, value = match.group(1).lower(), match.group(2)
-        if any(word in name for word in SECRET_WORDS) and                 not name.endswith("-file") and value.strip():
+        name, value = match.group(1), match.group(2)
+        words = _words(name)
+        if any(word in SECRET_WORDS for word in words) and                 not name.lower().endswith("-file") and value.strip():
             return True
     for match in SECRET_ENV.finditer(text):
-        name, value = match.group(1).lower(), match.group(2)
-        if any(word in name for word in SECRET_WORDS) and value.strip():
+        name, value = match.group(1), match.group(2)
+        if any(word in SECRET_WORDS for word in _words(name)) and value.strip():
             return True
     if re.search(r"(?i)(?:^|[^A-Za-z])authorization\s*:", text):
         return True
@@ -445,6 +464,9 @@ def _code(config):
             _shape("code.repo", "is not owner/name")
     if "default_branch" in code:
         _text(code["default_branch"], "code.default_branch")
+        if any(char.isspace() for char in code["default_branch"]):
+            # git allows no such ref name (G5)
+            _shape("code.default_branch", "a branch name carries no space")
     return code
 
 
@@ -463,10 +485,8 @@ def _selection(config):
             _shape("selection.keys", "names a key twice")
         for key in keys:
             if not key_ok(kind, key):
-                # R5 allows a safely printable key; anything else is the path
-                shape = _printable(key)
-                _shape("selection.keys", "is not a key of a %r tracker%s"
-                       % (kind, "" if shape is None else ": %r" % (shape,)))
+                _shape("selection.keys", "is not a key of a %r tracker"
+                       % (kind,))
     else:
         _text(selection[named[0]], "selection." + named[0])
     return selection
@@ -518,10 +538,8 @@ def _verification(config):
     if not isinstance(commands, list) or not commands:
         _shape("verification.trusted_commands", "must be a non-empty list of argv")
     for argv in commands:
-        # R9: one or more texts, the first not empty; an item may hold a space
-        # (a path with one), and a single program is a complete argv. A shell,
-        # a joined command line, a control character or an empty first item is
-        # not an argv.
+        # R9: one or more texts, the first not blank; an item may hold a space
+        # (a path with one), and a single program is a complete argv.
         if not isinstance(argv, list) or not argv:
             _shape("verification.trusted_commands",
                    "each entry is a non-empty argv list")
@@ -533,7 +551,6 @@ def _verification(config):
                 _shape("verification.trusted_commands",
                        "an argv item carries a control character")
         if not argv[0].strip():
-            # R9/notes: the first item is not blank; a later empty one is legal
             _shape("verification.trusted_commands", "the first item is blank")
         if _credential_shaped(" ".join(argv)):
             # `--password value` as two items is the usual argv form of a flag
@@ -588,17 +605,15 @@ def _publish(config):
 
 
 def _ref_ok(ref):
-    """A full refs/heads name by git's own rules, at most one trailing star.
-
-    S-PLN-A's rule for refs decides (review 2, R5): `release/v1+hotfix` is legal.
-    """
+    """A full refs/heads name by git's own rules, at most one trailing star."""
     if not isinstance(ref, str) or not ref.startswith("refs/heads/"):
         return False
     name = ref[len("refs/heads/"):]
     star = name.endswith("*")
     if star:
         name = name[:-1]
-    if not name or "*" in name or ".." in name or "@{" in name             or name.startswith("/") or name.endswith(".lock"):
+    if not name or "*" in name or ".." in name or "@{" in name \
+            or name.startswith("/") or name.endswith(".lock"):
         return False
     if name.endswith("/") and not star:
         return False
@@ -646,6 +661,32 @@ def _policy(config, verification, stated_verification=None):
     return policy
 
 
+POLICY_KEY_NAMES = ("scan", "fail_closed", "allow", "allow_markers",
+                    "pattern_sets", "publish", "surfaces", "targets")
+
+
+def _rule_of(detail, limit=64):
+    """The rule names of a refusal, never a value (G4/Q5).
+
+    "policy_refused: scanner_unwired: unwired_scan: scan 'x' is not wired" keeps
+    its three codes and drops the quotation.
+    """
+    kept = []
+    for part in str(detail or "").split(":"):
+        token = part.strip()
+        if token.startswith(("[", "'", '"')) or " " in token or "/" in token:
+            break
+        if not token:
+            break
+        kept.append(token)
+        if len(": ".join(kept)) > limit:
+            break
+    words = set(re.sub(r"[^a-z_]+", " ", str(detail or "").lower()).split())
+    named = sorted(words.intersection(POLICY_KEY_NAMES))
+    text = ": ".join(kept + named[-1:]) if named else ": ".join(kept)
+    return text or "a policy rule"
+
+
 def validate(config):
     """Validate one project config; return a frozen `Validated`.
 
@@ -678,7 +719,14 @@ def validate(config):
 
     if "data_policy" not in config:
         _shape("data_policy", "required (CFG-1, STO-7)")
-    data_policy = ifc.validate_data_policy(copy.deepcopy(config["data_policy"]))
+    try:
+        data_policy = ifc.validate_data_policy(
+            copy.deepcopy(config["data_policy"]))
+    except ifc.InterfaceRefused as exc:
+        # G4: the path and the rule, never the value the engine quoted
+        raise ifc.InterfaceRefused(
+            INTERFACE, "data_policy", ifc.POLICY_REFUSED,
+            "refused by the scan engine: %s" % _rule_of(exc.detail)) from None
     if publish["auto_publish_generated"] and \
             "plan" not in data_policy["publish"]["surfaces"]:
         _shape("publish.auto_publish_generated",
