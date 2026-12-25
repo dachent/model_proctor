@@ -56,6 +56,9 @@ jobs:
       - name: One report for this arm
         shell: pwsh
         run: |
+          $corpus = if (Test-Path (Join-Path $env:AB_BASE_DIR "packages/arguspilot/replay_corpus/fixtures")) { Join-Path $env:AB_BASE_DIR "packages/arguspilot/replay_corpus/fixtures" } else { "packages/arguspilot/replay_corpus/fixtures" }
+          python packages/arguspilot/replay_outputs.py produce --corpus $corpus --out evals/replay/out
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           python scripts/run_report.py join --manifest docs/ab/manifest.json --manifest-at HEAD --suites test-reports --outputs evals/replay/out --run-id ${{ github.run_id }} --attempt ${{ github.run_attempt }} --sha $env:AB_BASE --out report.json
           if ($LASTEXITCODE -ne 0) { exit 1 }
           $r = Get-Content report.json -Raw | ConvertFrom-Json -AsHashtable
@@ -112,6 +115,9 @@ jobs:
       - name: One report for this arm
         shell: pwsh
         run: |
+          $corpus = if (Test-Path (Join-Path $env:AB_BASE_DIR "packages/arguspilot/replay_corpus/fixtures")) { Join-Path $env:AB_BASE_DIR "packages/arguspilot/replay_corpus/fixtures" } else { "packages/arguspilot/replay_corpus/fixtures" }
+          python packages/arguspilot/replay_outputs.py produce --corpus $corpus --out evals/replay/out
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           python scripts/run_report.py join --manifest docs/ab/manifest.json --manifest-at HEAD --suites test-reports --outputs evals/replay/out --run-id ${{ github.run_id }} --attempt ${{ github.run_attempt }} --sha $env:AB_BASE --out report.json
           if ($LASTEXITCODE -ne 0) { exit 1 }
           $r = Get-Content report.json -Raw | ConvertFrom-Json -AsHashtable

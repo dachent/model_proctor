@@ -133,6 +133,11 @@ jobs:
           Write-Host "arm B reports: $($reports.Count) suites, $($dirty.Count) say the tree was dirty"
           if (-not (Test-Path docs/ab/manifest.json)) { Write-Host "no docs/ab/manifest.json at this tree: no arm B report"; exit 0 }
           New-Item -ItemType Directory -Force -Path evals/replay/out | Out-Null
+          # The four replay outputs are written before the join reads the folder
+          # (S10-C, R-S2-5). A producer that refuses leaves no file of an older
+          # run, and its exit is this job's: a folder nobody produced is no arm.
+          python packages/arguspilot/replay_outputs.py produce --corpus packages/arguspilot/replay_corpus/fixtures --out evals/replay/out
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           python scripts/run_report.py join --manifest docs/ab/manifest.json --suites test-reports --outputs evals/replay/out --run-id ${{ github.run_id }} --attempt ${{ github.run_attempt }} --sha HEAD --out report.json
           if ($LASTEXITCODE -ne 0) { exit 1 }
           # -AsHashtable: two ids that differ only in case are two keys, and PowerShell's
