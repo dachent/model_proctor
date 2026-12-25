@@ -72,6 +72,8 @@ SessionHostRefused = host_instances.HostRefused
 Instance = host_instances.Instance
 TABLE = host_api_table.load()
 CALLS = TABLE["calls"]
+API_VERSIONS = tuple(TABLE["api"].get("versions") or
+                     (TABLE["api"]["version"],))
 API_VERSION = TABLE["api"]["version"]
 OK_CODE = TABLE["api"]["ok_code"]
 ENVELOPE = tuple(TABLE["api"]["envelope"])
@@ -235,11 +237,12 @@ def _outcome(call, state, **kw):
 class HTTPTransport:
     """The shipped transport: loopback HTTP with **one deadline per call**.
 
-    The deadline covers the connect, the headers and the body: the request runs
-    in a worker and, when the deadline passes, this side closes the socket, so a
-    host that drips a byte at a time cannot hold the call. Every such ending is
-    status 0 (no answer) and the caller's `unknown`; a redirect is not followed,
-    and nothing here carries a header into an exception.
+    The reader thread owns the socket: the caller waits at most `limit` and then
+    calls `shutdown(SHUT_RDWR)` on the socket **before** any close, so a host
+    that drips headers or a body — with or without a Content-Length — cannot hold
+    the call. The worker then closes its own connection. A connection refused
+    before a byte is sent is status -1 (`not_done`, nothing landed); every other
+    ending without an envelope is status 0 (`unknown`).
     """
 
     def __init__(self, limit=CALL_LIMIT_S):
@@ -249,6 +252,7 @@ class HTTPTransport:
         import threading
         result = []
         holder = {}
+        refused = []
 
         def work():
             connection = None
@@ -258,9 +262,14 @@ class HTTPTransport:
                 holder["connection"] = connection
                 payload = None if body is None else json.dumps(body)
                 connection.request(method, target, payload, headers)
+                holder["sent"] = True
                 answer = connection.getresponse()
                 raw = answer.read()
                 status = answer.status
+            except ConnectionRefusedError:
+                refused.append(True)
+                result.append(_Answer(-1))
+                return
             except (OSError, socket.timeout, http.client.HTTPException,
                     ValueError):
                 result.append(_Answer(0))
@@ -288,17 +297,49 @@ class HTTPTransport:
         worker.join(self.limit)
         if worker.is_alive():
             connection = holder.get("connection")
-            for closer in ("close",):
+            sock = getattr(connection, "sock", None)
+            if sock is not None:
                 try:
-                    getattr(connection, closer)()
-                except (OSError, AttributeError):
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
                     pass
-            try:
-                connection.sock.close()
-            except (OSError, AttributeError):
-                pass
+            worker.join(1.0)
+            if not getattr(holder, "sent", False) and not holder.get("sent") \
+                    and refused:
+                return _Answer(-1)
             return _Answer(0)
         return result[0] if result else _Answer(0)
+
+
+#: **The slot table** (H6): one state and one event decide the next state, the
+#: slot and the record. Every start path (`bind`, `wake`, `reconcile`, the adopt
+#: inside `bind`) goes through it; the code below names the row it takes.
+SLOT_TABLE = (
+    # (state, event) -> (state, slot, record)
+    ("fresh", "start", ("slot_taken", "held", "creating")),
+    ("fresh", "lookup_found", ("adopted", "own_or_new", "created")),
+    ("fresh", "lookup_failed", ("unknown", "none", "unknown")),
+    ("fresh", "connection_refused", ("not_done", "freed", "not_created")),
+    ("slot_taken", "create_done_readback_lost",
+     ("unknown", "held", "unknown")),
+    ("slot_taken", "create_refused", ("not_done", "freed", "not_created")),
+    ("slot_taken", "create_unknown", ("unknown", "held", "unknown")),
+    ("unknown", "lookup_found", ("adopted", "own_or_new", "created")),
+    ("unknown", "lookup_failed", ("unknown", "held", "unknown")),
+    ("unknown", "never_landed_after_settle",
+     ("not_done", "freed", "record_closed")),
+    ("adopted", "row_written", ("done", "own_or_new", "created")),
+    ("done", "wake_unknown", ("unknown", "held", "unknown")),
+    ("unknown", "restart_lookup_found", ("adopted", "own_or_new", "created")),
+)
+
+
+def slot_rule(state, event):
+    """The table's answer for one state and one event; None when there is no row."""
+    for want_state, want_event, answer in SLOT_TABLE:
+        if want_state == state and want_event == event:
+            return answer
+    return None
 
 
 class SlotGate:
@@ -341,6 +382,8 @@ class SessionHost:
         self.ttl_seconds = ttl_seconds
         self.settle_s = settle_s
         self._ledger = None
+        self.version_unknown = None
+        self._paged_version = None
 
     # -- the ledger: the intent before the call ---------------------------
     def _append(self, event_id, entity, payload):
@@ -495,6 +538,7 @@ class SessionHost:
             session_id=quote(str(sid), safe="") if sid else "",
             prompt_id=quote(str(prompt_id), safe="") if prompt_id else "",
             agent_id=quote(str(agent or DEFAULT_AGENT), safe=""))
+        self._known_version(inst, name)
         given = dict(query or {})
         known = row.get("query") or {}
         for key, value in given.items():
@@ -520,6 +564,12 @@ class SessionHost:
             target += "?" + "&".join(pairs)
         headers = self._headers(inst, bearer)
         answer = self.transport(inst, row["method"], target, body, headers)
+        if answer.status == -1:
+            self._page("host_unreachable", {"call": name,
+                                            "detail": "connection refused"})
+            raise _refuse(name, ifc.ADAPTER_REFUSED,
+                          "the connection was refused before a byte was sent",
+                          status=-1)
         if answer.status == 0:
             self._page("host_unreachable", {"call": name,
                                             "detail": "no answer"})
@@ -578,8 +628,32 @@ class SessionHost:
 
     # -- reads ------------------------------------------------------------
     def meta(self, instance=None):
+        """The host's metadata, and the check that its version is known (V3).
+
+        An app that updated itself at night serves a description this table was
+        not made from: one page (`host_version_unknown`, once, not per call),
+        reads go on, and every call that changes something refuses.
+        """
         inst = self._instance(instance)
-        return self._call("meta", inst)
+        data = self._call("meta", inst)
+        version = data.get("server_version")
+        if version not in API_VERSIONS:
+            self.version_unknown = version
+            if self._paged_version != version:
+                self._paged_version = version
+                self._page("host_version_unknown",
+                           {"served": version, "known": list(API_VERSIONS)})
+        return data
+
+    def _known_version(self, inst, call):
+        """A call that changes something refuses on an unknown host version."""
+        if self.version_unknown is None:
+            return
+        if call in ("create", "prompt", "abort", "cancel", "rename"):
+            raise _refuse(call, ifc.CHECK_REFUSED,
+                          f"the host serves API {self.version_unknown!r} and "
+                          f"this table was made from {list(API_VERSIONS)}; a "
+                          f"call that changes something is refused")
 
     def session(self, sid, *, instance=None):
         sid = _text(sid, "session", "a session")
@@ -737,23 +811,57 @@ class SessionHost:
                           session_id=sid, prompt_id=prompt_id)
             return self._settle_prompt(inst, sid, prompt_id, body, bearer,
                                        started, prompt_id)
-        return self._accept("prompt", sid, prompt_id, data)
+        accepted = self._accept("prompt", sid, prompt_id, data)
+        if accepted.state == "unknown":
+            return self._settle_prompt(inst, sid, prompt_id, body, bearer,
+                                       started, prompt_id)
+        return accepted
 
-    def _accept(self, call, sid, prompt_id, data, slot_id=None, slot_key=None):
-        state = data.get("status")
+    def _accept(self, call, sid, prompt_id, data):
+        """What a code-0 prompt answer means (V2).
+
+        `done` when the answer says the prompt was taken: an `accepted_as` of
+        turn, steer or queue, or a `status` of running, queued or blocked
+        (2.10.2), or `submitted: true` with a status of queued or none (2.11.0).
+        `not_done` **only** when the described fields say so without doubt.
+        Everything else — `submitted` alone true or false, `aborted: true`, a
+        missing field — is `unknown` and goes to the look-up by prompt id.
+        `submitted:false` has no described meaning: it stays UNKNOWN, never a
+        guess (the step document says so).
+        """
         accepted = data.get("accepted_as")
+        status = data.get("status")
+        submitted = data.get("submitted")
+        aborted = data.get("aborted")
         if data.get("prompt_id") not in (None, prompt_id):
             raise _refuse(call, ifc.ADAPTER_REFUSED,
                           "the answer names another prompt")
-        if state in ("running", "queued", "blocked", "failed"):
-            ok = state != "failed"
-        else:
-            ok = accepted in ("turn", "steer", "queue")
-        return _outcome(call, "done" if ok else "not_done",
-                        detail=f"{accepted or 'accepted'}:{state or 'unknown'}",
-                        session_id=sid, prompt_id=prompt_id, slot_id=slot_id,
-                        slot_key=slot_key, holds_slot=bool(slot_id),
-                        data=data)
+        if status == "failed":
+            return _outcome(call, "not_done", code=ifc.ADAPTER_REFUSED,
+                            detail="the host says the prompt failed",
+                            session_id=sid, prompt_id=prompt_id, data=data)
+        if accepted in ("turn", "steer", "queue"):
+            return _outcome(call, "done", detail=f"accepted_as:{accepted}",
+                            session_id=sid, prompt_id=prompt_id, data=data)
+        if status in ("running", "queued", "blocked"):
+            return _outcome(call, "done", detail=f"status:{status}",
+                            session_id=sid, prompt_id=prompt_id, data=data)
+        if aborted is True:
+            return _outcome(call, "unknown",
+                            detail="aborted:true goes to the look-up by id",
+                            session_id=sid, prompt_id=prompt_id,
+                            holds_slot=True, data=data)
+        if submitted is True and status in (None, "queued"):
+            return _outcome(call, "done",
+                            detail="submitted:true" + (f", status:{status}"
+                                                       if status else ""),
+                            session_id=sid, prompt_id=prompt_id, data=data)
+        detail = ("submitted:false has no described meaning"
+                  if submitted is False else
+                  ("aborted:true" if aborted else
+                   "the answer does not say the prompt was taken"))
+        return _outcome(call, "unknown", detail=detail, session_id=sid,
+                        prompt_id=prompt_id, holds_slot=True, data=data)
 
     def _settle_prompt(self, inst, sid, prompt_id, body, bearer, started,
                        shown):

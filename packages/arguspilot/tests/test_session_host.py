@@ -436,11 +436,15 @@ class Race(Base):
 
 
 class Outage(Base):
-    def test_unreachable_is_unknown_and_the_return_needs_the_row(self):
+    def test_a_refused_connection_is_not_done_and_the_return_needs_the_row(
+            self):
+        """H6: a connection refused before the first byte is not_done."""
         bound = self.bind()
         self.fake.stop()
         sent = self.host.prompt(bound.session_id, "go", "p-1")
-        self.assertEqual(sent.state, "unknown")
+        self.assertEqual(sent.state, "not_done", sent.detail)
+        self.assertIn("refused before a byte", sent.detail)
+        self.assertFalse(sent.holds_slot)
         self.assertIn("host_unreachable", [kind for kind, _ in self.pages])
         other = fake_host.FakeHost(server_id="srv-b", token=TOKEN).start()
         self.addCleanup(other.stop)
@@ -634,3 +638,80 @@ class PageOver(Base):
         items = self.host.list_sessions()
         self.assertEqual(len(items), 106, "the listing stopped at one page")
         self.assertIn(late, [one.session_id for one in items])
+
+
+class Versions(Base):
+    """V1 to V4: both host versions, the answer rule, and an unknown version."""
+
+    def _two(self, version):
+        self.fake.stop()
+        self.fake = fake_host.FakeHost(host_version=version,
+                                       token=TOKEN).start()
+        self.addCleanup(self.fake.stop)
+        self.publish(self.fake)
+        self.host.transport = session_host.HTTPTransport(limit=5.0)
+
+    def _accept(self, data):
+        return self.host._accept("prompt", "session_x", "p-1", data)
+
+    def test_the_table_names_both_versions(self):
+        self.assertEqual(sorted(session_host.API_VERSIONS),
+                         ["2.10.2", "2.11.0"])
+        self.assertIn("2.10.2",
+                      session_host.CALLS["prompt"].get("answer_by_version", {}))
+
+    def test_the_answer_rule_of_2110(self):
+        taken = {"prompt_id": "p-1", "user_message_id": "m",
+                 "content": [], "created_at": 1, "submitted": True,
+                 "status": "queued"}
+        self.assertEqual(self._accept(taken).state, "done")
+        only = {"prompt_id": "p-1", "user_message_id": "m", "content": [],
+                "created_at": 1, "submitted": True}
+        self.assertEqual(self._accept(only).state, "done",
+                         "submitted alone says taken")
+        false = dict(only, submitted=False)
+        self.assertEqual(self._accept(false).state, "unknown",
+                         "submitted:false is UNKNOWN, never a guess")
+        aborted = {"prompt_id": "p-1", "user_message_id": "m", "content": [],
+                   "created_at": 1, "submitted": True, "aborted": True}
+        self.assertEqual(self._accept(aborted).state, "unknown",
+                         "aborted:true goes to the look-up")
+        self.assertEqual(self._accept({"prompt_id": "p-1"}).state, "unknown")
+
+    def test_the_answer_rule_of_2102(self):
+        taken = {"prompt_id": "p-1", "user_message_id": "m", "content": [],
+                 "created_at": 1, "status": "running", "accepted_as": "turn"}
+        self.assertEqual(self._accept(taken).state, "done")
+        queued = dict(taken, status="queued", accepted_as="queue")
+        self.assertEqual(self._accept(queued).state, "done")
+        failed = dict(taken, status="failed")
+        self.assertEqual(self._accept(failed).state, "not_done",
+                         "a failed status is the one doubt-free not_done")
+
+    def test_both_versions_over_the_wire(self):
+        for index, version in enumerate(("2.10.2", "2.11.0")):
+            self.fake.host_version = version
+            bound = self.bind(lane="s1/lane%d" % index,
+                              scope="s1/lane%d" % index)
+            sent = self.host.prompt(bound.session_id, "go",
+                                    "p-%d" % (index + 1))
+            self.assertEqual(sent.state, "done", f"{version}: {sent.detail}")
+            self.fake.finish(bound.session_id)
+
+    def test_an_unknown_host_version_pages_once_and_refuses_writes(self):
+        bound = self.bind(lane="s1/lane")
+        self.fake.host_version = "2.99.0"
+        meta = self.host.meta()
+        self.assertEqual(meta.get("server_version"), "2.99.0")
+        self.host.meta()
+        pages = [kind for kind, _ in self.pages]
+        self.assertEqual(pages.count("host_version_unknown"), 1,
+                         "the version page came once per call")
+        self.assertEqual(self.host.lane_view("s1/lane")["state"], "found",
+                         "reads go on under an unknown version")
+        refused = self.host.prompt(bound.session_id, "go", "p-1")
+        self.assertEqual(refused.state, "not_done")
+        self.assertEqual(refused.code, ifc.CHECK_REFUSED)
+        made = self.bind(lane="s1/other", scope="s1/other")
+        self.assertEqual(made.state, "not_done")
+        self.assertEqual(self.host.cancel(bound.session_id).state, "not_done")
