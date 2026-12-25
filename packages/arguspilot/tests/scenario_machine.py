@@ -92,15 +92,39 @@ class World:
         self.hostile = 0
         self.refusals = []
         self.watched = []
-        self._install_seats()
+        # the seat is S7a-C's real module, judged against a real lock and real
+        # readings the machine can put out of step (Y5)
+        self.legs = ["fake/one"]
+        self.lock_file = self.roots.tmp / "versions.lock.json"
+        self.lock_file.write_text(json.dumps(LOCK), encoding="utf-8")
+        self.readings = {name: {"version": entry["version"], "sha256": None}
+                         for name, entry in LOCK["components"].items()}
+        self._observe()
 
     # -- the seams the machine knocks on --------------------------------
-    @staticmethod
-    def _install_seats():
+    LOCK_PATCH = None
+
+    def _observe(self):
+        """The observers' readings, injected: a measurement the machine owns."""
+        import preflight
+        if World.LOCK_PATCH is None:
+            World.LOCK_PATCH = preflight.observe_all
+        preflight.observe_all = lambda environ=None: dict(self.readings)
+
+    def _install_seats(self, governor):
+        """The real seat module, a table built from the machine's legs (Y5)."""
         import gov
-        gov.register("seats", lambda target, models=None: {
-            "ok": True, "model": (models or ["fake/one"])[0],
-            "state": "passed", "reason": "the machine's seat"})
+        import seats
+
+        def hook(target, *, models=None, lock=None, observed=None):
+            table = seats.Table.from_config({"seats": {"orchestrator": {
+                "model_scoped": True,
+                "routes": [{"model": one} for one in self.legs]}}})
+            return seats.verdict_for(table, governor=governor)(
+                target, models=models, lock=lock, observed=observed)
+
+        gov.register("seats", hook)
+        return hook
 
     def start(self):
         """One process's life: the shipped start-up path, this world's host."""
@@ -113,8 +137,10 @@ class World:
         family = adapters.Adapters("fake", self.tracker, self.code_host,
                                    adapter)
         self.governor = tick.Governor(
-            self.roots.config(roster=["fake/one", "fake/two"]),
+            self.roots.config(roster=["fake/one", "fake/two"],
+                              lock=str(self.lock_file)),
             adapters=family)
+        self._install_seats(self.governor)
         return self.governor
 
     def stop(self):
@@ -131,6 +157,10 @@ class World:
 
     def close(self):
         self.stop()
+        if World.LOCK_PATCH is not None:
+            import preflight
+            preflight.observe_all = World.LOCK_PATCH
+            World.LOCK_PATCH = None
         for handle in getattr(self, "locks", ()):
             try:
                 handle.close()
@@ -429,6 +459,18 @@ def _kill_at(world, point):
     return undo
 
 
+#: The lock the machine's governors are judged against: four components, the
+#: versions the readings below start at.
+LOCK = {"schema": "bvh.versions/v1",
+        "components": {
+            "kimi_code": {"version": "2.10.2", "licence": "proprietary",
+                          "sha256": None},
+            "superpowers": {"version": "7.0.1", "licence": "MIT",
+                            "sha256": None},
+            "gitleaks": {"version": "8.28.0", "licence": "MIT", "sha256": None},
+            "python": {"version": "3.10", "licence": "PSF-2.0", "sha256": None}}}
+
+
 def _plain(path):
     """A read-only connection to whatever the file is now (a newer schema too)."""
     import sqlite3
@@ -615,6 +657,29 @@ def actions():
         world.foreign = False
         world.start()
 
+    def lock_drift(world):
+        """The host moved on by itself: the seat refuses the next start."""
+        world.hostile += 1
+        world.honest = 0
+        world.readings = dict(world.readings, kimi_code={"version": "9.9.9",
+                                                         "sha256": None})
+        world._observe()
+
+    def lock_ok(world):
+        world.readings = dict(world.readings, kimi_code={
+            "version": LOCK["components"]["kimi_code"]["version"],
+            "sha256": None})
+        world._observe()
+
+    def dead_leg(world):
+        """The first leg of the seat is not in the roster: the second runs."""
+        world.hostile += 1
+        world.honest = 0
+        world.legs = ["not/in-the-roster", "fake/two"]
+
+    def leg_ok(world):
+        world.legs = ["fake/one"]
+
     def refuse(world, route="prompt"):
         """The host refuses one call of this route, then answers again."""
         world.hostile += 1
@@ -651,6 +716,10 @@ def actions():
         "watch": watch,
         "store_newer": store_newer,
         "store_back": store_back,
+        "lock_drift": lock_drift,
+        "lock_ok": lock_ok,
+        "dead_leg": dead_leg,
+        "leg_ok": leg_ok,
         "refuse": refuse,
         "finish": finish,
     }
@@ -719,7 +788,8 @@ STEPS = (
        ("marker", {"kind": "good"}), ("marker", {"kind": "good"}),
        ("marker", {"kind": "half"}),
        ("marker", {"kind": "locked"}), ("done", {}), ("cap", {}),
-       ("watch", {})))
+       ("watch", {}), ("lock_drift", {}), ("lock_ok", {}),
+       ("dead_leg", {}), ("leg_ok", {})))
 
 
 def sequences(count=40, seed=20261224, length=5):

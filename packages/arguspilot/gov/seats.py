@@ -384,8 +384,7 @@ def _host_page(problems, lock, observed):
         return None
     if not any(problem.startswith("kimi_code:") for problem in problems):
         return {"reason": "host_lock_mismatch",
-                "key": "bvh:host-lock-%s"
-                       % (abs(hash(tuple(sorted(problems)))) % 10 ** 12,),
+                "key": "bvh:host-lock-%s" % _key_of(problems),
                 "once": True, "locked": None, "observed": None,
                 "body": "The host does not match its lock: %s. The start is "
                         "refused; the receipt is not void, the machine is out of "
@@ -402,6 +401,20 @@ def _host_page(problems, lock, observed):
                      "has %s. The start is refused and S3's receipt is void until "
                      "a reviewed lock names the new version; nothing accepts it by "
                      "itself." % (locked.get("version"), seen.get("version")))}
+
+
+def _key_of(problems):
+    """A page key that is the same in every process (Y4).
+
+    `hash()` is salted per process: three runs made three keys and every
+    governor restart paged the same condition again. sha256 of the sorted
+    problems is the same everywhere, so one condition is one page.
+    """
+    import hashlib
+    import json
+    material = json.dumps(sorted(str(one) for one in problems or ()),
+                          sort_keys=True).encode("utf-8", "surrogatepass")
+    return hashlib.sha256(material).hexdigest()[:16]
 
 
 def _gate_state(lock):
@@ -530,26 +543,33 @@ def write(conn, store, record, *, ticket=None):
     return event_id
 
 
-def verdict_for(table, *, models=None, environ=None, lock=None, observed=None,
-                read_profile=None, governor=None):
-    """The callable P2's dispatch asks for: `(target, models=…) -> dict`.
+def verdict_for(table, *, models=None, environ=None, read_profile=None,
+                governor=None):
+    """The callable P2's dispatch asks for (Y1: one contract).
 
-    P2 calls the hook with its dispatch target and the roster it read; the record
-    is written in the governor's own ledger (the governor is given at install, or
-    it is the object passed), and a refusal is **recorded and paged once** before
-    it is raised (review 1, ruling 9).
+    `bound(target, *, models, lock, observed)` — the dispatch target, the roster
+    the tick read, the host-capability lock the tick loaded and the readings the
+    tick took. The lock and the readings are the tick's, once per tick: a seat is
+    judged against what the tick measured, never against what was true when the
+    hook was installed.
+
+    The record is written in the governor's own ledger (the governor is given at
+    install), and a refusal is **recorded and paged once** before it is raised
+    (review 1, ruling 9).
     """
     roster = models
 
-    def bound(target=None, models=None, seat=None, ticket=None):
+    def bound(target=None, *, models=None, lock=None, observed=None):
+        if models is None:
+            raise SeatRefused("verdict_for", ifc.ARGUMENT_MISSING,
+                              "the roster is the tick's to give: models= is "
+                              "required, and an empty list refuses")
         parent = governor if governor is not None else (
             target if hasattr(target, "_store") else None)
-        name = seat or getattr(target, "seat", None) or ORCHESTRATOR
+        name = getattr(target, "seat", None) or ORCHESTRATOR
         at = parent.now() if parent is not None else None
-        key = ticket or getattr(target, "key", None)
-        # only an absent roster falls back to the one given at install: an EMPTY
-        # live list is what the catalog answered, and it refuses (Q1)
-        chosen = roster if models is None else models
+        key = getattr(target, "key", None)
+        chosen = models
         try:
             verdict = preflight(name, table=table, models=chosen,
                                 environ=environ, lock=lock, observed=observed,
