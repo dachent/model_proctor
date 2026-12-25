@@ -239,11 +239,16 @@ def red_case(name, expect, twin_of="", **over):
 def CASES():
     """The twelve refused cases and their twins, each with its own reason."""
     out = [Case("a clean head", (), clean())]
+    # The plan's pair: both PRs carry the owner's approval, and the two differ
+    # in the build alone (D-16).
+    owned = ["owner-acct", "governor"]
     out.append(red_case("a job is missing", ("job_missing",),
-                        twin_of="the passing twin", jobs=("suites:success",)))
+                        twin_of="the passing twin",
+                        jobs=("suites:success",), approvals=owned))
     out.append(red_case("a job is skipped", ("job_not_success",),
-                        twin_of="the passing twin", 
-                        jobs=("suites:success", "registry:skipped")))
+                        twin_of="the passing twin",
+                        jobs=("suites:success", "registry:skipped"),
+                        approvals=owned))
     out.append(red_case("the run failed", ("run_not_success",),
                         run={"status": "failure",
                              "jobs": ["suites:success", "registry:success"],

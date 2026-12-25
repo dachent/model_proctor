@@ -195,6 +195,20 @@ class Rule(unittest.TestCase):
             evidence.Approval("someone-else"),)))
         self.assertEqual(one.necessity, "met_without")
 
+    def test_who_authored_the_pr_does_not_change_the_count(self):
+        rule = evidence.RuleRead("integration/s1", (), (
+            ifc.SettingView("required_approvals", "present", "required: 1"),),
+            "read")
+        agent_pr, cfg = green(rule=rule, approvals=(evidence.Approval(AGENT),))
+        owner_pr, _cfg = green(rule=rule, approvals=(evidence.Approval(AGENT),))
+        import dataclasses
+        owner_pr = owner_pr._replace(
+            pr=dataclasses.replace(owner_pr.pr, author_id=OWNER))
+        one = evaluator.evaluate(agent_pr, cfg)
+        two = evaluator.evaluate(owner_pr, cfg)
+        self.assertEqual(one.codes, two.codes,
+                         "an author's own approval is read the same either way")
+
     def test_an_agent_approval_does_not_count(self):
         rule = evidence.RuleRead("integration/s1", (), (
             ifc.SettingView("required_approvals", "present", "required: 1"),),
