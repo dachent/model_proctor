@@ -442,12 +442,9 @@ def actions():
         world.start()
 
     def lost(world, when="after"):
-        """A reply lost before the act, or after it landed."""
+        """The create's reply lost before the act, or after it landed."""
         world.hostile += 1
-        if when == "before":
-            world.host.lose_before_act = True
-        else:
-            world.host.lose_after_act = True
+        world.host.lose_on = ("create", when)
         try:
             world.governor.run_tick()
         except Exception:
