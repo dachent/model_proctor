@@ -1,0 +1,47 @@
+{
+  "schema": "bvh.council.case/1",
+  "case_id": "clean-round-t2-plan",
+  "synthesized": true,
+  "note": "SYNTHESIZED with invented text: the S-FX corpus has no round-cap recording (docs/steps/S-FX.md:85). No provider was called.",
+  "artifact": {
+    "kind": "plan",
+    "tier": "T2",
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "author": {
+    "id": "author-9",
+    "family": "family-a"
+  },
+  "reviewers": [
+    {"id": "r1", "family": "family-a", "model": "model-m1", "route": "primary", "chain": ["model-m1"]},
+    {"id": "r2", "family": "family-b", "model": "model-m2", "route": "primary", "chain": ["model-m2"]}
+  ],
+  "chair": {"id": "chair-1", "family": "family-c", "model": "model-chair", "route": "primary", "chain": ["model-chair"]},
+  "contradiction": {
+    "id": "cx-2",
+    "statement": "The packet says one row in one place and two rows in another."
+  },
+  "packet_text": "Invented plan text: one row. Invented appendix: two rows.",
+  "rounds": [
+    {
+      "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "replies": {
+        "r1": {"type": "review", "review": {"reviewer_id": "r1", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction": "cx-2", "model": "model-m1", "route": "primary"}},
+        "r2": {"type": "review", "review": {"reviewer_id": "r2", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction": "cx-2", "model": "model-m2", "route": "primary"}}
+      }
+    }
+  ],
+  "final_artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "chair_reply": {"type": "review", "review": {"reviewer_id": "chair-1", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction": "cx-2", "model": "model-chair", "route": "primary"}},
+  "chair_summary": {
+    "summary": "Invented chair summary: the one round was clean and no finding is open.",
+    "dissent": []
+  },
+  "expected": {
+    "rounds": 1,
+    "calls": 3,
+    "verdict": "PASS",
+    "action": "NONE",
+    "extra_read": false
+  }
+}

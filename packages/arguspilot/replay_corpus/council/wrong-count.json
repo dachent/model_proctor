@@ -1,0 +1,28 @@
+{
+  "schema": "bvh.council.case/1",
+  "case_id": "wrong-count-t1-plan",
+  "synthesized": true,
+  "note": "SYNTHESIZED for the control seed: its expected call count is wrong on purpose, so the replay must refuse rather than trust the case's own number.",
+  "artifact": {
+    "kind": "plan",
+    "tier": "T1",
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "author": {"id": "author-1", "family": "family-a"},
+  "reviewers": [
+    {"id": "r1", "family": "family-b", "model": "model-1", "route": "primary", "chain": ["model-1"]}
+  ],
+  "chair": null,
+  "contradiction": {"id": "cx-1", "statement": "Invented seeded contradiction."},
+  "packet_text": "Invented packet text.",
+  "rounds": [
+    {
+      "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "replies": {
+        "r1": {"type": "review", "review": {"reviewer_id": "r1", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "verdict": "PASS", "findings": [], "contradiction": "cx-1", "model": "model-1", "route": "primary"}}
+      }
+    }
+  ],
+  "final_artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "expected": {"calls": 2}
+}

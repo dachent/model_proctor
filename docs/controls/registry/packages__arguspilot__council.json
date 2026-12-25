@@ -1,0 +1,82 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "packages/arguspilot/council.py",
+  "controls": [
+    {
+      "id": "cou-2-verdict-without-hash-refused",
+      "requirement": "COU-2",
+      "owner_step": "S8",
+      "module": "packages/arguspilot/council.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/council.py",
+        "check"
+      ],
+      "seed": {
+        "files": {
+          "packet.json": "{\"schema\": \"bvh.council.packet/1\", \"reviewer_id\": \"r1\", \"round_no\": 1, \"artifact\": {\"kind\": \"plan\", \"tier\": \"T2\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}, \"text\": \"invented\", \"contradiction\": {\"id\": \"cx-1\", \"statement\": \"invented\"}}",
+          "reply.json": "{\"reviewer_id\": \"r1\", \"verdict\": \"PASS\", \"findings\": [], \"contradiction\": \"cx-1\", \"model\": \"model-1\", \"route\": \"primary\"}"
+        },
+        "args": [
+          "--packet",
+          "{tree}/packet.json",
+          "--reply",
+          "{tree}/reply.json"
+        ],
+        "expect_exit": 2,
+        "expect_code": "council_verdict_refused"
+      },
+      "twin": {
+        "files": {
+          "packet.json": "{\"schema\": \"bvh.council.packet/1\", \"reviewer_id\": \"r1\", \"round_no\": 1, \"artifact\": {\"kind\": \"plan\", \"tier\": \"T2\", \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}, \"text\": \"invented\", \"contradiction\": {\"id\": \"cx-1\", \"statement\": \"invented\"}}",
+          "reply.json": "{\"reviewer_id\": \"r1\", \"artifact_sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"verdict\": \"PASS\", \"findings\": [], \"contradiction\": \"cx-1\", \"model\": \"model-1\", \"route\": \"primary\"}"
+        },
+        "args": [
+          "--packet",
+          "{tree}/packet.json",
+          "--reply",
+          "{tree}/reply.json"
+        ],
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_council.py::Verdict::test_a_verdict_without_the_artifact_hash_is_void",
+      "note": "a verdict with no artifact hash is no verdict: the shipped check refuses by code; the clean twin is bound to the packet's hash"
+    },
+    {
+      "id": "cou-2-cap-one-extra-read",
+      "requirement": "COU-2",
+      "owner_step": "S8",
+      "module": "packages/arguspilot/council.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/council.py",
+        "replay"
+      ],
+      "seed": {
+        "files": {
+          "keep.txt": ""
+        },
+        "args": [
+          "--case",
+          "{repo}/packages/arguspilot/replay_corpus/council/wrong-count.json"
+        ],
+        "expect_exit": 2,
+        "expect_code": "council_replay_mismatch"
+      },
+      "twin": {
+        "files": {
+          "other.txt": ""
+        },
+        "args": [
+          "--case",
+          "{repo}/packages/arguspilot/replay_corpus/council/round-cap.json"
+        ],
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_council_replay.py::Cap::test_one_extra_read_of_an_unread_change_then_not_converged",
+      "note": "the runner counts its rounds and calls; a case whose stated count disagrees is refused, so the cap replay's numbers cannot come from the case itself. The clean twin is the synthesized round-cap replay, which stops at the cap, reads the unread change once, and records NOT CONVERGED"
+    }
+  ]
+}
