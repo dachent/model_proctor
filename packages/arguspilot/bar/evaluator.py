@@ -183,10 +183,13 @@ def evaluate(read, cfg=None):
             log.add("rule_unread", pr.base_ref,
                     "the rule states no approval count; none is assumed")
     else:
-        if len(counted) < count:
+        # The governor's own approval is one of the votes the rule counts: the
+        # verdict is "this head may carry it", so the question is whether the
+        # rule is met once it does.
+        if len(counted) + 1 < count:
             log.add("approval_missing", pr.base_ref,
-                    "%d counted approval(s), the rule asks for %d"
-                    % (len(counted), count))
+                    "%d counted approval(s) and the governor's make %d, the "
+                    "rule asks for %d" % (len(counted), len(counted) + 1, count))
         governor_is_one = bool(cfg.get("governor_accounts")
                               and set(counted) & set(cfg["governor_accounts"]))
         without = len([one for one in counted

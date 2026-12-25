@@ -1,0 +1,264 @@
+"""The governor's approval: look first, write once, re-read, revoke on a move.
+
+Two calls, never one (the lead's ruling 3): `evaluator.evaluate` decides over a
+read, and this module acts on that verdict. The act is:
+
+  1. no verdict, no write;
+  2. look the intent key up at the host before anything is sent — a lost reply is
+     settled by that look, and a look that fails is `unknown` and sends nothing;
+  3. one write through `remote_writes.RemoteWriter` (the repo's one remote-write
+     state machine: one lease, one attempt, one lookup, one row) — there is no
+     second writer here;
+  4. re-read the head, and revoke when it is not the head that was evaluated.
+
+The bar's reason is recorded beside the host's answer, never inside it: a row of
+`outcome.jsonl` holds `reasons` (why the bar refused, or that it approved) and
+`host` (what the host says the PR is), and the suite asserts on the two apart, so
+a bar that refuses everything cannot pass by making the host agree.
+"""
+import json
+import os
+import sys
+from typing import NamedTuple
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_REPO = os.path.dirname(os.path.dirname(_HERE))
+_CORE = os.path.join(_REPO, "core")
+if _CORE not in sys.path:
+    sys.path.insert(0, _CORE)
+
+import interfaces as ifc  # noqa: E402
+import refusal  # noqa: E402
+
+INTERFACE = "Approval"
+KEY_PREFIX = "bvh:bar-approve"
+OUTCOME_NAME = "outcome.jsonl"
+STATES = ("approved", "already", "revoked", "refused", "unknown", "head_moved")
+
+
+class Attempt(NamedTuple):
+    """What was done, why, and what the host said; the two are kept apart."""
+
+    state: str
+    key: str = ""
+    head: str = ""
+    reasons: tuple = ()
+    host: dict = None
+    wrote: bool = False
+    delivery: object = None
+
+    @property
+    def codes(self):
+        return [one.code for one in self.reasons]
+
+    def as_dict(self):
+        return {"state": self.state, "key": self.key, "head": self.head,
+                "wrote": self.wrote,
+                "reasons": [one.as_dict() for one in self.reasons],
+                "host": dict(self.host or {})}
+
+
+def key_for(number, head):
+    """One intent key per PR and head: two approvals of one head are one write."""
+    head = str(head or "")
+    if not head:
+        raise refusal.BarRefused("key_for", ifc.ARGUMENT_MISSING,
+                                 "an approval needs the head it is given at")
+    return "%s:%s:%s" % (KEY_PREFIX, int(number), head[:40])
+
+
+def host_says(read):
+    pr = getattr(read, "pr", None)
+    if pr is None:
+        return {}
+    return {"state": pr.state, "head_sha": pr.head_sha, "base_sha": pr.base_sha,
+            "approvals": list(pr.approvals or ()), "mergeable": pr.mergeable}
+
+
+def record(path, attempt):
+    """One line beside the host's answer; a line the suite can count."""
+    if not path:
+        return attempt
+    folder = os.path.dirname(os.path.abspath(str(path)))
+    if folder and not os.path.isdir(folder):
+        os.makedirs(folder, exist_ok=True)
+    with open(path, "a", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps(attempt.as_dict(), sort_keys=True) + "\n")
+    return attempt
+
+
+def _reread(host, number):
+    """The PR as the host states it now; an unreadable answer is `None`."""
+    try:
+        return host.pr_state(int(number))
+    except ifc.InterfaceRefused:
+        return None
+
+
+def _after_view(view, read):
+    """The host's answer after the act, in the shape `host_says` records."""
+    if view is None:
+        return host_says(read)
+    return {"state": view.state, "head_sha": view.head_sha,
+            "base_sha": view.base_sha, "approvals": list(view.approvals or ()),
+            "mergeable": view.mergeable}
+
+
+def _revoke(host, number, key):
+    try:
+        return host.revoke_approval(int(number), key)
+    except ifc.InterfaceRefused:
+        return None
+
+
+def approve_one(host, read, verdict, *, writer=None, outcome_path=None,
+                settle=None):
+    """The whole act, in the order the rules fix; nothing is written on doubt."""
+    if read is None or getattr(read, "pr", None) is None:
+        return record(outcome_path, Attempt(
+            "refused", reasons=(refusal.make("adapter_unknown", "the PR",
+                                             "no read to approve from"),)))
+    pr = read.pr
+    head = pr.head_sha
+    key = key_for(pr.number, head)
+    if verdict is None or not getattr(verdict, "approved", False):
+        reasons = tuple(getattr(verdict, "reasons", ()) or ()) or (
+            refusal.make("approval_refused", "PR %s" % pr.number,
+                         "no approved verdict was given"),)
+        return record(outcome_path, Attempt("refused", key, head, reasons,
+                                            host_says(read)))
+
+    found = None
+    try:
+        found = host.lookup_by_key(key)
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.KEY_LOOKUP_MISSING:
+            return record(outcome_path, Attempt(
+                "unknown", key, head,
+                (refusal.make("adapter_unknown", key,
+                              "the look-up failed (%s); nothing was written"
+                              % exc.code),), host_says(read)))
+    if found is not None:
+        if str(getattr(found, "kind", "")) not in ("approval", ""):
+            return record(outcome_path, Attempt(
+                "unknown", key, head,
+                (refusal.make("adapter_unknown", key,
+                              "the key is held by a %r, not an approval; "
+                              "nothing was written"
+                              % getattr(found, "kind", "")),), host_says(read)))
+        view = _reread(host, pr.number)
+        if view is not None and view.head_sha != head:
+            delivery = _revoke(host, pr.number, key)
+            return record(outcome_path, Attempt(
+                "revoked", key, head,
+                (refusal.make("push_in_window", pr.number,
+                              "the head is %s, the approved head was %s"
+                              % (view.head_sha[:12], head[:12])),),
+                _after_view(view, read), False, delivery))
+        return record(outcome_path, Attempt("already", key, head, (),
+                                            _after_view(view, read), False,
+                                            found))
+
+    if writer is None:
+        return record(outcome_path, Attempt(
+            "refused", key, head,
+            (refusal.make("approval_refused", pr.number,
+                          "no remote writer was given: the governor writes "
+                          "through RemoteWriter and nothing else"),),
+            host_says(read)))
+
+    def call(gated, intent_key):
+        return gated.approve(int(pr.number), head, intent_key)
+
+    try:
+        delivery = writer.send(host, call, kind="approval",
+                               target=str(pr.number), body="", key=key,
+                               ttl_seconds=settle or 60)
+    except Exception as exc:                       # noqa: BLE001 - one refusal
+        code = getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN
+        return record(outcome_path, Attempt(
+            "unknown", key, head,
+            (refusal.make("approval_refused", pr.number,
+                          "the writer refused before the host was entered "
+                          "(%s)" % code),), host_says(read)))
+
+    result = getattr(delivery, "result", None)
+    state = str(getattr(result, "outcome", "") or "").upper()
+    if state not in ("LANDED", "CONFIRMED", "read_back"):
+        reasons = [refusal.make("approval_refused", pr.number,
+                                "the write ended %r" % (state.lower(),))]
+        if state in ("OUTCOME_UNKNOWN", "DOUBT", "UNKNOWN"):
+            reasons = [refusal.make("adapter_unknown", key,
+                                    "the write's outcome is %r: it is neither "
+                                    "an approval nor a safe retry"
+                                    % (state.lower(),))]
+        return record(outcome_path, Attempt("unknown", key, head,
+                                            tuple(reasons), host_says(read),
+                                            True, delivery))
+
+    view = _reread(host, pr.number)
+    if view is not None and view.head_sha != head:
+        withdrawn = _revoke(host, pr.number, key)
+        return record(outcome_path, Attempt(
+            "revoked", key, head,
+            (refusal.make("push_in_window", pr.number,
+                          "the head moved to %s between the approval and the "
+                          "re-read" % view.head_sha[:12]),),
+            _after_view(view, read), True, withdrawn))
+    return record(outcome_path, Attempt("approved", key, head, (),
+                                        _after_view(view, read), True,
+                                        delivery))
+
+
+def revoke(host, number, head, *, reason):
+    """Withdraw the governor's approval at a head; the reason is recorded."""
+    key = key_for(number, head)
+    delivery = _revoke(host, number, key)
+    return Attempt("revoked", key, head, (reason,), {}, False, delivery)
+
+
+FINDINGS_CHECK = "governor-bar-findings"
+
+
+def post_findings(host, pr, findings, *, writer, settle=None):
+    """COU-4: a finding with no failing test is listed on the PR, and holds nothing.
+
+    The frozen interface has one text-carrying write on a pull request, the
+    check's summary, so the list goes there: one check per head, posted before
+    the approval and read by you beside it. Nothing here feeds `evaluate` — a
+    finding never withholds an approval and a council PASS never gives one.
+    """
+    lines = [one if isinstance(one, str) else json.dumps(one, sort_keys=True)
+             for one in (findings or ())]
+    if not lines:
+        return Attempt("already", "", pr.head_sha, ())
+    key = "%s:findings:%s:%s" % (KEY_PREFIX, int(pr.number), pr.head_sha[:40])
+    if writer is None:
+        return Attempt("refused", key, pr.head_sha, (refusal.make(
+            "approval_refused", pr.number,
+            "no remote writer was given"),))
+    try:
+        found = host.lookup_by_key(key)
+    except ifc.InterfaceRefused as exc:
+        if exc.code != ifc.KEY_LOOKUP_MISSING:
+            return Attempt("unknown", key, pr.head_sha, (refusal.make(
+                "adapter_unknown", key, "the look-up failed (%s)" % exc.code),))
+        found = None
+    if found is not None:
+        return Attempt("already", key, pr.head_sha, (), {}, False, found)
+    summary = ("Findings, listed for the merge decision (COU-4): "
+               + "; ".join("- %s" % line for line in lines))
+
+    def call(gated, intent_key):
+        return gated.post_check(pr.head_sha, FINDINGS_CHECK, "neutral",
+                                summary, intent_key)
+
+    try:
+        delivery = writer.send(host, call, kind="status_write",
+                               target=str(pr.number), body=summary, key=key,
+                               ttl_seconds=settle or 60)
+    except Exception as exc:                      # noqa: BLE001
+        return Attempt("unknown", key, pr.head_sha, (refusal.make(
+            "adapter_unknown", key, "the list was not written (%s)"
+            % (getattr(exc, "code", None) or type(exc).__name__)),))
+    return Attempt("approved", key, pr.head_sha, (), {}, True, delivery)

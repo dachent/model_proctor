@@ -153,17 +153,24 @@ class Rule(unittest.TestCase):
             "read")
         one = evaluator.evaluate(*green(rule=rule, approvals=(
             evidence.Approval(AGENT),)))
-        self.assertEqual(sorted(one.codes),
-                         ["approval_agent", "approval_missing"])
+        self.assertEqual(one.codes, ["approval_agent"])
         self.assertFalse(one.approved)
 
-    def test_two_needed_and_one_given_is_missing_one(self):
+    def test_two_needed_and_none_given_is_short_even_with_the_governor(self):
+        rule = evidence.RuleRead("integration/s1", (), (
+            ifc.SettingView("required_approvals", "present", "required: 2"),),
+            "read")
+        one = evaluator.evaluate(*green(rule=rule, approvals=()))
+        self.assertEqual(one.codes, ["approval_missing"])
+        self.assertEqual(one.necessity, "unknown")
+
+    def test_two_needed_and_one_given_is_met_by_the_governor(self):
         rule = evidence.RuleRead("integration/s1", (), (
             ifc.SettingView("required_approvals", "present", "required: 2"),),
             "read")
         one = evaluator.evaluate(*green(rule=rule, approvals=(
             evidence.Approval(OWNER),)))
-        self.assertEqual(one.codes, ["approval_missing"])
+        self.assertTrue(one.approved, one.text())
         self.assertEqual(one.necessity, "governor_required")
 
 
