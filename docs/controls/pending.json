@@ -3450,6 +3450,84 @@
       ],
       "acceptance_test": "packages/arguspilot/tests/test_publish_gate.py::Ticket::test_a_closed_ticket_publishes_nothing",
       "reason": "the gate reads its config from a commit and opens the artifact, so its seed needs a repository with a commit; core/seed_runner.py's build_tree runs git_init only and cannot make one"
+    },
+    {
+      "id": "ctl-replay-suite-sidecar-invalid",
+      "requirement": "AB-1",
+      "module": "core/replay_suite.py",
+      "owner_step": "S10",
+      "codes": [
+        "sidecar_invalid"
+      ],
+      "acceptance_test": "core/tests/test_replay_suite.py::Sidecars::test_a_sidecar_of_another_shape_refuses_the_case",
+      "reason": "a sidecar beside the corpus is read once and hashed, so the document a detector is given is the one the output names; a broken one refuses the case by name (ruling G5)"
+    },
+    {
+      "id": "ctl-replay-suite-sidecar-unreadable",
+      "requirement": "AB-1",
+      "module": "core/replay_suite.py",
+      "owner_step": "S10",
+      "codes": [
+        "sidecar_unreadable"
+      ],
+      "acceptance_test": "core/tests/test_replay_suite.py::Sidecars::test_a_sidecar_of_another_shape_refuses_the_case",
+      "reason": "a sidecar beside the corpus is read once and hashed, so the document a detector is given is the one the output names; a broken one refuses the case by name (ruling G5)"
+    },
+    {
+      "id": "p10-ab-gate-codes",
+      "requirement": "AB-1",
+      "module": "packages/arguspilot/ab_verdict.py",
+      "owner_step": "S10",
+      "codes": [
+        "record_invalid",
+        "argument_invalid",
+        "waiver_invalid",
+        "store_missing",
+        "store_unreadable",
+        "outputs_unwritable",
+        "internal_error"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_ab_verdict.py::Shipped::test_every_shape_of_a_broken_record_is_one_typed_refusal",
+      "reason": "no seed: every answer rests on a collected record of a real repository and a control store, so no seed can build its twin; the codes are shown by tests"
+    },
+    {
+      "id": "p10-perf-claim-codes",
+      "requirement": "PERF-1",
+      "module": "packages/arguspilot/perf_claim.py",
+      "owner_step": "S10",
+      "codes": [
+        "claim_invalid",
+        "perf_unpaired",
+        "store_missing",
+        "store_unreadable"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_perf_claim.py::Claim::test_a_wrong_shape_is_one_typed_refusal",
+      "reason": "the answer rests on a stored measurement the runner wrote, and no seed can build a control.db with one; the codes are shown by tests"
+    },
+    {
+      "id": "p10-replay-output-codes",
+      "requirement": "AB-1",
+      "module": "packages/arguspilot/replay_outputs.py",
+      "owner_step": "S10",
+      "codes": [
+        "corpus_missing",
+        "corpus_unreadable",
+        "corpus_empty",
+        "family_unknown",
+        "family_missing",
+        "expectations_unreadable",
+        "detector_missing",
+        "detector_unknown",
+        "detector_failed",
+        "detector_ended",
+        "outputs_unwritable",
+        "outputs_incomplete",
+        "sidecar_unreadable",
+        "sidecar_invalid",
+        "argument_invalid"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_replay_outputs.py::Refusals::test_every_refusal_names_its_rule",
+      "reason": "two of the codes are seeded live (corpus_missing, outputs_unwritable); the rest need a corpus, a detector module or a folder the seed cannot build, and are shown by tests"
     }
   ]
 }

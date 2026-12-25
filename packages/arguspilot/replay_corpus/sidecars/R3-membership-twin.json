@@ -1,0 +1,15 @@
+{
+  "schema": "bvh.replay.members/1",
+  "family": "R3",
+  "fixture": "R3-settled-list",
+  "assumption": true,
+  "note": "AN ASSUMPTION made for this replay, not a record of that day: the owner-confirmed list the twin is judged against, with every member settled — landed, with a live arm, or set aside by the owner. The ids are invented.",
+  "confirmed_by": "owner",
+  "confirmed_at_ms": 1795311000000,
+  "members": [
+    {"id": "220", "state": "merged", "merged_at_ms": 1795307400000},
+    {"id": "301", "state": "assigned", "assigned_at_ms": 1795311060000},
+    {"id": "341", "state": "waived", "waived_by": "owner", "waived_at_ms": 1795310100000},
+    {"id": "402", "state": "merged", "merged_at_ms": 1795303800000}
+  ]
+}

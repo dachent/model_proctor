@@ -1,0 +1,11 @@
+{
+  "schema": "bvh.replay.ready/1",
+  "family": "R4",
+  "fixture": "R4-calm-arms",
+  "assumption": true,
+  "note": "AN ASSUMPTION made for this replay, not a record of that day: the recording carries no ready list and no cap. Here the arms were at the cap, so nothing was ready and no alarm is due. The tickets are invented.",
+  "from_time_ms": 1795299009973,
+  "cap": 2,
+  "ready": [],
+  "running_at_cap": true
+}
