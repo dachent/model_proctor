@@ -224,6 +224,30 @@ class OneRun(unittest.TestCase):
             self.assertFalse((out / "replay").exists(),
                              "a file of the run before survived a refusal")
 
+    # Red: a kill before the folder is put in place leaves .replay-new-<id> for
+    # ever, and an older run.json stands with no files beside it.
+    def test_a_leftover_staged_folder_and_an_older_run_go_in_the_same_act(self):
+        with tempfile.TemporaryDirectory(prefix="replay-run-") as scratch:
+            out = Path(scratch) / "out"
+            corpus = _corpus.write(Path(scratch) / "corpus",
+                                   expectations=_corpus.expectations())
+            replay_outputs.produce(corpus, out)
+            staged = out / ".replay-new-deadbeefcafe0001"
+            staged.mkdir()
+            (staged / "r1.json").write_text("{}", encoding="utf-8")
+            self.assertTrue((out / "run.json").is_file())
+            with self.assertRaises(replay_outputs.OutputsRefused):
+                replay_outputs.produce(corpus, out,
+                                       detectors={"R1": "no_such_module:fires"},
+                                       detector_dirs=[str(FIXTURES)])
+            self.assertFalse((out / "replay").exists())
+            self.assertFalse((out / "run.json").exists(),
+                             "an older run.json stood with no files beside it")
+            self.assertFalse(staged.exists(), "a staged folder survived")
+            replay_outputs.produce(corpus, out)
+            self.assertTrue((out / "run.json").is_file())
+            self.assertFalse(staged.exists())
+
     # Red: a run id (or a time, or a path) inside the file an arm is compared by
     # makes two runs of one tree unable to agree.
     def test_two_runs_on_one_tree_are_byte_equal_and_run_json_names_them(self):

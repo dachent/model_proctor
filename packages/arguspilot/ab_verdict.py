@@ -265,7 +265,7 @@ def gate(record, waivers: Optional[Dict[str, str]] = None) -> Gate:
     code = EXIT.get(result.verdict, 3)
     if output_exit(states):
         code = output_exit(states)
-    return Gate(result, brief(result, code), states)
+    return Gate(result, brief(result, code), states, code=code)
 
 
 # ---------------------------------------------------------------------------

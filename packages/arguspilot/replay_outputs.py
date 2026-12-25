@@ -324,24 +324,37 @@ def _utc_now() -> str:
 
 
 def _aside(out: Path) -> None:
-    """The first act of a run: the folder of an earlier run goes, whole."""
+    """The first act of a run: what an earlier run left goes, whole.
+
+    The folder, the run.json beside it and any folder a killed run staged are all
+    taken away before anything else happens, so a refusal or a kill leaves neither
+    an older run's files nor a run.json with no files beside it.
+    """
     try:
         out.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise OutputsRefused("outputs_unwritable",
                              "%s: %s" % (out, type(exc).__name__)) from None
-    for stale in sorted(out.glob(".replay-old-*")):
+    for stale in sorted(out.glob(".replay-old-*")) + sorted(
+            out.glob(".replay-new-*")):
         shutil.rmtree(stale, ignore_errors=True)
-    folder = out / "replay"
-    if not folder.exists():
-        return
-    aside = out / (".replay-old-" + uuid.uuid4().hex[:12])
-    try:
-        os.replace(folder, aside)
-    except OSError as exc:
-        raise OutputsRefused("outputs_unwritable",
-                             "%s: %s" % (folder, type(exc).__name__)) from None
-    shutil.rmtree(aside, ignore_errors=True)
+    for name in ("replay", RUN_FILE):
+        folder = out / name
+        if not folder.exists():
+            continue
+        aside = out / (".replay-old-" + uuid.uuid4().hex[:12])
+        try:
+            os.replace(folder, aside)
+        except OSError as exc:
+            raise OutputsRefused("outputs_unwritable",
+                                 "%s: %s" % (folder, type(exc).__name__)) from None
+        if name == "replay":
+            shutil.rmtree(aside, ignore_errors=True)
+        else:
+            try:
+                aside.unlink()
+            except OSError:
+                pass
 
 
 def _write_documents(out: Path, documents, run_id: str, started_at: str) -> None:
