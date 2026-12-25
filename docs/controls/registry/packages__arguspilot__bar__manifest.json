@@ -14,13 +14,16 @@
         "prepush",
         "--root",
         "{tree}",
-        "--run"
+        "--run",
+        "--paths",
+        "{tree}/paths.json"
       ],
       "seed": {
         "files": {
           "docs/ab/manifest.json": "{\n  \"schema\": \"bvh.ab.manifest/1\",\n  \"workflows\": [\n    \"CI\"\n  ]\n}",
           ".github/workflows/ci.yml": "name: CI\non:\n  pull_request:\njobs:\n  suites:\n    runs-on: windows-latest\n    steps:\n      - run: echo ok\n",
-          ".bvh/prepush.json": "{\n  \"schema\": \"bvh.prepush/1\",\n  \"python\": \"3.99\",\n  \"workflows\": {\n    \"CI\": [\n      \".github/workflows/ci.yml\"\n    ]\n  },\n  \"jobs\": [\n    {\n      \"job\": \"CI\",\n      \"name\": \"scope\",\n      \"cost_s\": 1,\n      \"command\": [\n        \"python\",\n        \"-c\",\n        \"pass\"\n      ]\n    }\n  ]\n}"
+          ".bvh/prepush.json": "{\n  \"schema\": \"bvh.prepush/1\",\n  \"python\": \"3.99\",\n  \"workflows\": {\n    \"CI\": [\n      \".github/workflows/ci.yml\"\n    ]\n  },\n  \"jobs\": [\n    {\n      \"job\": \"CI\",\n      \"name\": \"scope\",\n      \"cost_s\": 1,\n      \"command\": [\n        \"python\",\n        \"-c\",\n        \"pass\"\n      ]\n    }\n  ]\n}",
+          "paths.json": "[]"
         },
         "expect_exit": 1,
         "expect_code": "environment_failure"
@@ -29,7 +32,8 @@
         "files": {
           "docs/ab/manifest.json": "{\n  \"schema\": \"bvh.ab.manifest/1\",\n  \"workflows\": [\n    \"CI\"\n  ]\n}",
           ".github/workflows/ci.yml": "name: CI\non:\n  pull_request:\njobs:\n  suites:\n    runs-on: windows-latest\n    steps:\n      - run: echo ok\n",
-          ".bvh/prepush.json": "{\n  \"schema\": \"bvh.prepush/1\",\n  \"python\": \"3.10\",\n  \"workflows\": {\n    \"CI\": [\n      \".github/workflows/ci.yml\"\n    ]\n  },\n  \"jobs\": [\n    {\n      \"job\": \"CI\",\n      \"name\": \"scope\",\n      \"cost_s\": 1,\n      \"command\": [\n        \"python\",\n        \"-c\",\n        \"pass\"\n      ]\n    }\n  ]\n}"
+          ".bvh/prepush.json": "{\n  \"schema\": \"bvh.prepush/1\",\n  \"python\": \"3.10\",\n  \"workflows\": {\n    \"CI\": [\n      \".github/workflows/ci.yml\"\n    ]\n  },\n  \"jobs\": [\n    {\n      \"job\": \"CI\",\n      \"name\": \"scope\",\n      \"cost_s\": 1,\n      \"command\": [\n        \"python\",\n        \"-c\",\n        \"pass\"\n      ]\n    }\n  ]\n}",
+          "paths.json": "[]"
         },
         "expect_exit": 0
       },

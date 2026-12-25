@@ -85,6 +85,8 @@ class GitRepo:
         self.write("secrets/keep.txt", "kept\n")
         _git(self.folder, "add", "-A")
         _git(self.folder, "commit", "-q", "-m", "base")
+        # the work is a branch: on `main` itself no commit differs from the base
+        _git(self.folder, "checkout", "-q", "-b", "work")
 
     def write(self, name, text):
         path = os.path.join(self.folder, name)
@@ -189,6 +191,29 @@ class PrepushGit(unittest.TestCase):
         status, code, out, err = repo.run_prepush()
         self.assertNotEqual(status, 0, out + err)
         self.assertEqual(code, "commit_denied", out + err)
+
+    def test_a_denied_file_deleted_again_before_the_push_is_still_denied(self):
+        repo = GitRepo()
+        repo.prepush_files()
+        repo.write("secrets/id_rsa", "a key\n")
+        _git(repo.folder, "add", "secrets/id_rsa")
+        _git(repo.folder, "commit", "-q", "-m", "oops")
+        _git(repo.folder, "rm", "-q", "secrets/id_rsa")
+        _git(repo.folder, "commit", "-q", "-m", "gone")
+        status, code, out, err = repo.run_prepush()
+        self.assertNotEqual(status, 0, out + err)
+        self.assertEqual(code, "commit_denied", out + err)
+
+    def test_the_name_s_case_and_alphabet_hide_nothing(self):
+        for name in ("Secrets/key.txt", "secrets/\u010d\u0141\u0410.txt"):
+            with self.subTest(name=ascii(name)):
+                repo = GitRepo()
+                repo.prepush_files()
+                repo.write(name, "a key\n")
+                _git(repo.folder, "add", "-A")
+                status, code, out, err = repo.run_prepush()
+                self.assertNotEqual(status, 0, out + err)
+                self.assertEqual(code, "commit_denied", out + err)
 
     def test_a_clean_commit_runs_the_plan(self):
         repo = GitRepo()
