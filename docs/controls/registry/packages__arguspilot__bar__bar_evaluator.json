@@ -1,16 +1,16 @@
 {
   "schema": "bvh.controls.registry/1",
-  "module": "packages/arguspilot/bar/evaluator.py",
+  "module": "packages/arguspilot/bar/bar_evaluator.py",
   "controls": [
     {
       "id": "ctl-mrg-1-required-jobs",
       "requirement": "MRG-1",
       "owner_step": "S5",
-      "module": "packages/arguspilot/bar/evaluator.py",
+      "module": "packages/arguspilot/bar/bar_evaluator.py",
       "state": "live",
       "entry_point": [
         "python",
-        "{repo}/packages/arguspilot/bar/evaluator.py",
+        "{repo}/packages/arguspilot/bar/bar_evaluator.py",
         "check",
         "--scene",
         "{tree}/scene.json"

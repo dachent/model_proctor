@@ -10,7 +10,7 @@ Modules, in the order of the step plan:
   inventory  the required-job manifest, read from the base branch
   evidence   one read of a head: runs, jobs, approvals, rule, trees
   hosts      the Bitbucket and GitHub CodeHost transports
-  evaluator  the one verdict
+  bar_evaluator  the one verdict
   approval   approve, re-read, revoke; one approval per head
   admission  a PR into `main` gets a check only with the sprint's A/B verdict
   drift      MRG-4: settings read, page once, budget, revoke on expiry

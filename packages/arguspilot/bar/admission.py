@@ -30,7 +30,7 @@ for _path in (_CORE, _PKG):
         sys.path.insert(0, _path)
 
 import interfaces as ifc  # noqa: E402
-import evaluator  # noqa: E402
+import bar_evaluator as evaluator  # noqa: E402
 import refusal  # noqa: E402
 
 INTERFACE = "Admission"

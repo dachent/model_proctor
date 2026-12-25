@@ -24,7 +24,7 @@ sys.path.insert(0, str(PKG / "bar"))
 
 import admission  # noqa: E402
 import evidence  # noqa: E402
-import evaluator  # noqa: E402
+import bar_evaluator as evaluator  # noqa: E402
 import inventory  # noqa: E402
 import suite  # noqa: E402
 import interfaces as ifc  # noqa: E402
