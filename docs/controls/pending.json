@@ -3588,6 +3588,73 @@
       ],
       "acceptance_test": "core/tests/test_readiness.py::Cli::test_a_blocked_board_exits_three",
       "reason": "readiness is live through its registry entry; a page the adapter refused or could not answer, a bound outside its range, a scan with no project, and a read document of the wrong shape"
+    },
+    {
+      "id": "s6-a-closure-residual",
+      "requirement": "CLO-3",
+      "module": "packages/arguspilot/closure_residual.py",
+      "owner_step": "S6",
+      "acceptance_test": "packages/arguspilot/tests/test_closure_residual.py::Residual::test_an_unowned_residual_refuses_close",
+      "codes": [
+        "store_unreadable",
+        "ticket_unknown",
+        "sources_incomplete",
+        "sources_not_given",
+        "residual_unowned",
+        "intent_not_open"
+      ],
+      "reason": "the residual check reads seven stores and two network sources; its refusals are the words this row names and the test above drives them through the shipped entry point"
+    },
+    {
+      "id": "s6-a-closure-store-findings",
+      "requirement": "CLO-3",
+      "module": "packages/arguspilot/closure_store.py",
+      "owner_step": "S6",
+      "acceptance_test": "packages/arguspilot/tests/test_closure_store.py::Findings::test_a_finding_is_opened_and_closed_with_a_reason",
+      "codes": [
+        "finding_exists",
+        "finding_unknown",
+        "finding_closed",
+        "finding_reason_missing"
+      ],
+      "reason": "the finding record is the same store module; a closed finding carries its reason and a second close is refused, and the code is the one the row names"
+    },
+    {
+      "id": "s6-a-closure-store-record",
+      "requirement": "CLO-1",
+      "module": "packages/arguspilot/closure_store.py",
+      "owner_step": "S6",
+      "acceptance_test": "packages/arguspilot/tests/test_closure_store.py::Record::test_a_stale_revision_writes_nothing",
+      "codes": [
+        "closure_argument_missing",
+        "closure_store_unreadable",
+        "record_stale",
+        "record_unissued",
+        "record_undecodable",
+        "record_incomplete"
+      ],
+      "reason": "the closure record is the store's own module and its shipped CLI reads a control.db; a registry seed's file fixtures cannot build the store these refusals need"
+    },
+    {
+      "id": "s6-a-closure-verdict",
+      "requirement": "AB-1",
+      "module": "packages/arguspilot/closure_verdict.py",
+      "owner_step": "S6",
+      "acceptance_test": "packages/arguspilot/tests/test_closure_verdict.py::Incomplete::test_incomplete_cannot_be_waived",
+      "codes": [
+        "store_unreadable",
+        "verdict_missing",
+        "verdict_undecodable",
+        "manifest_missing",
+        "items_missing",
+        "item_not_compared",
+        "items_all_same",
+        "item_unwaived",
+        "item_undeclared_change",
+        "waiver_not_owner",
+        "incomplete_is_no_verdict"
+      ],
+      "reason": "the verdict reader answers over a control.db read through the ledger; no seed's files can build the store it refuses from, and the refusals are the words the row names"
     }
   ]
 }
