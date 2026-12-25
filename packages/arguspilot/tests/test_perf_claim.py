@@ -25,16 +25,21 @@ SCRIPT_SHA = perf_claim.script_digest(TIMING)
 WORK_SCRIPT = "packages/arguspilot/tests/fixtures/perf/time_pair.py"
 
 
-def head():
-    """The commit and the digest of the script as the tree holds it now."""
+def head_commit():
+    """The commit this tree is at."""
+    return subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"],
+                          capture_output=True, text=True).stdout.strip()
+
+
+def head_digest():
+    """The digest of the script as that commit holds it."""
     blob = subprocess.run(["git", "-C", str(REPO_ROOT), "show",
                            "HEAD:" + WORK_SCRIPT], capture_output=True).stdout
-    commit = subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"],
-                            capture_output=True, text=True).stdout.strip()
-    return commit, hashlib.sha256(blob.replace(b"\r\n", b"\n")).hexdigest()
+    return hashlib.sha256(blob.replace(b"\r\n", b"\n")).hexdigest()
 
 
-COMMIT, SCRIPT_SHA = head()
+COMMIT = head_commit()
+SCRIPT_SHA = head_digest()
 
 
 def changed(**parts):
