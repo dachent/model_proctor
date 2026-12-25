@@ -1,24 +1,26 @@
 #!/usr/bin/env python3
 """A fake Kimi Code host: a real loopback HTTP server that tells the truth.
 
-It serves the calls of `host_api_table.json` — the table made from the host's
-own description, `$ref`s resolved — and it **checks itself against that table**:
+It serves the calls of `host_api_table.json` (the description's `$ref`s
+resolved, Kimi Code Server API 2.10.2) and it checks itself **and** the caller
+with one validator, `host_api_table.check`:
 
-* every request is checked before it is answered (route, method, body against
-  the body schema, query keys against the query set);
-* every answer it composes is checked against the call's success schema, with
-  extra and missing keys refused. An answer that does not fit is not sent:
-  it is recorded in `invalid_answers` and answered 503, so a test can assert the
-  fake never lied (`Base` does, in `tearDown`).
+* every **request** is checked before it is answered: the route and method, the
+  body against the body schema, and every query value against the query schema —
+  with the types coerced the way a query string coerces (`true`/`false` to a
+  boolean, digits to an integer). A query name the description does not have is
+  **ignored** (the host facts, 2026-12-24); a value that does not fit is 40001.
+* every **answer** it composes is checked against the call's success schema;
+  extra and missing keys are refused, recorded in `invalid_answers` and answered
+  503, so the fake cannot lie. Every test's `tearDown` asserts the list is empty.
 
-The host's own behaviours S3 measured are here by name: the listing pages at
-`page_size` with `has_more`/`next_page_token`; a used prompt id answers 40927;
-an idle session answers `cancelled:false`; a prompt that has started answers
-`aborted:false`; a restart publishes a new `server_id`; a reply can be lost
-**before** the act or **after** it; and a body can be dripped.
-
-The shipped `HTTPTransport` talks to it in the adapter's tests: the same code a
-governor runs, over a socket, with a real bearer check.
+The host facts of 2026-12-24 are behaviours here by name: the listing pages at
+50 by default and at most 1000, `page=0` is 40001 and `page=1` is the first
+page, page mode gives no `next_page_token`, token mode gives one while there is
+more, `page_size` 0 or over the maximum is 40001, junk in `sort`/`busy`/
+`has_prompt` is 40001, `archived=false` is the default and hides the archived
+ones, `physical` `archived=true` is only the archived ones, and an unknown
+prompt id answers 40402 for an abort.
 """
 import hashlib
 import json
@@ -32,8 +34,11 @@ import host_api_table
 TABLE = host_api_table.load()
 CALLS = TABLE["calls"]
 OK = TABLE["api"]["ok_code"]
-PAGE = 100
-CONFLICT = 40927          # the description's ErrorPromptIdConflict
+DEFAULT_PAGE = 50
+MAX_PAGE = 1000
+CONFLICT = 40927          # ErrorPromptIdConflict
+NO_PROMPT = 40402         # an unknown prompt id
+SORTS = ("created", "updated", "title", "recent")
 
 
 def _pattern(path):
@@ -55,70 +60,19 @@ def _sha(text):
     return hashlib.sha256(str(text).encode("utf-8")).hexdigest()[:12]
 
 
-def _type_ok(kind, value):
-    if kind is None:
-        return True
-    if kind == "string":
-        return isinstance(value, str)
+def _coerce(schema, text):
+    """A query string value read the way the schema types it; None if it cannot."""
+    kind = (schema or {}).get("type")
     if kind == "boolean":
-        return isinstance(value, bool)
+        if text in ("true", "false"):
+            return text == "true"
+        return None
     if kind == "integer":
-        return isinstance(value, int) and not isinstance(value, bool)
-    if kind == "number":
-        return isinstance(value, (int, float)) and not isinstance(value, bool)
-    if kind == "object":
-        return isinstance(value, dict)
-    if kind == "array":
-        return isinstance(value, list)
-    if kind == "null":
-        return value is None
-    return True
-
-
-def check(schema, value, where="", out=None):
-    """Every way `value` does not fit `schema`; [] means it fits."""
-    out = out if out is not None else []
-    if not isinstance(schema, dict):
-        return out
-    for alt_key in ("anyOf", "oneOf"):
-        if isinstance(schema.get(alt_key), list):
-            best = None
-            for alt in schema[alt_key]:
-                found = check(alt, value, where, [])
-                if not found:
-                    return out
-                best = found if best is None else best
-            out.extend(best or [f"{where}: no alternative fits"])
-            return out
-    if schema.get("nullable") and value is None:
-        return out
-    enum = schema.get("enum")
-    if enum is not None and value not in enum:
-        out.append(f"{where}: {value!r} is not one of {enum}")
-    kind = schema.get("type")
-    if kind is not None and not _type_ok(kind, value):
-        out.append(f"{where}: {type(value).__name__} is not {kind}")
-        return out
-    if isinstance(value, dict):
-        props = schema.get("properties") or {}
-        for key in schema.get("required") or ():
-            if key not in value:
-                out.append(f"{where}: no {key}")
-        if schema.get("additionalProperties") is False:
-            for key in value:
-                if key not in props:
-                    out.append(f"{where}: extra {key}")
-        for key, inner in props.items():
-            if key in value:
-                check(inner, value[key], f"{where}.{key}", out)
-    if isinstance(value, list) and schema.get("items"):
-        for index, one in enumerate(value):
-            check(schema["items"], one, f"{where}[{index}]", out)
-    return out
-
-
-def _fits(schema, value):
-    return check(schema, value, "answer")
+        try:
+            return int(text)
+        except (TypeError, ValueError):
+            return None
+    return text
 
 
 class _Drop(Exception):
@@ -139,7 +93,7 @@ class FakeHost:
         self.creates = 0
         self.lists = 0
         self.pending = []
-        self.page_size_cap = PAGE
+        self.page_size = DEFAULT_PAGE
         self.lose_before_act = False
         self.lose_after_act = False
         self.delay_listings = 0
@@ -205,11 +159,12 @@ class FakeHost:
         return self.server_id
 
     # -- test knobs -------------------------------------------------------
-    def add(self, session_id, title, metadata=None, activity="idle"):
+    def add(self, session_id, title, metadata=None, activity="idle",
+            archived=False):
         self.sessions[session_id] = {
             "id": session_id, "title": title, "activity": activity,
             "metadata": dict(metadata or {}), "turns": [], "queued": [],
-            "active": None, "turn": None, "archived": False}
+            "active": None, "turn": None, "archived": bool(archived)}
         return session_id
 
     def delete(self, session_id):
@@ -219,12 +174,11 @@ class FakeHost:
         one = self.sessions.get(session_id)
         if not one or not one.get("turn"):
             return None
-        turn = one["turn"]
-        one["turn"] = None
-        one["active"] = None
+        turn = one.pop("turn")
         turn["status"] = "ended"
         turn["outcome"] = outcome
         one["turns"].append(turn)
+        one["active"] = None
         one["activity"] = "idle"
         self._advance(one)
         return turn
@@ -301,37 +255,47 @@ class FakeHost:
         if not isinstance(body, dict):
             self._answer(handler, 200, 40001, "the body is not an object", None)
             return
-        problems = _fits(row["body"], body)
+        problems = host_api_table.check(row["body"], body, f"{name}.body")
         if problems:
             self._answer(handler, 200, 40001, "; ".join(problems)[:200], None)
             return
-        unknown_query = sorted(set(query) - set(row["query"]))
-        if unknown_query:
-            self._answer(handler, 200, 40001,
-                         f"unsupported query: {unknown_query}", None)
-            return
+        values = {}
+        known = row["query"] or {}
+        for key, text in query.items():
+            if key not in known:            # the host ignores an unknown name
+                continue
+            value = _coerce(known[key], text)
+            if value is None:
+                self._answer(handler, 200, 40001,
+                             f"{key} is not a {known[key].get('type')}", None)
+                return
+            problems = host_api_table.check(known[key], value, f"{name}.{key}")
+            if problems:
+                self._answer(handler, 200, 40001, "; ".join(problems)[:200],
+                             None)
+                return
+            values[key] = value
         if self.error is not None and self.error_on in (None, name):
             code, msg = self.error
             self.error = None
             self._answer(handler, 200, code, msg, None)
             return
         if self.drip is not None and name == "list":
-            seconds, chunk = self.drip
+            seconds, chunk, length = self.drip
             self.drip = None
-            self._drip(handler, seconds, chunk)
+            self._drip(handler, seconds, chunk, length)
             return
         lose = self.lose_on
         if lose and lose[0] in (None, name):
-            when = lose[1]
             self.lose_on = None
-            if when == "before":
+            if lose[1] == "before":
                 raise _Drop()
-            status, code, msg, data = self._handle(name, match, body, query)
+            self._handle(name, match, body, values)
             raise _Drop()
         if self.lose_before_act:
             self.lose_before_act = False
             raise _Drop()
-        status, code, msg, data = self._handle(name, match, body, query)
+        status, code, msg, data = self._handle(name, match, body, values)
         if self.lose_after_act:
             self.lose_after_act = False
             raise _Drop()
@@ -351,12 +315,16 @@ class FakeHost:
                     "data": data if code != OK else data,
                     "request_id": "req-%d" % len(self.requests)}
         if code == OK and name is not None:
-            problems = _fits(CALLS[name]["answer"]["ok"], envelope)
+            try:
+                problems = host_api_table.check(CALLS[name]["answer"]["ok"],
+                                                envelope, f"{name}.answer")
+            except host_api_table.UnknownWord as exc:
+                problems = [str(exc)]
             if problems:
                 self.invalid_answers.append({"call": name,
                                              "problems": problems[:6]})
-                envelope = {"code": 50301, "msg": "the fake's answer does not "
-                                                  "fit the table",
+                envelope = {"code": 50301,
+                            "msg": "the fake's answer does not fit the table",
                             "data": None, "request_id": envelope["request_id"]}
                 status, code = 503, 50301
         payload = json.dumps(envelope, ensure_ascii=False).encode("utf-8")
@@ -370,10 +338,13 @@ class FakeHost:
         except OSError:
             pass
 
-    def _drip(self, handler, seconds, chunk):
+    def _drip(self, handler, seconds, chunk, length):
         """A body that arrives a chunk at a time: the deadline has to end it."""
         handler.send_response(200)
         handler.send_header("Content-Type", "application/json")
+        if length:
+            handler.send_header("Content-Length",
+                                str(int(seconds) * int(chunk)))
         handler.end_headers()
         try:
             for _ in range(int(seconds)):
@@ -388,9 +359,10 @@ class FakeHost:
         if name == "meta":
             return 200, OK, "success", {
                 "server_id": self.server_id, "server_version": self.host_version,
-                "kimi_agent_protocol_version": "1.0.0", "product": "kimi-code-desktop",
-                "started_at": self.started_at, "home_dir": "<home>",
-                "open_in_apps": [], "dangerous_bypass_auth": False,
+                "kimi_agent_protocol_version": "1.0.0",
+                "product": "kimi-code-desktop", "started_at": self.started_at,
+                "home_dir": "<home>", "open_in_apps": [],
+                "dangerous_bypass_auth": False,
                 "capabilities": {"websocket": True, "file_upload": True,
                                  "fs_query": True, "mcp": True, "tasks": True,
                                  "interactions_list": True, "session_wait": True,
@@ -399,26 +371,61 @@ class FakeHost:
         if name == "list":
             self.lists += 1
             self._land()
+            archived = query.get("archived", "false")
+            archived = archived if isinstance(archived, str) else (
+                "true" if archived else "false")
             wanted = query.get("has_prompt")
-            rows = [self._view(one) for one in sorted(self.sessions.values(),
-                                                      key=lambda one: one["id"])
-                    if wanted is None
-                    or (wanted == "true") == bool(one["turns"] or one["active"])]
-            start = int(query.get("page") or 0)
-            size = min(int(query.get("page_size") or self.page_size_cap),
-                       self.page_size_cap)
-            page = rows[start * size:(start + 1) * size]
-            has_more = (start + 1) * size < len(rows)
-            return 200, OK, "success", {
-                "items": page, "total": len(rows), "has_more": has_more,
-                "next_page_token": ("page-%d" % (start + 1)) if has_more else ""}
+            rows = []
+            for one in sorted(self.sessions.values(), key=lambda one: one["id"]):
+                if archived == "true" and not one["archived"]:
+                    continue
+                if archived != "true" and one["archived"]:
+                    continue
+                if wanted is not None and wanted != "any":
+                    has = bool(one["turns"] or one.get("turn"))
+                    if bool(wanted) != has:
+                        continue
+                rows.append(self._view(one))
+            given_size = query.get("page_size")
+            size = self.page_size if given_size is None else int(given_size)
+            if size < 1 or size > MAX_PAGE:
+                return 200, 40001, "page_size out of range", None
+            sort = query.get("sort")
+            if sort is not None and sort not in SORTS:
+                return 200, 40001, "sort is not one of the host's", None
+            if "page" in query:
+                page = int(query["page"])
+                if page < 1:
+                    return 200, 40001, "page is 1-based", None
+                start = (page - 1) * size
+                page_rows = rows[start:start + size]
+                more = start + size < len(rows)
+                token = None
+            else:
+                offset = 0
+                given = query.get("page_token")
+                if given:
+                    try:
+                        offset = int(str(given).split("-")[-1])
+                    except ValueError:
+                        offset = 0
+                page_rows = rows[offset:offset + size]
+                more = offset + size < len(rows)
+                token = ("page-%d" % (offset + size)) if more else None
+            data = {"items": page_rows, "total": len(rows),
+                    "has_more": more}
+            if token:
+                data["next_page_token"] = token
+            return 200, OK, "success", data
         if name == "create":
             self.creates += 1
             self._seq += 1
             sid = "session_%03d" % self._seq
             one = {"id": sid, "title": body.get("title") or "",
-                   "activity": "idle", "metadata": dict(body.get("metadata") or {}),
-                   "turns": [], "queued": [], "active": None, "archived": False}
+                   "activity": "idle",
+                   "metadata": dict(body.get("metadata") or {}),
+                   "turns": [], "queued": [], "active": None, "turn": None,
+                   "archived": False}
             if self.delay_listings:
                 self.pending.append([self.delay_listings, sid, one])
             else:
@@ -439,7 +446,8 @@ class FakeHost:
                                         "agent": self._agent()}
         if name == "prompts":
             return 200, OK, "success", {
-                "active": self._prompt_view(one["active"]) if one["active"] else None,
+                "active": self._prompt_view(one["active"]) if one["active"]
+                else None,
                 "queued": [self._prompt_view(p) for p in one["queued"]]}
         if name == "turns":
             return 200, OK, "success", {"turns": list(one["turns"]),
@@ -458,7 +466,9 @@ class FakeHost:
                 if item["prompt_id"] == prompt_id:
                     one["queued"].pop(index)
                     return 200, OK, "success", {"aborted": True}
-            return 200, OK, "success", {"aborted": False}
+            if one["active"] and one["active"]["prompt_id"] == prompt_id:
+                return 200, OK, "success", {"aborted": False}
+            return 200, NO_PROMPT, "prompt not found: %s" % prompt_id, None
         if name == "cancel":
             had = one.get("turn") is not None
             if had:
@@ -471,7 +481,6 @@ class FakeHost:
         return 200, 40001, "unsupported action", None
 
     def _agent(self):
-        """The agent block the description requires beside a session."""
         return {"status": "idle", "compacting": False, "plan_mode": False,
                 "swarm_mode": False, "tower_mode": False}
 
@@ -479,7 +488,7 @@ class FakeHost:
         view = {"id": one["id"], "title": one["title"],
                 "activity": one["activity"], "metadata": one["metadata"],
                 "archived": bool(one.get("archived")),
-                "workspace_id": "ws-test", "cwd": "<cwd>",
+                "workspace_id": "wd_test_0123456789ab", "cwd": "<cwd>",
                 "created_at": self.started_at, "updated_at": self.updated_at}
         if one["turns"]:
             view["last_turn_outcome"] = one["turns"][-1]["outcome"]
@@ -497,19 +506,21 @@ class FakeHost:
         item = {"prompt_id": prompt_id, "content": body.get("content"),
                 "status": "queued"}
         one["queued"].append(item)
-        if one["active"] is None:
+        if one.get("turn") is None:
             self._advance(one)
             return {"prompt_id": prompt_id, "status": "running",
-                    "accepted_as": "turn", "user_message_id": "msg-" + prompt_id,
+                    "accepted_as": "turn",
+                    "user_message_id": "msg-" + prompt_id,
                     "content": body.get("content"),
                     "created_at": self.started_at}
         if delivery == "steer":
             one["queued"].pop()
             self._seq += 1
-            turn = self._turn(one, prompt_id, "steer", running=False)
-            one["turns"].append(turn)
+            one["turns"].append(self._turn(one, prompt_id, "steer",
+                                           running=False))
             return {"prompt_id": prompt_id, "status": "queued",
-                    "accepted_as": "steer", "user_message_id": "msg-" + prompt_id,
+                    "accepted_as": "steer",
+                    "user_message_id": "msg-" + prompt_id,
                     "content": body.get("content"),
                     "created_at": self.started_at}
         return {"prompt_id": prompt_id, "status": "queued",
@@ -519,9 +530,9 @@ class FakeHost:
 
     def _turn(self, one, prompt_id, text, running=True):
         """One turn as the description holds it (ordinal, kind, steps, items)."""
-        ordinal = len(one["turns"]) + 1
-        return {"turn_id": "turn_%03d" % self._seq, "ordinal": ordinal,
-                "kind": "agent", "status": "running" if running else "ended",
+        return {"turn_id": "turn_%03d" % self._seq,
+                "ordinal": len(one["turns"]) + 1, "kind": "agent",
+                "status": "running" if running else "ended",
                 "started_at": self.started_at,
                 "steps": [{"index": 1, "outcome": "completed",
                            "finish_reason": "stop",
