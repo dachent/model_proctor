@@ -55,15 +55,28 @@ ASSIGNMENT_FIELD = "assignment"
 FIRST_VERSION = ""
 
 
+def _moves(current, state):
+    """Is `current` -> `state` a legal move in the ticket table (or no move)?"""
+    import state_schema as schema
+    return state == current or state in schema.TICKET_TRANSITIONS.get(current, ())
+
+
 def _value_hash(value):
     """The hash a field write's Found carries: the value, alone."""
     return hashlib.sha256((value or "").encode("utf-8")).hexdigest()
 
 
+DONE_KEYS = ("PROJ-2", "PROJ-3", "PROJ-9")
+
+
 def _open(tickets, keys):
-    """The board: the selection's tickets that are not finished."""
+    """The board: the selection's tickets that are not finished.
+
+    Finished is the fixture's own set, not a text: a platform's status words are
+    its own (`In Progress`), and whether a ticket is done is the config's call.
+    """
     return [tickets[key] for key in keys
-            if key in tickets and tickets[key].state != "DONE"]
+            if key in tickets and key not in DONE_KEYS]
 
 
 class FakeTracker:
@@ -73,7 +86,7 @@ class FakeTracker:
         self.page_size = PAGE_CAP
         self.pages_served = []
         self.tickets = {
-            TICKET: ifc.TicketView(TICKET, "CODING", 2, title="the fixture ticket",
+            TICKET: ifc.TicketView(TICKET, "In Progress", 2, title="the fixture ticket",
                                    body="the ticket body"),
             "PROJ-7": ifc.TicketView("PROJ-7", "CODING", 1,
                                      dependencies=("PROJ-1",)),
@@ -112,6 +125,7 @@ class FakeTracker:
                 "blocked_pairs": (("PROJ-7", "PROJ-1"),),
                 "unreadable_link_key": "PROJ-11",
                 "field_name": ASSIGNMENT_FIELD,
+                "raw_states": {TICKET: "In Progress"},
                 "unwritable_field": "estimate",
                 "second_ticket_key": "PROJ-8",
                 "tracker_settings": {name: state
@@ -249,6 +263,11 @@ class FakeTracker:
             raise ifc.InterfaceRefused("TrackerAdapter", "transition",
                                        ifc.INTENT_KEY_REQUIRED)
         ticket = self.read_ticket(key)
+        # a platform's own status text maps to the vocabulary word it means
+        current = "CODING" if ticket.state == "In Progress" else ticket.state
+        if state in ifc.TICKET_STATES and not _moves(current, state):
+            raise ifc.InterfaceRefused("TrackerAdapter", "transition",
+                                       ifc.ILLEGAL_TRANSITION, state)
         if state not in ifc.TICKET_STATES:
             raise ifc.InterfaceRefused("TrackerAdapter", "transition",
                                        ifc.ILLEGAL_TRANSITION, state)

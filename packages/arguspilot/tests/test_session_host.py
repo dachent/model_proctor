@@ -139,13 +139,17 @@ class Contract(Base):
         self.assertEqual(caught.exception.code, ifc.CHECK_REFUSED)
 
     def test_the_deadline_is_one_limit_for_the_whole_call(self):
-        self.fake.drip = (6, 16)          # a body dripped for six seconds
+        self.fake.drip = (6, 16, True)    # a body dripped for six seconds
         started = time.monotonic()
         answer = session_host.HTTPTransport(limit=1.0)(
             self.host._instance(), "GET", "/api/v1/sessions", None,
             {"Authorization": "Bearer " + TOKEN})
+        took = time.monotonic() - started
         self.assertEqual(answer.status, 0, "a dripping body held the call")
-        self.assertLess(time.monotonic() - started, 4.0)
+        self.assertGreaterEqual(took, 0.8,
+                                "the connection dropped before the deadline: "
+                                "%.2fs" % took)
+        self.assertLess(took, 4.0)
 
 
 class Titles(Base):

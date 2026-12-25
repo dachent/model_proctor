@@ -112,10 +112,12 @@ GITHUB_RUN_ID=<R> GITHUB_RUN_ATTEMPT=<A> python scripts/run_report.py join \
     --outputs evals/replay/out --run-id <R> --attempt <A> --sha <base> --out reference.json
 ```
 
-The repeat is the same two commands in the pushed commit's second job
-(`.github/workflows/ab-arm-a.yml`, jobs `reference` and `repeat`, on an
-`ab/arm-a/**` branch whose `docs/ab/arm-a-base.txt` holds `<base>` on its first
-line; it is no required check). Arm B is CI's own run: its suite step writes
+The repeat is the same two commands in a second run of the same push
+(`.github/workflows/ab-arm-a-repeat.yml`, job `repeat`, beside
+`ab-arm-a.yml`'s job `reference`; one push starts one run per workflow file, so
+the two reports have two run ids — S11-s2's W4; both on an `ab/arm-a/**` branch
+whose `docs/ab/arm-a-base.txt` holds `<base>` on its first line; neither is a
+required check). Arm B is CI's own run: its suite step writes
 `test-reports/<suite>.json` and the artifact `test-reports-<run id>-<attempt>`
 keeps them, so
 
