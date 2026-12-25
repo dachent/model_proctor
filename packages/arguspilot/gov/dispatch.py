@@ -1433,8 +1433,13 @@ def _bind_run(governor, binding, target, plan=None, at=None):
         step = "run"
         if conn.execute("SELECT 1 FROM runs WHERE id=?",
                         (run_id,)).fetchone() is None:
+            # a session made again after the host lost the first one is the
+            # ticket's next attempt, not a second first one (X7)
+            attempt = int(conn.execute(
+                "SELECT COUNT(*) FROM runs WHERE ticket_key=?",
+                (target.tracker_ticket,)).fetchone()[0]) + 1
             ledger.open_run(conn, run_id, target.tracker_ticket,
-                            at=clock.now(at))
+                            attempt_no=attempt, at=clock.now(at))
         step = "bind"
         revision = ledger.current_revision(conn, "run", run_id)
         call(conn, run_id, binding.session_id, branch, revision,

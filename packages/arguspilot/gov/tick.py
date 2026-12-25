@@ -751,7 +751,12 @@ class Governor:
                                                self.custody, at=stamp)
         finally:
             trace.close()
+        # the close names the run this session carried, so a lane made again
+        # after a loss closes on its own attempt (X7)
+        run = conn.execute("SELECT id FROM runs WHERE session_id=? ORDER BY "
+                           "rowid DESC LIMIT 1", (sid,)).fetchone()
         body = {"sid": sid, "at": stamp, "log": log_path, "trace": trace_path,
+                "run_id": None if run is None else run["id"],
                 "comparison": closed.get("comparison", {}),
                 "copy": closed.get("copy", {})}
         revision = self._store().current_revision(conn, "session", sid)
@@ -759,7 +764,8 @@ class Governor:
             event_id="session_end:%s:%s" % (sid, stamp), kind="state",
             entity_type="session", entity_id=sid, at=stamp,
             payload={key: body[key] for key in
-                     ("at", "log", "trace", "comparison", "copy")}), revision)
+                     ("at", "log", "trace", "comparison", "copy", "run_id")}),
+            revision)
         # the row is the pair's own mirror: the frozen schema gives a session no
         # state transition (R-S2-2), so the close is written where the row is,
         # after the ledger holds the record of it — that is what the lane view

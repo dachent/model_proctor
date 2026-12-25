@@ -530,3 +530,47 @@ class LongRelease(GovCase):
         outside = release.compare(manifest, str(root),
                                   running=str(self.roots.tmp / "elsewhere"))
         self.assertFalse(outside.inside)
+
+
+class Again(GovCase):
+    """X7: a lane made again after a loss carries its own attempt and closes on it."""
+
+    def _marker(self, sid):
+        import state_schema
+        folder = self.roots.tmp / sid
+        folder.mkdir(parents=True, exist_ok=True)
+        log = folder / "wire.jsonl"
+        log.write_text('{"type": "context.append_message", "message": '
+                       '{"role": "user", "id": "m-1", "content": "hello"}}\n',
+                       encoding="utf-8")
+        trace = folder / "trace.db"
+        state_schema.open_trace(trace, create=True).close()
+        marker = Path(self.roots.state) / "ended" / ("%s.json" % sid)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(json.dumps({"sid": sid, "log": str(log),
+                                      "trace": str(trace)}), encoding="utf-8")
+        return marker
+
+    def test_a_session_made_again_is_the_next_attempt_and_its_close_names_it(self):
+        governor = self.governor()
+        first = self.tick(governor).dispatch["started"][0]["session_id"]
+        self.host(governor).delete(first)                 # the host loses it
+        report = self.tick(governor)                      # freed, paged, made again
+        second = [one["session_id"] for one in report.dispatch["started"]]
+        self.assertEqual(len(second), 1, report.dispatch)
+        second = second[0]
+        runs = [dict(row) for row in self.conn.execute(
+            "SELECT id, attempt_no, session_id FROM runs ORDER BY attempt_no")]
+        self.assertEqual([one["session_id"] for one in runs], [first, second],
+                         "each session has its own run: %r" % (runs,))
+        self.assertEqual([one["attempt_no"] for one in runs], [1, 2], runs)
+        # the close names the second session's run
+        self._marker(second)
+        closed = self.tick(governor)
+        self.assertEqual([one.get("state") for one in closed.sessions][:1],
+                         ["closed"], closed.sessions)
+        record = self.conn.execute(
+            "SELECT payload FROM events WHERE entity_type='session' AND "
+            "id LIKE 'session_end:%' ORDER BY seq DESC LIMIT 1").fetchone()
+        payload = json.loads(record["payload"])
+        self.assertEqual(payload.get("run_id"), runs[-1]["id"], payload)
