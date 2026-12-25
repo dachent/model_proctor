@@ -357,7 +357,9 @@ def last_runs(project, paths, policy):
 
     A project is named when **none** of the newest `last_runs.window` runs ended
     well: one good run in the window is enough. Runs are ordered by their own
-    `started_at` compared as moments in UTC, then by attempt; the same run id and
+    `started_at` compared as moments in UTC (whole seconds). When two started in the
+    same second their order cannot be told, so the one that did not end well counts
+    as the newer and is never hidden; then by attempt. The same run id and
     attempt counts once; a run that carries no readable start time cannot be
     placed or shown to have ended well, so it is named with the project.
     """
@@ -382,14 +384,15 @@ def last_runs(project, paths, policy):
         if when is None:
             unplaceable.append(str(report.get("run_id")))
         else:
-            placed.append((when, int(report.get("attempt") or 0), report))
+            placed.append((when, not _good_ending(report),
+                           int(report.get("attempt") or 0), report))
     if unplaceable:
         return ([project or "the project"], False,
                 "%s's runs include %s, which carry no readable started_at: a run "
                 "that cannot be placed is not a run that ended well"
                 % (project or "the project", ", ".join(sorted(unplaceable))))
-    placed.sort(key=lambda trio: (trio[0], trio[1]), reverse=True)
-    recent = [report for _when, _attempt, report in placed[:window]]
+    placed.sort(key=lambda row: row[:3], reverse=True)
+    recent = [row[3] for row in placed[:window]]
     if any(_good_ending(one) for one in recent):
         return [], False, ""
     return ([project or "the project"], False,
