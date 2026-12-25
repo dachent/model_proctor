@@ -190,8 +190,8 @@ class GoTable(unittest.TestCase):
 
     def test_the_five_shapes_and_the_owner_s_wording_are_flagged(self):
         for text in self.SHAPES:
-            self.assertEqual(owner_lines.go_mentions_in_text(text) or ["P6-29"],
-                             ["P6-29"], text)
+            self.assertEqual(owner_lines.go_mentions_in_text(text), ["P6-29"],
+                             text)
             self.assertEqual(owner_lines.go_keys_in_text(text), [], text)
 
     def test_three_honest_sentences_are_not_goes(self):

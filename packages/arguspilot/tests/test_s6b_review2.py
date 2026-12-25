@@ -458,6 +458,50 @@ class Fields(Base):
         self.assertTrue(callable(getattr(ja.AccliTransport, "set_field", None)))
 
 
+class Mutants(Base):
+    """M10: every named guard stands, so its mutation is applicable and its test red.
+
+    The reviewer's table (m.py) names fifteen mutations that turned the guards into
+    no-ops. Each target below is the exact source text a mutation edits; this test
+    fails when one is renamed or deleted, and the probes above are the tests that go
+    red when it is mutated.
+    """
+
+    GUARDS = (
+        ("jira_adapter.py", 'if rows is None:\n            return None'),
+        ("jira_adapter.py", 'if intent_key_in(_body_of(row)) == intent_key]'),
+        ("jira_adapter.py", 'if held.state != state and not self._we_moved_it('),
+        ("jira_adapter.py", 'if str(expected_version) != before.version:'),
+        ("jira_adapter.py", 'if expected_version is None or str(expected_version)'
+                            ' != current.version:'),
+        ("jira_adapter.py", 'if now.value != value:'),
+        ("jira_adapter.py", 'raise ifc.InterfaceRefused(\n'
+                            '                    INTERFACE, "list_ready"'),
+        ("jira_adapter.py", 'detail = type(exc).__name__ if exc is not None'
+                            ' else code'),
+        ("transition_wrapper.py", 'if comment.author_id != self._owner_account:'),
+        ("transition_wrapper.py", 'if owner_lines.done_for(acts, key, record_hash)'
+                                  ' is None:'),
+        ("transition_wrapper.py", 'if observed != state:'),
+        ("closure_scope.py", 'if named and ticket not in named:'),
+        ("closure_scope.py", "if re.search("),
+        ("closure_scope.py", 'if not out:\n        raise'),
+        ("closure_scope.py", 'if holds:\n        raise'),
+        ("closure_scope.py", 'if confirmed.strip().casefold() != "owner":'),
+        ("closure_scope.py", 'if untracked:'),
+        ("owner_lines.py", 'for match in _GO_WORD.finditer(line):'),
+    )
+
+    def test_every_named_guard_stands(self):
+        package = PKG
+        missing = []
+        for name, needle in self.GUARDS:
+            text = (package / name).read_text(encoding="utf-8")
+            if needle not in text:
+                missing.append((name, needle))
+        self.assertEqual(missing, [], missing)
+
+
 class Random(Base):
     """M10: the fuzz test -- fixed seeds, person edits, kills, at both points."""
 
