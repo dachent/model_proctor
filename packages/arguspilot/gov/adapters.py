@@ -90,36 +90,39 @@ def _fake(*, conn=None, leases=None, config=None, wait=None):
     The fake host is S7a-A's loopback server; the adapter speaks to it through
     the shipped `HTTPTransport`, so the path under test is the shipped one.
 
-    Two config keys let a *process* outside this one own the two things a kill
-    takes with it (S7b-1): `fake_host` names a host already serving (host, port,
-    token, server_id) instead of starting one in this process, and
-    `fake_tracker` names a durable tracker file (`durable_tracker.DurableTracker`)
-    instead of the in-memory double, so a comment written before a kill is
-    still there after it. Both are absent by default and the default is the
-    in-process pair every other test uses.
+    Two optional keys let a *process* of its own be the test's world (S7b-2's
+    finding: a governor that starts its own host cannot be driven from outside
+    its process, and a tracker in its memory dies with it):
+
+    * `fake_host`: a folder holding one host instance record and its
+      `server.token` (`host_instances`' own shape). The adapter then speaks to
+      that already-serving host through the shipped instance reader — the
+      session aliveness check is the record's own pid — and starts nothing.
+    * `fake_tracker`: a path to the file tracker (`tests/durable_tracker.py`),
+      so comments and intent keys survive a governor's exit and a page is looked
+      up before it is written twice.
+
+    `host_ttl_seconds` (optional) is the session lease a start takes; a smoke
+    that suspends a governor for longer than its lease sets it short. With the
+    three keys absent the family is exactly what it was: a host in this process
+    and a tracker in this memory.
     """
     import adapter_doubles
     import fake_host
     import host_instances
     import session_host
 
-    token = "tok-fake-0123456789"
     external = config.get("fake_host")
+    token = "tok-fake-0123456789"
     fake = None
+    instance = None
     if external:
-        instance = host_instances.Instance(
-            server_id=str(external.get("server_id") or "srv-fake"),
-            host=str(external.get("host") or "127.0.0.1"),
-            port=int(external["port"]),
-            pid=int(external.get("pid") or 0),
-            token=str(external.get("token") or token),
-            host_version=str(external.get("host_version") or "2.11.0"),
-            started_at=float(external.get("started_at") or 0.0),
-            path=str(external.get("path") or "<external>"))
+        folder = os.path.abspath(str(external))
+        instances = host_instances.HostInstances(
+            root=folder, token_path=os.path.join(folder, "server.token"))
     else:
-        fake = fake_host.FakeHost(
-            server_id=config.get("instance_id") or "srv-fake",
-            host_version="2.11.0", token=token)
+        fake = fake_host.FakeHost(server_id=config.get("instance_id") or "srv-fake",
+                                  host_version="2.11.0", token=token)
         fake.start()
         instance = host_instances.Instance(
             server_id=fake.server_id if hasattr(fake, "server_id") else "srv-fake",
@@ -127,30 +130,32 @@ def _fake(*, conn=None, leases=None, config=None, wait=None):
             token=token, host_version="2.11.0", started_at=0.0,
             path="<memory>")
 
-    class Fixed:
-        def read(self):
-            return instance
+        class Fixed:
+            def read(self):
+                return instance
 
-        def alive(self, one):
-            return True
+            def alive(self, one):
+                return True
 
-    tracker = adapter_doubles.StrictTracker()
-    durable = config.get("fake_tracker")
-    if durable:
-        import durable_tracker
-        tracker = durable_tracker.DurableTracker(**dict(durable))
-    options = {}
-    ttl = config.get("host_ttl_seconds")
-    if ttl is not None:
-        options["ttl_seconds"] = float(ttl)
+        instances = Fixed()
+
     adapter = session_host.SessionHost(
-        Fixed(), transport=session_host.HTTPTransport(), conn=conn,
+        instances, transport=session_host.HTTPTransport(), conn=conn,
         slots=getattr(session_host, "SlotGate")(leases) if leases is not None
         else None, pages=config.get("host_pages"),
-        wait=wait or (lambda seconds: None), **options)
+        wait=wait or (lambda seconds: None),
+        **({"ttl_seconds": float(config["host_ttl_seconds"])}
+           if config.get("host_ttl_seconds") is not None else {}))
     adapter.fake = fake
     adapter.instance = instance
-    return Adapters("fake", tracker, adapter_doubles.StrictCodeHost(), adapter)
+    tracker_path = config.get("fake_tracker")
+    if tracker_path:
+        import durable_tracker
+        tracker = durable_tracker.JsonTracker(os.path.abspath(str(tracker_path)))
+    else:
+        tracker = adapter_doubles.StrictTracker()
+    return Adapters("fake", tracker,
+                    adapter_doubles.StrictCodeHost(), adapter)
 
 
 def _kimi_code(*, conn=None, leases=None, config=None, wait=None):

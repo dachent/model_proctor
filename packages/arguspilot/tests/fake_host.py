@@ -26,6 +26,7 @@ import hashlib
 import json
 import re
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -167,19 +168,36 @@ class FakeHost:
         self.sessions[session_id] = {
             "id": session_id, "title": title, "activity": activity,
             "metadata": dict(metadata or {}), "turns": [], "queued": [],
-            "active": None, "turn": None, "archived": bool(archived)}
+            "active": None, "turn": None, "archived": bool(archived),
+            "updated_at": self._now_ms()}
         return session_id
 
     def delete(self, session_id):
         self.sessions.pop(session_id, None)
 
-    def finish(self, session_id, outcome="completed"):
+    @staticmethod
+    def _now_ms():
+        """The session's change time: the host's own progress counter.
+
+        A real host moves it as a turn does work, which is what the governor's
+        missed-progress fact reads; a double that never moved it would make
+        every session look stalled.
+        """
+        return int(time.time() * 1000)
+
+    def finish(self, session_id, outcome="completed", error=None,
+               end_reason=None):
         one = self.sessions.get(session_id)
         if not one or not one.get("turn"):
             return None
         turn = one.pop("turn")
         turn["status"] = "ended"
         turn["outcome"] = outcome
+        if end_reason or error:
+            turn["end_reason"] = end_reason or "error"
+        if error:
+            turn["error"] = dict(error)
+        one["updated_at"] = self._now_ms()
         one["turns"].append(turn)
         one["active"] = None
         one["activity"] = "idle"
@@ -538,7 +556,8 @@ class FakeHost:
                 "activity": one["activity"], "metadata": one["metadata"],
                 "archived": bool(one.get("archived")),
                 "workspace_id": "wd_test_0123456789ab", "cwd": "<cwd>",
-                "created_at": self.started_at, "updated_at": self.updated_at}
+                "created_at": self.started_at,
+                "updated_at": one.get("updated_at", self.updated_at)}
         if one["turns"]:
             view["last_turn_outcome"] = one["turns"][-1]["outcome"]
         return view
@@ -555,6 +574,7 @@ class FakeHost:
         item = {"prompt_id": prompt_id, "content": body.get("content"),
                 "status": "queued"}
         one["queued"].append(item)
+        one["updated_at"] = self._now_ms()
         if one.get("turn") is None:
             self._advance(one)
             answer = {"prompt_id": prompt_id,
@@ -615,6 +635,7 @@ class FakeHost:
         one["active"] = item
         one["turn"] = self._turn(one, item["prompt_id"], "prompt")
         one["activity"] = "turn"
+        one["updated_at"] = self._now_ms()
 
     def _land(self):
         still = []
