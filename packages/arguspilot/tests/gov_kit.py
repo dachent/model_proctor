@@ -49,14 +49,18 @@ TARGET = {"key": "t-1", "lane": "s7a/lane-a", "repo": "example/assignment",
 #: machine's room is the kit's.
 ROOM = {"free_bytes": quota.DISK_FLOOR + 50 * quota.WORKTREE_LEASE_BYTES,
         "ram_bytes": 64 * 1024 ** 3}
-_measured = tick.reading_now
 
 
-def _reading_with_room(*args, **kwargs):
-    return dict(_measured(*args, **kwargs), **ROOM)
+def _give_room():
+    measured = tick.reading_now
+
+    def reading_now(*args, **kwargs):
+        return dict(measured(*args, **kwargs), **ROOM)
+
+    tick.reading_now = reading_now
 
 
-tick.reading_now = _reading_with_room
+_give_room()
 
 
 def force_remove(path):
