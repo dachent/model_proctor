@@ -65,6 +65,7 @@ class Admission(NamedTuple):
     tested_tree: str = ""
     tested_head: str = ""
     sprint: str = ""
+    read: object = None
 
     @property
     def codes(self):
@@ -143,7 +144,7 @@ def check(read, record, cfg=None, *, waivers=None):
         log.add("adapter_unknown", MAIN, "no read to decide from")
         return Admission(False, tuple(log.reasons), verdict=verdict,
                          tested_tree=tested, tested_head=head,
-                         sprint=str(cfg.get("sprint") or ""))
+                         sprint=str(cfg.get("sprint") or ""), read=read)
     pr = read.pr
     if str(pr.base_ref) != MAIN:
         log.add("verdict_missing", pr.base_ref,
@@ -165,7 +166,7 @@ def check(read, record, cfg=None, *, waivers=None):
         log.add(one.code, one.subject, one.detail)
     approved = not log.reasons
     return Admission(approved, tuple(log.reasons), bar, verdict, tested, head,
-                     str(cfg.get("sprint") or ""))
+                     str(cfg.get("sprint") or ""), read)
 
 
 def merge(host, number, *, expected_head, expected_base, message, intent_key):

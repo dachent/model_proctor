@@ -44,20 +44,22 @@ SKIP_MARKS = ("[skip ci]", "[ci skip]", "[no ci]", "[skip actions]")
 DONE_MARKS = ("#done", "#close", "#wontfix")
 SMART_MARKS = ("fixes #", "closes #", "resolves #")
 CHECK_NAME = "governor-bar"
+#: "Not given" is not "read and empty": the inputs are compared against this.
+UNSET = object()
 #: The states a job name may carry after its last colon (`name:state`).
 JOB_STATES = ("success", "failure", "skipped", "cancelled", "canceled",
               "neutral", "pending")
 
 
 class Verdict(NamedTuple):
-    """The answer, its reasons, and what the rule says about the governor."""
+    """The answer, its reasons, what the rule says, and what is only listed."""
 
     approved: bool
     reasons: tuple = ()
     necessity: str = "unknown"
     read: object = None
     checks: tuple = ()
-    listed: tuple = ()
+    notes: tuple = ()
 
     @property
     def codes(self):
@@ -66,6 +68,7 @@ class Verdict(NamedTuple):
     def as_dict(self):
         return {"approved": self.approved,
                 "reasons": [one.as_dict() for one in self.reasons],
+                "notes": [one.as_dict() for one in self.notes],
                 "necessity": self.necessity,
                 "checks": list(self.checks),
                 "read": None if self.read is None else self.read.as_dict()}
@@ -165,10 +168,11 @@ def evaluate(read, cfg=None):
         log.add(one.code, one.subject, one.detail)
     required = stock.names() if stock is not None else ()
     run = read.run
-    if run is None:
+    ambiguous = any(one.code == "run_ambiguous" for one in log.reasons)
+    if run is None and not ambiguous:
         log.add("run_missing", pr.head_sha[:12] if pr.head_sha else "the head",
                 "no run of this head was read")
-    else:
+    elif run is not None:
         if str(run.status).lower() not in ("success", "green"):
             log.add("run_not_success", run.run_id, "the run is %r" % (run.status,))
         stated = job_states(run.jobs)
@@ -187,10 +191,10 @@ def evaluate(read, cfg=None):
         for one in read.runs or ():
             if run is not None and one.run_id == run.run_id:
                 continue
-            if str(one.status).lower() in ("failure", "failed", "cancelled",
-                                           "stopped"):
+            if str(one.status).lower() not in ("success", "green"):
                 log.add("run_earlier_red", one.run_id,
-                        "an earlier run of this head is %r" % (one.status,))
+                        "an earlier run of this head is %r: only success is "
+                        "not red" % (one.status,))
     checks.append("jobs")
 
     # -- the rule the repo states, and the approvals it counts ------------
@@ -200,19 +204,37 @@ def evaluate(read, cfg=None):
         log.add("rule_unread", pr.base_ref, "the rule at the base was not read")
     else:
         count = rule.required_count()
+    if cfg.get("accounts_given") is False:
+        log.add("accounts_unread", "the project",
+                "no accounts were handed in: whose approval counts is unknown")
     agents = tuple(str(one) for one in cfg.get("agent_accounts") or ())
     owners = tuple(str(one) for one in cfg.get("owner_accounts") or ())
-    counted, agent_votes, owner_votes = [], [], []
+    counted, agent_votes, owner_votes, seen = [], [], [], set()
+    notes = []
     for one in read.approvals or ():
+        head = getattr(one, "head_sha", "") or ""
+        if not head:
+            log.add("approval_head_unknown", one.author_id,
+                    "the host states no head for this approval, so the rule "
+                    "cannot count it")
+            continue
+        if head != pr.head_sha:
+            log.add("approval_of_another_head", one.author_id,
+                    "given at %s, the head is %s" % (head[:12],
+                                                     (pr.head_sha or "")[:12]))
+            continue
+        if (one.author_id, head) in seen:
+            continue
+        seen.add((one.author_id, head))
         if one.author_id in agents:
             agent_votes.append(one.author_id)
+            notes.append(refusal.make("approval_agent", one.author_id,
+                                      "an approval by the agent profile is not "
+                                      "counted"))
             continue
         counted.append(one.author_id)
         if one.author_id in owners:
             owner_votes.append(one.author_id)
-    for one in agent_votes:
-        log.add("approval_agent", one,
-                "an approval by the agent profile does not count")
     if count is None:
         necessity = "unknown" if rule is not None and rule.state == "read" \
             else "unknown"
@@ -242,8 +264,15 @@ def evaluate(read, cfg=None):
 
     # -- the composed tree is the tested tree (MRG-3) ---------------------
     if cfg.get("expect_contains"):
-        tested = cfg.get("tested_tree")
-        if tested is None:
+        tested = cfg.get("tested_tree", UNSET)
+        unread_tree = tested is UNSET
+        if unread_tree:
+            log.add("tree_unread", pr.head_sha[:12] if pr.head_sha else "the head",
+                    "no tested tree was handed in")
+            tested = None
+        if unread_tree:
+            pass
+        elif tested is None:
             log.add("tree_not_tested", pr.head_sha[:12] if pr.head_sha else "head",
                     "no tested tree was read: nothing to compare against")
         else:
@@ -279,10 +308,25 @@ def evaluate(read, cfg=None):
     elif cfg.get("contains") is False:
         log.add("base_moved", pr.base_ref,
                 "the head no longer contains the base it would merge into")
+    # A merge result on another tree than the head was tested on is never the
+    # tested tree, whatever mode this PR is (MRG-3).
+    if pr.merge_sha and not cfg.get("expect_contains"):
+        head_tree = read.tree_of(pr.head_sha)
+        merge_tree = read.tree_of(pr.merge_sha)
+        if head_tree is not None and merge_tree is not None and                 head_tree != merge_tree:
+            log.add("tree_not_tested", pr.merge_sha[:12],
+                    "the merge result's tree %r is not the head's %r"
+                    % (merge_tree, head_tree))
     checks.append("contains")
 
     # -- the tier the diff reaches, and its ruling (CTL-3, COU-1) --------
-    paths = list(cfg.get("diff_paths") or ())
+    given_paths = cfg.get("diff_paths", UNSET)
+    if given_paths is UNSET:
+        log.add("diff_unread", pr.head_sha[:12] if pr.head_sha else "the head",
+                "no diff was read: the tier and its rulings cannot be decided")
+        paths = []
+    else:
+        paths = list(given_paths or ())
     unruled = _ruled(paths, cfg.get("rulings"))
     for path in unruled:
         log.add("paths_unruled", path, "a T3 path with no ruling in scope")
@@ -299,8 +343,11 @@ def evaluate(read, cfg=None):
     checks.append("tier")
 
     # -- receipts ---------------------------------------------------------
-    receipts = cfg.get("receipts")
-    if callable(receipts):
+    receipts = cfg.get("receipts", UNSET)
+    if receipts is UNSET:
+        log.add("receipts_unread", "the head",
+                "no receipt store answered for this head")
+    elif callable(receipts):
         for problem in receipts(pr) or ():
             code = getattr(problem, "code", None) or "receipt_missing"
             log.add("receipt_missing" if code not in refusal.MEANINGS else code,
@@ -309,11 +356,12 @@ def evaluate(read, cfg=None):
     checks.append("receipts")
 
     # -- what the head says, in the texts the caller read -----------------
-    texts = list(cfg.get("texts") or ())
-    for one in read.comments or ():
-        if getattr(one, "body", None):
-            texts.append(("comment %s" % one.comment_id, one.body))
-    for source, text in texts:
+    texts = cfg.get("texts", UNSET)
+    if texts is UNSET:
+        log.add("texts_unread", pr.head_sha[:12] if pr.head_sha else "the head",
+                "the head's commit message, title and body were not read")
+        texts = ()
+    for source, text in list(texts or ()):
         lowered = str(text or "").lower()
         for mark in SKIP_MARKS:
             if mark in lowered:
@@ -327,7 +375,12 @@ def evaluate(read, cfg=None):
     checks.append("text")
 
     # -- a check carrying the governor's name from another app ------------
-    authors = dict(cfg.get("check_authors") or {})
+    given_authors = cfg.get("check_authors", UNSET)
+    if given_authors is UNSET:
+        log.add("check_authors_unread", "the head",
+                "who posted the checks was not read")
+        given_authors = {}
+    authors = dict(given_authors or {})
     governors = set(cfg.get("governor_accounts") or ())
     for name, author in authors.items():
         if name == cfg.get("check_name", CHECK_NAME) and governors and \
@@ -337,7 +390,8 @@ def evaluate(read, cfg=None):
     checks.append("check")
 
     approved = not log.reasons
-    return Verdict(approved, tuple(log.reasons), necessity, read, tuple(checks))
+    return Verdict(approved, tuple(log.reasons), necessity, read, tuple(checks),
+                   tuple(notes))
 
 
 if __name__ == "__main__":

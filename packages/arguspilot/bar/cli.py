@@ -30,6 +30,7 @@ import drift  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import inventory  # noqa: E402
 import manifest  # noqa: E402
+import refs  # noqa: E402
 import refusal  # noqa: E402
 import suite  # noqa: E402
 
@@ -41,8 +42,11 @@ EXIT_OK = 0
 EXIT_REFUSED = 1
 EXIT_INPUT = 2
 #: The council modules the bar must never reach (COU-4, TRK-2's port list).
-COUNCIL = ("council_verify", "council_classify", "council_packet", "convene_council",
-           "disproof_verify")
+#: Any dotted part of an import that starts with one of these is a council or
+#: disproof module (`H`-class finding B8: the old skill's five names were a list,
+#: not a rule).
+COUNCIL_PREFIXES = ("council", "disproof")
+COUNCIL_EXTRA = {"convene_council"}
 
 
 def _emit(document):
@@ -128,18 +132,61 @@ def cmd_prepush(args):
 
 
 def cmd_merge(args):
-    if args.base == admission.MAIN:
+    base = refs.normalise(args.base, "merge")
+    if base == admission.MAIN:
         reason = refusal.make("merge_main_refused", admission.MAIN,
                               "an admission is merged by the owner")
         _emit({"ok": False, "code": reason.code, "reasons": [reason.as_dict()]})
         return EXIT_REFUSED
-    _emit({"ok": True, "base": args.base,
+    _emit({"ok": True, "base": base,
            "note": "a step PR is merged by the train, which S5 hands the queue"})
     return EXIT_OK
 
 
+DYN_IMPORT = ("import_module", "__import__", "load_module")
+#: Calls that take a *verb* or a path, never a module name.
+VERB_CALLS = ("add_parser", "add_argument", "ArgumentParser", "join", "makedirs")
+
+
+def _verb_call(node):
+    func = node.func
+    name = func.id if isinstance(func, ast.Name) else (
+        func.attr if isinstance(func, ast.Attribute) else "")
+    return name in VERB_CALLS
+
+
+def _dynamic_import(node):
+    """Is this call one of the ways a module is imported by a text name?"""
+    func = node.func
+    if isinstance(func, ast.Name):
+        return func.id in DYN_IMPORT
+    if isinstance(func, ast.Attribute):
+        return func.attr in DYN_IMPORT
+    return False
+
+
+def _council_name(dotted):
+    """Is any part of this dotted name a council or disproof module?"""
+    for part in str(dotted or "").split("."):
+        bare = part.strip()
+        if not bare:
+            continue
+        if bare in COUNCIL_EXTRA:
+            return bare
+        for prefix in COUNCIL_PREFIXES:
+            if bare == prefix or bare.startswith(prefix):
+                return bare
+    return None
+
+
 def council_imports(root):
-    """Every `.py` under `root` that imports a council or disproof module."""
+    """Every `.py` under `root` that imports a council or disproof module.
+
+    By prefix over every dotted part, so `import council`, `from arguspilot
+    import council_policy` and `import arguspilot.council` are all found; and by
+    the text a dynamic import is given (`importlib.import_module("council")`,
+    `__import__("council")`), so a name assembled at run time is still named.
+    """
     found = []
     for folder, _dirs, files in os.walk(root):
         for name in sorted(files):
@@ -153,14 +200,24 @@ def council_imports(root):
                 continue
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
-                    names = [one.name.split(".")[0] for one in node.names]
+                    names = [one.name for one in node.names]
                 elif isinstance(node, ast.ImportFrom):
-                    names = [(node.module or "").split(".")[0]]
+                    module = node.module or ""
+                    names = [module] + ["%s.%s" % (module, one.name)
+                                        for one in node.names]
+                elif isinstance(node, ast.Call) and _dynamic_import(node) \
+                        and not _verb_call(node):
+                    names = []
+                    for argument in node.args:
+                        if isinstance(argument, ast.Constant) and \
+                                isinstance(argument.value, str):
+                            names.append(argument.value)
                 else:
                     continue
                 for one in names:
-                    if one in COUNCIL:
-                        found.append("%s: %s" % (path, one))
+                    hit = _council_name(one)
+                    if hit:
+                        found.append("%s: %s" % (path, hit))
     return found
 
 
@@ -209,7 +266,7 @@ def main(argv=None):
     batch.set_defaults(handler=cmd_suite)
 
     push = sub.add_parser("prepush", help="the pre-push plan, or the run")
-    push.add_argument("--root", default=os.path.dirname(_REPO))
+    push.add_argument("--root", default=_REPO)
     push.add_argument("--run", dest="execute", action="store_true")
     push.set_defaults(handler=cmd_prepush)
 

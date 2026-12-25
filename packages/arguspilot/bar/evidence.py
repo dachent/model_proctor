@@ -11,6 +11,7 @@ One failed read does not stop the others (lesson 3): every part is attempted and
 every failure is named.
 """
 import os
+import re
 import sys
 from typing import NamedTuple
 
@@ -30,6 +31,8 @@ APPROVE_KEY = "bvh:bar-approve:"
 
 
 class Approval(NamedTuple):
+    """One approval: its account, and the head it was given at (`""` = unstated)."""
+
     author_id: str
     head_sha: str = ""
 
@@ -151,12 +154,35 @@ def _why(exc):
     return "%s (not a documented refusal)" % type(exc).__name__
 
 
-def _later(left, right):
-    """True when `left` is a later host time; a time the host does not state is
-    not ordered at all (MRG-1: refuse rather than guess)."""
-    if not left or not right:
-        return False
-    return left > right
+MOMENT = re.compile(r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})"
+                    r"(\.\d+)?(Z|[+-]\d{2}:\d{2})$")
+
+
+def moment(text):
+    """A host's moment as one instant in UTC, or `None`.
+
+    A time without a zone, or one that is not a real date, is not a moment this
+    module carries (MRG-1): the caller then refuses rather than guessing.
+    """
+    if not isinstance(text, str):
+        return None
+    hit = MOMENT.match(text.strip())
+    if not hit:
+        return None
+    year, month, day, hour, minute, second, fraction, zone = hit.groups()
+    import calendar
+    try:
+        seconds = calendar.timegm((int(year), int(month), int(day), int(hour),
+                                   int(minute), int(second), 0, 0, 0))
+    except (ValueError, OverflowError):
+        return None
+    if fraction:
+        seconds += float(fraction)
+    if zone != "Z":
+        sign = 1 if zone[0] == "+" else -1
+        hours, minutes = zone[1:].split(":")
+        seconds -= sign * (int(hours) * 3600 + int(minutes) * 60)
+    return seconds
 
 
 def choose(runs):
@@ -172,12 +198,19 @@ def choose(runs):
                                   "no run of the head"), ()
     if len(runs) == 1:
         return runs[0], None, ()
-    if any(one.started_at is None for one in runs):
+    instants = [moment(one.started_at) for one in runs]
+    if any(one is None for one in instants):
         return None, refusal.make(
             "run_ambiguous", "the head",
-            "%d runs, and one states no start time to order them by"
+            "%d runs, and one states no usable start time to order them by"
             % len(runs)), ()
-    ordered = sorted(runs, key=lambda one: one.started_at)
+    if len(set(instants)) != len(instants):
+        return None, refusal.make(
+            "run_ambiguous", "the head",
+            "%d runs started at the same moment: the order is the host's and "
+            "it is not stated" % len(runs)), ()
+    ordered = [one for _instant, one in sorted(zip(instants, runs),
+                                               key=lambda pair: pair[0])]
     chosen = ordered[-1]
     earlier = tuple(one for one in ordered[:-1]
                     if str(one.status).lower() not in ("success", "green"))
@@ -222,7 +255,20 @@ def read(host, number, *, trees=("head", "base"), source=""):
                                 "the run names %s, the head is %s"
                                 % (run.sha[:12], pr.head_sha[:12])))
 
-    approvals = tuple(Approval(str(one), "") for one in (pr.approvals or ()))
+    approvals = ()
+    reader = getattr(host, "approvals_at", None)
+    if callable(reader):
+        try:
+            pairs = tuple(reader(number, pr.head_sha) or ())
+            approvals = tuple(Approval(getattr(one, "id", str(one)),
+                                       head if head is not None else "")
+                              for one, head in pairs)
+        except Exception as exc:                   # noqa: BLE001
+            log.append(refusal.make("adapter_unknown", "PR %s approvals"
+                                    % (number,),
+                                    "approvals_at: %s" % _why(exc)))
+    if not approvals:
+        approvals = tuple(Approval(str(one), "") for one in (pr.approvals or ()))
 
     rule = None
     try:

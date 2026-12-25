@@ -3,30 +3,39 @@
 The bar is written once and runs against whichever transport it is given: a
 recorded one in this repository's tests, a live one in the owner's sitting. No
 module here reaches a network; `Transport` is a callable that answers a request
-with a `Reply`, and the test suite's recorded transport refuses any request the
-recording does not hold, so a test cannot make a live call (the live legs stay
-the owner's, UNKNOWN until then).
+with a `Reply`, and the suite's recorded transport refuses any request the
+recording does not hold, so a test cannot make a live call.
 
-Two things the interface says and this file keeps:
-  * an unreadable ref is `ADAPTER_UNKNOWN`, never "a branch with no restrictions"
-    — that reads as "everything allowed" (CFG-2);
-  * a bearer is fetched per call from a callable and never stored, so no log,
-    error or receipt this file writes can carry one.
+What the two platforms state, and what this file therefore reads:
 
-A stated limit, recorded in `docs/steps/S5.md`: GitHub states a commit's tree
-hash, so `tree_of` is the platform's own identity; Bitbucket's REST surface does
-not, so `tree_of` there is a digest of the recursive path-and-size listing and
-two trees with the same paths and sizes collide. The plan uses the tree test on
-GitHub (the harness repo's admissions) and marks the Bitbucket case a stated
-limit rather than claiming it.
+  * **a bearer goes only to its own API.** An absolute URL is sent only when its
+    scheme and host are the API's own; any other (a `next` from an answer, a
+    redirect) is refused **before** the call, so no recording or answer can make
+    this file hand out a token (`H7`).
+  * **every page is read to its end** (reviews, comments, pull requests, runs,
+    jobs, restrictions, diffstat). A page left unread is `not all shown`, which a
+    caller treats as unknown and therefore as no check (`H8`).
+  * **only `success` is not red**: a run's conclusion `stale`, `timed_out`,
+    `action_required` or `startup_failure` is not a pass, on either platform; a
+    Bitbucket pipeline is successful only when its `state.result` is
+    `SUCCESSFUL` — `COMPLETED` alone says nothing (`H5`, `B7`).
+  * **an account is its stable id**, never a nickname; a shortened commit hash is
+    compared by the platform's own rule (a prefix of 12 or more hex digits),
+    never as unequal text (`H9`).
+
+Two stated refusals: `tree_of` on Bitbucket (`NOT_IMPLEMENTED` — its REST
+surface states no tree; the tree question is the two-dot diffstat, `same_tree`),
+and any answer this file cannot read, which is `ADAPTER_UNKNOWN` rather than a
+guess.
 """
 import base64
 import hashlib
 import json
 import os
+import re
 import sys
 from typing import NamedTuple
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
@@ -37,26 +46,19 @@ if _CORE not in sys.path:
 import interfaces as ifc  # noqa: E402
 
 INTERFACE = "CodeHost"
+#: The controls this module is the live implementation of (CTL-1).
+CONTROLS = ()
 CHECK_NAME = "governor-bar"
 CHECK_STATES = ("success", "failure", "pending", "neutral")
-RUN_STATUS = {"success": "success", "failed": "failure", "failure": "failure",
-              "stopped": "cancelled", "cancelled": "cancelled",
-              "in_progress": "pending", "queued": "pending",
-              "completed": "success"}
-JOB_STATE = {"success": "success", "failed": "failure", "failure": "failure",
-             "skipped": "skipped", "cancelled": "cancelled",
-             "neutral": "neutral", "pending": "pending"}
-
-
-class SameTree(NamedTuple):
-    """The one answer the tree question has: equal, different, or not shown."""
-
-    same: object = None          # True, False, or None when it was not shown
-    why: str = ""
-
-    @property
-    def known(self):
-        return self.same is not None
+#: What a check that must *block* is posted as (`H3`: neutral counts as passed).
+BLOCKING = "failure"
+#: Only these conclusions are green; everything else, read or unread, is not.
+GREEN = ("success", "green")
+#: A page count past this is "not all shown", never a silent truncation.
+MAX_PAGES = 50
+SHORT_SHA = re.compile(r"^[0-9a-f]{12,39}$")
+#: Our intent keys end with the head they were minted for.
+KEY_HEAD = re.compile(r"([0-9a-f]{40})$")
 
 
 class Reply(NamedTuple):
@@ -83,12 +85,44 @@ class RateLimited(RuntimeError):
 
 
 class TransportRefused(RuntimeError):
-    """The transport itself refused: no recording, no route. Never a live call."""
+    """The transport itself refused: no recording, no route, or a foreign host."""
 
 
-def _branch(ref):
-    """One path segment for a branch: `integration/s1` is one ref, not two."""
-    return quote(str(ref), safe="")
+class NotAllShown(ifc.InterfaceRefused):
+    """A listing whose later page was not read: unknown, never a pass."""
+
+    def __init__(self, call, detail=""):
+        super().__init__(INTERFACE, call, ifc.ADAPTER_UNKNOWN,
+                         detail or "the listing was not read to its end")
+
+
+class NotImplementedRefusal(ifc.InterfaceRefused):
+    """A transport that cannot answer this question says so, by name."""
+
+    def __init__(self, call):
+        super().__init__(INTERFACE, call, ifc.NOT_IMPLEMENTED,
+                         "this transport states no tree for that question")
+
+
+class SameTree(NamedTuple):
+    """The one answer the tree question has: equal, different, or not shown."""
+
+    same: object = None          # True, False, or None when it was not shown
+    why: str = ""
+
+    @property
+    def known(self):
+        return self.same is not None
+
+
+class Account(NamedTuple):
+    """One account by its stable id, with the login the platform shows."""
+
+    id: str
+    login: str = ""
+
+    def as_dict(self):
+        return {"id": self.id, "login": self.login}
 
 
 def _refuse(call, code, detail=None):
@@ -103,11 +137,47 @@ def _text(value, call, name, required=True):
     return value.strip()
 
 
+def _branch(ref):
+    """One path segment for a branch: `integration/s1` is one ref, not two."""
+    return quote(str(ref), safe="")
+
+
+def _link_next(answer):
+    """GitHub's `Link: <...>; rel="next"` header, or None (`H8`)."""
+    header = answer.header("Link") if hasattr(answer, "header") else None
+    if not header:
+        return None
+    for part in str(header).split(","):
+        if 'rel="next"' in part:
+            start = part.find("<")
+            end = part.find(">")
+            if start >= 0 and end > start:
+                return part[start + 1:end]
+    return None
+
+
+def _green(status):
+    return str(status or "").lower() in GREEN
+
+
+def _short_matches(full, short):
+    """The platform's own rule for a shortened hash: a prefix, never equal text."""
+    if not isinstance(full, str) or not isinstance(short, str):
+        return False
+    if len(short) >= 40:
+        return full == short
+    if not SHORT_SHA.match(short.lower()) or not full.lower().startswith(short.lower()):
+        return False
+    return len(short) >= 12
+
+
 class RestHost:
     """What both hosts share: one call path, one reading of its answers."""
 
     FAMILY = ""
     API = ""
+    #: The host a bearer may go to; a subclass states its own.
+    HOSTS = ()
 
     def __init__(self, transport, repo, *, credential=None, principal="",
                  base_url=None):
@@ -118,6 +188,8 @@ class RestHost:
         self.principal = principal or ""
         self._credential = credential
         self.base_url = (base_url or self.API).rstrip("/")
+        self._approved_head = {}
+        self._accounts = {}
 
     # -- one call ---------------------------------------------------------
     def _auth(self):
@@ -128,6 +200,13 @@ class RestHost:
             _refuse("call", ifc.ADAPTER_REFUSED, "no credential for this call")
         return {"Authorization": "Bearer %s" % token}
 
+    def _sendable(self, url):
+        """A bearer goes only to this API's own scheme and host (`H7`)."""
+        parts = urlsplit(url)
+        own = urlsplit(self.API)
+        return (parts.scheme == own.scheme and parts.netloc == own.netloc
+                and parts.username is None)
+
     def call(self, method, path, body=None, accept="application/json",
              call="call"):
         if path.startswith("http"):
@@ -136,6 +215,10 @@ class RestHost:
             url = self.API + path          # Bitbucket's own root, for a paged next
         else:
             url = self.base_url + path
+        if not self._sendable(url):
+            raise TransportRefused(
+                "%r is not this API's own address: no bearer is sent to it"
+                % (url,))
         headers = [("Accept", accept), ("Content-Type", "application/json")]
         headers.extend(self._auth().items())
         payload = None if body is None else json.dumps(body).encode("utf-8")
@@ -144,8 +227,8 @@ class RestHost:
             _refuse(call, ifc.ADAPTER_UNKNOWN, "the transport answered nothing")
         status = int(getattr(answer, "status", 0))
         if status == 429:
-            raise RateLimited(url, answer.header("Retry-After") if hasattr(
-                answer, "header") else None)
+            raise RateLimited(url, answer.header("Retry-After")
+                              if hasattr(answer, "header") else None)
         if status in (401, 403):
             _refuse(call, ifc.ADAPTER_REFUSED,
                     "%s refused the call with %d" % (self.FAMILY, status))
@@ -172,10 +255,57 @@ class RestHost:
             _refuse(call, ifc.ADAPTER_UNKNOWN,
                     "%s answered something that is not JSON" % self.FAMILY)
 
+    def pages(self, url, call="call", key="values"):
+        """Every page to its end; a page left unread is `not all shown` (`H8`)."""
+        out = []
+        seen = 0
+        while url:
+            seen += 1
+            if seen > MAX_PAGES:
+                raise NotAllShown(call, "the listing did not end in %d pages"
+                                  % MAX_PAGES)
+            answer = self.call("GET", url, call=call)
+            raw = getattr(answer, "body", b"") or b""
+            try:
+                body = json.loads(raw.decode("utf-8")) if raw else {}
+            except (UnicodeDecodeError, ValueError):
+                _refuse(call, ifc.ADAPTER_UNKNOWN,
+                        "%s answered something that is not JSON" % self.FAMILY)
+            if isinstance(body, list):
+                out.extend(body)
+                url = _link_next(answer)
+                continue
+            if not isinstance(body, dict) or key not in body:
+                raise NotAllShown(call, "a page carries no %r" % key)
+            out.extend(body.get(key) or [])
+            url = body.get("next")
+            if url:
+                try:
+                    if not self._sendable(url if url.startswith("http")
+                                          else self.API + url):
+                        raise TransportRefused("next names another host: %r" % url)
+                except ValueError:
+                    raise NotAllShown(call, "a page names an unreadable next")
+        return out
+
     # -- the tree question -------------------------------------------------
     def same_tree(self, left, right):
         """Do these two commits carry the same tree? `None` when not shown."""
         raise NotImplementedRefusal("same_tree")
+
+    # -- what a caller needs beside the interface --------------------------
+    def changed_paths(self, base, head):
+        raise NotImplementedRefusal("changed_paths")
+
+    def commit_message(self, sha):
+        raise NotImplementedRefusal("commit_message")
+
+    def pr_text(self, number):
+        raise NotImplementedRefusal("pr_text")
+
+    def approvals_at(self, number, head):
+        """(account, head) per approval, the head `None` when the host omits it."""
+        raise NotImplementedRefusal("approvals_at")
 
     # -- the shape helpers -------------------------------------------------
     def _run_view(self, run_id, sha, status, jobs=(), started_at=None):
@@ -186,6 +316,26 @@ class RestHost:
                            jobs=tuple(str(one) for one in (jobs or ())),
                            started_at=started_at)
 
+    def _approved(self, number, key, call):
+        """The head an approval was given at: held, in the key, or by look-up."""
+        held = self._approved_head.get(int(number))
+        if held:
+            return held
+        hit = KEY_HEAD.search(str(key or ""))
+        if hit:
+            return hit.group(1)
+        try:
+            found = self.lookup_by_key(key)
+        except ifc.InterfaceRefused:
+            found = None
+        remote = getattr(found, "remote_id", None) or ""
+        if found is not None and str(remote).startswith("sha:"):
+            return str(remote)[4:]
+        _refuse(call, ifc.ADAPTER_UNKNOWN,
+                "no approved head is held for PR %s and the key %r names none: "
+                "a revoke would land on whatever is there now"
+                % (number, key))
+
     def _delivery(self, state, key=None, remote_id=None, read_back=None,
                   mismatch=None):
         return ifc.Delivery(state, key, None if remote_id is None else str(remote_id),
@@ -193,34 +343,15 @@ class RestHost:
 
 
 # ---------------------------------------------------------------------------
-# GitHub: the harness repo's host. The governor's verdict there is a check on a
-# tree, posted by the governor's App; approvals exist too, and are read.
+# GitHub: the harness repo's host. Its verdict is a check pinned to the
+# governor's App, and its protection may be classic or a ruleset.
 # ---------------------------------------------------------------------------
-class NotImplementedRefusal(ifc.InterfaceRefused):
-    """A transport that cannot answer this question says so, by name."""
-
-    def __init__(self, call):
-        super().__init__(INTERFACE, call, ifc.NOT_IMPLEMENTED,
-                         "this transport states no tree for that question")
-
-
 class GitHubHost(RestHost):
     FAMILY = "GitHub"
     API = "https://api.github.com"
-
-    def same_tree(self, left, right):
-        """The platform's own tree SHA of each commit, compared."""
-        left = _text(left, "same_tree", "left")
-        right = _text(right, "same_tree", "right")
-        try:
-            one = self.tree_of(left)
-            other = self.tree_of(right)
-        except ifc.InterfaceRefused as exc:
-            if exc.code in (ifc.NOT_IMPLEMENTED,):
-                raise
-            return SameTree(None, "the host did not state a tree (%s)"
-                            % exc.code)
-        return SameTree(one == other, "" if one == other else "trees differ")
+    HOSTS = ("api.github.com",)
+    #: What a classic protection answer maps to.
+    SCALARS = {"no_direct_push": "enforce_admins"}
 
     def _path(self, tail):
         return "/repos/%s%s" % (self.repo, tail)
@@ -239,6 +370,20 @@ class GitHubHost(RestHost):
         return (body.get("tree") or {}).get("sha") or _refuse(
             "tree_of", ifc.ADAPTER_UNKNOWN, "the commit names no tree")
 
+    def same_tree(self, left, right):
+        """The platform's own tree SHA of each commit, compared."""
+        left = _text(left, "same_tree", "left")
+        right = _text(right, "same_tree", "right")
+        try:
+            one = self.tree_of(left)
+            other = self.tree_of(right)
+        except ifc.InterfaceRefused as exc:
+            if exc.code == ifc.NOT_IMPLEMENTED:
+                raise
+            return SameTree(None, "the host did not state a tree (%s)"
+                            % exc.code)
+        return SameTree(one == other, "" if one == other else "trees differ")
+
     def read_blob(self, rev, path):
         rev = _text(rev, "read_blob", "rev")
         path = _text(path, "read_blob", "path")
@@ -254,10 +399,40 @@ class GitHubHost(RestHost):
         body = self.json("GET", self._path("/compare/%s...%s"
                                            % (quote(base_ref), quote(head_ref))),
                          call="compare")
-        return ifc.Compare(base_ref, head_ref,
-                           up_to_date=body.get("status") in ("identical", "behind"),
-                           ahead=int(body.get("ahead_by") or 0),
-                           behind=int(body.get("behind_by") or 0))
+        ahead, behind = body.get("ahead_by"), body.get("behind_by")
+        for name, value in (("ahead_by", ahead), ("behind_by", behind)):
+            if isinstance(value, bool) or not isinstance(value, int):
+                _refuse("compare", ifc.ADAPTER_UNKNOWN,
+                        "the answer states no %s" % name)
+        return ifc.Compare(base_ref, head_ref, up_to_date=behind == 0,
+                           ahead=ahead, behind=behind)
+
+    def changed_paths(self, base, head):
+        base = _text(base, "changed_paths", "base")
+        head = _text(head, "changed_paths", "head")
+        body = self.json("GET", self._path("/compare/%s...%s?per_page=300"
+                                           % (quote(base), quote(head))),
+                         call="changed_paths")
+        files = body.get("files")
+        if files is None:
+            raise NotAllShown("changed_paths",
+                              "the compare answer carries no file list")
+        total = body.get("ahead_by")
+        if isinstance(total, int) and len(files) < body.get("files_count", len(files)):
+            raise NotAllShown("changed_paths", "the file list is not the whole diff")
+        return tuple(str(one.get("filename")) for one in files
+                     if isinstance(one, dict) and one.get("filename"))
+
+    def commit_message(self, sha):
+        sha = _text(sha, "commit_message", "sha")
+        body = self.json("GET", self._path("/git/commits/%s" % quote(sha)),
+                         call="commit_message")
+        return str((body.get("commit") or {}).get("message") or "")
+
+    def pr_text(self, number):
+        body = self.json("GET", self._path("/pulls/%d" % int(number)),
+                         call="pr_text")
+        return (str(body.get("title") or ""), str(body.get("body") or ""))
 
     def create_branch(self, name, rev, intent_key):
         name = _text(name, "create_branch", "name")
@@ -279,7 +454,7 @@ class GitHubHost(RestHost):
         if expected_sha and now != expected_sha:
             _refuse("update_branch", ifc.HEAD_MOVED,
                     "%s is at %s, not %s" % (name, now[:12], expected_sha[:12]))
-        body = self.json("PATCH", self._path("/git/refs/heads/%s" % quote(name)),
+        body = self.json("PATCH", self._path("/git/refs/heads/%s" % _branch(name)),
                          {"sha": rev, "force": False}, call="update_branch")
         return ifc.RefWrite(name, (body.get("object") or {}).get("sha") or rev,
                             False, intent_key)
@@ -294,32 +469,61 @@ class GitHubHost(RestHost):
                            call="open_pr")
         return int(answer.get("number") or 0)
 
+    @staticmethod
+    def _account(user):
+        user = user if isinstance(user, dict) else {}
+        number = user.get("id")
+        login = str(user.get("login") or "")
+        if number is None:
+            return Account(login, login) if login else Account("", "")
+        return Account("gh:%s" % number, login)
+
+    def approvals_at(self, number, head):
+        """The latest review per account, on this head only (`H2`)."""
+        reviews = self.pages(self._path("/pulls/%d/reviews?per_page=100"
+                                        % int(number)), call="approvals_at")
+        latest = {}
+        for one in reviews:
+            if not isinstance(one, dict):
+                continue
+            account = self._account(one.get("user"))
+            if not account.id:
+                continue
+            at = str(one.get("submitted_at") or "")
+            key = (account.id, at)
+            latest.setdefault(account.id, (key, one, account))
+            if key > latest[account.id][0]:
+                latest[account.id] = (key, one, account)
+        out = []
+        for account_id, (_key, one, account) in latest.items():
+            if str(one.get("state") or "").upper() != "APPROVED":
+                continue
+            commit = str(one.get("commit_id") or "")
+            if commit and not (commit == head or _short_matches(head, commit)):
+                continue                     # an approval of another head
+            out.append((account, head if commit else None))
+        return tuple(out)
+
     def pr_state(self, number):
         if not isinstance(number, int) or number <= 0:
             _refuse("pr_state", ifc.ARGUMENT_MISSING, "number")
         body = self.json("GET", self._path("/pulls/%d" % number),
                          call="pr_state")
-        reviews = self.json("GET", self._path("/pulls/%d/reviews" % number),
-                            call="pr_state")
-        approved = []
-        for one in reviews or ():
-            if str(one.get("state")).upper() == "APPROVED":
-                author = ((one.get("user") or {}).get("login")) or ""
-                if author and author not in approved:
-                    approved.append(author)
+        head = ((body.get("head") or {}).get("sha")) or ""
+        approved = [one.id for one, _head in self.approvals_at(number, head)]
         mergeable = body.get("mergeable")
         return ifc.PrView(
             repo=self.repo, number=number,
             head_ref=((body.get("head") or {}).get("ref")) or "",
-            head_sha=((body.get("head") or {}).get("sha")) or "",
+            head_sha=head,
             base_ref=((body.get("base") or {}).get("ref")) or "",
             base_sha=((body.get("base") or {}).get("sha")) or "",
-            author_id=((body.get("user") or {}).get("login")) or "",
+            author_id=self._account(body.get("user")).id,
             state=str(body.get("state") or ""),
             mergeable=None if mergeable is None else bool(mergeable),
             merge_sha=body.get("merge_commit_sha"),
             approvals=tuple(approved),
-            checks=tuple(str(one) for one in (body.get("checks") or ())))
+            checks=())
 
     def merge(self, number, expected_head, expected_base, message, intent_key):
         if not intent_key:
@@ -354,15 +558,20 @@ class GitHubHost(RestHost):
         return self._delivery("posted", intent_key, answer.get("id"), name)
 
     def approve(self, number, expected_head, intent_key):
-        """GitHub's verdict is the App's check; there is no bot review to give."""
-        head = expected_head or self.pr_state(int(number)).head_sha
-        return self.post_check(head, CHECK_NAME, "success",
-                               "the bar approved %s" % (intent_key or ""),
-                               intent_key)
+        """The verdict is the App's check, at the head it was evaluated on."""
+        if not intent_key:
+            _refuse("approve", ifc.INTENT_KEY_REQUIRED)
+        head = _text(expected_head, "approve", "expected_head")
+        delivery = self.post_check(head, CHECK_NAME, "success",
+                                   "the bar approved %s" % intent_key,
+                                   intent_key)
+        self._approved_head[int(number)] = head
+        return delivery
 
     def revoke_approval(self, number, intent_key):
-        head = self.pr_state(int(number)).head_sha
-        return self.post_check(head, CHECK_NAME, "neutral",
+        """A blocking conclusion, on the sha that was approved (`H3`)."""
+        head = self._approved(number, intent_key, "revoke_approval")
+        return self.post_check(head, CHECK_NAME, BLOCKING,
                                "the bar withdrew its verdict %s"
                                % (intent_key or ""), intent_key)
 
@@ -372,66 +581,110 @@ class GitHubHost(RestHost):
                          % (self.repo, quote('"%s"' % key)),
                          call="lookup_by_key")
         items = body.get("items") or ()
-        if not items:
-            _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING, key)
-        first = items[0]
-        return ifc.Found(key=key, remote_id=str(first.get("number")),
-                         kind="pull" if first.get("pull_request") else "issue")
+        for one in items:
+            text = "%s\n%s" % (one.get("title") or "", one.get("body") or "")
+            if key in text:
+                return ifc.Found(key=key, remote_id=str(one.get("number")),
+                                 kind="pull" if one.get("pull_request")
+                                 else "issue")
+        _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                "%r: no hit carries the key" % key)
 
     def list_prs(self, base_ref):
         base_ref = _text(base_ref, "list_prs", "base_ref")
-        body = self.json("GET", self._path("/pulls?state=open&base=%s"
-                                           % quote(base_ref)),
-                         call="list_prs")
-        return [self.pr_state(int(one["number"])) for one in body or ()
+        listed = self.pages(self._path("/pulls?state=open&base=%s&per_page=100"
+                                       % _branch(base_ref)), call="list_prs")
+        return [self.pr_state(int(one["number"])) for one in listed
                 if isinstance(one, dict) and one.get("number")]
 
     def read_pr_comments(self, number):
-        body = self.json("GET", self._path("/issues/%d/comments" % int(number)),
-                         call="read_pr_comments")
+        listed = self.pages(self._path("/issues/%d/comments?per_page=100"
+                                       % int(number)), call="read_pr_comments")
         return [ifc.Comment(comment_id=str(one.get("id")),
-                            author_id=((one.get("user") or {}).get("login")) or "",
+                            author_id=self._account(one.get("user")).id,
                             at=str(one.get("created_at") or ""),
                             body=one.get("body"))
-                for one in body or () if isinstance(one, dict)]
+                for one in listed if isinstance(one, dict)]
 
     def required_checks(self, ref):
         ref = _text(ref, "required_checks", "ref")
-        body = self.json("GET", self._path("/branches/%s/protection" % _branch(ref)),
-                         call="required_checks")
-        required = ((body.get("required_status_checks") or {}).get("contexts")) or ()
-        return tuple(str(one) for one in required)
-
-    SPECIMEN = {
-        "no_direct_push": ("enforce_admins",),
-        "required_approvals": ("required_pull_request_reviews",),
-        "required_checks": ("required_status_checks",),
-        "no_force_push": ("allow_force_pushes",),
-        "no_deletion": ("allow_deletions",),
-    }
-
-    def read_settings(self, ref):
-        ref = _text(ref, "read_settings", "ref")
+        out = []
         try:
-            body = self.json("GET", self._path("/branches/%s/protection" % _branch(ref)),
-                             call="read_settings")
+            body = self.json("GET", self._path("/branches/%s/protection"
+                                               % _branch(ref)),
+                             call="required_checks")
+        except ifc.InterfaceRefused as exc:
+            if exc.code != ifc.ADAPTER_UNKNOWN:
+                raise
+            body = {}
+        checks = (body.get("required_status_checks") or {}).get("contexts") or ()
+        out.extend(str(one) for one in checks)
+        for rule in self._rules(ref):
+            if str(rule.get("type")) == "required_status_checks":
+                for one in ((rule.get("parameters") or {})
+                            .get("required_status_checks") or ()):
+                    context = one.get("context") if isinstance(one, dict) else one
+                    if context and str(context) not in out:
+                        out.append(str(context))
+        return tuple(out)
+
+    def _rules(self, ref):
+        """The rules that apply to this ref: a list, `None` for none, or a refusal.
+
+        A 404 is "this repository has no rule for the branch"; anything else that
+        does not answer (an error, a foreign redirect, a page left unread) is
+        `ADAPTER_UNKNOWN`, which the caller reports as unreadable rather than as
+        an absence.
+        """
+        try:
+            body = self.json("GET", self._path("/rules/branches/%s?per_page=100"
+                                               % _branch(ref)), call="read_settings")
         except ifc.InterfaceRefused as exc:
             if exc.code == ifc.ADAPTER_UNKNOWN:
-                return [ifc.SettingView(name, "unknown", None)
-                        for name in self.SPECIMEN]
+                return None                  # "no rule at all", not "unreadable"
             raise
+        except Exception as exc:               # noqa: BLE001 - unreadable
+            _refuse("read_settings", ifc.ADAPTER_UNKNOWN,
+                    "the rules answer did not come (%s)" % type(exc).__name__)
+        if isinstance(body, dict) and "values" in body:
+            body = body.get("values")
+        if not isinstance(body, list):
+            _refuse("read_settings", ifc.ADAPTER_UNKNOWN,
+                    "the rules answer is not a list")
+        return body
+
+    def read_settings(self, ref):
+        """Classic protection and the repository's rulesets, as one answer."""
+        ref = _text(ref, "read_settings", "ref")
+        body, unreadable = {}, False
+        try:
+            body = self.json("GET", self._path("/branches/%s/protection"
+                                               % _branch(ref)),
+                             call="read_settings")
+        except ifc.InterfaceRefused as exc:
+            if exc.code != ifc.ADAPTER_UNKNOWN:
+                raise
+            body = {}
+        rules = None
+        try:
+            rules = self._rules(ref)
+        except ifc.InterfaceRefused:
+            unreadable = True
+        if rules is None and not body and not unreadable:
+            # neither classic protection nor a rule: a stated absence
+            return [ifc.SettingView(name, "absent", None) for name in
+                    ("no_direct_push", "required_approvals", "required_checks",
+                     "no_force_push", "no_deletion")]
+        if rules is None:
+            unreadable = True
         out = []
-        out.append(ifc.SettingView(
-            "no_direct_push",
-            "present" if body.get("enforce_admins") else "absent",
-            "admins included" if body.get("enforce_admins") else "admins exempt"))
         reviews = body.get("required_pull_request_reviews")
         if not reviews:
             out.append(ifc.SettingView("required_approvals", "absent", "0"))
         else:
-            count = reviews.get("required_approving_review_count")
             out.append(ifc.SettingView(
-                "required_approvals", "present", "required: %s" % count))
+                "required_approvals", "present",
+                "required: %s" % reviews.get("required_approving_review_count")))
         checks = body.get("required_status_checks")
         if not checks:
             out.append(ifc.SettingView("required_checks", "absent", "none"))
@@ -442,27 +695,57 @@ class GitHubHost(RestHost):
                 "present" if checks.get("strict") or contexts else "absent",
                 "strict: %s; required: %s" % (bool(checks.get("strict")),
                                               len(contexts))))
-        out.append(ifc.SettingView(
-            "no_force_push",
-            "absent" if body.get("allow_force_pushes", {}).get("enabled")
-            else "present", None))
-        out.append(ifc.SettingView(
-            "no_deletion",
-            "absent" if body.get("allow_deletions", {}).get("enabled")
-            else "present", None))
+        # `enforce_admins` alone is not "no direct push" (`H4`)
+        by_rule = {"push": False, "delete": False, "force": False,
+                   "approvals": None, "checks": False}
+        for rule in rules or ():
+            kind = str((rule or {}).get("type") or "")
+            params = (rule or {}).get("parameters") or {}
+            if kind == "pull_request":
+                count = params.get("required_approving_review_count")
+                if isinstance(count, int) and count > 0:
+                    by_rule["approvals"] = max(by_rule["approvals"] or 0, count)
+            elif kind == "required_status_checks":
+                by_rule["checks"] = bool(params.get("required_status_checks"))
+            elif kind in ("deletion",):
+                by_rule["delete"] = True
+            elif kind in ("non_fast_forward",):
+                by_rule["force"] = True
+            elif kind in ("update", "creation", "required_linear_history",
+                          "required_signatures"):
+                pass
+        if by_rule["approvals"]:
+            out = [one for one in out if one.name != "required_approvals"]
+            out.append(ifc.SettingView("required_approvals", "present",
+                                       "required: %d" % by_rule["approvals"]))
+        if by_rule["checks"]:
+            out = [one for one in out if one.name != "required_checks"]
+            out.append(ifc.SettingView("required_checks", "present",
+                                       "a rule requires status checks"))
+        out.append(ifc.SettingView("no_direct_push",
+                                   "unknown" if unreadable else "absent",
+                                   "the platform states no push restriction; "
+                                   "enable_admins is not one" if not unreadable
+                                   else None))
+        out.append(ifc.SettingView("no_force_push",
+                                   "present" if by_rule["force"] else
+                                   ("unknown" if unreadable else "absent"), None))
+        out.append(ifc.SettingView("no_deletion",
+                                   "present" if by_rule["delete"] else
+                                   ("unknown" if unreadable else "absent"), None))
         return out
 
     def runs_for_commit(self, repo, sha):
         sha = _text(sha, "runs_for_commit", "sha")
-        body = self.json("GET", self._path("/actions/runs?head_sha=%s" % quote(sha)),
-                         call="runs_for_commit")
+        listed = self.pages(self._path("/actions/runs?head_sha=%s&per_page=100"
+                                       % quote(sha)), call="runs_for_commit",
+                            key="workflow_runs")
         out = []
-        for one in ((body.get("workflow_runs")) or ()):
+        for one in listed:
             if not isinstance(one, dict):
                 continue
             out.append(self._run_view(one.get("id"), one.get("head_sha"),
-                                      RUN_STATUS.get(str(one.get("conclusion")
-                                                        or one.get("status")), ""),
+                                      str(one.get("conclusion") or "<<none>>"),
                                       (), one.get("run_started_at")))
         return out
 
@@ -470,27 +753,26 @@ class GitHubHost(RestHost):
         run_id = _text(run_id, "read_run", "run_id")
         body = self.json("GET", self._path("/actions/runs/%s" % quote(run_id)),
                          call="read_run")
-        jobs = self.json("GET", self._path("/actions/runs/%s/jobs" % quote(run_id)),
-                         call="read_run")
+        jobs = self.pages(self._path("/actions/runs/%s/jobs?per_page=100"
+                                     % quote(run_id)), call="read_run",
+                          key="jobs")
         names = []
-        for one in ((jobs.get("jobs")) if isinstance(jobs, dict) else ()) or ():
+        for one in jobs:
             if not isinstance(one, dict):
                 continue
-            state = JOB_STATE.get(str(one.get("conclusion") or one.get("status")),
-                                  "")
+            state = str(one.get("conclusion") or one.get("status") or "")
             names.append("%s:%s" % (one.get("name"), state) if state
                          else str(one.get("name")))
         return self._run_view(body.get("id") or run_id, body.get("head_sha"),
-                              RUN_STATUS.get(str(body.get("conclusion")
-                                                 or body.get("status")), ""),
-                              names, body.get("run_started_at"))
+                              str(body.get("conclusion") or "<<none>>"), names,
+                              body.get("run_started_at"))
 
     def validate_delivery(self, repo, number, expected):
         if expected is None:
             _refuse("validate_delivery", ifc.ARGUMENT_MISSING, "expected")
         state = self.pr_state(int(number))
-        if getattr(expected, "remote_id", None) and \
-                state.head_sha != getattr(expected, "read_back", state.head_sha):
+        if getattr(expected, "read_back", None) and \
+                state.head_sha != expected.read_back:
             return ifc.Delivery(state.state, expected.key, expected.remote_id,
                                 state.head_sha, "the head is not the one written")
         return ifc.Delivery(state.state, getattr(expected, "key", None),
@@ -498,13 +780,31 @@ class GitHubHost(RestHost):
 
 
 # ---------------------------------------------------------------------------
-# Bitbucket: the target repos' host. Approvals are real reviews there, so the
-# governor approves as its own account, and a merge is pinned to head and base.
+# Bitbucket: the target repos' host. Approvals are real reviews there, the
+# approval rule asks for a number, and a pipeline is successful only by result.
 # ---------------------------------------------------------------------------
 class BitbucketHost(RestHost):
     FAMILY = "Bitbucket"
     API = "https://api.bitbucket.org"
+    HOSTS = ("api.bitbucket.org",)
     ROOT = "https://api.bitbucket.org/2.0/repositories"
+    #: The closed table of restriction kinds this host reads (`H6`).
+    KINDS = {
+        "push": "no_direct_push",
+        "delete": "no_deletion",
+        "force": "no_force_push",
+        "require_approvals_to_merge": "required_approvals",
+        "require_merges_to_merge": "required_merges",
+        "require_passing_builds_to_merge": "required_checks",
+        "require_default_reviewer_approvals_to_merge": "required_approvals",
+        "require_tasks_to_be_completed": "required_tasks",
+        "enforce_merge_checks": "enforce_merge_checks",
+    }
+    PIPELINE_RESULT = {"SUCCESSFUL": "success", "FAILED": "failure",
+                       "STOPPED": "cancelled", "ERROR": "failure"}
+    PIPELINE_STATE = {"PENDING": "pending", "IN_PROGRESS": "pending",
+                      "RUNNING": "pending", "COMPLETED": "<<none>>",
+                      "STOPPED": "cancelled"}
 
     def __init__(self, transport, repo, **kwargs):
         kwargs.setdefault("base_url", "%s/%s" % (self.ROOT, repo))
@@ -518,23 +818,8 @@ class BitbucketHost(RestHost):
         return ((body.get("target") or {}).get("hash")) or _refuse(
             "read_head", ifc.ADAPTER_UNKNOWN, "the ref names no commit")
 
-    def _listing(self, rev):  # noqa: D401 - kept for a caller that asked
-        """The recursive listing, left for a caller that needs paths; no tree."""
-        out, url = [], "%s/src/%s/?pagelen=100&max_depth=100" % (self.api,
-                                                                quote(rev))
-        while url:
-            body = self.json("GET", url, call="tree_of")
-            for one in body.get("values") or ():
-                if isinstance(one, dict) and one.get("type") != "commit_file":
-                    continue
-                out.append("%s\0%s" % (one.get("path") or "",
-                                       one.get("size") if one.get("size") is not None
-                                       else ""))
-            url = body.get("next")
-        return out
-
     def tree_of(self, rev):
-        rev = _text(rev, "tree_of", "rev")
+        """Bitbucket's REST surface states no tree: a refusal, not a guess."""
         raise NotImplementedRefusal("tree_of")
 
     def same_tree(self, left, right):
@@ -548,28 +833,35 @@ class BitbucketHost(RestHost):
         right = _text(right, "same_tree", "right")
         url = "%s/diffstat/%s..%s?topic=false&pagelen=100" % (
             self.api, quote(left), quote(right))
-        pages = 0
-        while url:
-            pages += 1
-            if pages > 50:
-                return SameTree(None, "the diffstat did not end in 50 pages")
-            try:
-                body = self.json("GET", url, call="same_tree")
-            except RateLimited as exc:
-                return SameTree(None, "429 after %s: not shown" % exc.retry_after)
-            except ifc.InterfaceRefused as exc:
-                return SameTree(None, "the host answered %s: not shown"
-                                % exc.code)
-            except Exception as exc:               # noqa: BLE001 - not shown
-                return SameTree(None, "the answer did not come (%s): not shown"
-                                % type(exc).__name__)
-            values = body.get("values") if isinstance(body, dict) else None
-            if values is None:
-                return SameTree(None, "the answer carries no values: not shown")
-            if values:
-                return SameTree(False, "the diffstat names a change")
-            url = body.get("next")
+        try:
+            entries = self.pages(url, call="same_tree")
+        except NotAllShown as exc:
+            return SameTree(None, str(exc))
+        except RateLimited as exc:
+            return SameTree(None, "429 after %s: not shown" % exc.retry_after)
+        except ifc.InterfaceRefused as exc:
+            return SameTree(None, "the host answered %s: not shown" % exc.code)
+        except Exception as exc:                   # noqa: BLE001 - not shown
+            return SameTree(None, "the answer did not come (%s): not shown"
+                            % type(exc).__name__)
+        if entries:
+            return SameTree(False, "the diffstat names a change")
         return SameTree(True, "")
+
+    def changed_paths(self, base, head):
+        base = _text(base, "changed_paths", "base")
+        head = _text(head, "changed_paths", "head")
+        url = "%s/diffstat/%s..%s?topic=false&pagelen=100" % (
+            self.api, quote(base), quote(head))
+        out = []
+        for one in self.pages(url, call="changed_paths"):
+            if not isinstance(one, dict):
+                continue
+            for side in ("new", "old"):
+                path = (one.get(side) or {}).get("path")
+                if path and path not in out:
+                    out.append(str(path))
+        return tuple(out)
 
     def read_blob(self, rev, path):
         rev = _text(rev, "read_blob", "rev")
@@ -588,10 +880,26 @@ class BitbucketHost(RestHost):
         behind = self.json("GET", "%s/commits?include=%s&exclude=%s&pagelen=1"
                            % (self.api, quote(base_ref), quote(head_ref)),
                            call="compare")
-        ahead_n = int(ahead.get("size") or len(ahead.get("values") or ()))
-        behind_n = int(behind.get("size") or len(behind.get("values") or ()))
+        ahead_n = ahead.get("size")
+        behind_n = behind.get("size")
+        for name, value in (("size", ahead_n), ("size", behind_n)):
+            if isinstance(value, bool) or not isinstance(value, int):
+                _refuse("compare", ifc.ADAPTER_UNKNOWN,
+                        "the answer states no count")
         return ifc.Compare(base_ref, head_ref, up_to_date=behind_n == 0,
                            ahead=ahead_n, behind=behind_n)
+
+    def commit_message(self, sha):
+        sha = _text(sha, "commit_message", "sha")
+        body = self.json("GET", "%s/commit/%s" % (self.api, quote(sha)),
+                         call="commit_message")
+        return str(body.get("message") or "")
+
+    def pr_text(self, number):
+        body = self.json("GET", "%s/pullrequests/%d" % (self.api, int(number)),
+                         call="pr_text")
+        return (str(body.get("title") or ""),
+                str((body.get("description") or "")))
 
     def create_branch(self, name, rev, intent_key):
         if not intent_key:
@@ -628,21 +936,34 @@ class BitbucketHost(RestHost):
                            call="open_pr")
         return int(answer.get("id") or 0)
 
+    @staticmethod
+    def _account(user):
+        user = user if isinstance(user, dict) else {}
+        stable = user.get("account_id") or user.get("uuid") \
+            or user.get("nickname")
+        login = str(user.get("nickname") or user.get("display_name") or "")
+        return Account(str(stable or ""), login)
+
+    def approvals_at(self, number, head):
+        """A Bitbucket approval is of the PR's current state: the host resets it."""
+        body = self.json("GET", "%s/pullrequests/%d" % (self.api, int(number)),
+                         call="approvals_at")
+        out = []
+        for one in body.get("participants") or ():
+            if not isinstance(one, dict) or not one.get("approved"):
+                continue
+            account = self._account(one.get("user"))
+            if account.id:
+                out.append((account, head))
+        return tuple(out)
+
     def pr_state(self, number):
         if not isinstance(number, int) or number <= 0:
             _refuse("pr_state", ifc.ARGUMENT_MISSING, "number")
         body = self.json("GET", "%s/pullrequests/%d" % (self.api, number),
                          call="pr_state")
-        approvals, checks = [], []
-        for one in body.get("participants") or ():
-            if not isinstance(one, dict):
-                continue
-            login = ((one.get("user") or {}).get("nickname")
-                     or (one.get("user") or {}).get("uuid") or "")
-            if one.get("approved") and login:
-                approvals.append(str(login))
-            if one.get("state") in ("changes_requested",):
-                checks.append("changes_requested:%s" % login)
+        head = (((body.get("source") or {}).get("commit") or {}).get("hash")) or ""
+        approvals = tuple(one.id for one, _head in self.approvals_at(number, head))
         mergeable = None
         try:
             check = self.json("GET", "%s/pullrequests/%d/merge" % (self.api, number),
@@ -653,14 +974,17 @@ class BitbucketHost(RestHost):
         return ifc.PrView(
             repo=self.repo, number=number,
             head_ref=((body.get("source") or {}).get("branch") or {}).get("name") or "",
-            head_sha=(((body.get("source") or {}).get("commit") or {}).get("hash")) or "",
+            head_sha=head,
             base_ref=((body.get("destination") or {}).get("branch") or {}).get("name") or "",
             base_sha=(((body.get("destination") or {}).get("commit") or {}).get("hash")) or "",
-            author_id=((body.get("author") or {}).get("nickname")) or "",
+            author_id=self._account(body.get("author")).id,
             state=str(body.get("state") or ""),
             mergeable=None if mergeable is None else bool(mergeable),
             merge_sha=(((body.get("merge_commit") or {}).get("hash"))),
-            approvals=tuple(approvals), checks=tuple(checks))
+            approvals=tuple(approvals),
+            checks=tuple("changes_requested:%s" % self._account(
+                one.get("user")).id for one in body.get("participants") or ()
+                if isinstance(one, dict) and one.get("state") == "changes_requested"))
 
     def merge(self, number, expected_head, expected_base, message, intent_key):
         if not intent_key:
@@ -670,7 +994,9 @@ class BitbucketHost(RestHost):
             _refuse("merge", ifc.BASE_MOVED,
                     "the base is %s, not %s" % (state.base_sha[:12],
                                                 expected_base[:12]))
-        if expected_head and state.head_sha != expected_head:
+        if expected_head and not (state.head_sha == expected_head
+                                  or _short_matches(expected_head, state.head_sha)
+                                  or _short_matches(state.head_sha, expected_head)):
             _refuse("merge", ifc.HEAD_MOVED,
                     "the head is %s, not %s" % (state.head_sha[:12],
                                                 expected_head[:12]))
@@ -695,44 +1021,50 @@ class BitbucketHost(RestHost):
     def approve(self, number, expected_head, intent_key):
         if not intent_key:
             _refuse("approve", ifc.INTENT_KEY_REQUIRED)
+        head = _text(expected_head, "approve", "expected_head")
         state = self.pr_state(int(number))
-        if expected_head and state.head_sha != expected_head:
+        if not (state.head_sha == head or _short_matches(state.head_sha, head)):
             _refuse("approve", ifc.HEAD_MOVED,
-                    "the head is %s, not %s" % (state.head_sha[:12],
-                                                expected_head[:12]))
+                    "the head is %s, not %s" % (state.head_sha[:12], head[:12]))
         self.json("POST", "%s/pullrequests/%d/approve" % (self.api, int(number)),
                   {}, call="approve")
         again = self.pr_state(int(number))
-        if expected_head and again.head_sha != expected_head:
-            try:
-                self.revoke_approval(int(number), intent_key)
-            except ifc.InterfaceRefused:
-                pass
+        if not (again.head_sha == head or _short_matches(again.head_sha, head)):
+            self.revoke_approval(int(number), intent_key)
             _refuse("approve", ifc.HEAD_MOVED,
                     "the head moved to %s after the approval" % again.head_sha[:12])
-        return self._delivery("approved", intent_key, state.head_sha, again.head_sha)
+        self._approved_head[int(number)] = state.head_sha
+        return self._delivery("approved", intent_key, state.head_sha,
+                              again.head_sha)
 
     def revoke_approval(self, number, intent_key):
+        head = self._approved(number, intent_key, "revoke_approval")
+        self.post_check(head, CHECK_NAME, BLOCKING,
+                        "the bar withdrew its verdict %s" % (intent_key or ""),
+                        intent_key)
         self.json("DELETE", "%s/pullrequests/%d/approve" % (self.api, int(number)),
                   None, call="revoke_approval")
-        return self._delivery("revoked", intent_key, number)
+        return self._delivery("revoked", intent_key, number, head)
 
     def lookup_by_key(self, intent_key):
         key = _text(intent_key, "lookup_by_key", "intent_key")
         body = self.json("GET", "%s/pullrequests?q=%s&pagelen=10"
                          % (self.api, quote('description ~ "%s"' % key)),
                          call="lookup_by_key")
-        values = body.get("values") or ()
-        if not values:
-            _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING, key)
-        return ifc.Found(key=key, remote_id=str(values[0].get("id")), kind="pull")
+        for one in body.get("values") or ():
+            text = "%s\n%s" % (one.get("title") or "",
+                               one.get("description") or "")
+            if key in text:
+                return ifc.Found(key=key, remote_id=str(one.get("id")),
+                                 kind="pull")
+        _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                "%r: no hit carries the key" % key)
 
     def list_prs(self, base_ref):
         base_ref = _text(base_ref, "list_prs", "base_ref")
-        body = self.json("GET", "%s/pullrequests?state=OPEN&pagelen=50" % self.api,
-                         call="list_prs")
         out = []
-        for one in body.get("values") or ():
+        for one in self.pages("%s/pullrequests?state=OPEN&pagelen=50" % self.api,
+                              call="list_prs"):
             if not isinstance(one, dict):
                 continue
             target = ((one.get("destination") or {}).get("branch") or {}).get("name")
@@ -741,117 +1073,130 @@ class BitbucketHost(RestHost):
         return out
 
     def read_pr_comments(self, number):
-        body = self.json("GET", "%s/pullrequests/%d/comments" % (self.api,
-                                                                 int(number)),
-                         call="read_pr_comments")
+        listed = self.pages("%s/pullrequests/%d/comments?pagelen=100"
+                            % (self.api, int(number)), call="read_pr_comments")
         return [ifc.Comment(comment_id=str(one.get("id")),
-                            author_id=((one.get("user") or {}).get("nickname")) or "",
+                            author_id=self._account(one.get("user")).id,
                             at=str(one.get("created_on") or ""),
                             body=one.get("content", {}).get("raw")
                             if isinstance(one.get("content"), dict) else None)
-                for one in body.get("values") or () if isinstance(one, dict)]
+                for one in listed if isinstance(one, dict)]
 
-    def required_checks(self, ref):
-        _text(ref, "required_checks", "ref")
-        body = self.json("GET", "%s/branch-restrictions?pagelen=50" % self.api,
-                         call="required_checks")
+    def _restrictions(self, ref):
+        """The rules that match this ref, by the closed kind table (`H6`)."""
         out = []
-        for one in body.get("values") or ():
+        for one in self.pages("%s/branch-restrictions?pagelen=50" % self.api,
+                              call="read_settings"):
             if not isinstance(one, dict):
                 continue
             kind = str(one.get("kind") or "")
-            if "status" in kind or "build" in kind:
-                out.append(kind)
-        return tuple(out)
+            name = self.KINDS.get(kind)
+            if name is None:
+                continue
+            pattern = str(one.get("pattern") or "")
+            match_kind = str(one.get("branch_match_kind") or "glob")
+            if not self._matches(ref, pattern, match_kind):
+                continue
+            value = one.get("value")
+            if name == "required_approvals" and isinstance(value, int):
+                text = "required: %d" % value
+            elif value is not None:
+                text = str(value)
+            else:
+                text = None
+            out.append(ifc.SettingView(name, "present", text))
+        return out
+
+    @staticmethod
+    def _matches(ref, pattern, match_kind):
+        if not pattern:
+            return True                  # a rule for every branch
+        if match_kind == "glob":
+            import fnmatch
+            return fnmatch.fnmatchcase(ref, pattern)
+        if match_kind == "regex":
+            import re as _re
+            try:
+                return bool(_re.match(pattern, ref))
+            except _re.error:
+                return False
+        return ref == pattern
+
+    def required_checks(self, ref):
+        _text(ref, "required_checks", "ref")
+        return tuple(one.name for one in self._restrictions(ref)
+                     if one.name == "required_checks")
 
     def read_settings(self, ref):
         ref = _text(ref, "read_settings", "ref")
         try:
-            body = self.json("GET", "%s/branch-restrictions?pagelen=50" % self.api,
-                             call="read_settings")
+            out = self._restrictions(ref)
         except ifc.InterfaceRefused as exc:
             if exc.code == ifc.ADAPTER_UNKNOWN:
                 return [ifc.SettingView(name, "unknown", None) for name in
                         ("no_direct_push", "required_approvals", "required_checks",
-                         "no_force_push", "no_deletion", "governor_approval")]
+                         "no_force_push", "no_deletion")]
             raise
-        kinds = {}
-        for one in body.get("values") or ():
-            if not isinstance(one, dict):
-                continue
-            kind = str(one.get("kind") or "")
-            branches = one.get("branches") or []
-            names = []
-            for entry in branches:
-                if isinstance(entry, dict):
-                    names.extend(str(v) for v in (entry.get("name") or "").split(",") if v)
-            if not names or ref in names or ref.rstrip("*") in names:
-                kinds[kind] = one
-        out = []
-        def stated(name, present_when, value):
-            hit = [kind for kind in kinds if present_when(kind)]
-            if hit:
-                out.append(ifc.SettingView(name, "present", value(hit[0])))
-            else:
-                out.append(ifc.SettingView(name, "absent", value(None)))
-        stated("no_direct_push", lambda k: "push" in k,
-               lambda k: k or "none" if k else "none")
-        owners_only = [one for one in kinds.values()
-                       if "merge" in str(one.get("kind") or "")]
-        if owners_only:
-            users = owners_only[0].get("users") or []
-            out.append(ifc.SettingView(
-                "required_approvals", "present",
-                "owner only: %d" % len(users) if users else "merge restricted"))
-        else:
-            out.append(ifc.SettingView("required_approvals", "absent", "0"))
-        stated("required_checks", lambda k: "status" in k or "build" in k,
-               lambda k: k or "none")
-        stated("no_force_push", lambda k: "force" in k, lambda k: k or "none")
-        stated("no_deletion", lambda k: "delete" in k, lambda k: k or "none")
-        out.append(ifc.SettingView("governor_approval", "unknown", None))
-        return out
+        present = dict((one.name, one) for one in out)
+        names = ("no_direct_push", "required_approvals", "required_checks",
+                 "no_force_push", "no_deletion")
+        settings = list(out)
+        for name in names:
+            if name not in present:
+                settings.append(ifc.SettingView(name, "absent", None))
+        settings.append(ifc.SettingView("governor_approval", "unknown", None))
+        return settings
 
     def runs_for_commit(self, repo, sha):
         sha = _text(sha, "runs_for_commit", "sha")
-        body = self.json("GET", "%s/pipelines?target.commit.hash=%s&pagelen=20"
-                         % (self.api, quote(sha)), call="runs_for_commit")
+        listed = self.pages("%s/pipelines?target.commit.hash=%s&pagelen=20"
+                            % (self.api, quote(sha)), call="runs_for_commit")
         out = []
-        for one in body.get("values") or ():
+        for one in listed:
             if not isinstance(one, dict):
                 continue
-            state = str(one.get("state") or "")
-            status = {"COMPLETED": RUN_STATUS["completed"],
-                      "IN_PROGRESS": "pending", "PENDING": "pending",
-                      "STOPPED": "cancelled"}.get(state, "")
             out.append(self._run_view(one.get("uuid") or one.get("build_number"),
-                                      sha, status, (),
-                                      one.get("created_on")))
+                                      sha, self._pipeline_status(one),
+                                      (), one.get("created_on")))
         return out
+
+    def _pipeline_status(self, one):
+        """Only `state.result` SUCCESSFUL is success; COMPLETED alone is not (`H5`)."""
+        state = one.get("state")
+        result = one.get("result")
+        name = state if isinstance(state, str) else (
+            (state or {}).get("name") if isinstance(state, dict) else "")
+        inner = (state or {}).get("result") if isinstance(state, dict) else None
+        if isinstance(inner, dict):
+            result = inner.get("name")
+        elif inner is not None:
+            result = inner
+        if result:
+            return self.PIPELINE_RESULT.get(str(result).upper(),
+                                            str(result).lower())
+        return self.PIPELINE_STATE.get(str(name).upper(), "<<none>>")
 
     def read_run(self, run_id):
         run_id = _text(run_id, "read_run", "run_id")
         body = self.json("GET", "%s/pipelines/%s" % (self.api, quote(run_id)),
                          call="read_run")
-        steps = self.json("GET", "%s/pipelines/%s/steps?pagelen=50"
-                          % (self.api, quote(run_id)), call="read_run")
+        steps = self.pages("%s/pipelines/%s/steps?pagelen=50"
+                           % (self.api, quote(run_id)), call="read_run")
         names = []
-        for one in steps.get("values") or ():
+        for one in steps:
             if not isinstance(one, dict):
                 continue
-            result = one.get("state") or {}
-            result = result.get("result") if isinstance(result, dict) else None
-            state = str((result or {}).get("name")
-                        if isinstance(result, dict) else result or "").upper()
-            mapped = {"SUCCESSFUL": "success", "FAILED": "failure",
-                      "STOPPED": "cancelled"}.get(state, "")
+            state = one.get("state") or {}
+            result = state.get("result") if isinstance(state, dict) else None
+            if isinstance(result, dict):
+                result = result.get("name")
+            mapped = self.PIPELINE_RESULT.get(str(result or "").upper(),
+                                              str(result or "").lower())
             label = ((one.get("step") or {}).get("name")) or ""
             names.append("%s:%s" % (label, mapped) if mapped else label)
-        status = {"COMPLETED": "success", "IN_PROGRESS": "pending",
-                  "PENDING": "pending", "STOPPED": "cancelled"}.get(
-                      str(body.get("state") or ""), "")
         sha = ((((body.get("target") or {}).get("commit") or {}).get("hash")))
-        return self._run_view(body.get("uuid") or run_id, sha, status, names,
+        return self._run_view(body.get("uuid") or run_id, sha,
+                              self._pipeline_status(body), names,
                               body.get("created_on"))
 
     def validate_delivery(self, repo, number, expected):

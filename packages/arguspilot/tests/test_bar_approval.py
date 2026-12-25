@@ -62,6 +62,35 @@ def _template():
     return _template.root
 
 
+class Reader:
+    """The fake host plus the readers `bar.decide` needs and the fake lacks."""
+
+    def __init__(self, host):
+        object.__setattr__(self, "_host", host)
+
+    def __getattr__(self, name):
+        return getattr(object.__getattribute__(self, "_host"), name)
+
+    def approvals_at(self, number, head):
+        out = []
+        for approved_head, accounts in (self._host.approvals.get(number) or {}).items():
+            for account in accounts:
+                out.append((type("A", (), {"id": account})(), approved_head))
+        if not out:
+            for account in (self._host.prs[number].approvals or ()):
+                out.append((type("A", (), {"id": account})(), head))
+        return tuple(out)
+
+    def changed_paths(self, base, head):
+        return ()
+
+    def commit_message(self, sha):
+        return "a change"
+
+    def pr_text(self, number):
+        return ("a change", "")
+
+
 class Bed:
     """A host, a writer and a read, assembled the way the governor assembles them."""
 
@@ -90,6 +119,7 @@ class Bed:
         self.conn = schema.open_control(self.db, create=False)
         self.gate = outbound_gate.OutboundGate(conn=self.conn, lane=LANE,
                                                policy=POLICY)
+        self.reader = Reader(self.host)
         self.leases = leases_module.LeaseStore(self.db)
         self.writer = remote_writes.RemoteWriter(
             self.db, lane=LANE, policy=POLICY, repo=fake.REPO,
@@ -107,7 +137,7 @@ class Bed:
                 pass
 
     def read(self):
-        return read_of(self.host)
+        return read_of(self.reader)
 
     def verdict(self, read=None):
         read = read or self.read()
@@ -116,7 +146,9 @@ class Bed:
             "agent_accounts": ("agent-bot",),
             "owner_accounts": ("owner-acct",),
             "governor_accounts": ("governor",),
-            "contains": True})
+            "accounts_given": True, "contains": True,
+            "diff_paths": tuple(), "texts": (),
+            "receipts": (), "check_authors": {}})
 
     def lines(self):
         if not self.outcome.exists():

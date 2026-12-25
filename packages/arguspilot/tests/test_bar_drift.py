@@ -167,8 +167,7 @@ class Page(unittest.TestCase):
     def test_a_release_ref_fault_is_named_by_ref(self):
         bed = Bed()
         bed.feed.answers["release/2"] = []
-        one = bed.reader.tick(now=1000.0,
-                              refs=("integration/s1", "release/2"))
+        one = bed.reader.tick(now=1000.0, refs=("release/2",))
         self.assertIn("release/2 required_checks",
                       [reason.subject for reason in one.reasons])
         self.assertEqual(one.pages[0].subject, "release/2 required_checks")
@@ -187,7 +186,10 @@ class Page(unittest.TestCase):
         bed.feed.answers["main"] = [
             CHECKS, ifc.SettingView("branch_scan", "present", "on")]
         one = bed.reader.tick(now=1000.0, refs=("main",))
-        self.assertEqual(one.codes, ["setting_optional"])
+        self.assertEqual(one.codes, [],
+                         "an optional setting is reported, and the project runs")
+        self.assertEqual([reason.subject for reason in one.optional],
+                         ["main branch_scan"])
 
 
 class Revoke(unittest.TestCase):

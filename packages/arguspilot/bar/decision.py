@@ -1,0 +1,193 @@
+"""`bar.decide`: the one shipped function that READS everything the verdict needs.
+
+`evaluator.evaluate` is pure: it refuses an input it was not given. This module is
+where the inputs come from, and it is the only place they are assembled, so the
+suite and the CLI drive the same function the governor drives:
+
+  * **the diff** from the host (`changed_paths`);
+  * **the tested tree** from the train's batch record or the sprint A/B record;
+  * **the receipts** from the receipt store;
+  * **the rulings** from the grant register (`decisions.in_scope` matches them);
+  * **the accounts** from the project config;
+  * **the head's texts** — the commit message, the PR's title and its body — from
+    the host. A comment is never one of them.
+
+Each reader that does not answer leaves its input *absent*, and `evaluate` then
+gives that input's own code (`diff_unread`, `tree_unread`, `receipts_unread`,
+`check_authors_unread`, `texts_unread`). "Read and empty" is handed in as an empty
+value and is not the same thing.
+"""
+import os
+import sys
+from typing import NamedTuple
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_REPO = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
+_CORE = os.path.join(_REPO, "core")
+if _CORE not in sys.path:
+    sys.path.insert(0, _CORE)
+
+import evaluator  # noqa: E402
+import evidence  # noqa: E402
+import inventory as inventory_module  # noqa: E402
+import refusal  # noqa: E402
+
+INTERFACE = "Decide"
+#: The controls this module is the live implementation of (CTL-1).
+CONTROLS = ("ctl-cfg-2-every-input-read",)
+
+
+class Stores(NamedTuple):
+    """Everything beside the host a decision reads, each optional by design.
+
+    `None` means "this deployment did not read it", and the verdict then refuses
+    that input by name. `()` or `{}` means "read, and empty", which is a value.
+    """
+
+    diff: object = None            # callable(base, head) -> paths, or a tuple
+    tested_tree: object = None     # a tree id, or callable(pr) -> tree id
+    receipts: object = None        # callable(pr) -> iterable of problems
+    rulings: object = None         # callable() -> iterable of scopes/rulings
+    accounts: object = None        # callable() -> mapping, or a mapping
+    texts: object = None           # callable(pr) -> iterable of (source, text)
+    check_authors: object = None   # callable(pr) -> mapping name -> account
+    expected_contains: bool = False
+    sprint: str = ""
+    registered_branch: str = ""
+
+
+class Decision(NamedTuple):
+    """The verdict, the read it was decided on, and what could not be read."""
+
+    verdict: object
+    read: object
+    unread: tuple = ()
+    inventory: object = None
+
+    @property
+    def approved(self):
+        return bool(getattr(self.verdict, "approved", False))
+
+    @property
+    def codes(self):
+        return list(getattr(self.verdict, "codes", ()))
+
+    def as_dict(self):
+        return {"approved": self.approved, "codes": self.codes,
+                "unread": list(self.unread),
+                "verdict": None if self.verdict is None
+                else self.verdict.as_dict(),
+                "inventory": None if self.inventory is None
+                else self.inventory.as_dict()}
+
+
+def _call(reader, *args):
+    """`(value, why)`: a reader that does not answer leaves its input absent."""
+    if reader is None:
+        return None, "not given"
+    try:
+        value = reader(*args) if callable(reader) else reader
+    except Exception as exc:                       # noqa: BLE001 - one refusal
+        return None, getattr(exc, "code", None) or type(exc).__name__
+    if value is None:
+        return None, "the reader answered nothing"
+    return value, ""
+
+
+def _accounts(stores):
+    value, why = _call(stores.accounts)
+    if value is None:
+        return {}, why
+    if not isinstance(value, dict):
+        return {}, "the accounts are not a mapping"
+    return value, ""
+
+
+def read_all(host, number, stores=None, *, cfg=None):
+    """Read every input once: the read, the bar cfg, what could not be read."""
+    stores = stores if isinstance(stores, Stores) else Stores(**(stores or {}))
+    cfg = dict(cfg or {})
+    read = evidence.read(host, number)
+    pr = getattr(read, "pr", None)
+    unread = []
+
+    stock = None
+    if pr is not None:
+        try:
+            stock = inventory_module.read(host, pr.base_ref)
+        except Exception as exc:                   # noqa: BLE001
+            unread.append("inventory: %s" % (getattr(exc, "code", None)
+                                             or type(exc).__name__))
+
+    bar = {"inventory": stock}
+    if pr is not None:
+        diff, why = _call(stores.diff, pr.base_sha, pr.head_sha)
+        if diff is not None:
+            bar["diff_paths"] = tuple(diff)
+        else:
+            unread.append("diff: %s" % why)
+        tested, why = _call(stores.tested_tree, pr)
+        if tested is not None:
+            bar["tested_tree"] = tested
+        else:
+            unread.append("tested_tree: %s" % why)
+        receipts, why = _call(stores.receipts, pr)
+        if receipts is not None:
+            bar["receipts"] = (lambda _pr, _found=tuple(receipts): _found)
+        else:
+            unread.append("receipts: %s" % why)
+        authors, why = _call(stores.check_authors, pr)
+        if authors is not None:
+            bar["check_authors"] = dict(authors)
+        else:
+            unread.append("check_authors: %s" % why)
+        texts, why = _call(stores.texts, pr)
+        if texts is not None:
+            bar["texts"] = tuple(texts)
+        else:
+            unread.append("texts: %s" % why)
+    rulings, why = _call(stores.rulings)
+    bar["rulings"] = tuple(rulings or ()) if rulings is not None else ()
+    accounts, why_accounts = _accounts(stores)
+    bar["accounts_given"] = stores.accounts is not None
+    bar["agent_accounts"] = tuple(accounts.get("agent") or ())
+    bar["owner_accounts"] = tuple(accounts.get("owner") or ())
+    bar["governor_accounts"] = tuple(accounts.get("governor") or ())
+    bar["contains"] = cfg.get("contains", True)
+    bar["expect_contains"] = bool(stores.expected_contains)
+    bar["check_name"] = cfg.get("check_name", evaluator.CHECK_NAME)
+    bar.update(cfg)
+    return read, bar, tuple(unread), stock
+
+
+def decide(host, number, stores=None, *, cfg=None, waivers=None):
+    """Read everything, then answer: the governor's, the suite's and the CLI's way."""
+    read, bar, unread, stock = read_all(host, number, stores, cfg=cfg)
+    verdict = evaluator.evaluate(read, bar)
+    return Decision(verdict, read, unread, stock)
+
+
+def from_host(host, pr):
+    """The four host readers a decision needs, in one place (the governor's hook)."""
+    def diff(base, head):
+        return host.changed_paths(base, head)
+
+    def texts(pr_one):
+        out = [("commit %s" % pr_one.head_sha[:12],
+                host.commit_message(pr_one.head_sha))]
+        title, body = host.pr_text(pr_one.number)
+        out.append(("PR title", title))
+        out.append(("PR body", body))
+        return tuple(out)
+
+    return {"diff": diff, "texts": texts}
+
+
+if __name__ == "__main__":
+    import cli
+
+    ARGV = sys.argv[1:]
+    if not ARGV or ARGV[0] not in ("check", "suite", "prepush", "merge",
+                                   "council", "drift"):
+        ARGV = ["check"] + ARGV
+    sys.exit(cli.main(ARGV))

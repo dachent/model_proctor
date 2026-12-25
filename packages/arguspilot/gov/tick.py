@@ -70,7 +70,7 @@ EXIT_REFUSED = 2
 KEEP_TRASH_DAYS = 14
 CONFIG_REQUIRED = ("db", "spool", "state", "custody", "gov", "manifest",
                    "authorized", "adapters")
-CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
+CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap", "bar",
                    "instance_id", "host_pages", "installed", "roster",
                    "profile", "seats")
 ERROR_ALREADY_EXISTS = 183
@@ -413,6 +413,7 @@ class Governor:
         report.cap = self._cap()
         report.dispatch = self._dispatch(comparison, report)
         seen.extend(report.dispatch.pop("_conditions", []))
+        report.bar = self._bar(report)
         report.sweep = self._sweep()
         report.sessions = self._sessions(report)
         report.asks = self._asks(report)
@@ -524,6 +525,29 @@ class Governor:
             return answer
         report.named.append(answer.as_dict())
         return {"made": [], "waiting": [], "code": answer.code}
+
+    def _bar(self, report):
+        """The bar's seam (S5): the drift read and one decide per open PR.
+
+        The hook is whatever `gov.register("bar", ...)` holds — S7a builds none,
+        and a governor whose config names a bar block installs one at start
+        (`gov/bar_hook.py`). A hook that raises is this tick's named failure and
+        nothing of the bar is claimed.
+        """
+        import gov
+        call = None
+        if self.config.get("bar"):
+            import bar_hook
+            hook = bar_hook.build(self.config, host=self.code_host,
+                                  writer=self.writer(), state_root=self.state,
+                                  gate=self.gate())
+            if hook is not None:
+                gov.register("bar", hook.tick)
+                call = hook.tick
+        if call is None:
+            return {"state": "absent"}
+        out = call(self, report, now=report.at)
+        return out if isinstance(out, dict) else {"state": "called"}
 
     def _sweep(self):
         try:

@@ -237,14 +237,18 @@ class RealFiles(unittest.TestCase):
             evidence.read(host, number),
             {"inventory": inventory.read(host, fake_code_host.BASE_REF),
              "agent_accounts": ("agent-bot",),
-             "governor_accounts": ("governor",), "contains": True})
+             "governor_accounts": ("governor",), "accounts_given": True,
+             "contains": True, "diff_paths": (), "receipts": (),
+             "check_authors": {}, "texts": ()})
         self.assertTrue(good.approved, good.text())
         short, number2 = self.bed(("suites",))
         bad = evaluator.evaluate(
             evidence.read(short, number2),
             {"inventory": inventory.read(short, fake_code_host.BASE_REF),
              "agent_accounts": ("agent-bot",),
-             "governor_accounts": ("governor",), "contains": True})
+             "governor_accounts": ("governor",), "accounts_given": True,
+             "contains": True, "diff_paths": (), "receipts": (),
+             "check_authors": {}, "texts": ()})
         self.assertFalse(bad.approved)
         self.assertEqual(bad.codes, ["job_missing"])
         self.assertEqual(bad.reasons[0].subject, "pinned")
@@ -353,20 +357,25 @@ def github_table(sha, base, token_header="Bearer tok-gh-0123456789"):
             "number": 7, "state": "open", "mergeable": True,
             "head": {"ref": "topic", "sha": sha},
             "base": {"ref": "integration/s1", "sha": base},
-            "user": {"login": "agent-bot"},
+            "user": {"id": 13, "login": "agent-bot"},
             "merge_commit_sha": "merge-1"}),
-        ("GET", "%s/pulls/7/reviews" % root): reply([
-            {"state": "APPROVED", "user": {"login": "gov-bot"}},
-            {"state": "COMMENTED", "user": {"login": "owner"}}]),
-        ("GET", "%s/actions/runs?head_sha=%s" % (root, sha)): reply({
+        ("GET", "%s/pulls/7/reviews?per_page=100" % root): reply([
+            {"state": "APPROVED", "commit_id": sha,
+             "submitted_at": "2026-12-24T10:00:00Z",
+             "user": {"id": 11, "login": "gov-bot"}},
+            {"state": "COMMENTED", "commit_id": sha,
+             "submitted_at": "2026-12-24T10:05:00Z",
+             "user": {"id": 12, "login": "owner"}}]),
+        ("GET", "%s/actions/runs?head_sha=%s&per_page=100" % (root, sha)): reply({
             "workflow_runs": [{"id": 55, "head_sha": sha, "conclusion": "success",
                                "run_started_at": "2026-12-24T10:00:00Z"}]}),
         ("GET", "%s/actions/runs/55" % root): reply({
             "id": 55, "head_sha": sha, "conclusion": "success",
             "run_started_at": "2026-12-24T10:00:00Z"}),
-        ("GET", "%s/actions/runs/55/jobs" % root): reply({"jobs": [
+        ("GET", "%s/actions/runs/55/jobs?per_page=100" % root): reply({"jobs": [
             {"name": "suites", "conclusion": "success"},
             {"name": "docs", "conclusion": "skipped"}]}),
+        ("GET", "%s/rules/branches/integration%%2Fs1?per_page=100" % root): reply([]),
         ("GET", "%s/branches/integration%%2Fs1/protection" % root): reply({
             "enforce_admins": False,
             "required_pull_request_reviews": {"required_approving_review_count": 1},
@@ -374,7 +383,11 @@ def github_table(sha, base, token_header="Bearer tok-gh-0123456789"):
                                        "contexts": ["governor-bar", "CI"]},
             "allow_force_pushes": {"enabled": False},
             "allow_deletions": {"enabled": False}}),
-        ("GET", "%s/issues/7/comments" % root): reply([
+        ("GET", "%s/commits/%s" % (root, sha)): reply(
+            {"commit": {"message": "a change"}}),
+        ("GET", "%s/commits/%s" % (root, base)): reply(
+            {"commit": {"message": "the base"}}),
+        ("GET", "%s/issues/7/comments?per_page=100" % root): reply([
             {"id": 91, "user": {"login": "owner"},
              "created_at": "2026-12-24T09:00:00Z", "body": "a finding"}]),
         ("GET", "%s/git/commits/%s" % (root, sha)): reply({"tree": {"sha": "tree-head"}}),
@@ -391,8 +404,8 @@ class Transports(unittest.TestCase):
         host = hosts.build("github", recording, "example/repo")
         read = evidence.read(host, 7)
         self.assertEqual(read.pr.head_sha, sha)
-        self.assertEqual(read.pr.author_id, "agent-bot")
-        self.assertEqual(read.pr.approvals, ("gov-bot",))
+        self.assertEqual(read.pr.author_id, "gh:13")
+        self.assertEqual(read.pr.approvals, ("gh:11",))
         self.assertEqual(read.run.run_id, "55")
         self.assertIn("suites:success", read.run.jobs)
         self.assertIn("docs:skipped", read.run.jobs)
@@ -439,7 +452,7 @@ class Transports(unittest.TestCase):
                 "participants": [{"approved": True, "user": {"nickname": "gov-bot"}},
                                  {"approved": False, "user": {"nickname": "owner"}}]}),
             ("GET", "%s/pullrequests/7/merge" % api): reply({"mergeable": True}),
-            ("GET", "%s/pullrequests/7/comments" % api): reply({"values": [
+            ("GET", "%s/pullrequests/7/comments?pagelen=100" % api): reply({"values": [
                 {"id": 91, "user": {"nickname": "owner"},
                  "created_on": "2026-12-24T09:00:00Z",
                  "content": {"raw": "a finding"}}]}),

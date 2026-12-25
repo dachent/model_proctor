@@ -1,23 +1,28 @@
 """MRG-4: the settings read, the drift page, the budget, and the revokes.
 
-Three duties, each with its own clock:
+Four duties, each with its own clock:
 
   * **read** the branch restrictions every 10 minutes and when a webhook says a
     rule may have changed. A webhook is an argument to a function here; no
-    listener is built (the lead's ruling 5).
-  * **retry** a failed read three times inside a minute and then once a minute,
-    so dispatch comes back with the first good read after an outage, and a
-    setting that stays unreadable counts as UNKNOWN — never as "no restriction".
-  * **page** once per drift: the condition is opened by the key the governor's
-    own `pages` module owns (`posted` answers whether it is open), so a second
-    tick pages nothing.
+    listener is built.
+  * **retry** a failed read three times inside a minute and then once a minute, so
+    dispatch comes back with the first good read after an outage. A failed read
+    does not move the ten-minute schedule, and the state that decides when the
+    next try is due survives a governor restart (`snapshot` / `restore`).
+  * **compare** against what the project was **onboarded with** — state and value:
+    a count that fell from 2 to 0 is `setting_changed`, a rule that went away is
+    `setting_absent`, one that appeared is `setting_drifted`, and a ref nobody
+    onboarded is `setting_unonboarded` rather than silently clean.
+  * **page** once per drift: the condition is opened by the key the governor's own
+    `pages` module owns (`posted` answers whether it is open).
 
-Two revokes ride on the same read and are two reasons, never one: a grant that
-expired takes with it every approval that relied on it (`grant_expired`), and a
-`main` that moved revokes the approval on a PR whose head no longer contains it
-(`base_moved`, MRG-3). Both name the PR and the key, and the caller withdraws
-through `approval.revoke`.
+The two revoke classes ride on the same call and are two reasons, never one: a
+grant that expired takes with it every approval that relied on it
+(`grant_expired`), and a `main` that moved revokes the approval on a PR whose head
+no longer contains it (`base_moved`). A revoke handed in is done at the next call
+whether or not a read is due — it waits for no settings read.
 """
+import json
 import os
 import sys
 import time
@@ -33,7 +38,6 @@ import interfaces as ifc  # noqa: E402
 import refusal  # noqa: E402
 
 INTERFACE = "Drift"
-
 #: The controls this module is the live implementation of (CTL-1).
 CONTROLS = ("ctl-mrg-4-restriction-drift",)
 #: MRG-4: every 10 minutes and on webhook, not every tick (the rate budget).
@@ -50,7 +54,7 @@ SETTING_STATES = ("present", "absent", "unknown")
 
 
 class Drift(NamedTuple):
-    """One read's answer: the settings, the reasons, and what to withdraw."""
+    """One call's answer: the settings, the reasons, and what to withdraw."""
 
     at: str = ""
     refs: tuple = ()
@@ -60,6 +64,7 @@ class Drift(NamedTuple):
     reads: int = 0
     rate_limited: int = 0
     next_at: float = 0.0
+    optional: tuple = ()
 
     @property
     def codes(self):
@@ -70,6 +75,7 @@ class Drift(NamedTuple):
                 "reasons": [one.as_dict() for one in self.reasons],
                 "pages": [one.as_dict() for one in self.pages],
                 "revokes": [one.as_dict() for one in self.revokes],
+                "optional": [one.as_dict() for one in self.optional],
                 "reads": self.reads, "rate_limited": self.rate_limited,
                 "next_at": self.next_at}
 
@@ -85,13 +91,40 @@ def state_of(settings, name, default="unknown"):
     return default
 
 
+def _zero(value):
+    """A stated value that means "no effect": zero approvals, an empty list."""
+    if value is None:
+        return False
+    digits = "".join(ch for ch in str(value) if ch.isdigit())
+    if not digits:
+        return False
+    return int(digits) == 0
+
+
+def _wanted(wanted):
+    """(state, value) from what a project was onboarded with."""
+    if isinstance(wanted, dict):
+        return wanted.get("state"), wanted.get("value")
+    if isinstance(wanted, (list, tuple)):
+        state = wanted[0] if wanted else None
+        value = wanted[1] if len(wanted) > 1 else None
+        return state, value
+    if isinstance(wanted, str) and wanted in SETTING_STATES:
+        return wanted, None
+    return None, wanted
+
+
 class Reader:
     """The schedule and the count: when a read runs, and what it cost.
 
     `read(ref)` answers a list of `SettingView` or raises `RateLimited` /
-    `InterfaceRefused`. `page(reason)` delivers a page (the governor passes its
-    own `pages.page`); `posted(key)` answers whether a page condition is open,
+    `InterfaceRefused`. `page(reason, key)` delivers a page (the governor passes
+    its own `pages.page`); `posted(key)` answers whether a page condition is open,
     so a drift that stays is paged once.
+
+    `expected` is what the project was onboarded with: per ref, per setting name,
+    a value to compare (`"required: 2"`), a state (`"present"`), or a pair
+    `("present", "required: 2")`.
     """
 
     def __init__(self, *, read, page=None, posted=None, expected=None,
@@ -106,7 +139,9 @@ class Reader:
         self._clock = clock or time.time
         self._sleep = sleep or time.sleep
         self.last_read = None
+        self.next_at = 0.0
         self.failures = {}                 # ref -> (attempts, first_at, next_at)
+        self.pending_revokes = []
         self.requests = 0
         self.rate_limited = 0
         self.first_at = None
@@ -115,6 +150,8 @@ class Reader:
     # -- the schedule -------------------------------------------------------
     def due(self, now=None):
         now = self._clock() if now is None else float(now)
+        if now < self.next_at:
+            return False
         if self.last_read is None:
             return True
         return (now - self.last_read) >= INTERVAL_S
@@ -132,40 +169,82 @@ class Reader:
         return {"requests": self.requests, "per_hour": hour,
                 "limit": HOURLY_LIMIT, "inside": hour <= HOURLY_LIMIT}
 
-    # -- one tick -----------------------------------------------------------
-    def tick(self, now=None, webhook=None, refs=(), revokes=(), expiring=()):
-        """One call: read when due or on a webhook, then the two revoke classes.
+    # -- what survives a restart -------------------------------------------
+    def snapshot(self):
+        """The state a governor restart must keep: the schedule and the failures."""
+        return {"last_read": self.last_read, "next_at": self.next_at,
+                "failures": dict(self.failures),
+                "pending_revokes": list(self.pending_revokes),
+                "requests": self.requests, "rate_limited": self.rate_limited,
+                "first_at": self.first_at, "elapsed": self.elapsed}
 
-        `refs` are the refs the project relies on (`main`, `integration/*`, every
-        configured `release/*`). `revokes` are the approvals whose base moved;
-        `expiring` the approvals whose grant has expired. Both are handed in —
-        the reader decides nothing about which PR they are on.
-        """
+    def restore(self, body):
+        """Take a snapshot back; a wrong shape is a refusal, not a reset."""
+        if not isinstance(body, dict):
+            raise refusal.BarRefused("restore", ifc.REQUEST_INVALID,
+                                     "the snapshot is not an object")
+        self.last_read = body.get("last_read")
+        self.next_at = float(body.get("next_at") or 0.0)
+        failures = body.get("failures") or {}
+        self.failures = dict(failures) if isinstance(failures, dict) else {}
+        self.pending_revokes = [tuple(one) for one in
+                                body.get("pending_revokes") or ()]
+        self.requests = int(body.get("requests") or 0)
+        self.rate_limited = int(body.get("rate_limited") or 0)
+        self.first_at = body.get("first_at")
+        self.elapsed = float(body.get("elapsed") or 0.0)
+        return self
+
+    def save(self, path):
+        folder = os.path.dirname(os.path.abspath(str(path)))
+        if folder and not os.path.isdir(folder):
+            os.makedirs(folder, exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps(self.snapshot(), sort_keys=True))
+        return path
+
+    @classmethod
+    def load(cls, path, **kwargs):
+        try:
+            with open(path, encoding="utf-8-sig") as handle:
+                body = json.load(handle)
+        except (OSError, ValueError):
+            body = None
+        reader = cls(**kwargs)
+        if body is not None:
+            reader.restore(body)
+        return reader
+
+    # -- one call -----------------------------------------------------------
+    def tick(self, now=None, webhook=None, refs=(), revokes=(), expiring=()):
+        """One call: the handed-in revokes, then a read when one is due."""
         now = self._clock() if now is None else float(now)
         refs = tuple(refs or ())
-        reasons, pages, order = [], [], []
+        self.pending_revokes.extend(list(revokes or ()))
+        self.pending_revokes.extend(list(expiring or ()))
+        reasons, pages, order, optional = [], [], [], []
         reads, limited = 0, 0
         forced = webhook is not None
-        if not forced and not self.due(now):
-            next_at = (self.last_read or now) + INTERVAL_S
-            return Drift(_stamp(now), refs, (), (), (), 0, 0, next_at)
-        for ref in refs:
-            settings, why, attempts, limited_here = self._read_ref(ref, now)
-            reads += attempts
-            limited += limited_here
-            if settings is None:
-                reasons.append(why)
-                order.append(why)
-                continue
-            for one in self._compare(ref, settings):
-                reasons.append(one)
-                order.append(one)
-        self.last_read = now
-        self.requests += reads
-        self.rate_limited += limited
-        if self.first_at is None:
-            self.first_at = now
-        self.elapsed = max(0.0, now - self.first_at)
+        if forced or self.due(now):
+            for ref in refs:
+                settings, why, attempts, limited_here = self._read_ref(ref, now)
+                reads += attempts
+                limited += limited_here
+                if settings is None:
+                    reasons.append(why)
+                    order.append(why)
+                    continue
+                for one in self._compare(ref, settings):
+                    if one.code == "setting_optional":
+                        optional.append(one)
+                        continue
+                    reasons.append(one)
+                    order.append(one)
+            self.requests += reads
+            self.rate_limited += limited
+            if self.first_at is None:
+                self.first_at = now
+            self.elapsed = max(0.0, now - self.first_at)
         for one in order:
             key = "%s:%s:%s" % (one.code, one.subject, one.detail[:80])
             if self._posted(key):
@@ -174,12 +253,14 @@ class Reader:
                 self._page(one, key)
             pages.append(one)
         out = []
-        for pr, key, reason in (revokes or ()):
-            out.append(refusal.make(reason or "base_moved", pr, key))
-        for pr, key, reason in (expiring or ()):
-            out.append(refusal.make(reason or "grant_expired", pr, key))
-        return Drift(_stamp(now), refs, tuple(reasons), tuple(pages), tuple(out),
-                     reads, limited, now + INTERVAL_S)
+        for pr, key, reason in self.pending_revokes:
+            out.append(refusal.make(reason or "base_moved", str(pr), str(key)))
+        self.pending_revokes = []
+        next_at = (self.last_read or now) + INTERVAL_S
+        if next_at < self.next_at:
+            next_at = self.next_at
+        return Drift(_stamp(now), refs, tuple(reasons), tuple(pages), out,
+                     reads, limited, next_at, tuple(optional))
 
     def _read_ref(self, ref, now):
         """A read with MRG-4's retry: three inside a minute, then once a minute."""
@@ -196,6 +277,8 @@ class Reader:
             try:
                 settings = self._read(ref)
                 self.failures.pop(ref, None)
+                self.last_read = now
+                self.next_at = now
                 return list(settings or ()), None, attempts, limited
             except hosts.RateLimited as exc:
                 limited += 1
@@ -221,54 +304,67 @@ class Reader:
                 self.failures[ref] = state
                 if now - state["first"] >= FAIL_WINDOW_S:
                     break
+        # a failed read does not move the ten-minute schedule: the next one is a
+        # minute away, and that state is part of the snapshot
         self.failures[ref] = {"attempts": attempts, "first": state["first"],
                               "next": now + RETRY_S}
+        self.next_at = max(self.next_at, now + RETRY_S)
         return None, last or refusal.make("setting_unknown", ref,
                                           "the read failed"), attempts, limited
 
     def _compare(self, ref, settings):
-        """What the ref says against what the project was onboarded with."""
+        """The ref as it reads now against what the project was onboarded with."""
         out = []
         expected = self._expected.get(ref)
         stated = dict((one.name, one) for one in settings or ())
         if expected is None:
+            out.append(refusal.make("setting_unonboarded", ref,
+                                    "this ref was never onboarded, so nothing "
+                                    "here can be called drift or clean"))
             for one in settings or ():
                 if one.state == "unknown":
-                    out.append(refusal.make("setting_unknown", "%s %s" % (ref, one.name),
+                    out.append(refusal.make("setting_unknown",
+                                            "%s %s" % (ref, one.name),
                                             "the setting could not be read"))
             return out
         for name, wanted in expected.items():
+            if wanted == 'not_wanted':
+                continue
             one = stated.get(name)
             state = one.state if one is not None else "absent"
+            value = getattr(one, "value", None) if one is not None else None
             if state == "unknown":
                 out.append(refusal.make("setting_unknown",
                                         "%s %s" % (ref, name),
                                         "the setting could not be read"))
                 continue
-            if wanted == "present" and state == "absent":
-                out.append(refusal.make("setting_absent",
-                                        "%s %s" % (ref, name),
-                                        "the setting is not set"))
+            want_state, want_value = _wanted(wanted)
+            if want_state and want_state != state:
+                code = "setting_absent" if state == "absent" else "setting_drifted"
+                out.append(refusal.make(code, "%s %s" % (ref, name),
+                                        "onboarded %r, now %r"
+                                        % (want_state, state)))
                 continue
-            if wanted == "absent" and state == "present":
-                out.append(refusal.make("setting_drifted",
-                                        "%s %s" % (ref, name),
-                                        "the setting is now stated"))
+            if state == "present" and _zero(value) and want_state == "present":
+                out.append(refusal.make("setting_changed", "%s %s" % (ref, name),
+                                        "stated present, and its value says "
+                                        "no effect: %r" % (value,)))
                 continue
-            if wanted == "present" and state == "present" and one.value != \
-                    (self._values.get((ref, name)) if hasattr(self, "_values")
-                     else None):
-                pass
+            if want_value is not None and state == "present" and value != want_value:
+                out.append(refusal.make("setting_changed", "%s %s" % (ref, name),
+                                        "onboarded %r, now %r"
+                                        % (want_value, value)))
         for name, one in stated.items():
-            if expected.get(name, "unknown") == "not_wanted" and \
-                    one.state == "present":
-                out.append(refusal.make("setting_optional",
-                                        "%s %s" % (ref, name),
+            if name not in expected and one.state == "present":
+                out.append(refusal.make("setting_drifted", "%s %s" % (ref, name),
                                         "stated, and the project does not "
                                         "require it"))
+            elif expected.get(name) == "not_wanted" and one.state == "present":
+                out.append(refusal.make("setting_optional", "%s %s" % (ref, name),
+                                        "stated %r; the project does not "
+                                        "require it and runs"
+                                        % (one.value,)))
         return out
-
-
 
 
 if __name__ == "__main__":
@@ -277,5 +373,5 @@ if __name__ == "__main__":
     ARGV = sys.argv[1:]
     if not ARGV or ARGV[0] not in ("check", "suite", "prepush", "merge",
                                    "council", "drift"):
-        ARGV = ['drift'] + ARGV
+        ARGV = ["drift"] + ARGV
     sys.exit(cli.main(ARGV))

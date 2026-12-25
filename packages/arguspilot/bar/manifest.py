@@ -61,14 +61,28 @@ class Prepush(NamedTuple):
                 "problems": [one.as_dict() for one in self.problems]}
 
 
+def _parts(version):
+    out = []
+    for part in str(version or "").split("."):
+        if not part.isdigit():
+            return None
+        out.append(int(part))
+    return tuple(out)
+
+
 def python_ok(one, running=None):
-    """The manifest's Python against the one running this push."""
-    running = running or "%d.%d" % sys.version_info[:2]
+    """The manifest's Python against the one running this push, part by part."""
+    running = running or "%d.%d.%d" % sys.version_info[:3]
     wanted = str(getattr(one, "python", "") or "").strip()
     if not wanted:
         return refusal.make("manifest_missing", inventory_module.PREPUSH_PATH,
                             "the manifest appoints no Python")
-    if not running.startswith(wanted):
+    have, want = _parts(running), _parts(wanted)
+    if have is None or want is None:
+        return refusal.make("environment_failure", str(running),
+                            "a version this module cannot read")
+    same = have[:len(want)] == want
+    if not same:
         return refusal.make("environment_failure",
                             "python %s, the manifest's %s" % (running, wanted),
                             "an environment failure, not a code finding")
@@ -104,7 +118,7 @@ def run(one, *, runner=None, held=None, cwd=None, timeout_s=STEP_TIMEOUT_S):
         ran.append({"name": step.name, "job": step.job, "exit": code})
         if code != 0:
             return Prepush(False, tuple(ran), step.name,
-                           (refusal.make("environment_failure", step.name,
+                           (refusal.make("step_failed", step.name,
                                          "the step exited %s" % code),),
                            "", lease_held, log[-LOG_TAIL:])
     return Prepush(True, tuple(ran), "", (), "", lease_held, "")

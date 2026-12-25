@@ -46,12 +46,14 @@ def green(**over):
     rule = evidence.RuleRead("integration/s1", ("CI",),
                              (ifc.SettingView("required_approvals", "present",
                                               "required: 1"),), "read")
-    read = evidence.Read(pr, run, (run,), (evidence.Approval(GOVERNOR),), rule,
+    read = evidence.Read(pr, run, (run,), (evidence.Approval(GOVERNOR, HEAD),), rule,
                          (), ((HEAD, "tree-head"), (MERGE, "tree-head"),
                               (BASE, "tree-base")), (), "seed")
     cfg = {"inventory": stock(), "agent_accounts": (AGENT,),
            "owner_accounts": (OWNER,), "governor_accounts": (GOVERNOR,),
-           "contains": True}
+           "accounts_given": True, "contains": True,
+           "texts": (), "diff_paths": (), "receipts": (),
+           "check_authors": {}}
     for key, value in over.items():
         if key in ("pr", "run", "runs", "approvals", "rule", "comments",
                    "trees", "reasons"):
@@ -183,7 +185,7 @@ class Rule(unittest.TestCase):
             ifc.SettingView("required_approvals", "present", "required: 1"),),
             "read")
         one = evaluator.evaluate(*green(rule=rule, approvals=(
-            evidence.Approval(OWNER),)))
+            evidence.Approval(OWNER, HEAD),)))
         self.assertTrue(one.approved, one.text())
         self.assertEqual(one.necessity, "owner_override")
 
@@ -192,15 +194,15 @@ class Rule(unittest.TestCase):
             ifc.SettingView("required_approvals", "present", "required: 1"),),
             "read")
         one = evaluator.evaluate(*green(rule=rule, approvals=(
-            evidence.Approval("someone-else"),)))
+            evidence.Approval("someone-else", HEAD),)))
         self.assertEqual(one.necessity, "met_without")
 
     def test_who_authored_the_pr_does_not_change_the_count(self):
         rule = evidence.RuleRead("integration/s1", (), (
             ifc.SettingView("required_approvals", "present", "required: 1"),),
             "read")
-        agent_pr, cfg = green(rule=rule, approvals=(evidence.Approval(AGENT),))
-        owner_pr, _cfg = green(rule=rule, approvals=(evidence.Approval(AGENT),))
+        agent_pr, cfg = green(rule=rule, approvals=(evidence.Approval(AGENT, HEAD),))
+        owner_pr, _cfg = green(rule=rule, approvals=(evidence.Approval(AGENT, HEAD),))
         import dataclasses
         owner_pr = owner_pr._replace(
             pr=dataclasses.replace(owner_pr.pr, author_id=OWNER))
@@ -209,14 +211,14 @@ class Rule(unittest.TestCase):
         self.assertEqual(one.codes, two.codes,
                          "an author's own approval is read the same either way")
 
-    def test_an_agent_approval_does_not_count(self):
+    def test_an_agent_approval_is_not_counted_and_is_named(self):
         rule = evidence.RuleRead("integration/s1", (), (
             ifc.SettingView("required_approvals", "present", "required: 1"),),
             "read")
         one = evaluator.evaluate(*green(rule=rule, approvals=(
-            evidence.Approval(AGENT),)))
-        self.assertEqual(one.codes, ["approval_agent"])
-        self.assertFalse(one.approved)
+            evidence.Approval(AGENT, HEAD),)))
+        self.assertEqual(one.codes, [])
+        self.assertIn("approval_agent", [note.code for note in one.notes])
 
     def test_two_needed_and_none_given_is_short_even_with_the_governor(self):
         rule = evidence.RuleRead("integration/s1", (), (
@@ -231,7 +233,7 @@ class Rule(unittest.TestCase):
             ifc.SettingView("required_approvals", "present", "required: 2"),),
             "read")
         one = evaluator.evaluate(*green(rule=rule, approvals=(
-            evidence.Approval(OWNER),)))
+            evidence.Approval(OWNER, HEAD),)))
         self.assertTrue(one.approved, one.text())
         self.assertEqual(one.necessity, "governor_required")
 
@@ -253,8 +255,11 @@ class Trees(unittest.TestCase):
         self.assertEqual(one.codes, ["tree_not_tested"])
 
     def test_a_missing_tested_tree_is_a_refusal(self):
-        one = evaluator.evaluate(*green(expect_contains=True))
-        self.assertEqual(one.codes, ["tree_not_tested"])
+        read, cfg = green()
+        cfg.pop("tested_tree", None)
+        cfg["expect_contains"] = True
+        one = evaluator.evaluate(read, cfg)
+        self.assertEqual(one.codes, ["tree_unread"])
 
 
 class Tier(unittest.TestCase):
@@ -290,10 +295,12 @@ class Text(unittest.TestCase):
         self.assertEqual(sorted(one.codes),
                          ["done_marker", "skip_ci", "smart_commit"])
 
-    def test_a_comment_carrying_a_marker_is_read(self):
+    def test_a_comment_never_acts(self):
         one = evaluator.evaluate(*green(comments=(
-            ifc.Comment("91", OWNER, "2026-12-24T09:00:00Z", "[skip ci]"),)))
-        self.assertEqual(one.codes, ["skip_ci"])
+            ifc.Comment("91", OWNER, "2026-12-24T09:00:00Z",
+                        "[skip ci] fixes #12 #done"),)))
+        self.assertEqual(one.codes, [],
+                         "a commenter's words are not the head's own texts")
 
 
 class Forged(unittest.TestCase):

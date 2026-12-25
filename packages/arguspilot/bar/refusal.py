@@ -31,6 +31,28 @@ MEANINGS = {
     "run_not_success": ("rule", "the run of this head did not succeed"),
     "pr_not_open": ("read", "the pull request is not open, so there is nothing "
                             "to approve"),
+    "diff_unread": ("read", "the diff was not read: no path list was handed in "
+                            "and the host states none"),
+    "tree_unread": ("read", "no tested tree was handed in: nothing to compare "
+                            "the head or the merge result with"),
+    "receipts_unread": ("read", "the receipts were not read: no store answered"),
+    "check_authors_unread": ("read", "the authors of the checks were not read"),
+    "texts_unread": ("read", "the head's own texts were not read"),
+    "accounts_unread": ("read", "the project's accounts were not read: whose "
+                                "approval counts cannot be decided"),
+    "approval_unread": ("read", "the re-read after the write did not answer, or "
+                                "did not show the approval: unknown, tried again "
+                                "on the next tick"),
+    "approval_head_unknown": ("read", "the rule counts approvals of a head and "
+                                      "the host states no head for one"),
+    "revoke_failed": ("write", "the revoke was refused or did not answer: an "
+                               "approval stands on a moved head until it does"),
+    "ref_unknown": ("rule", "the ref is spelled in a way this bar cannot read"),
+    "setting_changed": ("rule", "a setting's value differs from the one the "
+                                "project was onboarded with"),
+    "setting_unonboarded": ("rule", "a ref the project relies on has no "
+                                    "onboarded settings"),
+    "step_failed": ("rule", "a pre-push step failed"),
     "job_missing": ("rule", "the run does not name a job the required-job "
                             "inventory demands"),
     "job_not_success": ("rule", "a job the inventory demands is skipped, "

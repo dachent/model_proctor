@@ -17,4 +17,17 @@ Modules, in the order of the step plan:
   manifest   MRG-2: the pre-push manifest and the cheap checks
   suite      the refusal-test suite as a case set
   cli        the shipped entry point
+
+`bar.decide(host, number, stores)` is the one shipped entry the governor, the CLI
+and the suite all drive: it reads every input and then asks `evaluator.evaluate`,
+which refuses an input it was not given.
 """
+import os
+import sys
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from decision import Decision, Stores, decide, from_host  # noqa: E402,F401
+

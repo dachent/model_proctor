@@ -33,7 +33,8 @@ import refusal  # noqa: E402
 INTERFACE = "Approval"
 KEY_PREFIX = "bvh:bar-approve"
 OUTCOME_NAME = "outcome.jsonl"
-STATES = ("approved", "already", "revoked", "refused", "unknown", "head_moved")
+STATES = ("approved", "already", "revoked", "refused", "unknown",
+          "head_moved", "revoke_failed")
 
 
 class Attempt(NamedTuple):
@@ -91,7 +92,7 @@ def _reread(host, number):
     """The PR as the host states it now; an unreadable answer is `None`."""
     try:
         return host.pr_state(int(number))
-    except ifc.InterfaceRefused:
+    except Exception:                              # noqa: BLE001 - unknown
         return None
 
 
@@ -105,15 +106,27 @@ def _after_view(view, read):
 
 
 def _revoke(host, number, key):
+    """`(delivery, why)`: a revoke that did not answer is its own state, retried."""
     try:
-        return host.revoke_approval(int(number), key)
-    except ifc.InterfaceRefused:
+        return host.revoke_approval(int(number), key), ""
+    except Exception as exc:                       # noqa: BLE001 - one refusal
+        return None, getattr(exc, "code", None) or type(exc).__name__
+
+
+def _seen(view, account):
+    """Is the governor's approval in the re-read? `None` when it cannot be told."""
+    if view is None:
         return None
+    approvals = tuple(str(one) for one in getattr(view, "approvals", ()) or ())
+    if not account:
+        return bool(approvals) or None
+    return account in approvals
 
 
 def approve_one(host, read, verdict, *, writer=None, outcome_path=None,
-                settle=None):
+                settle=None, account=None):
     """The whole act, in the order the rules fix; nothing is written on doubt."""
+    cfg_account = account if isinstance(account, str) else ""
     if read is None or getattr(read, "pr", None) is None:
         return record(outcome_path, Attempt(
             "refused", reasons=(refusal.make("adapter_unknown", "the PR",
@@ -147,14 +160,28 @@ def approve_one(host, read, verdict, *, writer=None, outcome_path=None,
                               "nothing was written"
                               % getattr(found, "kind", "")),), host_says(read)))
         view = _reread(host, pr.number)
-        if view is not None and view.head_sha != head:
-            delivery = _revoke(host, pr.number, key)
+        if view is None:
             return record(outcome_path, Attempt(
-                "revoked", key, head,
-                (refusal.make("push_in_window", pr.number,
-                              "the head is %s, the approved head was %s"
-                              % (view.head_sha[:12], head[:12])),),
-                _after_view(view, read), False, delivery))
+                "unknown", key, head,
+                (refusal.make("approval_unread", pr.number,
+                              "the look-up found the key and the re-read did not "
+                              "answer: nothing is claimed until it does"),),
+                host_says(read), False, found))
+        if view.head_sha != head:
+            delivery, why = _revoke(host, pr.number, key)
+            reason = refusal.make("push_in_window", pr.number,
+                                  "the head is %s, the approved head was %s"
+                                  % (view.head_sha[:12], head[:12]))
+            if delivery is None:
+                return record(outcome_path, Attempt(
+                    "revoke_failed", key, head,
+                    (reason, refusal.make("revoke_failed", pr.number,
+                                          "the revoke did not answer (%s)"
+                                          % why)), _after_view(view, read),
+                    False, None))
+            return record(outcome_path, Attempt(
+                "revoked", key, head, (reason,), _after_view(view, read),
+                False, delivery))
         return record(outcome_path, Attempt("already", key, head, (),
                                             _after_view(view, read), False,
                                             found))
@@ -180,7 +207,8 @@ def approve_one(host, read, verdict, *, writer=None, outcome_path=None,
             "unknown", key, head,
             (refusal.make("approval_refused", pr.number,
                           "the writer refused before the host was entered "
-                          "(%s)" % code),), host_says(read)))
+                          "(%s: %s)" % (code, str(exc)[:300])),),
+            host_says(read)))
 
     result = getattr(delivery, "result", None)
     state = str(getattr(result, "outcome", "") or "").upper()
@@ -197,23 +225,53 @@ def approve_one(host, read, verdict, *, writer=None, outcome_path=None,
                                             True, delivery))
 
     view = _reread(host, pr.number)
-    if view is not None and view.head_sha != head:
-        withdrawn = _revoke(host, pr.number, key)
+    if view is None:
+        return record(outcome_path, Attempt(
+            "unknown", key, head,
+            (refusal.make("approval_unread", pr.number,
+                          "the re-read after the write did not answer: the "
+                          "approval is looked at again on the next tick"),),
+            host_says(read), True, delivery))
+    if view.head_sha != head:
+        withdrawn, why = _revoke(host, pr.number, key)
+        if withdrawn is None:
+            return record(outcome_path, Attempt(
+                "revoke_failed", key, head,
+                (refusal.make("push_in_window", pr.number,
+                              "the head moved to %s between the approval and "
+                              "the re-read" % view.head_sha[:12]),
+                 refusal.make("revoke_failed", pr.number,
+                              "the revoke did not answer (%s): it is retried "
+                              "and paged" % why)),
+                _after_view(view, read), True, None))
         return record(outcome_path, Attempt(
             "revoked", key, head,
             (refusal.make("push_in_window", pr.number,
                           "the head moved to %s between the approval and the "
                           "re-read" % view.head_sha[:12]),),
             _after_view(view, read), True, withdrawn))
+    account = (cfg_account or "")
+    if _seen(view, account) is False:
+        return record(outcome_path, Attempt(
+            "unknown", key, head,
+            (refusal.make("approval_unread", pr.number,
+                          "the approval is not in the re-read: nothing is "
+                          "claimed, and it is looked at again"),),
+            _after_view(view, read), True, delivery))
     return record(outcome_path, Attempt("approved", key, head, (),
                                         _after_view(view, read), True,
                                         delivery))
 
 
 def revoke(host, number, head, *, reason):
-    """Withdraw the governor's approval at a head; the reason is recorded."""
+    """Withdraw the governor's approval at a head; a failed revoke is its own state."""
     key = key_for(number, head)
-    delivery = _revoke(host, number, key)
+    delivery, why = _revoke(host, number, key)
+    if delivery is None:
+        return Attempt("revoke_failed", key, head,
+                       (reason, refusal.make("revoke_failed", number,
+                                             "the revoke did not answer (%s): "
+                                             "it is retried and paged" % why)))
     return Attempt("revoked", key, head, (reason,), {}, False, delivery)
 
 

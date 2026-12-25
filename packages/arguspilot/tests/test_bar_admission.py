@@ -66,6 +66,8 @@ class Bed:
 
     def cfg(self, **over):
         one = {"inventory": inventory.read(self.host, "main"),
+               "diff_paths": (), "texts": (), "receipts": (),
+               "check_authors": {}, "accounts_given": True,
                "agent_accounts": ("agent-bot",),
                "governor_accounts": ("governor",),
                "registered_branch": "integration/s2", "sprint": "s2",

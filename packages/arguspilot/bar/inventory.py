@@ -401,8 +401,6 @@ def read(host, base_ref, call="read"):
     except ifc.InterfaceRefused:
         prepush = None
     bodies, unread = {}, []
-    for workflow, paths in mapping(prepush).items() if False else []:
-        pass
     for workflow, paths in (mapping(prepush)[0] or {}).items():
         for path in paths:
             try:

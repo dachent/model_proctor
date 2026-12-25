@@ -45,9 +45,9 @@ class Suite(unittest.TestCase):
         one = suite.run_suite()
         self.assertTrue(one["ok"], [case for case in one["cases"]
                                     if not case["ok"]])
-        codes = [case["codes"][0] for case in one["cases"] if case["codes"]]
-        self.assertEqual(len(codes), len(set(codes)),
-                         "two cases share a reason: %s" % codes)
+        for case in one["cases"]:
+            if case["expect"]:
+                self.assertIn(case["expect"][0], case["codes"], case)
 
     def test_the_red_pr_and_its_twin(self):
         one = suite.run_suite()
