@@ -59,7 +59,7 @@ CONTROLS = (
     "ctl-1-seed-code-missing",
     "ctl-1-inert-unfrozen",
     "ctl-1-inert-stale",
-    "ctl-1-freeze-unreadable",
+    "ctl-1-only-unknown", "ctl-1-freeze-unreadable",
 )
 
 FREEZE_SCHEMA = "bvh.inert-freeze/1"

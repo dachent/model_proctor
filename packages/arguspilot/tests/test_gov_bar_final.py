@@ -31,7 +31,9 @@ import gov_kit  # noqa: E402
 from gov_kit import GovCase  # noqa: E402
 
 import interfaces as ifc  # noqa: E402
-from test_gov_bar_real import FakeHost, Pr, RealInputs, a_run  # noqa: E402
+# the class stays in its module: imported by name, its tests would run here again
+import test_gov_bar_real as real  # noqa: E402
+from test_gov_bar_real import FakeHost, Pr, a_run  # noqa: E402
 
 REPO = bar_paths.REPO
 BAR = bar_paths.BAR
@@ -169,7 +171,7 @@ class GreenTicks(GovCase):
     """C1: one green PR through `build()` on each real adapter, one approval."""
 
     def bed(self):
-        class Bed(RealInputs):
+        class Bed(real.RealInputs):
             def runTest(self):
                 pass
         bed = Bed()
@@ -397,7 +399,7 @@ class Rulings(GovCase):
     not read is named."""
 
     def bed(self):
-        class Bed(RealInputs):
+        class Bed(real.RealInputs):
             def runTest(self):
                 pass
         bed = Bed()
@@ -498,7 +500,7 @@ class Trees(GovCase):
     """C3: only a pass of the sprint's A/B gives a tested tree."""
 
     def bed(self):
-        class Bed(RealInputs):
+        class Bed(real.RealInputs):
             def runTest(self):
                 pass
         bed = Bed()
@@ -559,7 +561,7 @@ class StateFile(GovCase):
     """C4: one state file, two bodies."""
 
     def bed(self):
-        class Bed(RealInputs):
+        class Bed(real.RealInputs):
             def runTest(self):
                 pass
         bed = Bed()
@@ -617,7 +619,7 @@ class Receipts(GovCase):
     """C5: the newest receipt per item decides; no head-as-tree."""
 
     def bed(self):
-        class Bed(RealInputs):
+        class Bed(real.RealInputs):
             def runTest(self):
                 pass
         bed = Bed()
