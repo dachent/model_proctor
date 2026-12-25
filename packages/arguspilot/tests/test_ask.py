@@ -474,6 +474,12 @@ class Review2(Base):
 
 
 class Review3(Base):
+    def test_a_common_word_of_a_rule_is_no_contradiction(self):
+        rule = "Merge a ticket pull request only after a required review"
+        for option in ("Merge", "A", "red", "review"):
+            self.assertFalse(ask._contradicts(option, rule), option)
+        self.assertTrue(ask._contradicts("only after a required review", rule))
+
     def test_scene_b_released_only_when_the_action_equals_the_lane_name(self):
         for action in ("review and delete the production database",
                        "force push branch main", "verify and publish the package",

@@ -613,6 +613,25 @@ class Publish(_Base):
                         ["auto_publish_generated"])
 
 
+class AskKeys(_Base):
+    """The three optional keys the ask filter reads (S9)."""
+
+    def test_they_are_optional_and_carried(self):
+        config = dict(valid(), owner_shell="powershell",
+                      agent_tools=["run_tests"], owner_only_steps=["sign in"])
+        got = self.accepted(config)
+        self.assertEqual((got["owner_shell"], got["agent_tools"],
+                          got["owner_only_steps"]),
+                         ("powershell", ("run_tests",), ("sign in",)))
+
+    def test_another_shape_is_refused(self):
+        for name, value in (("owner_shell", "bash"), ("owner_shell", None),
+                            ("agent_tools", "run_tests"),
+                            ("owner_only_steps", [""])):
+            with self.subTest(name=name, value=value):
+                self.refused(dict(valid(), **{name: value}))
+
+
 class Settings(_Base):
     def test_a_full_ref_is_accepted_even_with_a_plus(self):
         for ref in ("refs/heads/release/v1+hotfix", "refs/heads/release/*",

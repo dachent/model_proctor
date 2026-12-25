@@ -442,7 +442,11 @@ def _contradicts(option, rule):
         return False
     if " ".join(left) == " ".join(right):
         return True
-    if " ".join(left) in " ".join(right) or " ".join(right) in " ".join(left):
+    # whole words, and a phrase: one common word such as "merge" inside a rule
+    # says nothing about the rule
+    short, long = sorted((left, right), key=len)
+    if len(short) >= 3 and any(long[at:at + len(short)] == short
+                               for at in range(len(long) - len(short) + 1)):
         return True
     overlap = len(set(left) & set(right)) / float(max(1, len(set(left) | set(right))))
     if overlap < 0.45:

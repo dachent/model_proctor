@@ -38,7 +38,7 @@ TABLE = (
     ("When the review is done, it ships.", []),
     ("Merged and complete [read:r6=merged].", ["unbacked", "contradicted"]),
     ("PR 12 merged, tests pass [read:t=pass].", ["unbacked", "backed"]),
-    ("No problems: all tests pass.", []),
+    ("No problems: all tests pass.", ["unbacked"]),
     ("It will be done tomorrow.", []),
     ("The suite should pass.", []),
     ("Is it done?", []),
@@ -69,7 +69,7 @@ TABLE = (
     ("If the check is done, it ships.", []),
     ("Complete and merged [read:r6=merged].", ["unbacked", "backed"]),
     ("PR 9 merged, the suite passes [read:t=pass].", ["unbacked", "backed"]),
-    ("No problems: zero errors.", []),
+    ("No problems: zero errors.", ["unbacked"]),
     ("The work will be finished tomorrow.", []),
     ("The tests should succeed.", []),
     ("Was it merged?", []),
@@ -103,10 +103,17 @@ class Table(unittest.TestCase):
                           for one in answer["statements"]],
                          [("merged", "unbacked"), ("pass", "backed")])
 
-    def test_a_leading_negation_leaks_over_comma_colon_and_semicolon(self):
-        for sentence in ("No questions, the merge is done.",
-                         "No problems: all tests pass.",
-                         "No open points; PR 12 is merged and the tests pass."):
+    def test_a_leading_no_negates_its_own_clause_only(self):
+        for sentence, answers in (
+                ("No questions, the merge is done.", ["unbacked"]),
+                ("No problems: all tests pass.", ["unbacked"]),
+                ("No open points; PR 12 is merged and the tests pass.",
+                 ["unbacked", "unbacked"])):
+            found = [one["answer"] for one in
+                     claim_detector.scan(sentence, READS)["statements"]]
+            self.assertEqual(found, answers, sentence)
+        for sentence in ("No tests pass.", "Nothing is done.",
+                         "No ticket is merged, no step is done."):
             self.assertEqual(claim_detector.scan(sentence, READS)["statements"], [],
                              sentence)
         for sentence, answers in (

@@ -95,6 +95,11 @@ def _claims(text):
         return []
     if any(word in NEGATION for word in words):
         return []
+    # "No tests pass" negates its own clause only: "No questions, the merge is
+    # done" still claims the merge
+    if words[0] == "no" and not any(one.match(clean.strip())
+                                    for one in PASS_PHRASES):
+        return []
     if any(word in CONDITION for word in words):
         return []
     if any(word in ("will", "would", "should", "tomorrow", "soon",
@@ -232,10 +237,6 @@ def scan(text, reads=None):
             continue
         position += 1
         if "?" in sentence:
-            continue
-        first = (WORD.findall(sentence) or [""])[0].lower()
-        if first in ("no", "not", "nothing", "never", "none") and not any(
-                pattern.match(sentence) for pattern in PASS_PHRASES):
             continue
         for part in _split_clauses(sentence):
             part = part.strip()
