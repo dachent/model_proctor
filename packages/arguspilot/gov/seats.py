@@ -1,0 +1,619 @@
+#!/usr/bin/env python3
+"""seats — the seat table, every leg preflighted, the in-place switch (S7a P5).
+
+GOV-5 (R8/R9/R20): preflight and record every seat's model, the **orchestrator**
+seat as well as the workers. A seat is a role (the lead's seat, a worker seat)
+with an **ordered route chain**: the configured fallback legs, tried in order.
+Before a seat is used, every leg of its chain is checked, so a dead first leg
+falls to the configured next one and the record names the model that will run --
+never a model that was merely configured.
+
+Four things this module keeps apart (5.1 row 642), each with its own outcome
+word, so one sentence cannot pass on another's evidence:
+
+  * ``dead_leg``      -- no leg of the seat is alive: the seat does not start;
+  * ``token_cleared`` -- an inherited credential value was removed from the
+    environment **before** the seat's profile was read (a leg authenticates with
+    what its profile says, never with what the launcher happened to inherit);
+  * ``switch_refused`` -- an in-place model change under a profile that is
+    itself model-scoped: detected from the wire, recorded, and refused;
+  * ``switch_detected`` / ``UNPROVEN`` -- the same change under a profile that
+    is not model-scoped: detected and recorded, not prevented (R9/R20), and
+    recorded ``UNPROVEN`` while no replayed comparison justifies it.
+
+The model roster is **supplied** by the caller: the live catalog is read through
+the shipped catalog reader by the process that dispatches, not imported here.
+The governor loads nothing outside its own release (STO-1 R9), and a leg with no
+roster to check it against is refused, never assumed alive.
+
+The wire is read through ``scripts/extract_log.py`` -- the one wire parser
+(wirewatch's own rule: never a second one).
+
+Stdlib only, Python 3.10.
+"""
+import os
+import sys
+from typing import NamedTuple
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_REPO = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
+for _path in (os.path.join(_REPO, "core"), _HERE):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+import interfaces as ifc  # noqa: E402
+
+INTERFACE = "Seats"
+ORCHESTRATOR = "orchestrator"
+UNPROVEN = "UNPROVEN"
+REPLAYED = "REPLAYED"
+#: The order the preflight does its three steps in, recorded so a swapped order
+#: is visible in the record and not only in a reader of the code (AC7).
+ORDER = ("clear_inherited", "profile", "legs")
+#: Closed outcome words. A record names the sentences it answers; no two of the
+#: four sentences of row 642 share one.
+OUTCOMES = ("dead_leg", "token_cleared", "model_recorded", "switch_refused",
+            "switch_detected", "switch_unchanged")
+CLEAR_NOTE = ("cleared by name; no credential value is read, stored or printed")
+SEAT_KEYS = ("model_scoped", "routes")
+ROUTE_KEYS = ("model", "credential_env", "provider")
+
+
+class SeatRefused(RuntimeError):
+    """A seat this module will not start, use or record."""
+
+    def __init__(self, call, code, detail=None, record=None):
+        self.call = call
+        self.code = code
+        self.detail = detail
+        self.record = record
+        super().__init__("%s refused (%s): %s" % (call, code, detail or ""))
+
+
+class Leg(NamedTuple):
+    """One route: the model, and the environment variable its provider reads."""
+
+    model: str
+    credential_env: object = None
+    provider: object = None
+
+    def as_dict(self):
+        return {"model": self.model, "credential_env": self.credential_env,
+                "provider": self.provider}
+
+
+class Seat(NamedTuple):
+    name: str
+    routes: tuple
+    model_scoped: bool
+
+    @property
+    def inject(self):
+        """The names the launcher must inject: the chain's credentials, in order."""
+        seen = []
+        for leg in self.routes:
+            if leg.credential_env and leg.credential_env not in seen:
+                seen.append(leg.credential_env)
+        return tuple(seen)
+
+
+class Verdict(NamedTuple):
+    """One seat, preflighted: the model that will run and the record of it."""
+
+    seat: str
+    ok: bool
+    model: object
+    routes: tuple
+    record: dict
+
+    def as_dict(self):
+        """What dispatch asks for: one flat object, its routes as a list."""
+        return {"seat": self.seat, "ok": self.ok, "model": self.model,
+                "routes": [dict(row) for row in self.routes],
+                "record": self.record}
+
+
+def _text(value, call, name, required=True):
+    if value is None or (isinstance(value, str) and not value.strip()):
+        if required:
+            raise SeatRefused(call, ifc.ARGUMENT_MISSING, "no %s" % name)
+        return None
+    if not isinstance(value, str):
+        raise SeatRefused(call, ifc.ARGUMENT_MISSING, "%s is not text" % name)
+    return value
+
+
+def _stamp(at=None):
+    if at is not None and str(at).strip():
+        return str(at)
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+
+
+class Table:
+    """The seats of one governor: their ordered chains and their profiles."""
+
+    def __init__(self, seats):
+        self.seats = dict(seats)
+
+    @classmethod
+    def from_config(cls, config):
+        """Read the seat table; every leg's shape is checked, none is defaulted."""
+        if not isinstance(config, dict):
+            raise SeatRefused("from_config", ifc.SCHEMA_REFUSED,
+                              "the seat table is an object")
+        unknown = sorted(set(config) - {"seats"})
+        if unknown:
+            raise SeatRefused("from_config", ifc.REQUEST_INVALID,
+                             "unknown key(s) %s" % (unknown,))
+        raw = config.get("seats")
+        if not isinstance(raw, dict) or not raw:
+            raise SeatRefused("from_config", ifc.SCHEMA_REFUSED,
+                              "the seat table names no seat")
+        seats = {}
+        for name, body in raw.items():
+            _text(name, "from_config", "the seat name")
+            if not isinstance(body, dict):
+                raise SeatRefused("from_config", ifc.SCHEMA_REFUSED,
+                                  "seat %r is not an object" % (name,))
+            extra = sorted(set(body) - set(SEAT_KEYS))
+            if extra:
+                raise SeatRefused("from_config", ifc.REQUEST_INVALID,
+                                  "seat %r names unknown key(s) %s"
+                                  % (name, extra))
+            routes = body.get("routes")
+            if not isinstance(routes, list) or not routes:
+                raise SeatRefused("from_config", ifc.SCHEMA_REFUSED,
+                                  "seat %r has no route chain" % (name,))
+            legs = tuple(_leg(name, entry) for entry in routes)
+            scoped = body.get("model_scoped", False)
+            if not isinstance(scoped, bool):
+                raise SeatRefused("from_config", ifc.SCHEMA_REFUSED,
+                                  "seat %r: model_scoped is not a boolean"
+                                  % (name,))
+            seats[name] = Seat(name, legs, scoped)
+        if ORCHESTRATOR not in seats:
+            raise SeatRefused(
+                "from_config", ifc.SCHEMA_REFUSED,
+                "the table names no %r seat; GOV-5 covers the orchestrator seat "
+                "as well as the workers" % (ORCHESTRATOR,))
+        return cls(seats)
+
+    def seat(self, name):
+        if name not in self.seats:
+            raise SeatRefused("seat", ifc.ARGUMENT_MISSING,
+                              "no seat %r; known: %s"
+                              % (name, sorted(self.seats)))
+        return self.seats[name]
+
+    def names(self):
+        return tuple(sorted(self.seats))
+
+    def declared_env(self):
+        """Every credential variable any leg names -- the set that is cleared."""
+        names = []
+        for seat in self.seats.values():
+            for leg in seat.routes:
+                if leg.credential_env and leg.credential_env not in names:
+                    names.append(leg.credential_env)
+        return tuple(names)
+
+    def profile(self, name):
+        """The seat's profile: the scope of its model, and what it injects."""
+        seat = self.seat(name)
+        return {"seat": seat.name, "model_scoped": seat.model_scoped,
+                "inject": list(seat.inject)}
+
+
+def served_credential(profile, leg):
+    """Is this leg's credential served for this run?
+
+    "Served" is what the seat's profile answered for in **this** run (the broker
+    or the profile said so); a name that merely appears in the table's own inject
+    list is not served, and a leg whose credential nobody served is not alive
+    (review 1, ruling 11b).
+    """
+    if not leg.credential_env:
+        return True
+    served = profile.get("served")
+    if not isinstance(served, (list, tuple)):
+        return False
+    return leg.credential_env in served
+
+
+def _leg(seat_name, entry):
+    if not isinstance(entry, dict):
+        raise SeatRefused("from_config", ifc.SCHEMA_REFUSED,
+                          "seat %r has a route that is not an object"
+                          % (seat_name,))
+    extra = sorted(set(entry) - set(ROUTE_KEYS))
+    if extra:
+        raise SeatRefused("from_config", ifc.REQUEST_INVALID,
+                          "seat %r names unknown route key(s) %s"
+                          % (seat_name, extra))
+    model = _text(entry.get("model"), "from_config",
+                  "seat %r route model" % (seat_name,))
+    env = entry.get("credential_env")
+    if env is not None:
+        env = _text(env, "from_config", "seat %r credential_env" % (seat_name,))
+    provider = entry.get("provider")
+    if provider is not None:
+        provider = _text(provider, "from_config",
+                         "seat %r provider" % (seat_name,))
+    return Leg(model, env, provider)
+
+
+def clear_inherited(environ, names):
+    """(the names that were present, the environment without them).
+
+    A leg authenticates with the value its profile names, injected by the
+    launcher for that dispatch; an inherited value of the same name is a stale
+    credential nobody chose. It is removed before the profile is read, so it
+    cannot be what the leg ends up using (AC7).
+    """
+    env = dict(environ or {})
+    cleared = tuple(sorted(name for name in names if name in env))
+    for name in cleared:
+        env.pop(name, None)
+    return cleared, env
+
+
+def preflight(name, *, table, models=None, environ=None, lock=None,
+              observed=None, read_profile=None, at=None):
+    """Check every leg of one seat, in order; the model that will run or a refusal.
+
+    `models` is the live roster (an iterable of model ids) the caller read
+    through the shipped catalog reader. `lock`/`observed` are the RUN-1 host
+    capability lock and its readings, when the caller has them.
+    """
+    if not isinstance(table, Table):
+        raise SeatRefused("preflight", ifc.ARGUMENT_MISSING,
+                          "the seat table of this governor")
+    seat = table.seat(name)
+    stamp = _stamp(at)
+    cleared, environment = clear_inherited(environ, table.declared_env())
+    order = [ORDER[0]]
+    reader = read_profile or (lambda env: table.profile(name))
+    profile = reader(environment)
+    order.append(ORDER[1])
+    if not isinstance(profile, dict):
+        raise SeatRefused("preflight", ifc.SCHEMA_REFUSED,
+                          "the seat's profile is not an object")
+    inject = tuple(profile.get("inject") or ())
+    scope = "model_scoped" if seat.model_scoped else "shared"
+    if lock is None:
+        record = {"seat": name, "at": stamp, "state": "refused",
+                  "refused": True, "model": None, "routes": [], "cleared": [],
+                  "clear_note": CLEAR_NOTE, "order": order,
+                  "profile_scope": scope, "inject": list(inject),
+                  "outcomes": ["dead_leg"], "page": None,
+                  "why": "no host-capability lock was supplied, so no leg can be "
+                         "shown alive"}
+        raise SeatRefused(
+            "preflight", ifc.CHECK_REFUSED,
+            "no host-capability lock was supplied: a seat is refused rather than "
+            "run against a host nobody checked (RUN-1)", record=record)
+
+    def refused(detail, routes, page=None):
+        record = {"seat": name, "at": stamp, "state": "refused", "refused": True,
+                  "model": None, "routes": routes, "cleared": list(cleared),
+                  "clear_note": CLEAR_NOTE, "order": order,
+                  "profile_scope": scope, "inject": list(inject),
+                  "outcomes": ["dead_leg"], "page": page}
+        return SeatRefused("preflight", ifc.CHECK_REFUSED, detail, record=record)
+
+    if models is None:
+        raise refused("no live catalog was supplied, so no leg of %r can be "
+                      "shown alive; a leg that cannot be checked is not alive"
+                      % (name,), [])
+    roster = set(models)
+    if not roster:
+        raise refused("the live catalog is empty, so no leg of %r can be shown "
+                      "alive; an empty list is not the roster given at install"
+                      % (name,), [])
+    order.append(ORDER[2])
+    problems = _host_gate(lock, observed)
+    routes = []
+    for leg in seat.routes:
+        row = leg.as_dict()
+        if problems:
+            row.update(state="dead_leg", why=list(problems))
+        elif leg.model not in roster:
+            row.update(state="dead_leg",
+                       why="not in the live catalog")
+        elif not served_credential(profile, leg):
+            row.update(state="dead_leg",
+                       why="no credential was served for this leg in this run "
+                           "(the profile answered for %r)"
+                           % (list(profile.get("served") or []),))
+        else:
+            row.update(state="model_recorded")
+            if not row["provider"]:
+                row["provider"] = _provider_of(leg.model)
+        routes.append(row)
+    live = [row["model"] for row in routes if row["state"] == "model_recorded"]
+    if not live:
+        dead = sorted({row["model"] for row in routes})
+        if problems:
+            detail = ("the host does not match its lock (%s): no leg of %r is "
+                      "alive" % ("; ".join(problems), name))
+        else:
+            detail = "no leg of %r is alive: %s" % (name, ", ".join(dead))
+        raise refused(detail, routes,
+                      page=_host_page(problems, lock, observed))
+    outcomes = ["model_recorded"]
+    if cleared:
+        outcomes.insert(0, "token_cleared")
+    record = {"seat": name, "at": stamp, "state": "model_recorded",
+              "refused": False, "model": live[0], "routes": routes,
+              "cleared": list(cleared), "clear_note": CLEAR_NOTE, "order": order,
+              "profile_scope": scope, "inject": list(inject),
+              "outcomes": outcomes, "host_gate": _gate_state(lock),
+              "page": None}
+    return Verdict(name, True, live[0], tuple(routes), record)
+
+
+def _provider_of(model):
+    return model.split("/", 1)[0] if "/" in model else None
+
+
+def _host_gate(lock, observed):
+    """RUN-1's lock checked here too, when the caller has it."""
+    if lock is None:
+        return []
+    import preflight as lock_module
+    try:
+        return lock_module.check(lock, observed or {})
+    except (KeyError, TypeError) as exc:                 # a malformed lock
+        raise SeatRefused("preflight", ifc.SCHEMA_REFUSED,
+                          "the host lock cannot be read: %s" % (exc,)) from None
+
+
+def _host_page(problems, lock, observed):
+    """One page for a host that moved on by itself, keyed by both versions.
+
+    Only the host's **version** earns the "the host moved on" page and the void
+    S3 receipt: another component out of step is a lock problem with its own
+    text (review 1, ruling 10).
+
+    The key is stable for the pair, so a governor that says the same thing on
+    every tick pages once (the page path refuses a second comment for one key)
+    and says it again only when one of the two versions changes.
+    """
+    if not problems:
+        return None
+    if not any(problem.startswith("kimi_code:") for problem in problems):
+        return {"reason": "host_lock_mismatch",
+                "key": "bvh:host-lock-%s"
+                       % (abs(hash(tuple(sorted(problems)))) % 10 ** 12,),
+                "once": True, "locked": None, "observed": None,
+                "body": "The host does not match its lock: %s. The start is "
+                        "refused; the receipt is not void, the machine is out of "
+                        "step with the lock." % ("; ".join(problems),)}
+    locked = ((lock or {}).get("components") or {}).get("kimi_code") or {}
+    seen = (observed or {}).get("kimi_code") or {}
+    return {"reason": "host_capability_moved",
+            "key": "bvh:host-capability-%s-%s"
+                   % (locked.get("version"), seen.get("version")),
+            "once": True,
+            "locked": locked.get("version"),
+            "observed": seen.get("version"),
+            "body": ("The host moved on by itself: the lock names %s, the machine "
+                     "has %s. The start is refused and S3's receipt is void until "
+                     "a reviewed lock names the new version; nothing accepts it by "
+                     "itself." % (locked.get("version"), seen.get("version")))}
+
+
+def _gate_state(lock):
+    return "not_supplied" if lock is None else "checked"
+
+
+def observe_model(wire_paths, extractor=None):
+    """(the model the wire last names, its source, the rows read).
+
+    One parser: `scripts/extract_log.extract_file`, the wirewatch extractor.
+    A wire that names no model is reported as such, never guessed.
+    """
+    read = extractor or _extractor()
+    if isinstance(wire_paths, (str, bytes)) or not isinstance(
+            wire_paths, (list, tuple)):
+        raise SeatRefused("observe_model", ifc.ARGUMENT_MISSING,
+                          "the wires are a list of paths, not %r"
+                          % (type(wire_paths).__name__,))
+    paths = [str(path) for path in wire_paths]
+    if not paths:
+        raise SeatRefused("observe_model", ifc.ARGUMENT_MISSING,
+                          "no wire to read")
+    last, rows, sources = None, 0, []
+    for path in sorted(paths):
+        try:
+            facts, _coverage = read(path)
+        except (OSError, ValueError) as exc:
+            raise SeatRefused(
+                "observe_model", ifc.CHECK_REFUSED,
+                "%s cannot be read (%s)" % (path, type(exc).__name__)) from None
+        sources.append(str(facts.get("source") or path))
+        for row in facts.get("model_aliases") or ():
+            rows += 1
+            last = row
+    model = None
+    if isinstance(last, dict):
+        model = (last.get("alias") or last.get("model") or None)
+    return model, (sources[-1] if sources else ""), rows
+
+
+def _extractor():
+    """The repository's one wire parser, loaded by path (scripts/ is not a package)."""
+    import importlib.util
+    path = os.path.join(_REPO, "scripts", "extract_log.py")
+    if not os.path.isfile(path):
+        raise SeatRefused("observe_model", ifc.CHECK_REFUSED,
+                          "the wire extractor is not beside this module: %s"
+                          % (path,))
+    spec = importlib.util.spec_from_file_location("_seats_extract_log", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.extract_file
+
+
+def switch(name, *, table, expected, wire_paths, replay=None, extractor=None,
+           at=None):
+    """An in-place seat change: detected from the wire, recorded, and scoped.
+
+    Refused only where the seat's own profile is model-scoped (R9/R20): a
+    profile that pins one model cannot be changed in place, a shared one can --
+    and either way it is recorded, because nothing else would show it. Without a
+    replayed comparison the record's verdict is `UNPROVEN`.
+    """
+    if not isinstance(table, Table):
+        raise SeatRefused("switch", ifc.ARGUMENT_MISSING,
+                          "the seat table of this governor")
+    seat = table.seat(name)
+    expected = _text(expected, "switch", "the recorded model")
+    observed, source, rows = observe_model(wire_paths, extractor=extractor)
+    if not observed:
+        raise SeatRefused(
+            "switch", ifc.CHECK_REFUSED,
+            "the wire names no model, so a change in place cannot be shown: "
+            "an absent reading is not 'unchanged'")
+    scope = "model_scoped" if seat.model_scoped else "shared"
+    if observed == expected:
+        state, refused, outcomes = "switch_unchanged", False, ["switch_unchanged"]
+        detail = "the wire's model is the seat's recorded model"
+    elif seat.model_scoped:
+        state, refused, outcomes = "switch_refused", True, ["switch_refused"]
+        detail = ("the profile is model-scoped: the change in place is refused "
+                  "and the lane is resumed from the ledger")
+    else:
+        state, refused, outcomes = "switch_detected", False, ["switch_detected"]
+        detail = ("the profile is not model-scoped: the change is recorded as "
+                  "detection, not prevented")
+    verdict = REPLAYED if replay else UNPROVEN
+    return {"seat": name, "at": _stamp(at), "state": state, "refused": refused,
+            "expected": expected, "observed": observed, "source": source,
+            "rows": rows, "profile_scope": scope, "verdict": verdict,
+            "replay": replay if replay else "none", "outcomes": outcomes,
+            "detail": detail}
+
+
+def outcomes_of(record):
+    """The sentences a record answers; the closed words are this module's own."""
+    if not isinstance(record, dict):
+        return ()
+    return tuple(record.get("outcomes") or ())
+
+
+def write(conn, store, record, *, ticket=None):
+    """One `session` event for a seat verdict or switch record; returns its id.
+
+    A pass with no model is refused by name: the seat's record must name the
+    model that will run, or the record says nothing about what ran (AC6).
+    """
+    if not isinstance(record, dict) or not record.get("seat"):
+        raise SeatRefused("write", ifc.ARGUMENT_MISSING, "no seat record")
+    if record.get("state") == "model_recorded" and not record.get("model"):
+        raise SeatRefused("write", ifc.ARGUMENT_MISSING,
+                          "a seat record with no model names nothing that ran")
+    if conn is None or store is None:
+        raise SeatRefused("write", ifc.ARGUMENT_MISSING,
+                          "the record needs the ledger and its connection")
+    seat = record["seat"]
+    stamp = record.get("at") or _stamp()
+    revision = store.current_revision(conn, "seat", seat)
+    attempt = int(revision) + 1
+    event_id = "seat:%s:%s:%s:%s:%d" % (seat, record.get("state"),
+                                        ticket or "-", stamp, attempt)
+    event = ifc.Event(event_id=event_id, kind="session", entity_type="seat",
+                      entity_id=seat, at=stamp, ticket_key=ticket,
+                      payload=dict(record))
+    store.append(conn, event, revision)
+    return event_id
+
+
+def verdict_for(table, *, models=None, environ=None, lock=None, observed=None,
+                read_profile=None, governor=None):
+    """The callable P2's dispatch asks for: `(target, models=…) -> dict`.
+
+    P2 calls the hook with its dispatch target and the roster it read; the record
+    is written in the governor's own ledger (the governor is given at install, or
+    it is the object passed), and a refusal is **recorded and paged once** before
+    it is raised (review 1, ruling 9).
+    """
+    roster = models
+
+    def bound(target=None, models=None, seat=None, ticket=None):
+        parent = governor if governor is not None else (
+            target if hasattr(target, "_store") else None)
+        name = seat or getattr(target, "seat", None) or ORCHESTRATOR
+        at = parent.now() if parent is not None else None
+        key = ticket or getattr(target, "key", None)
+        # only an absent roster falls back to the one given at install: an EMPTY
+        # live list is what the catalog answered, and it refuses (Q1)
+        chosen = roster if models is None else models
+        try:
+            verdict = preflight(name, table=table, models=chosen,
+                                environ=environ, lock=lock, observed=observed,
+                                read_profile=read_profile, at=at)
+        except SeatRefused as exc:
+            if parent is not None and isinstance(exc.record, dict):
+                exc.record["page"] = page_or_record(parent, exc.record)
+                store = parent._store()
+                write(store.connection(), store, exc.record, ticket=key)
+            raise
+        if parent is not None:
+            store = parent._store()
+            write(store.connection(), store, verdict.record, ticket=key)
+        return verdict.as_dict()
+    return bound
+
+
+def page_or_record(governor, record):
+    """Page a refusal once, through the governor's own page function.
+
+    `tick.Governor._page` is the one page path (4.3a item 2): the condition is
+    opened once per code and digest, the comment is read back by id, and a
+    repeated refusal is the same condition, not a second comment. A refusal is
+    still recorded when the page cannot go out, and the record says which of the
+    two happened.
+    """
+    import hashlib
+    import json
+    import types
+    page = record.get("page") or {}
+    code = page.get("reason") or "seat_refused"
+    body = page.get("body") or ("The seat %s was refused: %s. Nothing is "
+                                "dispatched under it."
+                                % (record.get("seat"),
+                                   record.get("why") or code))
+    digest = hashlib.sha256(
+        json.dumps({"seat": record.get("seat"),
+                    "outcomes": record.get("outcomes"),
+                    "routes": record.get("routes")},
+                   sort_keys=True, default=str).encode("utf-8")).hexdigest()
+    report = types.SimpleNamespace(named=[])
+    try:
+        entry = governor._page(code, digest, body, report,
+                               at=governor.now())
+    except Exception as exc:                             # noqa: BLE001
+        return {"code": code, "state": "not_delivered",
+                "detail": "%s: %s" % (type(exc).__name__, exc)}
+    entry = dict(entry)
+    entry["reason"] = code
+    if entry.get("state") == "refused":
+        entry["code_"] = entry.get("code_", code)
+    return entry
+
+
+def install(table, *, governor=None, **options):
+    """Register the `seats` seam for the governor's dispatch.
+
+    The governor is given here so that a refusal can be recorded and paged even
+    though dispatch calls the hook with its target alone.
+    """
+    package = os.path.dirname(_HERE)
+    if package not in sys.path:
+        sys.path.insert(0, package)
+    import gov
+    bound = verdict_for(table, governor=governor, **options)
+    gov.register("seats", bound)
+    return bound
