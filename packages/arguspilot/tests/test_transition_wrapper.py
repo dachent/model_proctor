@@ -656,6 +656,9 @@ class Lines(Base):
         comment("1006", body="- [x] DONE PROJ-7 " + RECORD))}
 
     def approve(self, source, record=RECORD):
+        want = source.rsplit(":", 1)[-1]
+        self.project.tracker.comments = [one for one in self.tracker.comments
+                                         if one.comment_id == want]
         return self.project.wrapper.transition(
             "PROJ-7", "DONE", source_id=source,
             intent_key="bvh:l-" + source.rsplit(":", 1)[-1], record_hash=record)
@@ -687,6 +690,15 @@ class Lines(Base):
     def test_a_list_item_is_not_a_whole_line(self):
         self.refused(transition_wrapper.NOT_AN_OWNER_ACT, self.approve,
                      "jira:comment:1006")
+        self.assertEqual(self.tracker.writes, [])
+
+    def test_an_owner_who_spoke_again_after_the_act_is_refused(self):
+        self.project.tracker.comments = [
+            comment("1003"), comment("1007", body="on second thought, not yet")]
+        self.refused(transition_wrapper.OWNER_SPOKE_AGAIN,
+                     self.project.wrapper.transition, "PROJ-7", "DONE",
+                     source_id="jira:comment:1003", intent_key="bvh:l-1003",
+                     record_hash=RECORD)
         self.assertEqual(self.tracker.writes, [])
 
     def test_another_record_hash_is_not_this_close(self):
