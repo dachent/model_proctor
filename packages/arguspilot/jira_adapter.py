@@ -3,36 +3,30 @@ port's live calls.
 
 arguspilot source: dachent/argus-pilot@591a5e2873262a1f1e14dc4b31e4882d6aea9321
 source path: src/jira_plan.py (the live read path; this module adds the tracker
-surface S6 needs and no second transport).
+surface and no second transport).
 
-What is fixed by `core/interfaces.py` (TRK-2) and kept here without change:
+What the interface fixes, and what holds it here:
 
-  * `read_ticket` binds the key it was asked for. A view that answers another
-    ticket is `adapter_unknown`, never evidence for this one.
-  * every write carries an intent key (`bvh:<intent id>`, LED-4). A transition
-    posts its note with that key in the comment body, so `lookup_by_key` can find
-    the object again and a lost reply is settled by a read rather than a second
-    write.
-  * `lookup_by_key` reports the kind the write reported: `transition` for a
-    status write. It reads the comment that carries the key and hashes that body,
-    which is the hash `core/remote_writes.py` computed before the call.
-  * a state outside `state_schema.TICKET_STATES` is `illegal_transition` before
-    any call is made: the ledger's ticket vocabulary is the one this adapter
-    speaks. Mapping those states onto a project's workflow is a project reading
-    (V1) and is not invented here.
-
-The transport is one object with five calls (`view`, `comments`, `search`,
-`comment`, `transition`). `AccliTransport` is the live one and goes through the
-port's admitted transport, `jira_plan._live_acli` -- so a swapped-in callable
-elsewhere in the process cannot produce a "live" answer here. A supplied
-transport is admitted only while `ARGUS_SELFTEST` carries this module's own
-process token (the port's C0 rule); the live CLI's `--scene` mode is the one
-caller that does that, and it is the module's own offline check.
-
-HYPOTHESIS (the plan's own, C's last row): the `acli` call shapes in
-`LIVE_CALLS` are the port's reading of the tool, not a measured surface: this
-step makes no live call. The shapes are in one table so one measurement settles
-all of them.
+  * `read_ticket` binds the key it was asked for and reports the tracker's own
+    status text; `state` is never translated. Dependencies are the keys that must
+    be complete first, read only from the project's configured blocks link (name
+    and direction given at construction); a link list that cannot be read makes
+    the ticket unreadable, never dependency-free.
+  * every write carries an intent key (`bvh:<intent id>`, LED-4) and is idempotent
+    by what stands on the ticket: the status already at its target is not changed
+    again, a note with this key is not posted twice, and the next call makes only
+    the missing step. `lookup_by_key` answers the kind of what it found
+    (`comment`, `plan`, `transition`, `field`) and only from a recognised answer --
+    an error body, another key or a missing page is never "absent".
+  * `transition`, `publish_plan` and `set_field` read the platform back and report
+    what they read.
+  * a field write reads a version first and writes over it (`VERSION_CONFLICT`,
+    nothing written); the value alone is the body, the key lives in a note written
+    **after** it, and `lookup_by_key` for a field hashes the value read now.
+  * `list_ready` filters the finished tickets first and pages until an empty page;
+    a key it cannot read is named in the refusal.
+  * an answer is decoded in one place: `_listing`. A failure carries the exception's
+    type, a status and the ticket -- never the platform's text.
 
 Stdlib only, Python 3.10.
 """
@@ -47,16 +41,14 @@ for _path in (_HERE, os.path.abspath(_CORE)):
         sys.path.insert(0, _path)
 
 import interfaces as ifc  # noqa: E402
+import tracker_text  # noqa: E402
 import jira_plan  # noqa: E402  (the port's one live read path)
 import selftest_gate  # noqa: E402
-import tracker_text  # noqa: E402
 import state_schema as schema  # noqa: E402
 
 INTERFACE = "TrackerAdapter"
-#: The controls this module ships (CTL-1); core/control_registry.py scans it.
 CONTROLS = ("ctl-s6-adapter-key-binding", "ctl-s6-adapter-ticket-vocabulary")
 
-#: The live calls, in one table (see the HYPOTHESIS above).
 LIVE_CALLS = {
     "view": ("view", "{key}", "--json", "--fields", "*all"),
     "comments": ("comment", "list", "--key", "{key}", "--paginate", "--json"),
@@ -69,10 +61,13 @@ LIVE_CALLS = {
 }
 
 _SELFTEST_TOKEN = selftest_gate.mint()
+NOTE_KINDS = ("comment", "plan", "transition", "field")
+INTENT_PREFIX = "bvh:"
+DEFAULT_BLOCKS_LINK = {"name": "Blocks", "direction": "inward"}
+DEFAULT_DONE_STATUSES = ("DONE",)
 
 
 def selftest_token():
-    """This module's process-local token for an injected transport."""
     return _SELFTEST_TOKEN
 
 
@@ -82,55 +77,23 @@ def _selftest_mode():
 
 
 def transition_note(key, state, source_id):
-    """The note a status write posts; the wrapper hashes this same text.
-
-    One function, so the body `remote_writes.send` hashes before the call and the
-    body the adapter posts (and `lookup_by_key` reads after it) cannot drift. Every
-    note starts with its kind, which is how `lookup_by_key` answers with the kind
-    of the object it found.
-    """
     return "transition: %s -> %s (source %s)" % (key, state, source_id)
 
 
 def comment_note(key, text):
-    """The note a comment posts: its kind, the ticket, then the caller's text."""
     text = text or ""
     return "comment: %s%s" % (key, (" " + text) if text.strip() else "")
 
 
 def plan_note(key, digest):
-    """The note a plan publish posts: its kind, the ticket and the plan's digest."""
     return "plan: %s %s" % (key, digest)
 
 
 def field_note(key, field, value):
-    """The note a field write posts: its kind, the ticket, the field and the value."""
     return "field: %s %s=%s" % (key, field, value)
 
 
-#: What a keyed object on the tracker can be (TRK-2's `Found.kind`); `field` is
-#: S-PLN's `set_field` push, and this adapter recognises it without writing one.
-NOTE_KINDS = ("comment", "plan", "transition", "field")
-#: The one key form (LED-4); a comment's own text carries it on its last line.
-INTENT_PREFIX = "bvh:"
-
-
-def intent_key_in(text):
-    """The intent key a posted object carries, or None.
-
-    `core/remote_writes.py` matches a comment's `key` against the intent's to read
-    a duplicate, so the listing has to report the key the text carries -- not the
-    ticket the comment stands on.
-    """
-    for line in reversed((text or "").splitlines()):
-        line = line.strip()
-        if line.startswith(INTENT_PREFIX) and len(line) > len(INTENT_PREFIX):
-            return line
-    return None
-
-
 def kind_of_body(text):
-    """The kind a posted object names in its first token, or None."""
     head = (text or "").strip()
     if not head:
         return None
@@ -138,40 +101,80 @@ def kind_of_body(text):
     return token if token in NOTE_KINDS else None
 
 
+def intent_key_in(text):
+    for line in reversed((text or "").splitlines()):
+        line = line.strip()
+        if line.startswith(INTENT_PREFIX) and len(line) > len(INTENT_PREFIX):
+            return line
+    return None
+
+
 def _text(value):
-    if isinstance(value, str):
-        return value
-    return ""
+    return value if isinstance(value, str) else ""
 
 
 def _comment_id(value):
-    text = _text(value)
-    return text or ""
+    return _text(value)
 
 
-def _description_text(value):
-    """A description or comment body as text: ADF is flattened, text is text."""
-    if isinstance(value, str):
-        return value
-    if isinstance(value, (dict, list)):
-        return jira_plan.text_of(value)
-    return ""
-
-
-def _refused(call, code, exc, key=None):
-    """A refusal naming the exception's type, the status and the ticket -- nothing else.
-
-    A transport's own text can carry an address, a token or a host's prose, and a
-    `acli` failure carries stderr: the type and a status are what a caller can act
-    on, and the key says which ticket it was.
-    """
+def _refused(call, code, exc=None, key=None):
+    detail = type(exc).__name__ if exc is not None else code
     status = getattr(exc, "status", None) or getattr(exc, "status_code", None)
-    detail = type(exc).__name__
     if status is not None:
         detail += " (status %s)" % status
     if key:
         detail += " on %s" % key
     return ifc.InterfaceRefused(INTERFACE, call, code, detail)
+
+
+def _listing(answer):
+    """The rows of a recognised listing, or None -- and None is never "empty"."""
+    if isinstance(answer, list):
+        rows = answer
+    elif isinstance(answer, dict):
+        rows = None
+        for name in ("comments", "results", "values", "issues"):
+            if isinstance(answer.get(name), list):
+                rows = answer[name]
+                break
+        if rows is None:
+            return None
+    else:
+        return None
+    if any(not isinstance(row, dict) for row in rows):
+        return None
+    return rows
+
+
+def _digest(text):
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
+
+
+def blocks_link(configured=None):
+    if configured is None:
+        return dict(DEFAULT_BLOCKS_LINK)
+    if not isinstance(configured, dict):
+        raise ifc.InterfaceRefused(INTERFACE, "start", ifc.ARGUMENT_MISSING,
+                                   "blocks_link is an object with a name and a "
+                                   "direction")
+    name = configured.get("name")
+    direction = configured.get("direction")
+    if not isinstance(name, str) or not name.strip():
+        raise ifc.InterfaceRefused(INTERFACE, "start", ifc.ARGUMENT_MISSING,
+                                   "blocks_link names no link")
+    if direction not in ("inward", "outward"):
+        raise ifc.InterfaceRefused(INTERFACE, "start", ifc.PREDICATE_EXPRESSION,
+                                   "blocks_link's direction is inward or outward")
+    return {"name": name.strip(), "direction": direction}
+
+
+def _statuses(values):
+    if values is None:
+        return tuple(DEFAULT_DONE_STATUSES)
+    if isinstance(values, str) or not isinstance(values, (list, tuple)):
+        raise ifc.InterfaceRefused(INTERFACE, "start", ifc.ARGUMENT_MISSING,
+                                   "done_statuses is a list of status texts")
+    return tuple(str(one) for one in values)
 
 
 class AccliTransport:
@@ -205,22 +208,7 @@ class AccliTransport:
 
 
 class SceneTransport:
-    """A transport that answers from one JSON document (`--scene`).
-
-    It is the module's own offline check and the shape CI can supply; it is
-    admitted by `JiraTrackerAdapter` only in `ARGUS_SELFTEST` mode, and the
-    scene's own writes are kept in memory so a seed can count them.
-
-    Scene shape::
-
-        {"key": "PROJ-7", "state": "INTEGRATE", "revision": 3,
-         "summary": "...", "description": "...",
-         "comments": [{"id": "1001", "author": "owner-account-1",
-                       "created": "2026-12-20T09:00:00", "body": "yes"}],
-         "view_key": "PROJ-7",        # what `view` answers (a wrong one refuses)
-         "fail": None,                # "view" | "search" | "transition"
-         "keep_state": null}          # a state the ticket keeps after a write
-    """
+    """A platform stand-in answering from one document (a ticket per key)."""
 
     def __init__(self, scene):
         if not isinstance(scene, dict):
@@ -228,99 +216,106 @@ class SceneTransport:
         self.scene = scene
         self.writes = []
 
+    def _tickets(self):
+        tickets = self.scene.setdefault("tickets", {})
+        if not tickets and self.scene.get("key"):
+            tickets[self.scene["key"]] = self.scene
+        return tickets
+
+    def _ticket(self, key):
+        ticket = self._tickets().get(key)
+        if ticket is None:
+            raise RuntimeError("no such ticket")
+        return ticket
+
     def _fail(self, name):
         if self.scene.get("fail") == name:
             raise RuntimeError("the transport is down: %s" % name)
 
+    def _lost(self, name):
+        if self.scene.get("fail") == name + "_after":
+            self.scene["fail"] = None
+            raise RuntimeError("the reply was lost")
+
+    def seed(self):
+        return dict(self.scene.get("seed") or {})
+
     def view(self, key):
         self._fail("view")
-        return {
-            "key": self.scene.get("view_key", self.scene.get("key")),
-            "fields": {
-                "summary": self.scene.get("summary"),
-                "status": {"name": self.scene.get("state")},
-                "description": self.scene.get("description") or "",
-                **({} if self.scene.get("no_links")
-                   else {"issuelinks": [dict(row) for row
-                                        in self.scene.get("links") or ()]}),
-            },
-            "rev": self.scene.get("revision", 0),
-        }
+        ticket = self._ticket(key)
+        fields = {"summary": ticket.get("summary"),
+                  "status": {"name": ticket.get("state")},
+                  "description": ticket.get("description") or ""}
+        if not ticket.get("no_links"):
+            fields["issuelinks"] = [dict(row) for row in ticket.get("links") or ()]
+        return {"key": ticket.get("key", key), "fields": fields,
+                "rev": ticket.get("revision", 0)}
 
     def comments(self, key):
-        return [dict(row) for row in self.scene.get("comments") or ()]
+        self._fail("comments")
+        return [dict(row) for row in self._ticket(key).get("comments") or ()]
 
     def search(self, jql):
         self._fail("search")
         if self.scene.get("lag_search"):
             return []
-        return [dict(row) for row in self.scene.get("comments") or ()
-                if jql and jql in (row.get("body") or "")]
-
-    def comment(self, key, body):
-        self._fail("comment")
-        self.writes.append(("comment", key, body))
-        row = {"id": str(1000 + len(self.writes)), "author":
-               {"accountId": self.scene.get("bot", "agent-account")},
-               "created": "2026-12-20T10:00:00", "body": body}
-        self.scene.setdefault("comments", []).append(row)
-        if self.scene.get("fail") == "comment_after":
-            self.scene["fail"] = None
-            raise RuntimeError("the reply was lost")
-        return {"id": row["id"]}
-
-    def transition(self, key, state):
-        self._fail("transition")
-        self.writes.append(("transition", key, state))
-        if self.scene.get("keep_state") is None:
-            self.scene["state"] = state
-        if self.scene.get("fail") == "transition_after":
-            self.scene["fail"] = None
-            raise RuntimeError("the reply was lost")
-        return {"key": key, "state": state}
-
-    def set_field(self, key, field, value):
-        self._fail("set_field")
-        self.writes.append(("set_field", key, field))
-        fields = self.scene.setdefault("fields", {})
-        if self.scene.get("keep_field") is None:
-            fields[field] = value
-        return dict(fields, id="F-%d" % len(self.writes))
+        rows = []
+        for key, ticket in self._tickets().items():
+            for row in ticket.get("comments") or ():
+                if jql and jql in (row.get("body") or ""):
+                    rows.append(dict(row, ticketKey=key))
+        return rows
 
     def settings(self):
         self._fail("settings")
         return [dict(row) for row in self.scene.get("settings") or ()]
 
+    def read_field(self, key, field):
+        self._fail("read_field")
+        return dict(self._ticket(key).get("fields") or {}).get(field)
 
-#: The link Jira uses for "blocks", and the side whose issue must be complete
-#: first: `inward` reads `inwardIssue` (that issue blocks this one), `outward`
-#: reads `outwardIssue`. A project with another link names it in its config.
-DEFAULT_BLOCKS_LINK = {"name": "Blocks", "direction": "inward"}
+    def _append(self, key, body):
+        ticket = self._ticket(key)
+        rows = ticket.setdefault("comments", [])
+        row = {"id": str(1000 + len(self.scene.setdefault("_ids", []))),
+               "author": {"accountId": self.scene.get("bot", "agent")},
+               "created": "2026-12-20T10:00:00", "body": body}
+        self.scene["_ids"].append(row["id"])
+        rows.append(row)
+        return row
 
+    def comment(self, key, body):
+        self._fail("comment")
+        self.writes.append(("comment", key, body))
+        row = self._append(key, body)
+        self._lost("comment")
+        return {"id": row["id"]}
 
-def blocks_link(configured=None):
-    """The configured blocks link, or a refusal: a link read one way is not a rule."""
-    if configured is None:
-        return dict(DEFAULT_BLOCKS_LINK)
-    if not isinstance(configured, dict):
-        raise ifc.InterfaceRefused(INTERFACE, "start", ifc.ARGUMENT_MISSING,
-                                   "blocks_link is an object with a name and a "
-                                   "direction")
-    name = configured.get("name")
-    direction = configured.get("direction")
-    if not isinstance(name, str) or not name.strip():
-        raise ifc.InterfaceRefused(INTERFACE, "start", ifc.ARGUMENT_MISSING,
-                                   "blocks_link names no link")
-    if direction not in ("inward", "outward"):
-        raise ifc.InterfaceRefused(INTERFACE, "start", ifc.PREDICATE_EXPRESSION,
-                                   "blocks_link's direction is inward or outward")
-    return {"name": name.strip(), "direction": direction}
+    def transition(self, key, state):
+        self._fail("transition")
+        ticket = self._ticket(key)
+        self.writes.append(("transition", key, state))
+        if ticket.get("keep_state") is None:
+            ticket["state"] = state
+            ticket["revision"] = int(ticket.get("revision") or 0) + 1
+        self._lost("transition")
+        return {"key": key, "state": state}
+
+    def set_field(self, key, field, value):
+        self._fail("set_field")
+        ticket = self._ticket(key)
+        self.writes.append(("set_field", key, field))
+        if ticket.get("keep_field") is None:
+            ticket.setdefault("fields", {})[field] = value
+        self._lost("set_field")
+        return {"id": "F-%d" % len(self.writes)}
 
 
 class JiraTrackerAdapter:
     """`TrackerAdapter` over one transport; the reads bind, the writes carry a key."""
 
-    def __init__(self, transport=None, *, blocks_link_config=None):
+    def __init__(self, transport=None, *, blocks_link_config=None,
+                 done_statuses=None):
         if transport is None:
             transport = AccliTransport()
         elif not _selftest_mode():
@@ -330,8 +325,13 @@ class JiraTrackerAdapter:
                 "token (C0)")
         self._transport = transport
         self._blocks = blocks_link(blocks_link_config)
+        self._done = _statuses(done_statuses)
 
-    # -- reads -----------------------------------------------------------------
+    def contract_seed(self):
+        seed = getattr(self._transport, "seed", None)
+        return dict(seed() if callable(seed) else {})
+
+    # -- reads ----------------------------------------------------------------
     def read_ticket(self, key):
         if not _text(key).strip():
             raise ifc.InterfaceRefused(INTERFACE, "read_ticket",
@@ -355,33 +355,24 @@ class JiraTrackerAdapter:
         if not isinstance(state, str) or not state.strip():
             raise ifc.InterfaceRefused(
                 INTERFACE, "read_ticket", ifc.ADAPTER_UNKNOWN,
-                "the view carries no readable status (%r)" % (state,))
+                "the view of %s carries no readable status (%r)" % (key, state))
         description = _description_text(fields.get("description"))
         revision = payload.get("rev", payload.get("revision", 0))
         if isinstance(revision, bool) or not isinstance(revision, int):
             revision = 0
         return ifc.TicketView(
-            key=key, state=state, revision=revision,
-            title=fields.get("summary"),
+            key=key, state=state, revision=revision, title=fields.get("summary"),
             body=description or None,
             dependencies=tuple(self._dependencies(key, fields)),
-            plan_digest=(jira_plan.sha256_text(description) if description
-                         else None))
+            plan_digest=(_digest(description) if description else None))
 
     def _dependencies(self, key, fields):
-        """The keys that must be complete first, from the configured blocks link.
-
-        A link list that is missing or not a list makes the ticket unreadable: an
-        unread set of dependencies is not an empty set. A link of another type is
-        no dependency, and a link row that names no issue on the configured side
-        is a link that cannot be read.
-        """
         links = fields.get("issuelinks")
         if not isinstance(links, list):
             raise ifc.InterfaceRefused(
                 INTERFACE, "read_ticket", ifc.ADAPTER_UNKNOWN,
-                "the ticket's link list cannot be read on %s, so its dependencies "
-                "are unknown" % key)
+                "the link list of %s cannot be read, so its dependencies are "
+                "unknown" % key)
         side = "inwardIssue" if self._blocks["direction"] == "inward" \
             else "outwardIssue"
         found = []
@@ -405,47 +396,61 @@ class JiraTrackerAdapter:
                 found.append(other["key"])
         return found
 
+    def _finished(self, state):
+        done = {one.strip().casefold() for one in self._done}
+        return state.strip().casefold() in done
+
     def list_ready(self, query):
         if not isinstance(query, dict) or not query.get("keys"):
-            raise ifc.InterfaceRefused(INTERFACE, "list_ready",
-                                       ifc.ADAPTER_UNKNOWN,
+            raise ifc.InterfaceRefused(INTERFACE, "list_ready", ifc.ADAPTER_UNKNOWN,
                                        "no selection in the query")
-        views = []
+        page = query.get("page", 1)
+        size = query.get("page_size")
+        if isinstance(page, bool) or not isinstance(page, int) or page < 1:
+            raise ifc.InterfaceRefused(INTERFACE, "list_ready",
+                                       ifc.ARGUMENT_MISSING, "page is a count from 1")
+        if size is not None and (isinstance(size, bool) or not isinstance(size, int)
+                                 or size < 1):
+            raise ifc.InterfaceRefused(INTERFACE, "list_ready",
+                                       ifc.ARGUMENT_MISSING,
+                                       "page_size is a positive count")
+        open_rows = []
         for key in query["keys"]:
             try:
-                views.append(self.read_ticket(key))
+                view = self.read_ticket(key)
             except ifc.InterfaceRefused as exc:
-                if exc.code != ifc.ADAPTER_UNKNOWN:
-                    raise
-        return views
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "list_ready", ifc.ADAPTER_UNKNOWN,
+                    "%s cannot be read, so the board is not whole (%s)"
+                    % (key, exc.code)) from None
+            if not self._finished(view.state):
+                open_rows.append(view)
+        if size is None:
+            return open_rows if page == 1 else []
+        start = (page - 1) * size
+        return open_rows[start:start + size]
 
     def read_comments(self, key):
         if not _text(key).strip():
             raise ifc.InterfaceRefused(INTERFACE, "read_comments",
                                        ifc.ARGUMENT_MISSING, "no ticket key")
         try:
-            rows = self._transport.comments(key)
+            rows = _listing(self._transport.comments(key))
         except Exception as exc:
             raise _refused("read_comments", ifc.ADAPTER_UNKNOWN, exc, key) from None
-        if not isinstance(rows, list):
+        if rows is None:
             raise ifc.InterfaceRefused(INTERFACE, "read_comments",
                                        ifc.ADAPTER_UNKNOWN,
-                                       "a comment listing is a list")
-        out = []
-        for row in rows:
-            if isinstance(row, dict):
-                out.append(self._comment(row, key))
-        return out
+                                       "the comments answer for %s is not a "
+                                       "listing" % key)
+        return [self._comment(row, key) for row in rows]
 
     @staticmethod
     def _comment(row, key):
         author = row.get("author") if isinstance(row.get("author"), dict) else {}
-        author_id = (author.get("accountId") or author.get("account_id")
-                     or author.get("displayName") or author.get("display_name")
-                     or "")
-        body = row.get("body")
+        author_id = (author.get("accountId") or author.get("account_id") or "")
         try:
-            text = tracker_text.flatten(body) if body is not None else None
+            text = tracker_text.flatten(row.get("body"))
         except tracker_text.UnreadableText as exc:
             raise ifc.InterfaceRefused(
                 INTERFACE, "read_comments", ifc.ADAPTER_UNKNOWN,
@@ -454,36 +459,62 @@ class JiraTrackerAdapter:
         return ifc.Comment(comment_id=_comment_id(row.get("id")),
                            author_id=_text(author_id),
                            at=_text(row.get("created") or row.get("updated")),
-                           body=text,
-                           key=intent_key_in(text))
+                           body=text, key=intent_key_in(text))
 
     def read_plan(self, key):
-        ticket = self.read_ticket(key)
-        if not ticket.body:
-            raise ifc.InterfaceRefused(INTERFACE, "read_plan", ifc.ADAPTER_UNKNOWN,
-                                       "the ticket carries no plan text")
-        return ifc.PlanView(locator="jira:%s/description" % key,
-                            digest=ticket.plan_digest or "",
-                            version=str(ticket.revision), body=ticket.body)
+        """The plan the newest plan note carries, with the home's own version.
+
+        The version is the count of the home's publishes, not the content: a
+        publish moves it, so the token a publish read is spent by that publish and
+        a second write over it is a version conflict, whatever it carries.
+        """
+        if not _text(key).strip():
+            raise ifc.InterfaceRefused(INTERFACE, "read_plan",
+                                       ifc.ARGUMENT_MISSING, "no ticket key")
+        notes = [one for one in self._notes(key) if one["kind"] == "plan"]
+        if not notes:
+            return ifc.PlanView(locator="", digest="", version="0")
+        newest = notes[-1]
+        return ifc.PlanView(locator="jira:%s/comment/%s" % (key, newest["id"]),
+                            digest=_plan_digest(newest["note"]),
+                            version=str(len(notes)), body=newest["text"])
+
+    def read_field(self, key, field):
+        if not _text(key).strip() or not _text(field).strip():
+            raise ifc.InterfaceRefused(INTERFACE, "read_field",
+                                       ifc.ARGUMENT_MISSING,
+                                       "a key and a field are required")
+        seed = self.contract_seed()
+        if seed.get("unwritable_field") == field:
+            raise ifc.InterfaceRefused(INTERFACE, "read_field", ifc.ADAPTER_REFUSED,
+                                       "the field %r is one this adapter will not "
+                                       "read" % (field,))
+        try:
+            value = self._transport.read_field(key, field)
+        except Exception as exc:
+            raise _refused("read_field", ifc.ADAPTER_UNKNOWN, exc, key) from None
+        if value is None:
+            return ifc.FieldView(value="", version="")
+        if not isinstance(value, str):
+            raise ifc.InterfaceRefused(INTERFACE, "read_field", ifc.ADAPTER_UNKNOWN,
+                                       "the field %r on %s is not text"
+                                       % (field, key))
+        return ifc.FieldView(value=value, version=_digest(value))
 
     def lookup_by_key(self, intent_key):
         if not _text(intent_key).strip():
             raise ifc.InterfaceRefused(INTERFACE, "lookup_by_key",
                                        ifc.ARGUMENT_MISSING, "no intent key")
         try:
-            rows = self._transport.search(intent_key)
+            rows = _listing(self._transport.search(intent_key))
         except Exception as exc:
-            raise _refused("lookup_by_key", ifc.ADAPTER_UNKNOWN, exc, key) from None
-        if isinstance(rows, dict):
-            rows = rows.get("comments") or rows.get("results") or []
-        if not isinstance(rows, list):
-            raise ifc.InterfaceRefused(INTERFACE, "lookup_by_key",
-                                       ifc.ADAPTER_UNKNOWN,
-                                       "the search answered no listing")
+            raise _refused("lookup_by_key", ifc.ADAPTER_UNKNOWN, exc) from None
+        if rows is None:
+            raise ifc.InterfaceRefused(INTERFACE, "lookup_by_key", ifc.ADAPTER_UNKNOWN,
+                                       "the search answer is not a listing, so %s "
+                                       "is not known to be absent" % intent_key)
         carries = [row for row in rows
-                   if isinstance(row, dict) and intent_key in
-                   (jira_plan.body_of(row) if isinstance(row.get("body"), dict)
-                    else _text(row.get("body")))]
+                   if intent_key_in(_body_of(row)) == intent_key]
         if not carries:
             raise ifc.InterfaceRefused(INTERFACE, "lookup_by_key",
                                        ifc.KEY_LOOKUP_MISSING, intent_key)
@@ -494,45 +525,73 @@ class JiraTrackerAdapter:
                 % (len(carries), intent_key,
                    ", ".join(sorted(_comment_id(row.get("id")) for row in carries))))
         row = carries[0]
-        body = row.get("body")
-        body = jira_plan.body_of({"body": body}) if isinstance(body, dict) \
-            else _text(body)
-        kind = kind_of_body(body)
+        body = _body_of(row)
+        note = _note_of(body, intent_key)
+        kind = kind_of_body(note)
         if kind is None:
-            raise ifc.InterfaceRefused(
-                INTERFACE, "lookup_by_key", ifc.ADAPTER_UNKNOWN,
-                "the object carrying %s names no kind in its first token, so "
-                "what it is cannot be told" % intent_key)
-        return ifc.Found(key=intent_key, remote_id=_comment_id(row.get("id")),
-                         kind=kind,
-                         body_hash=hashlib.sha256(body.encode("utf-8")).hexdigest())
+            raise ifc.InterfaceRefused(INTERFACE, "lookup_by_key",
+                                       ifc.ADAPTER_UNKNOWN,
+                                       "the object carrying %s names no kind"
+                                       % intent_key)
+        remote_id = _comment_id(row.get("id"))
+        if kind == "transition":
+            key, state = _transition_of(note)
+            held = self.read_ticket(key)
+            if held.state != state:
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "lookup_by_key", ifc.ADAPTER_UNKNOWN,
+                    "the note for %s is on %s but the status is %r, not %r: begun, "
+                    "not done" % (intent_key, key, held.state, state))
+            return ifc.Found(key=intent_key, remote_id=remote_id, kind=kind,
+                             body_hash=_digest(body))
+        if kind == "field":
+            key, field = _field_of(note)
+            current = self.read_field(key, field)
+            return ifc.Found(key=intent_key, remote_id=remote_id, kind=kind,
+                             body_hash=_digest(current.value or ""))
+        return ifc.Found(key=intent_key, remote_id=remote_id, kind=kind,
+                         body_hash=_digest(body))
 
-    # -- writes ----------------------------------------------------------------
+    def read_settings(self):
+        try:
+            rows = _listing(self._transport.settings())
+        except Exception as exc:
+            raise _refused("read_settings", ifc.ADAPTER_UNKNOWN, exc) from None
+        if rows is None:
+            raise ifc.InterfaceRefused(INTERFACE, "read_settings",
+                                       ifc.ADAPTER_UNKNOWN,
+                                       "the settings answer is not a listing")
+        out = []
+        for row in rows:
+            if row.get("state") not in ifc.SETTING_STATES:
+                continue
+            out.append(ifc.SettingView(name=row.get("name") or "",
+                                       state=row["state"], value=row.get("value")))
+        return out
+
+    def _notes(self, key):
+        notes = []
+        for comment in self.read_comments(key):
+            body = comment.body or ""
+            note = _note_of(body, comment.key or "")
+            kind = kind_of_body(note)
+            if kind is None:
+                continue
+            notes.append({"id": comment.comment_id, "kind": kind, "note": note,
+                          "body": body, "text": _payload_after_key(body)})
+        return notes
+
+    # -- writes ---------------------------------------------------------------
     def comment(self, key, body, intent_key):
         self._require_write_args(key, intent_key)
         if not _text(body).strip():
             raise ifc.InterfaceRefused(INTERFACE, "comment",
                                        ifc.ARGUMENT_MISSING, "no comment body")
-        kind = kind_of_body(body)
-        if kind != "comment":
-            raise ifc.InterfaceRefused(
-                INTERFACE, "comment", ifc.ARGUMENT_MISSING,
-                "a comment posts its keyed note (%r), not the bare body"
-                % (comment_note(key, "")))
-        posted = _body_with_key(body, intent_key)
-        try:
-            answer = self._transport.comment(key, posted)
-        except Exception as exc:
-            raise ifc.InterfaceRefused(INTERFACE, "comment", ifc.ADAPTER_REFUSED,
-                                       "%s: %s" % (type(exc).__name__, exc)) \
-                from None
-        remote_id = _comment_id((answer or {}).get("id") if isinstance(answer, dict)
-                                else None)
-        return ifc.Delivery("read_back", key=intent_key, remote_id=remote_id,
-                            read_back=hashlib.sha256(
-                                posted.encode("utf-8")).hexdigest())
+        note = body if kind_of_body(body) else comment_note(key, body)
+        return self._post(key, note, intent_key, "comment")
 
     def transition(self, key, state, source_id, intent_key):
+        """The status first, the note after, then the state read back."""
         self._require_write_args(key, intent_key)
         if not _text(source_id).strip():
             raise ifc.InterfaceRefused(INTERFACE, "transition",
@@ -543,34 +602,95 @@ class JiraTrackerAdapter:
                 "%r is not a ticket state %s; nothing is written"
                 % (state, list(schema.TICKET_STATES)))
         note = transition_note(key, state, source_id)
-        body = _body_with_key(note, intent_key)
-        try:
-            answer = self._transport.comment(key, body)
-            self._transport.transition(key, state)
-        except Exception as exc:
-            raise _refused("transition", ifc.ADAPTER_REFUSED, exc, key) from None
-        remote_id = _comment_id((answer or {}).get("id") if isinstance(answer, dict)
-                                else None)
+        ticket = self.read_ticket(key)
+        moved = ticket.state == state
+        if not moved:
+            try:
+                self._transport.transition(key, state)
+            except Exception as exc:
+                raise _refused("transition", ifc.ADAPTER_REFUSED, exc, key) from None
+        existing = [one for one in self._notes(key)
+                    if one["kind"] == "transition" and one["note"] == note]
+        if existing:
+            remote_id = existing[-1]["id"]
+        else:
+            remote_id = self._post(key, note, intent_key, "transition").remote_id
+        held = self.read_ticket(key)
         return ifc.Delivery("read_back", key=intent_key, remote_id=remote_id,
-                            read_back=state)
+                            read_back=held.state,
+                            mismatch=None if held.state == state else
+                            "the platform answered and the state reads %r, not %r"
+                            % (held.state, state))
 
     def publish_plan(self, key, plan, expected_version, intent_key):
+        """Publish the plan into its home over the version that was read."""
         self._require_write_args(key, intent_key)
-        ticket = self.read_ticket(key)
-        if expected_version is not None and str(ticket.revision) != str(
-                expected_version):
+        if not _text(key).strip():
+            raise ifc.InterfaceRefused(INTERFACE, "publish_plan",
+                                       ifc.ARGUMENT_MISSING, "no ticket key")
+        if not _text(key).strip():
+            raise ifc.InterfaceRefused(INTERFACE, "publish_plan",
+                                       ifc.ARGUMENT_MISSING, "no ticket key")
+        if not isinstance(plan, ifc.PlanView):
+            raise ifc.InterfaceRefused(INTERFACE, "publish_plan",
+                                       ifc.ARGUMENT_MISSING, "a PlanView is required")
+        current = self.read_plan(key)
+        if expected_version is None or str(expected_version) != current.version:
             raise ifc.InterfaceRefused(INTERFACE, "publish_plan",
                                        ifc.VERSION_CONFLICT,
-                                       "the tracker is at %s" % ticket.revision)
-        body = _body_with_key(plan_note(key, plan.digest or ""), intent_key)
+                                       "the home of %s is at version %s, not %s"
+                                       % (key, current.version, expected_version))
+        posted = self._post(key, plan_note(key, plan.digest or ""), intent_key,
+                            "publish_plan")
+        written = self.read_plan(key)
+        if not written.digest and plan.digest:
+            raise ifc.InterfaceRefused(INTERFACE, "publish_plan", ifc.ADAPTER_UNKNOWN,
+                                       "the plan does not read back on %s" % key)
+        return ifc.Delivery("read_back", key=intent_key, remote_id=posted.remote_id,
+                            read_back=written.digest,
+                            mismatch=None if written.digest == plan.digest else
+                            "the plan reads back digest %r" % written.digest)
+
+    def set_field(self, key, field, value, expected_version, intent_key):
+        """Write one field over the version read; the key is a note after it."""
+        self._require_write_args(key, intent_key)
+        for name, item in (("field", field), ("value", value)):
+            if not _text(item).strip():
+                raise ifc.InterfaceRefused(INTERFACE, "set_field",
+                                           ifc.ARGUMENT_MISSING, "no %s given" % name)
+        seed = self.contract_seed()
+        if seed.get("unwritable_field") == field:
+            raise ifc.InterfaceRefused(INTERFACE, "set_field", ifc.ADAPTER_REFUSED,
+                                       "the field %r is one this adapter will not "
+                                       "write" % (field,))
+        before = self.read_field(key, field)
+        if str(expected_version) != before.version:
+            raise ifc.InterfaceRefused(INTERFACE, "set_field", ifc.VERSION_CONFLICT,
+                                       "the field %r on %s is at another version"
+                                       % (field, key))
+        note = field_note(key, field, value)
+        spent = [one for one in self._notes(key)
+                 if one["kind"] == "field" and one["note"] == note]
+        if spent:
+            return ifc.Delivery("read_back", key=intent_key,
+                                remote_id=spent[-1]["id"], read_back=value)
+        for row in _listing(self._transport.search(intent_key)) or ():
+            if intent_key_in(_body_of(row)) == intent_key:
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "set_field", ifc.DUPLICATE_EVENT,
+                    "%s was spent on another write" % intent_key)
         try:
-            answer = self._transport.comment(key, body)
+            self._transport.set_field(key, field, value)
         except Exception as exc:
-            raise _refused("publish_plan", ifc.ADAPTER_REFUSED, exc, key) from None
-        remote_id = _comment_id((answer or {}).get("id") if isinstance(answer, dict)
-                                else None)
-        return ifc.Delivery("read_back", key=intent_key, remote_id=remote_id,
-                            read_back=plan.digest)
+            raise _refused("set_field", ifc.ADAPTER_REFUSED, exc, key) from None
+        posted = self._post(key, note, intent_key, "field")
+        now = self.read_field(key, field)
+        if now.value != value:
+            raise ifc.InterfaceRefused(INTERFACE, "set_field", ifc.ADAPTER_UNKNOWN,
+                                       "the field %r on %s reads back %r"
+                                       % (field, key, now.value))
+        return ifc.Delivery("read_back", key=intent_key,
+                            remote_id=posted.remote_id, read_back=now.value)
 
     def validate_delivery(self, key, expected):
         if not _text(key).strip() or expected is None:
@@ -585,64 +705,19 @@ class JiraTrackerAdapter:
                                        "the read-back is not this delivery")
         return expected
 
-    def set_field(self, key, field, value, intent_key):
-        """Write one named field and read it back; the key makes it idempotent."""
-        self._require_write_args(key, intent_key)
-        for name, item in (("field", field), ("value", value)):
-            if not isinstance(item, str) or not item.strip():
-                raise ifc.InterfaceRefused(INTERFACE, "set_field",
-                                           ifc.ARGUMENT_MISSING,
-                                           "no %s given" % name)
+    def _post(self, key, note, intent_key, kind):
+        if kind_of_body(note) is None:
+            raise ifc.InterfaceRefused(INTERFACE, kind, ifc.ARGUMENT_MISSING,
+                                       "a note names its kind in its first token")
+        body = _body_with_key(note, intent_key)
         try:
-            found = self.lookup_by_key(intent_key)
-        except ifc.InterfaceRefused as exc:
-            if exc.code != ifc.KEY_LOOKUP_MISSING:
-                raise
-            found = None
-        if found is not None:
-            return ifc.Delivery("read_back", key=intent_key,
-                                remote_id=found.remote_id,
-                                read_back=found.body_hash)
-        note = field_note(key, field, value)
-        posted = _body_with_key(note, intent_key)
-        try:
-            answer = self._transport.set_field(key, field, value)
-            self._transport.comment(key, posted)
+            answer = self._transport.comment(key, body)
         except Exception as exc:
-            raise _refused("set_field", ifc.ADAPTER_REFUSED, exc, key) from None
-        held = answer.get(field) if isinstance(answer, dict) else None
-        if held is not None and held != value:
-            raise ifc.InterfaceRefused(
-                INTERFACE, "set_field", ifc.ADAPTER_UNKNOWN,
-                "the field read back %r, not the value written, on %s"
-                % (held, key))
+            raise _refused(kind, ifc.ADAPTER_REFUSED, exc, key) from None
         return ifc.Delivery("read_back", key=intent_key,
                             remote_id=_comment_id((answer or {}).get("id")
-                                                  if isinstance(answer, dict)
-                                                  else None),
-                            read_back=value)
-
-    def read_settings(self):
-        """The tracker conditions, as the tracker states them (CFG-2, MRG-4)."""
-        try:
-            rows = self._transport.settings()
-        except Exception as exc:
-            raise _refused("read_settings", ifc.ADAPTER_UNKNOWN, exc) from None
-        if not isinstance(rows, list):
-            raise ifc.InterfaceRefused(INTERFACE, "read_settings",
-                                       ifc.ADAPTER_UNKNOWN,
-                                       "the settings answer is not a list")
-        out = []
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            state = row.get("state")
-            if state not in schema.SETTING_STATES:
-                continue
-            out.append(ifc.SettingView(name=row.get("name") or "",
-                                       state=state,
-                                       value=row.get("value")))
-        return out
+                                                  if isinstance(answer, dict) else None),
+                            read_back=_digest(body))
 
     @staticmethod
     def _require_write_args(key, intent_key):
@@ -650,30 +725,91 @@ class JiraTrackerAdapter:
             raise ifc.InterfaceRefused(INTERFACE, "write", ifc.ARGUMENT_MISSING,
                                        "no ticket key")
         if not _text(intent_key).strip():
-            raise ifc.InterfaceRefused(INTERFACE, "write",
-                                       ifc.INTENT_KEY_REQUIRED,
+            raise ifc.InterfaceRefused(INTERFACE, "write", ifc.INTENT_KEY_REQUIRED,
                                        "a write carries bvh:<intent id> (LED-4)")
 
 
+def _description_text(value):
+    if value is None:
+        return ""
+    try:
+        return tracker_text.flatten(value)
+    except tracker_text.UnreadableText as exc:
+        raise ifc.InterfaceRefused(
+            INTERFACE, "read_ticket", ifc.ADAPTER_UNKNOWN,
+            "the text holds a node that cannot be read (%s)" % exc.node_type) \
+            from None
+
+
+def _body_of(row):
+    body = row.get("body")
+    if isinstance(body, dict):
+        body = jira_plan.body_of({"body": body})
+    return body if isinstance(body, str) else ""
+
+
+def _note_of(body, intent_key):
+    lines = (body or "").splitlines()
+    if lines and intent_key and lines[-1].strip() == intent_key:
+        lines = lines[:-1]
+    return "\n".join(lines)
+
+
+def _payload_after_key(body):
+    lines = (body or "").splitlines()
+    if lines and lines[-1].strip().startswith(INTENT_PREFIX):
+        lines = lines[:-1]
+    return "\n".join(lines[1:])
+
+
+def _plan_digest(note):
+    head = (note or "").splitlines()[0] if (note or "").strip() else ""
+    rest = head.split(":", 1)[1].strip() if ":" in head else ""
+    return rest.split(" ", 1)[1].strip() if " " in rest else ""
+
+
+def _transition_of(note):
+    head = note.splitlines()[0]
+    try:
+        rest = head.split(":", 1)[1].strip()
+        key, state = rest.split("->", 1)
+    except (IndexError, ValueError):
+        raise ifc.InterfaceRefused(INTERFACE, "lookup_by_key", ifc.ADAPTER_UNKNOWN,
+                                   "a transition note does not name its ticket and "
+                                   "state") from None
+    return key.strip(), state.split("(", 1)[0].strip()
+
+
+def _field_of(note):
+    head = note.splitlines()[0]
+    try:
+        rest = head.split(":", 1)[1].strip()
+        key, pair = rest.split(" ", 1)
+        field, _value = pair.split("=", 1)
+    except (IndexError, ValueError):
+        raise ifc.InterfaceRefused(INTERFACE, "lookup_by_key", ifc.ADAPTER_UNKNOWN,
+                                   "a field note does not name its ticket and field") \
+            from None
+    return key.strip(), field.strip()
+
+
 def _body_with_key(body, key):
-    """The body `core/remote_writes.py` hashes: the note, then the key."""
     body = body or ""
     return body.rstrip("\n") + ("\n" if body.strip() else "") + key
 
 
 def run_scene(scene):
-    """One offline scene through the adapter; return what it answered."""
     saved = os.environ.get(selftest_gate.ENV)
     os.environ[selftest_gate.ENV] = _SELFTEST_TOKEN
     try:
-        transport = SceneTransport(dict(scene.get("tracker") or {}))
+        transport = SceneTransport(dict(scene.get("tracker") or scene))
         adapter = JiraTrackerAdapter(transport=transport)
         case = scene.get("case") or "view"
         key = scene.get("key") or "PROJ-7"
         if case == "view":
             ticket = adapter.read_ticket(key)
             return {"case": case, "key": ticket.key, "state": ticket.state,
-                    "digest": ticket.plan_digest}
+                    "dependencies": list(ticket.dependencies)}
         if case == "transition":
             delivery = adapter.transition(
                 key, scene.get("state") or "DONE",
@@ -710,6 +846,9 @@ def main(argv=None):
     except ifc.InterfaceRefused as exc:
         print(json.dumps({"code": exc.code, "detail": exc.detail}))
         return 1
+    except Exception as exc:
+        print(json.dumps({"code": "scene_refused", "detail": type(exc).__name__}))
+        return 2
     print(json.dumps(result, sort_keys=True))
     return 0
 
