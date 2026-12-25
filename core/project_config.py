@@ -61,7 +61,11 @@ INTERFACE = "ProjectConfig"
 CONTROLS = ("ctl-cfg-1-project-config",)
 
 TOP_KEYS = ("schema", "project_id", "tracker", "code", "selection", "plan_home",
-            "verification", "publish", "settings", "policy", "data_policy")
+            "verification", "publish", "settings", "policy", "data_policy",
+            "owner_shell", "agent_tools", "owner_only_steps")
+#: What the ask filter (S9) reads: the shell the owner types in, what the agent
+#: can do itself, and the steps only the owner can take. All optional.
+OWNER_SHELLS = ("powershell", "cmd")
 TRACKER_KEYS = ("kind", "url", "project", "statuses", "blocks_link",
                 "blocker_wait")
 CODE_KEYS = ("host", "repo", "default_branch")
@@ -716,6 +720,12 @@ def validate(config):
     publish = _publish(config)
     settings = _settings(config)
     policy = _policy(config, verification, stated_verification)
+
+    if "owner_shell" in config and config["owner_shell"] not in OWNER_SHELLS:
+        _shape("owner_shell", "must be one of %s" % (sorted(OWNER_SHELLS),))
+    for name in ("agent_tools", "owner_only_steps"):
+        if name in config:
+            _text_list(config[name], name, allow_empty=True)
 
     if "data_policy" not in config:
         _shape("data_policy", "required (CFG-1, STO-7)")

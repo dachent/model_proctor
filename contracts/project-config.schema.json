@@ -356,6 +356,30 @@
         }
       },
       "description": "Validated by interfaces.validate_data_policy, which is scan_engine.validate_policy: one validator for the config and every outbound write."
+    },
+    "owner_shell": {
+      "type": "string",
+      "enum": [
+        "powershell",
+        "cmd"
+      ],
+      "description": "The shell an owner command is written for (the ask filter)."
+    },
+    "agent_tools": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Tools the agent holds: a step one of them can do is never asked of the owner."
+    },
+    "owner_only_steps": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Steps only the owner can take. Adds to the owner's fixed mandate, never narrows it."
     }
   }
 }

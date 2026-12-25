@@ -71,7 +71,7 @@ KEEP_TRASH_DAYS = 14
 CONFIG_REQUIRED = ("db", "spool", "state", "custody", "gov", "manifest",
                    "authorized", "adapters")
 CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
-                   "instance_id", "host_pages", "installed", "roster",
+                   "bar", "instance_id", "host_pages", "installed", "roster",
                    "seats", "lock", "fake_host", "fake_tracker",
                    "heartbeat_ticket", "retry", "host_ttl_seconds")
 ERROR_ALREADY_EXISTS = 183
@@ -441,6 +441,7 @@ class Governor:
         seen.extend(report.dispatch.pop("_conditions", []))
         seen.extend(report.conditions_seen)
         seen.extend(self._conditions_seen)
+        report.bar = self._bar(report)
         report.sweep = self._sweep()
         report.sessions = self._sessions(report)
         report.asks = self._asks(report)
@@ -552,6 +553,51 @@ class Governor:
             return answer
         report.named.append(answer.as_dict())
         return {"made": [], "waiting": [], "code": answer.code}
+
+    def _bar(self, report):
+        """The bar's seam (S5): the drift read and one decide per open PR.
+
+        The hook is whatever `gov.register("bar", ...)` holds — S7a builds none,
+        and a governor whose config names a bar block installs one at start
+        (`gov/bar_hook.py`). A hook that raises is this tick's named failure and
+        nothing of the bar is claimed.
+        """
+        import gov
+        call = None
+        if self.config.get("bar"):
+            import bar_hook
+            hook = bar_hook.build(self.config, host=self.code_host,
+                                  writer=self.writer(), state_root=self.state,
+                                  gate=self.gate(), page=self._bar_page(),
+                                  posted=self._bar_posted(),
+                                  conn=self._store().connection(),
+                                  ledger=self._ledger)
+            if hook is not None:
+                gov.register("bar", hook.tick)
+                call = hook.tick
+        if call is None:
+            return {"state": "absent"}
+        out = call(self, report, now=report.at)
+        return out if isinstance(out, dict) else {"state": "called"}
+
+    def _bar_page(self):
+        """The governor's own page path: one comment per condition, read back."""
+        if not self.page_ticket:
+            return None
+
+        def page(reason, key):
+            return pages.page(self._store(), self._store().connection(),
+                              self.writer(), self.tracker,
+                              ticket=self.page_ticket, key=key,
+                              code=reason.code, text=reason.text(),
+                              state_root=self.state)
+        return page
+
+    def _bar_posted(self):
+        def posted(key):
+            return pages.posted(self._store().connection(),
+                                "page:%s" % key) is not None
+        return posted
 
     def _sweep(self):
         try:

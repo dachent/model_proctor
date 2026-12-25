@@ -59,7 +59,7 @@ CONTROLS = (
     "ctl-1-seed-code-missing",
     "ctl-1-inert-unfrozen",
     "ctl-1-inert-stale",
-    "ctl-1-freeze-unreadable",
+    "ctl-1-only-unknown", "ctl-1-freeze-unreadable",
 )
 
 FREEZE_SCHEMA = "bvh.inert-freeze/1"
@@ -428,6 +428,10 @@ def run(root, registry=None, freeze=None, workdir=None, run_at_tests=True,
         raise SeedRefused("seed_runner_recursion",
                           "a seed runner inside a seed runner would run its own "
                           "acceptance tests again")
+    unknown = sorted(set(only or ()) - {entry.id for entry in entries})
+    if unknown:
+        # zero controls run is never a pass
+        raise SeedRefused("control_unknown", ", ".join(unknown))
     report = RunReport(frozen=frozen, freeze_path=freeze_file,
                        registry_path=registry_file)
     keep = workdir is not None

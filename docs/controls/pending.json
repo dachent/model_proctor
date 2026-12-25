@@ -3203,84 +3203,6 @@
       }
     },
     {
-      "id": "ctl-pln-4-assignment-refusals",
-      "requirement": "PLN-4",
-      "module": "core/assignment.py",
-      "owner_step": "S-PLN",
-      "codes": [
-        "argument_missing",
-        "adapter_unknown",
-        "adapter_refused",
-        "policy_refused",
-        "schema_refused",
-        "grant_missing",
-        "grant_expired",
-        "version_conflict",
-        "duplicate_event"
-      ],
-      "acceptance_test": "core/tests/test_assignment.py::Use::test_a_verified_that_nobody_made_is_refused",
-      "reason": "plan 4.3 S-PLN (PLN-4): the field write, the verification and the one use refuse these codes through core/assignment.py; the module's live control covers the replay and the overwrite, and these codes are the rest of its refusals"
-    },
-    {
-      "id": "ctl-cfg-2-preflight-refusals",
-      "requirement": "CFG-2",
-      "module": "core/settings_preflight.py",
-      "owner_step": "S-PLN",
-      "codes": [
-        "argument_missing",
-        "schema_refused",
-        "policy_refused",
-        "adapter_unknown",
-        "stale_revision"
-      ],
-      "acceptance_test": "core/tests/test_settings_preflight.py::Mandatory::test_absent",
-      "reason": "plan 4.3 S-PLN (CFG-2): the preflight refuses these codes through core/settings_preflight.py; the live control covers the missing setting on a release ref, and these are the rest of its refusals"
-    },
-    {
-      "id": "ctl-pln-plan-home",
-      "requirement": "PLN-1",
-      "module": "core/plan_home.py",
-      "owner_step": "S-PLN",
-      "codes": [
-        "plan_home_refused",
-        "plan_not_actionable",
-        "plan_unknown",
-        "argument_missing",
-        "schema_refused"
-      ],
-      "acceptance_test": "core/tests/test_plan_home.py::Read::test_an_unattributed_plan_is_refused_where_authors_are_named",
-      "reason": "plan 4.3 S-PLN: the plan home is a library the governor calls; its refusals are the codes the row names, and one owner line endorses a stranger text (L6 ruling)"
-    },
-    {
-      "id": "ctl-pln-plan-publish",
-      "requirement": "PLN-3",
-      "module": "core/plan_publish.py",
-      "owner_step": "S-PLN",
-      "codes": [
-        "plan_publish_refused",
-        "key_lookup_missing",
-        "version_conflict",
-        "argument_missing",
-        "schema_refused"
-      ],
-      "acceptance_test": "core/tests/test_plan_publish.py::Dispatch::test_a_plan_without_a_current_event_is_not_dispatchable",
-      "reason": "plan 4.3 S-PLN: the publish is a library over RemoteWriter (kind plan_publish); its refusals are the codes the row names"
-    },
-    {
-      "id": "ctl-pln-plan-watch",
-      "requirement": "PLN-5",
-      "module": "core/plan_watch.py",
-      "owner_step": "S-PLN",
-      "codes": [
-        "plan_watch_refused",
-        "plan_pause_owner_only",
-        "argument_missing",
-        "schema_refused"
-      ],
-      "acceptance_test": "core/tests/test_plan_watch.py::Resume::test_a_pause_ends_only_by_the_owners_act",
-      "reason": "plan 4.3 S-PLN: the watch and resume are a library the governor calls; resume reads the home and accepts only the owner line for its digest (L2)"
-    },
-    {
       "id": "ctl-s10-a-launch-gate-run-1",
       "requirement": "RUN-1",
       "module": "packages/arguspilot/launch_gate.py",
@@ -3734,6 +3656,84 @@
         "incomplete_is_no_verdict"
       ],
       "reason": "the verdict reader answers over a control.db read through the ledger; no seed's files can build the store it refuses from, and the refusals are the words the row names"
+    },
+    {
+      "id": "ctl-pln-4-assignment-refusals",
+      "requirement": "PLN-4",
+      "module": "core/assignment.py",
+      "owner_step": "S-PLN",
+      "codes": [
+        "argument_missing",
+        "adapter_unknown",
+        "adapter_refused",
+        "policy_refused",
+        "schema_refused",
+        "grant_missing",
+        "grant_expired",
+        "version_conflict",
+        "duplicate_event"
+      ],
+      "acceptance_test": "core/tests/test_assignment.py::Use::test_a_verified_that_nobody_made_is_refused",
+      "reason": "plan 4.3 S-PLN (PLN-4): the field write, the verification and the one use refuse these codes through core/assignment.py; the module's live control covers the replay and the overwrite, and these codes are the rest of its refusals"
+    },
+    {
+      "id": "ctl-cfg-2-preflight-refusals",
+      "requirement": "CFG-2",
+      "module": "core/settings_preflight.py",
+      "owner_step": "S-PLN",
+      "codes": [
+        "argument_missing",
+        "schema_refused",
+        "policy_refused",
+        "adapter_unknown",
+        "stale_revision"
+      ],
+      "acceptance_test": "core/tests/test_settings_preflight.py::Mandatory::test_absent",
+      "reason": "plan 4.3 S-PLN (CFG-2): the preflight refuses these codes through core/settings_preflight.py; the live control covers the missing setting on a release ref, and these are the rest of its refusals"
+    },
+    {
+      "id": "ctl-pln-plan-home",
+      "requirement": "PLN-1",
+      "module": "core/plan_home.py",
+      "owner_step": "S-PLN",
+      "codes": [
+        "plan_home_refused",
+        "plan_not_actionable",
+        "plan_unknown",
+        "argument_missing",
+        "schema_refused"
+      ],
+      "acceptance_test": "core/tests/test_plan_home.py::Read::test_an_unattributed_plan_is_refused_where_authors_are_named",
+      "reason": "plan 4.3 S-PLN: the plan home is a library the governor calls; its refusals are the codes the row names, and one owner line endorses a stranger text (L6 ruling)"
+    },
+    {
+      "id": "ctl-pln-plan-publish",
+      "requirement": "PLN-3",
+      "module": "core/plan_publish.py",
+      "owner_step": "S-PLN",
+      "codes": [
+        "plan_publish_refused",
+        "key_lookup_missing",
+        "version_conflict",
+        "argument_missing",
+        "schema_refused"
+      ],
+      "acceptance_test": "core/tests/test_plan_publish.py::Dispatch::test_a_plan_without_a_current_event_is_not_dispatchable",
+      "reason": "plan 4.3 S-PLN: the publish is a library over RemoteWriter (kind plan_publish); its refusals are the codes the row names"
+    },
+    {
+      "id": "ctl-pln-plan-watch",
+      "requirement": "PLN-5",
+      "module": "core/plan_watch.py",
+      "owner_step": "S-PLN",
+      "codes": [
+        "plan_watch_refused",
+        "plan_pause_owner_only",
+        "argument_missing",
+        "schema_refused"
+      ],
+      "acceptance_test": "core/tests/test_plan_watch.py::Resume::test_a_pause_ends_only_by_the_owners_act",
+      "reason": "plan 4.3 S-PLN: the watch and resume are a library the governor calls; resume reads the home and accepts only the owner line for its digest (L2)"
     },
     {
       "id": "ctl-s11-sprint-manifest-codes",

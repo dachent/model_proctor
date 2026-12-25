@@ -1,0 +1,355 @@
+#!/usr/bin/env python3
+"""P3 (S5): the approval — look first, write once, re-read, revoke on a move.
+
+The write goes through `core/remote_writes.RemoteWriter` (one lease, one
+attempt, one lookup, one row): there is no second writer, and the tests show the
+three moments the plan names — a push between the read and the approval, one
+between the approval and the re-read, and a reply lost after the host was
+entered. The bar's reason and the host's answer are asserted apart.
+
+Run: python -m unittest discover -s packages/arguspilot/tests -v
+"""
+import importlib.util
+import json
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from _support import PKG, REPO_ROOT
+
+sys.path.insert(0, str(REPO_ROOT / "core"))
+sys.path.insert(0, str(PKG))
+sys.path.insert(0, str(PKG / "bar"))
+
+import interfaces as ifc  # noqa: E402
+import outbound_gate  # noqa: E402
+import remote_writes  # noqa: E402
+import state_schema as schema  # noqa: E402
+import lease_store as leases_module  # noqa: E402
+import approval  # noqa: E402
+import evaluator  # noqa: E402
+import evidence  # noqa: E402
+import inventory  # noqa: E402
+import suite  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location(
+    "s5_fake_code_host2",
+    REPO_ROOT / "core" / "tests" / "fakes" / "fake_code_host.py")
+fake = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(fake)
+
+POLICY = {"scan": "secret-engine/v1", "fail_closed": True}
+LANE = "s5/bar"
+HEAD = fake.HEAD_SHA
+BASE = fake.BASE_SHA
+
+
+def _template():
+    """One migrated store per process; a test copies it instead of building it."""
+    if not getattr(_template, "root", None):
+        root = Path(tempfile.mkdtemp(prefix="bvh-s5-store-"))
+        (root / "incidents.json").write_text(
+            json.dumps({"schema": "bvh.incidents/v1", "incidents": []}),
+            encoding="utf-8")
+        conn = schema.open_control(root / "control.db", create=True)
+        import incidents_migrate
+        incidents_migrate.import_json(conn)
+        conn.close()
+        _template.root = root
+    return _template.root
+
+
+class Reader:
+    """The fake host plus the readers `bar.decide` needs and the fake lacks."""
+
+    def __init__(self, host):
+        object.__setattr__(self, "_host", host)
+
+    def __getattr__(self, name):
+        return getattr(object.__getattribute__(self, "_host"), name)
+
+    def approvals_at(self, number, head):
+        out = []
+        for approved_head, accounts in (self._host.approvals.get(number) or {}).items():
+            for account in accounts:
+                out.append((type("A", (), {"id": account})(), approved_head))
+        if not out:
+            for account in (self._host.prs[number].approvals or ()):
+                out.append((type("A", (), {"id": account})(), head))
+        return tuple(out)
+
+    def changed_paths(self, base, head):
+        return ()
+
+    def commit_message(self, sha):
+        return "a change"
+
+    def pr_text(self, number):
+        return ("a change", "")
+
+
+class Bed:
+    """A host, a writer and a read, assembled the way the governor assembles them."""
+
+    def __init__(self, test):
+        self.root = Path(tempfile.mkdtemp(prefix="bvh-s5-"))
+        test.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        origin = _template()
+        for name in ("control.db", "control.db-wal", "control.db-shm",
+                     "incidents.json"):
+            if (origin / name).exists():
+                shutil.copyfile(str(origin / name), str(self.root / name))
+        self.host = fake.FakeCodeHost()
+        for _path, _text in suite.files_for(("suites", "registry")).items():
+            self.host.blobs[(BASE, _path)] = _text.encode("utf-8")
+        self.host.runs = {"run-b": ifc.RunView(
+            "run-b", HEAD, "success",
+            jobs=("suites:success", "registry:success"),
+            started_at="2026-12-24T11:00:00Z")}
+        # the repo's rule as the host states it: one approval of the integration ref
+        self.host.settings[fake.BASE_REF]["required_approvals"] = (
+            "present", "required: 1")
+        self.host.refs["topic"] = HEAD
+        self.number = self.host.open_pr("topic", fake.BASE_REF, "a change",
+                                        "body", "bvh:test")
+        self.db = self.root / "control.db"
+        self.conn = schema.open_control(self.db, create=False)
+        self.gate = outbound_gate.OutboundGate(conn=self.conn, lane=LANE,
+                                               policy=POLICY)
+        self.reader = Reader(self.host)
+        self.leases = leases_module.LeaseStore(self.db)
+        self.writer = remote_writes.RemoteWriter(
+            self.db, lane=LANE, policy=POLICY, repo=fake.REPO,
+            settle_seconds=30, clock=time.time, sleep=lambda seconds: None,
+            lease_store=self.leases)
+        self.gated = self.gate.gated_code_host(self.host)
+        test.addCleanup(self.close)
+        self.outcome = self.root / approval.OUTCOME_NAME
+
+    def close(self):
+        for handle in (self.writer, self.leases, self.conn):
+            try:
+                handle.close()
+            except Exception:
+                pass
+
+    def read(self):
+        return read_of(self.reader)
+
+    def verdict(self, read=None):
+        read = read or self.read()
+        return evaluator.evaluate(read, {
+            "inventory": inventory.read(self.host, fake.BASE_REF),
+            "agent_accounts": ("agent-bot",),
+            "owner_accounts": ("owner-acct",),
+            "governor_accounts": ("governor",),
+            "accounts_given": True, "contains": True,
+            "diff_paths": tuple(), "texts": (),
+            "receipts": (), "check_authors": {}, "rulings": ()})
+
+    def lines(self):
+        if not self.outcome.exists():
+            return []
+        return [json.loads(line) for line in
+                self.outcome.read_text(encoding="utf-8").splitlines() if line]
+
+
+def read_of(host):
+    return evidence.read(host, 1)
+
+
+def approve(bed, read=None, verdict=None, findings=()):
+    read = read or bed.read()
+    verdict = verdict or bed.verdict(read)
+    if findings:
+        approval.post_findings(bed.gated, read.pr, findings, writer=bed.writer)
+    return approval.approve_one(bed.gated, read, verdict, writer=bed.writer,
+                                outcome_path=bed.outcome, settle=30)
+
+
+def approvals_of(host, number):
+    return host.approvals.get(number, {})
+
+
+class Approved(unittest.TestCase):
+    def test_a_green_head_is_approved_once_and_recorded_apart(self):
+        bed = Bed(self)
+        one = approve(bed)
+        self.assertEqual(one.state, "approved", one.as_dict())
+        self.assertEqual(sorted(one.host["approvals"]), ["governor"])
+        self.assertEqual([a for a in approvals_of(bed.host, bed.number).values()],
+                         [["governor"]])
+        line = bed.lines()[0]
+        self.assertEqual(line["state"], "approved")
+        self.assertEqual(line["reasons"], [])
+        self.assertEqual(line["host"]["approvals"], ["governor"])
+
+    def test_a_refused_verdict_writes_nothing_and_keeps_its_reasons(self):
+        bed = Bed(self)
+        read = bed.read()
+        verdict = evaluator.evaluate(read, {
+            "inventory": inventory.Inventory((), "3.10", "base"),
+            "governor_accounts": ("governor",)})
+        one = approval.approve_one(bed.gated, read, verdict, writer=bed.writer,
+                                   outcome_path=bed.outcome, settle=30)
+        self.assertEqual(one.state, "refused")
+        self.assertIn("inventory_empty", one.codes)
+        self.assertEqual(bed.host.approvals, {})
+        self.assertFalse(one.wrote)
+
+    def test_no_writer_is_its_own_refusal(self):
+        bed = Bed(self)
+        one = approval.approve_one(bed.gated, bed.read(), bed.verdict())
+        self.assertEqual(one.state, "refused")
+        self.assertEqual(one.codes, ["approval_refused"])
+        self.assertEqual(bed.host.approvals, {})
+
+
+class Once(unittest.TestCase):
+    def test_a_second_call_for_the_same_head_writes_nothing(self):
+        bed = Bed(self)
+        approved = []
+        original = bed.host.approve
+
+        def counted(number, expected_head, intent_key):
+            approved.append(expected_head)
+            return original(number, expected_head, intent_key)
+
+        bed.host.approve = counted
+        one = approve(bed)
+        again = approve(bed)
+        self.assertEqual(one.state, "approved")
+        self.assertEqual(again.state, "already")
+        self.assertEqual(len(approved), 1)
+        self.assertEqual([a for a in approvals_of(bed.host, bed.number).values()],
+                         [["governor"]])
+
+    def test_a_lost_reply_is_settled_by_the_look_up_not_a_second_write(self):
+        bed = Bed(self)
+        entered = []
+        original = bed.host.approve
+
+        def lost(number, expected_head, intent_key):
+            entered.append(expected_head)
+            original(number, expected_head, intent_key)
+            raise ifc.InterfaceRefused("CodeHost", "approve",
+                                       ifc.ADAPTER_UNKNOWN, "reply lost")
+
+        bed.host.approve = lost
+        one = approve(bed)
+        self.assertEqual(len(entered), 1)
+        self.assertEqual(one.state, "approved", one.as_dict())
+        again = approve(bed)
+        self.assertEqual(again.state, "already")
+        self.assertEqual(len(entered), 1)
+        self.assertEqual([a for a in approvals_of(bed.host, bed.number).values()],
+                         [["governor"]])
+
+    def test_a_failed_look_up_is_unknown_and_writes_nothing(self):
+        bed = Bed(self)
+        calls = []
+        original = bed.host.approve
+        bed.host.approve = lambda *a, **k: calls.append(a) or original(*a, **k)
+
+        def blind(key):
+            raise ifc.InterfaceRefused("CodeHost", "lookup_by_key",
+                                       ifc.ADAPTER_UNKNOWN, key)
+
+        bed.host.lookup_by_key = blind
+        one = approval.approve_one(bed.gated, bed.read(), bed.verdict(),
+                                   writer=bed.writer, outcome_path=bed.outcome,
+                                   settle=30)
+        self.assertEqual(one.state, "unknown")
+        self.assertEqual(one.codes, ["adapter_unknown"])
+        self.assertEqual(calls, [])
+        self.assertEqual(bed.host.approvals, {})
+
+
+class Windows(unittest.TestCase):
+    def test_a_push_between_the_read_and_the_approval_leaves_no_approval(self):
+        bed = Bed(self)
+        read = bed.read()
+        verdict = bed.verdict(read)
+        moved = fake.sha_of("a third commit")
+        bed.host.shas.add(moved)
+        bed.host.parents[moved] = (HEAD,)
+        bed.host.trees[moved] = "tree-moved"
+        bed.host.refs["topic"] = moved
+        one = approval.approve_one(bed.gated, read, verdict, writer=bed.writer,
+                                   outcome_path=bed.outcome, settle=30)
+        self.assertEqual(one.state, "unknown", one.as_dict())
+        self.assertNotIn("approved", [a for values in bed.host.approvals.values()
+                                      for a in values])
+
+    def test_a_push_between_the_approval_and_the_re_read_is_revoked(self):
+        bed = Bed(self)
+        read = bed.read()
+        verdict = bed.verdict(read)
+        moved = fake.sha_of("a commit after the approval")
+        bed.host.shas.add(moved)
+        bed.host.parents[moved] = (HEAD,)
+        bed.host.trees[moved] = "tree-moved"
+        original = bed.host.approve
+        original_state = bed.host.pr_state
+
+        def then_push(number, expected_head, intent_key):
+            delivery = original(number, expected_head, intent_key)
+            bed.host.refs["topic"] = moved
+            bed.host.pr_state = lambda n: ifc.PrView(
+                fake.REPO, n, "topic", moved, fake.BASE_REF, BASE, "agent-bot",
+                "open", True, None, (), ())
+            return delivery
+
+        bed.host.approve = then_push
+        one = approval.approve_one(bed.gated, read, verdict, writer=bed.writer,
+                                   outcome_path=bed.outcome, settle=30)
+        self.assertEqual(one.state, "revoked", one.as_dict())
+        self.assertEqual(one.codes, ["push_in_window"])
+        self.assertEqual(bed.host.approvals, {})
+
+    def test_a_base_move_revokes_through_the_same_call(self):
+        bed = Bed(self)
+        approve(bed)
+        one = approval.revoke(bed.gated, bed.number, HEAD, reason=(
+            __import__("refusal").make("base_moved", fake.BASE_REF, "the base moved")))
+        self.assertEqual(one.state, "revoked")
+        self.assertEqual(bed.host.approvals, {})
+
+
+class Findings(unittest.TestCase):
+    def test_a_finding_is_listed_and_holds_nothing(self):
+        bed = Bed(self)
+        read = bed.read()
+        verdict = bed.verdict(read)
+        self.assertTrue(verdict.approved, verdict.text())
+        listed = approval.post_findings(bed.gated, read.pr,
+                                        ["one open finding, no failing test"],
+                                        writer=bed.writer)
+        self.assertEqual(listed.state, "approved", listed.as_dict())
+        one = approval.approve_one(bed.gated, read, verdict, writer=bed.writer,
+                                   outcome_path=bed.outcome, settle=30)
+        self.assertTrue(one.state, "approved")
+        names = [entry[1] for entry in bed.host.checks]
+        self.assertIn(approval.FINDINGS_CHECK, names)
+
+    def test_a_council_pass_on_a_red_pr_gives_nothing(self):
+        # There is no input a council verdict could arrive through: the verdict
+        # is computed from the read alone, and the read is red.
+        bed = Bed(self)
+        bed.host.runs = {"run-b": ifc.RunView(
+            "run-b", HEAD, "failure", jobs=("suites:failure",),
+            started_at="2026-12-24T11:00:00Z")}
+        verdict = bed.verdict()
+        self.assertFalse(verdict.approved)
+        one = approval.approve_one(bed.gated, bed.read(), verdict,
+                                   writer=bed.writer, outcome_path=bed.outcome,
+                                   settle=30)
+        self.assertEqual(one.state, "refused")
+        self.assertEqual(bed.host.approvals, {})
+
+
+if __name__ == "__main__":
+    unittest.main()
