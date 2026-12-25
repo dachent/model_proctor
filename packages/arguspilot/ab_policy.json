@@ -1,0 +1,8 @@
+{
+  "schema": "bvh.ab.policy/1",
+  "note": "Shipped defaults for every project's A/B (AB-1: standard procedure, the config may tighten and never disable; validation refuses a loosening and an unknown key at any depth). Every key here has an effect in packages/arguspilot/ab_spec.py: enabled gates the gate itself, waiver.owner_source makes every waiver carry an owner source id, comparability.dirty_tree refuses a working tree that is not the commit, comparability.a_status refuses an A that did not end complete, and last_runs.window is how many of the most recent runs must have ended well.",
+  "enabled": true,
+  "waiver": {"owner_source": true},
+  "comparability": {"dirty_tree": "refuse", "a_status": "complete"},
+  "last_runs": {"window": 1}
+}

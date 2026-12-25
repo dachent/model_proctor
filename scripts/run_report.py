@@ -27,6 +27,7 @@ was hashed. `--root` is the tree; nothing of this script's tree is imported.
 Whoever can change the tree can change the report (Detect). Stdlib only, 3.10.
 """
 import argparse
+import datetime
 import hashlib
 import json
 import os
@@ -484,7 +485,8 @@ def cmd_run(args):
     document = {"schema": SUITE_SCHEMA, "suite": args.suite, "status": "incomplete",
                 "exit_code": None, "commit": facts["commit"], "tree": facts["tree"],
                 "dirty": facts["dirty"], "run_id": _host("GITHUB_RUN_ID"),
-                "attempt": _host("GITHUB_RUN_ATTEMPT", int), "tests": {}}
+                "attempt": _host("GITHUB_RUN_ATTEMPT", int), "tests": {},
+                "started_at": _now()}
     try:
         if os.path.isdir(out):
             raise IsADirectoryError(out)
@@ -635,7 +637,20 @@ def _suite_report(folder, suite):
         found[name] = value
     return {"status": data.get("status"), "tests": found, "tree": data.get("tree"),
             "dirty": data.get("dirty"), "run_id": data.get("run_id"),
-            "attempt": data.get("attempt")}, ""
+            "attempt": data.get("attempt"),
+            "started_at": data.get("started_at")}, ""
+
+
+def _moment_of(value):
+    """A report's `started_at` as a moment, for the earliest of them."""
+    parsed = datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    return parsed.astimezone(datetime.timezone.utc)
+
+
+def _now():
+    """The moment a suite run begins, in UTC, ISO 8601 with `Z`."""
+    return datetime.datetime.now(datetime.timezone.utc).replace(
+        microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def _write(path, document):
@@ -672,6 +687,7 @@ def cmd_join(args):
     listing = _git(root, ["ls-tree", "-r", "--name-only", commit],
                    "sha_invalid").splitlines()
     tests, unfinished, absent, runs = {}, [], [], set()
+    used_starts = []
     for suite in manifest["suites"]:
         prefix = suite.rstrip("/") + "/"
         inside = [path for path in listing if path.startswith(prefix)]
@@ -691,6 +707,7 @@ def cmd_join(args):
         if report["dirty"]:
             _refuse("run_dirty", "%s ran on a tree with tracked changes" % suite)
         runs.add((report["run_id"], report["attempt"]))
+        used_starts.append(report.get("started_at"))
         if report["status"] != "complete":
             unfinished.append({"suite": suite,
                                "why": "the suite report is %r" % report["status"]})
@@ -717,6 +734,11 @@ def cmd_join(args):
                 "tree_sha": tree, "manifest_sha256": digest, "status": status,
                 "tests": tests, "absent": absent,
                 "outputs": os.path.abspath(args.outputs).replace("\\", "/") + "/"}
+    # The arm report's start: the EARLIEST moment the joined suite reports name, and
+    # no field at all when any of them names none (an older report) — a time nobody
+    # observed is never invented. It sits outside everything a verdict reads.
+    if used_starts and all(isinstance(one, str) and one for one in used_starts):
+        document["started_at"] = min(used_starts, key=_moment_of)
     _write(args.out, document)
     print(json.dumps({"out": args.out, "status": status, "tests": len(tests),
                       "absent": absent, "unfinished": unfinished}, indent=2))

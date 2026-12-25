@@ -3270,6 +3270,186 @@
       ],
       "acceptance_test": "packages/arguspilot/tests/test_run_lease.py::Refusals::test_every_bad_input_is_one_typed_refusal",
       "reason": "The launcher refuses every bad input before a store or a process and names a run that started and did not end cleanly; the two registry rows cover the ttl and the child's exit, and the other codes are reached through the library, not a seed."
+    },
+    {
+      "id": "s10-ab-not-comparable",
+      "requirement": "AB-1",
+      "module": "packages/arguspilot/ab_spec.py",
+      "owner_step": "S10",
+      "codes": [
+        "ab_not_comparable"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_ab_spec.py::Comparability::test_a_dirty_tree_is_refused_as_non_comparable",
+      "reason": "the seed needs a repository with two commits and an evidence folder; core/seed_runner.py's build_tree cannot make one"
+    },
+    {
+      "id": "s10-ab-preregistration-missing",
+      "requirement": "AB-1",
+      "module": "packages/arguspilot/ab_spec.py",
+      "owner_step": "S10",
+      "codes": [
+        "ab_preregistration_missing"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_ab_spec.py::Preregistration::test_a_verdict_without_a_manifest_is_not_reportable",
+      "reason": "the seed needs a repository with two commits and an evidence folder; core/seed_runner.py's build_tree cannot make one"
+    },
+    {
+      "id": "s10-ab-restore-failed",
+      "requirement": "AB-1",
+      "module": "packages/arguspilot/ab_spec.py",
+      "owner_step": "S10",
+      "codes": [
+        "ab_restore_failed"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_ab_spec.py::SharedState::test_a_failed_restore_stops_b",
+      "reason": "the seed needs a repository with two commits and an evidence folder; core/seed_runner.py's build_tree cannot make one"
+    },
+    {
+      "id": "s10-ab-spec-invalid",
+      "requirement": "AB-1",
+      "module": "packages/arguspilot/ab_spec.py",
+      "owner_step": "S10",
+      "codes": [
+        "ab_spec_invalid"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_ab_spec.py::Shapes::test_a_spec_of_the_wrong_shape_is_refused_by_name",
+      "reason": "the seed needs a repository with two commits and an evidence folder; core/seed_runner.py's build_tree cannot make one"
+    },
+    {
+      "id": "s10-ab-stale-a",
+      "requirement": "AB-1",
+      "module": "packages/arguspilot/ab_spec.py",
+      "owner_step": "S10",
+      "codes": [
+        "ab_stale_a",
+        "ab_a_not_complete"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_ab_spec.py::Comparability::test_an_a_that_ran_on_another_tree_gives_no_verdict",
+      "reason": "the seed needs a repository with two commits and an evidence folder; core/seed_runner.py's build_tree cannot make one"
+    },
+    {
+      "id": "s10-count-script-missing",
+      "requirement": "PUB-1a",
+      "module": "packages/arguspilot/counts.py",
+      "owner_step": "S10",
+      "codes": [
+        "count_script_missing"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_counts.py::Contract::test_a_record_whose_total_disagrees_with_its_script_is_refused",
+      "reason": "the named script is not a file; a seed with a record naming a missing script is a row for a registration wave, and the refusal is tested through the shipped CLI"
+    },
+    {
+      "id": "s10-publish-claim-unproven",
+      "requirement": "COU-3",
+      "module": "packages/arguspilot/publish_gate.py",
+      "owner_step": "S10",
+      "codes": [
+        "publish_claim_unproven"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_publish_gate.py::PositiveControl::test_a_park_claim_without_a_positive_control_is_refused",
+      "reason": "the gate reads its config from a commit and opens the artifact, so its seed needs a repository with a commit; core/seed_runner.py's build_tree runs git_init only and cannot make one"
+    },
+    {
+      "id": "s10-publish-config-not-main",
+      "requirement": "RUN-3",
+      "module": "packages/arguspilot/publish_gate.py",
+      "owner_step": "S10",
+      "codes": [
+        "publish_config_not_main"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_publish_gate.py::Credential::test_a_doctored_pr_head_config_is_refused",
+      "reason": "the gate reads its config from a commit and opens the artifact, so its seed needs a repository with a commit; core/seed_runner.py's build_tree runs git_init only and cannot make one"
+    },
+    {
+      "id": "s10-publish-config-unreadable",
+      "requirement": "RUN-3",
+      "module": "packages/arguspilot/publish_gate.py",
+      "owner_step": "S10",
+      "codes": [
+        "publish_config_unreadable",
+        "publish_ref_invalid"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_publish_gate.py::Ref::test_only_a_full_remote_tracking_ref_of_the_named_branch_is_resolved",
+      "reason": "the gate reads its config from a commit and opens the artifact, so its seed needs a repository with a commit; core/seed_runner.py's build_tree runs git_init only and cannot make one"
+    },
+    {
+      "id": "s10-publish-credential-on-pr",
+      "requirement": "RUN-3",
+      "module": "packages/arguspilot/publish_gate.py",
+      "owner_step": "S10",
+      "codes": [
+        "publish_credential_on_pr"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_publish_gate.py::Credential::test_a_pr_branch_pipeline_gets_no_publish_credential",
+      "reason": "the gate reads its config from a commit and opens the artifact, so its seed needs a repository with a commit; core/seed_runner.py's build_tree runs git_init only and cannot make one"
+    },
+    {
+      "id": "s10-publish-gate-failed",
+      "requirement": "PUB-1a",
+      "module": "packages/arguspilot/publish_gate.py",
+      "owner_step": "S10",
+      "codes": [
+        "publish_gate_failed"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_publish_gate.py::Gate::test_a_seeded_failed_run_publishes_nothing",
+      "reason": "the gate reads its config from a commit and opens the artifact, so its seed needs a repository with a commit; core/seed_runner.py's build_tree runs git_init only and cannot make one"
+    },
+    {
+      "id": "s10-publish-gate-missing",
+      "requirement": "PUB-1a",
+      "module": "packages/arguspilot/publish_gate.py",
+      "owner_step": "S10",
+      "codes": [
+        "publish_gate_missing",
+        "publish_gate_elsewhere"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_publish_gate.py::Gates::test_a_gate_the_config_names_and_the_run_omits_is_refused",
+      "reason": "the gate reads its config from a commit and opens the artifact, so its seed needs a repository with a commit; core/seed_runner.py's build_tree runs git_init only and cannot make one"
+    },
+    {
+      "id": "s10-publish-invalid",
+      "requirement": "RUN-3",
+      "module": "packages/arguspilot/publish_gate.py",
+      "owner_step": "S10",
+      "codes": [
+        "publish_invalid",
+        "stale_permission_left"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_publish_gate.py::Shapes::test_a_permission_that_cannot_be_removed_has_its_own_exit",
+      "reason": "the gate reads its config from a commit and opens the artifact, so its seed needs a repository with a commit; core/seed_runner.py's build_tree runs git_init only and cannot make one"
+    },
+    {
+      "id": "s10-publish-output-corrupt",
+      "requirement": "RUN-3",
+      "module": "packages/arguspilot/publish_gate.py",
+      "owner_step": "S10",
+      "codes": [
+        "publish_output_corrupt"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_publish_gate.py::Warnings::test_a_warn_that_corrupts_the_output_fails",
+      "reason": "the gate reads its config from a commit and opens the artifact, so its seed needs a repository with a commit; core/seed_runner.py's build_tree runs git_init only and cannot make one"
+    },
+    {
+      "id": "s10-publish-scan-refused",
+      "requirement": "STO-6",
+      "module": "packages/arguspilot/publish_gate.py",
+      "owner_step": "S10",
+      "codes": [
+        "publish_scan_refused"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_publish_gate.py::Scan::test_an_unwired_scan_refuses_the_publish",
+      "reason": "the gate reads its config from a commit and opens the artifact, so its seed needs a repository with a commit; core/seed_runner.py's build_tree runs git_init only and cannot make one"
+    },
+    {
+      "id": "s10-publish-ticket-closed",
+      "requirement": "CLO-3",
+      "module": "packages/arguspilot/publish_gate.py",
+      "owner_step": "S10",
+      "codes": [
+        "publish_ticket_closed"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_publish_gate.py::Ticket::test_a_closed_ticket_publishes_nothing",
+      "reason": "the gate reads its config from a commit and opens the artifact, so its seed needs a repository with a commit; core/seed_runner.py's build_tree runs git_init only and cannot make one"
     }
   ]
 }
