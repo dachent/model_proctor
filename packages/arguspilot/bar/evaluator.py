@@ -140,21 +140,50 @@ def reached_tier(paths):
     return tier_of(paths)
 
 
-def _ruled(paths, rulings):
-    """The paths that reach T3 and no ruling's scope covers."""
+PATH_TOKEN = re.compile(r"[A-Za-z0-9_./*-]+")
+
+
+def _names(text, path):
+    """Does this ruling's text name that path, whole? A folder may end in `/**`."""
+    for token in PATH_TOKEN.findall(str(text or "")):
+        token = token.rstrip(".,;:()[]'\"")
+        if not token:
+            continue
+        if token == path:
+            return True
+        if token.endswith("/**"):
+            folder = token[:-3]
+            if path == folder or path.startswith(folder + "/"):
+                return True
+    return False
+
+
+def _owner_ruling(ruling, digest):
+    """An owner's own ruling, verbatim, whose text still hashes to what it stored."""
+    if not isinstance(ruling, dict):
+        return False
+    if str(ruling.get("author_kind")) != "owner":
+        return False
+    if not ruling.get("verbatim"):
+        return False
+    text = ruling.get("text")
+    stored = ruling.get("text_hash")
+    if not text or not stored:
+        return False
+    return digest(text) == stored
+
+
+def _ruled(paths, rulings, digest=None):
+    """The paths that reach T3 and no owner's ruling names."""
+    if digest is None:
+        import ledger as ledger_module
+        digest = ledger_module.text_hash
+    covering = [one for one in (rulings or ()) if _owner_ruling(one, digest)]
     out = []
-    scopes = []
-    for one in rulings or ():
-        scope = getattr(one, "scope", None)
-        if scope is None and isinstance(one, dict):
-            scope = one.get("scope")
-        if isinstance(scope, str):
-            scope = [scope]
-        scopes.append(list(scope or ()))
     for path in paths or ():
         if tier_module._path_tier(str(path)) != "T3":
             continue
-        if any(decisions.in_scope(str(path), scope) for scope in scopes if scope):
+        if any(_names(one.get("text"), str(path)) for one in covering):
             continue
         out.append(str(path))
     return out
@@ -356,9 +385,16 @@ def evaluate(read, cfg=None):
         paths = []
     else:
         paths = list(given_paths or ())
-    unruled = _ruled(paths, cfg.get("rulings"))
+    given_rulings = cfg.get("rulings", UNSET)
+    if given_rulings is UNSET:
+        log.add("rulings_unread", "the project",
+                "the owner's rulings were not read: a T3 path cannot be ruled")
+        given_rulings = ()
+    for one in cfg.get("ruling_problems") or ():
+        log.add(one.code, one.subject, one.detail)
+    unruled = _ruled(paths, given_rulings)
     for path in unruled:
-        log.add("paths_unruled", path, "a T3 path with no ruling in scope")
+        log.add("paths_unruled", path, "a T3 path no owner's ruling names")
     reached = reached_tier(paths)
     declared = cfg.get("declared_tier")
     if reached and declared in TIERS and TIERS.index(declared) < TIERS.index(reached)             and not unruled:

@@ -93,23 +93,58 @@ class Hook:
         self.pending_revokes = []
         self.last = {}
 
-    # -- the drift read ----------------------------------------------------
+    # -- the one state file, both bodies ----------------------------------
     def reader(self, read=None):
+        """A drift reader restored from this hook's one state file, if any."""
         import drift
         def settings(ref):
             return (read or self.host.read_settings)(ref)
         kwargs = {"read": settings, "expected": self.expected, "page": self.page,
                   "posted": self.posted}
-        if self.state_path and os.path.isfile(self.state_path):
-            return drift.Reader.load(self.state_path, **kwargs)
-        return drift.Reader(**kwargs)
+        reader = drift.Reader(**kwargs)
+        body = self._read_state()
+        if isinstance(body.get("drift"), dict):
+            reader.restore(body["drift"])
+        return reader
 
     def drift(self, reader, now=None, webhook=None, revokes=(), expiring=()):
-        one = reader.tick(now=now, webhook=webhook, refs=self.refs,
-                          revokes=revokes, expiring=expiring)
-        if self.state_path:
-            reader.save(self.state_path)
-        return one
+        return reader.tick(now=now, webhook=webhook, refs=self.refs,
+                           revokes=revokes, expiring=expiring)
+
+    def _read_state(self):
+        if not self.state_path or not os.path.isfile(self.state_path):
+            return {}
+        try:
+            with open(self.state_path, encoding="utf-8-sig") as handle:
+                body = json.load(handle)
+        except (OSError, ValueError):
+            return {}
+        return body if isinstance(body, dict) else {}
+
+    def _save(self, reader=None):
+        """Both bodies in one file, written aside and replaced: no half state."""
+        if not self.state_path:
+            return
+        body = {"bar": {"pending_revokes": [list(one) for one in
+                                            self.pending_revokes]}}
+        if reader is not None:
+            body["drift"] = reader.snapshot()
+        else:
+            body["drift"] = self._read_state().get("drift") or {}
+        folder = os.path.dirname(os.path.abspath(self.state_path))
+        if folder and not os.path.isdir(folder):
+            os.makedirs(folder, exist_ok=True)
+        aside = self.state_path + ".tmp"
+        with open(aside, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps(body, sort_keys=True))
+        os.replace(aside, self.state_path)
+
+    def _load(self):
+        body = self._read_state()
+        bar = body.get("bar") or {}
+        if isinstance(bar, dict):
+            self.pending_revokes = [tuple(one) for one in
+                                    bar.get("pending_revokes") or ()]
 
     # -- one tick ----------------------------------------------------------
     def tick(self, governor=None, report=None, now=None, webhook=None):
@@ -122,6 +157,7 @@ class Hook:
             reader = self.reader()
             one = self.drift(reader, now=now, webhook=webhook,
                              revokes=self.pending_revokes)
+            self._reader = reader
             self.pending_revokes = []
             out["drift"] = one.as_dict()
             for reason in one.revokes:
@@ -144,7 +180,7 @@ class Hook:
                               "detail": "%s: %s" % (type(exc).__name__,
                                                     str(exc)[:800])}
         if self.state_path:
-            self._save()
+            self._save(getattr(self, "_reader", None))
         self.last = out
         if report is not None:
             holder = getattr(report, "bar", None)
@@ -254,31 +290,6 @@ class Hook:
             return None
         return os.path.join(os.path.dirname(self.state_path), OUTCOMES_NAME)
 
-    def _save(self):
-        body = {"pending_revokes": [list(one) for one in self.pending_revokes]}
-        try:
-            with open(self.state_path, "w", encoding="utf-8", newline="\n") as handle:
-                handle.write(json.dumps(body, sort_keys=True))
-        except OSError:
-            pass
-
-    def _load(self):
-        if not self.state_path or not os.path.isfile(self.state_path):
-            return
-        try:
-            with open(self.state_path, encoding="utf-8-sig") as handle:
-                body = json.load(handle)
-        except (OSError, ValueError):
-            return
-        if isinstance(body, dict):
-            self.pending_revokes = [tuple(one) for one in
-                                    body.get("pending_revokes") or ()]
-
-
-def _reader_for(name, body):
-    """A reader the config cannot carry: it is built from the stores, or refused."""
-    return None
-
 
 def build(config, *, host=None, writer=None, page=None, posted=None,
           state_root=None, gate=None, conn=None, ledger=None):
@@ -299,9 +310,9 @@ def build(config, *, host=None, writer=None, page=None, posted=None,
                           "the config names no account: an approval of another "
                           "account's head is never ours to withdraw")
     accounts = _accounts_reader(body, conn)
-    receipts = _receipts_reader(body, conn, ledger, host)
-    rulings = _rulings_reader(body, conn)
     trees = _trees_reader(body, conn)
+    receipts = _receipts_reader(body, conn, ledger, host, trees)
+    rulings = _rulings_reader(body, conn, ledger)
     state_path = os.path.join(str(state_root), STATE_NAME) if state_root else None
     hook = Hook(host=host, account=account, writer=writer, gate=gate,
                 refs=body.get("refs") or (), expected=body.get("expected") or {},
@@ -330,7 +341,7 @@ def _accounts_reader(body, conn):
     return read
 
 
-def _receipts_reader(body, conn, ledger=None, host=None):
+def _receipts_reader(body, conn, ledger=None, host=None, trees=None):
     """The acceptance receipt for the head's tree, from the receipt store.
 
     The store's own table is read for one row at this tree whose terminal status
@@ -344,59 +355,129 @@ def _receipts_reader(body, conn, ledger=None, host=None):
                                        ifc.ADAPTER_UNKNOWN,
                                        "no control store is open")
         head = str(getattr(pr, "head_sha", "") or "")
-        tree = head
+        tree = None
         reader = getattr(host, "tree_of", None)
         if callable(reader):
             try:
-                tree = str(reader(head) or head)
-            except Exception:                      # noqa: BLE001 - the head sha
-                tree = head
-        row = conn.execute(
-            "SELECT id FROM receipts WHERE tree_hash=? AND "
-            "terminal_status='passed' ORDER BY rowid DESC LIMIT 1", (tree,)
-        ).fetchone()
-        if row is None:
+                stated = reader(head)
+            except Exception:                      # noqa: BLE001 - not read
+                stated = None
+            if isinstance(stated, str) and stated:
+                tree = stated
+        if tree is None and trees is not None:
+            # a host that states no tree: the vehicle's tested tree, if it has one
+            try:
+                stated = trees(pr)
+            except Exception:                      # noqa: BLE001 - not read
+                stated = None
+            if isinstance(stated, str) and stated:
+                tree = stated
+        if tree is None:
+            raise ifc.InterfaceRefused("CodeHost", "tree_of",
+                                       ifc.ADAPTER_UNKNOWN,
+                                       "no tree for this head was read, from the "
+                                       "host or from the tested record")
+        try:
+            rows = conn.execute(
+                "SELECT acceptance_item, id, terminal_status FROM receipts "
+                "WHERE tree_hash=? ORDER BY rowid DESC", (tree,)).fetchall()
+        except Exception as exc:                   # noqa: BLE001 - named
+            raise ifc.InterfaceRefused("ReceiptStore", "read",
+                                       ifc.ADAPTER_UNKNOWN,
+                                       "the receipts are unreadable (%s)"
+                                       % type(exc).__name__)
+        newest = {}
+        for item, receipt_id, status in rows:
+            newest.setdefault(item, (receipt_id, status))
+        if not newest:
             return (refusal.make("receipt_missing", tree[:12],
                                  "no acceptance receipt validates for this "
                                  "tree"),)
         store = receipt_store.ReceiptStore(ledger or conn)
-        try:
-            one = store.validate(row[0], tree)
-        except Exception as exc:                   # noqa: BLE001 - named
-            return (refusal.make("receipt_missing", tree[:12],
-                                 getattr(exc, "code", None) or "unreadable"),)
-        if one is None:
-            return (refusal.make("receipt_missing", tree[:12],
-                                 "the receipt does not validate for this tree"),)
-        return tuple()
+        out = []
+        for item, (receipt_id, status) in sorted(newest.items()):
+            if status != "passed":
+                out.append(refusal.make(
+                    "receipt_missing", "%s %s" % (tree[:12], item),
+                    "the newest receipt of this item is %r" % (status,)))
+                continue
+            try:
+                one = store.validate(receipt_id, tree)
+            except Exception as exc:               # noqa: BLE001 - named
+                out.append(refusal.make(
+                    "receipt_missing", "%s %s" % (tree[:12], item),
+                    getattr(exc, "code", None) or "unreadable"))
+                continue
+            if one is None:
+                out.append(refusal.make(
+                    "receipt_missing", "%s %s" % (tree[:12], item),
+                    "the receipt does not validate for this tree"))
+        return tuple(out)
     return read
 
 
-def _rulings_reader(body, conn):
-    """The ruling scopes the register pins, through the register itself."""
+def _rulings_reader(body, conn, ledger=None):
+    """The owner's own rulings, read from the register through the ledger.
+
+    The register's rows are what counts: an owner's ruling, verbatim, whose text
+    still hashes to the hash it stored. The bar then reads each ruling's text
+    against the paths of the diff. An unreadable register is a refusal, never an
+    empty list.
+    """
     def read():
-        import grant_register
+        import ledger as ledger_module
         if conn is None:
             raise ifc.InterfaceRefused("AuthorityRegister", "read",
                                        ifc.ADAPTER_UNKNOWN,
                                        "no control store is open")
-        register = grant_register.AuthorityRegister(
-            body.get("db") or getattr(conn, "database", "") or "")
-        return tuple((register.pinned_scopes() or {}).items())
+        try:
+            rows = conn.execute(
+                "SELECT id, kind, text, text_hash, author_kind, verbatim "
+                "FROM rulings ORDER BY created_at, rowid").fetchall()
+        except Exception as exc:                   # noqa: BLE001 - named
+            raise ifc.InterfaceRefused("AuthorityRegister", "read",
+                                       ifc.ADAPTER_UNKNOWN,
+                                       "the register's rulings are unreadable "
+                                       "(%s)" % type(exc).__name__)
+        digest = ledger_module.text_hash
+        out = []
+        for row in rows:
+            out.append({"id": row[0], "kind": row[1], "text": row[2],
+                        "text_hash": row[3], "author_kind": row[4],
+                        "verbatim": bool(row[5]),
+                        "verbatim_hash": digest(row[2]) == row[3]})
+        return tuple(out)
     return read
 
 
 def _trees_reader(body, conn):
-    """The tested tree of the newest sprint A/B verdict, from the control store."""
+    """The tested tree, from the newest verdict the package's own rule passes.
+
+    `ab_verdict.may_close` is the rule (a newest verdict standing on that tree and
+    manifest, every item closed or waived); a FAIL, a NOT_MEASURED or a verdict
+    whose waivers are not complete gives no tree at all, so an admission PR
+    cannot pass a tree test on a verdict that is not a pass.
+    """
     def read(pr):
         import ab_verdict
         sprint = str(body.get("sprint") or "").strip()
-        if conn is None or not sprint:
+        db = body.get("db")
+        if conn is None or not sprint or not db:
             return None
         rows = ab_verdict._verdicts(conn, sprint)
         if not rows:
             return None
-        return rows[0].get("b_tree_sha")
+        newest = rows[0]
+        tree = newest.get("b_tree_sha")
+        manifest = newest.get("b_manifest_hash")
+        if not tree or not manifest:
+            return None
+        if str(newest.get("verdict")) not in ("PASS", "NO OUTPUT CHANGE"):
+            return None
+        answer = ab_verdict.may_close(db, sprint, tree, manifest)
+        if not answer.allowed:
+            return None
+        return tree
     return read
 
 

@@ -53,7 +53,7 @@ def green(**over):
            "owner_accounts": (OWNER,), "governor_accounts": (GOVERNOR,),
            "accounts_given": True, "contains": True,
            "texts": (), "diff_paths": (), "receipts": (),
-           "check_authors": {}}
+           "check_authors": {}, "rulings": ()}
     for key, value in over.items():
         if key in ("pr", "run", "runs", "approvals", "rule", "comments",
                    "trees", "reasons"):
@@ -268,17 +268,24 @@ class Tier(unittest.TestCase):
         self.assertEqual(one.codes, ["paths_unruled"])
         self.assertEqual(one.reasons[0].subject, "core/paths.py")
 
-    def test_a_ruling_in_scope_passes_the_same_path(self):
+    def test_an_owner_ruling_naming_the_path_passes_it(self):
+        import ledger
+        text = "the ruling: core/paths.py is governed"
         one = evaluator.evaluate(*green(
             diff_paths=("core/paths.py",),
-            rulings=({"id": "R-1", "scope": ["core/paths.py"]},)))
+            rulings=({"id": "R-1", "text": text, "text_hash":
+                      ledger.text_hash(text), "author_kind": "owner",
+                      "verbatim": True},)))
         self.assertTrue(one.approved, one.text())
 
     def test_an_under_declared_tier_is_named(self):
-        one = evaluator.evaluate(*green(diff_paths=(".github/workflows/ci.yml",),
-                                       declared_tier="T1",
-                                       rulings=({"id": "R-2",
-                                                 "scope": [".github/**"]},)))
+        import ledger
+        text = "the ruling: .github/** is governed"
+        one = evaluator.evaluate(*green(
+            diff_paths=(".github/workflows/ci.yml",), declared_tier="T1",
+            rulings=({"id": "R-2", "text": text,
+                      "text_hash": ledger.text_hash(text),
+                      "author_kind": "owner", "verbatim": True},)))
         self.assertIn("tier_unruled", one.codes)
 
     def test_a_pipeline_edit_is_named(self):

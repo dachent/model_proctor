@@ -239,7 +239,7 @@ class RealFiles(unittest.TestCase):
              "agent_accounts": ("agent-bot",),
              "governor_accounts": ("governor",), "accounts_given": True,
              "contains": True, "diff_paths": (), "receipts": (),
-             "check_authors": {}, "texts": ()})
+             "check_authors": {}, "rulings": (), "texts": ()})
         self.assertTrue(good.approved, good.text())
         short, number2 = self.bed(("suites",))
         bad = evaluator.evaluate(
@@ -248,7 +248,7 @@ class RealFiles(unittest.TestCase):
              "agent_accounts": ("agent-bot",),
              "governor_accounts": ("governor",), "accounts_given": True,
              "contains": True, "diff_paths": (), "receipts": (),
-             "check_authors": {}, "texts": ()})
+             "check_authors": {}, "texts": (), "rulings": ()})
         self.assertFalse(bad.approved)
         self.assertEqual(bad.codes, ["job_missing"])
         self.assertEqual(bad.reasons[0].subject, "pinned")

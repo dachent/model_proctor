@@ -51,6 +51,9 @@ MEANINGS = {
     "prs_unread": ("read", "the open pull requests could not be listed: named, "
                            "and asked again on the next tick"),
     "check_author_unread": ("read", "who posted a check was not read"),
+    "rulings_unread": ("read", "the owner's rulings were not read: a T3 path "
+                                "cannot be ruled"),
+    "register_unread": ("read", "the ruling register could not be read"),
     "approval_unread": ("read", "the re-read after the write did not answer, or "
                                 "did not show the approval: unknown, tried again "
                                 "on the next tick"),

@@ -148,7 +148,7 @@ class Bed:
             "governor_accounts": ("governor",),
             "accounts_given": True, "contains": True,
             "diff_paths": tuple(), "texts": (),
-            "receipts": (), "check_authors": {}})
+            "receipts": (), "check_authors": {}, "rulings": ()})
 
     def lines(self):
         if not self.outcome.exists():

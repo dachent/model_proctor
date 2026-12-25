@@ -130,9 +130,9 @@ def _accounts(stores):
 
 
 def _contains(host, pr, want_tree):
-    """Does the head contain its base? Read it, or say it was not read."""
+    """Does the head contain its base? Only a stated True or False counts."""
     if want_tree:
-        return decision_tree(host, pr)
+        return UNSET              # an admission is judged by the tree test
     reader = getattr(host, "compare", None)
     if not callable(reader):
         return UNSET
@@ -140,19 +140,8 @@ def _contains(host, pr, want_tree):
         answer = reader(pr.base_ref, pr.head_sha)
     except Exception:                              # noqa: BLE001 - not read
         return UNSET
-    return bool(getattr(answer, "up_to_date", UNSET)) if answer is not None \
-        else UNSET
-
-
-def decision_tree(host, pr):
-    """The admission's contains is the tree test; `None` means "not read"."""
-    tested = getattr(host, "tree_of", None)
-    if not callable(tested):
-        return UNSET
-    try:
-        return tested(pr.head_sha) == tested(pr.base_sha) if pr.base_sha else UNSET
-    except Exception:                              # noqa: BLE001 - not read
-        return UNSET
+    value = getattr(answer, "up_to_date", UNSET) if answer is not None else UNSET
+    return value if isinstance(value, bool) else UNSET
 
 
 def _check_authors(host, pr):
@@ -216,7 +205,8 @@ def read_all(host, number, stores=None, *, cfg=None):
         else:
             unread.append("texts: %s" % why)
     rulings, why = _call(stores.rulings)
-    bar["rulings"] = tuple(rulings or ()) if rulings is not None else ()
+    if rulings is not None:
+        bar["rulings"] = tuple(rulings)
     accounts, why_accounts, account_problems = _accounts(stores)
     bar["accounts_given"] = why_accounts == "" and bool(accounts)
     bar["account_problems"] = account_problems

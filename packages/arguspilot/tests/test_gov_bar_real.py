@@ -114,7 +114,7 @@ class FakeHost:
         if self.check.get("changed_paths"):
             raise ifc.InterfaceRefused("CodeHost", "changed_paths",
                                        ifc.ADAPTER_UNKNOWN, "down")
-        return ()
+        return tuple(getattr(self, "changed", ()))
 
     def commit_message(self, sha):
         return str(self.check.get("message") or "a change")

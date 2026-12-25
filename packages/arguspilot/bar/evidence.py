@@ -300,14 +300,17 @@ def read(host, number, *, trees=("head", "base"), source=""):
         try:
             pairs.append((rev, host.tree_of(rev)))
         except Exception as exc:                   # noqa: BLE001
+            if getattr(exc, "code", None) == ifc.NOT_IMPLEMENTED:
+                continue          # a transport that states no tree says so
             log.append(refusal.make("adapter_unknown", rev,
                                     "tree_of: %s" % _why(exc)))
     if pr.merge_sha:
         try:
             pairs.append((pr.merge_sha, host.tree_of(pr.merge_sha)))
         except Exception as exc:                   # noqa: BLE001
-            log.append(refusal.make("adapter_unknown", pr.merge_sha,
-                                    "tree_of: %s" % _why(exc)))
+            if getattr(exc, "code", None) != ifc.NOT_IMPLEMENTED:
+                log.append(refusal.make("adapter_unknown", pr.merge_sha,
+                                        "tree_of: %s" % _why(exc)))
 
     return Read(pr, run, tuple(answered), approvals, rule, comments,
                 tuple(pairs), tuple(log), source,

@@ -309,6 +309,17 @@ class RestHost:
         """(account, head) per approval, the head `None` when the host omits it."""
         raise NotImplementedRefusal("approvals_at")
 
+    def check_authors(self, sha):
+        """Who posted each check or commit status on this commit, by name.
+
+        The value is the platform's own stable id for the poster (`gh-app:<slug>`
+        for a GitHub App, `gh:<login>` for a user's commit status, the
+        Bitbucket account for a build status), and `""` when the platform states
+        no poster — the bar refuses a check carrying the governor's name with no
+        stated author rather than trusting it.
+        """
+        raise NotImplementedRefusal("check_authors")
+
     # -- the shape helpers -------------------------------------------------
     def _run_view(self, run_id, sha, status, jobs=(), started_at=None):
         if started_at is not None:
@@ -506,6 +517,31 @@ class GitHubHost(RestHost):
             out.append((account, head if commit else None))
         return tuple(out)
 
+    def check_authors(self, sha):
+        """GitHub's check runs by app slug, and its commit statuses by creator."""
+        sha = _text(sha, "check_authors", "sha")
+        out = {}
+        runs = self.pages(self._path("/commits/%s/check-runs?per_page=100"
+                                     % quote(sha)), call="check_authors",
+                          key="check_runs")
+        for one in runs:
+            if not isinstance(one, dict) or not one.get("name"):
+                continue
+            app = one.get("app") or {}
+            slug = str(app.get("slug") or "")
+            out[str(one["name"])] = "gh-app:%s" % slug if slug else ""
+        statuses = self.pages(self._path("/commits/%s/statuses?per_page=100"
+                                         % quote(sha)), call="check_authors")
+        for one in statuses:
+            if not isinstance(one, dict):
+                continue
+            name = str(one.get("context") or one.get("name") or "")
+            if not name:
+                continue
+            account = self._account(one.get("creator"))
+            out[name] = account.id or ""
+        return out
+
     def pr_state(self, number):
         if not isinstance(number, int) or number <= 0:
             _refuse("pr_state", ifc.ARGUMENT_MISSING, "number")
@@ -619,6 +655,8 @@ class GitHubHost(RestHost):
             if exc.code != ifc.ADAPTER_UNKNOWN:
                 raise
             body = {}
+        except Exception:                          # noqa: BLE001 - unreadable
+            body = {}
         checks = (body.get("required_status_checks") or {}).get("contexts") or ()
         out.extend(str(one) for one in checks)
         for rule in self._rules(ref):
@@ -666,6 +704,8 @@ class GitHubHost(RestHost):
         except ifc.InterfaceRefused as exc:
             if exc.code != ifc.ADAPTER_UNKNOWN:
                 raise
+            body = {}
+        except Exception:                          # noqa: BLE001 - unreadable
             body = {}
         rules = None
         try:
@@ -958,6 +998,23 @@ class BitbucketHost(RestHost):
             if account.id:
                 out.append((account, head))
         return tuple(out)
+
+    def check_authors(self, sha):
+        """Bitbucket's commit build statuses, by key, with the poster it states."""
+        sha = _text(sha, "check_authors", "sha")
+        out = {}
+        statuses = self.pages("%s/commit/%s/statuses?pagelen=100"
+                              % (self.api, quote(sha)), call="check_authors")
+        for one in statuses:
+            if not isinstance(one, dict):
+                continue
+            name = str(one.get("key") or one.get("name") or "")
+            if not name:
+                continue
+            account = self._account(one.get("creator") or one.get("created_by")
+                                    or one.get("user"))
+            out[name] = account.id or ""
+        return out
 
     def pr_state(self, number):
         if not isinstance(number, int) or number <= 0:
