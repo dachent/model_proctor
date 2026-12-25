@@ -92,6 +92,19 @@ def plan_note(key, digest):
     return "plan: %s %s" % (key, digest)
 
 
+def plan_body(key, plan):
+    """The exact body a plan publish writes: its note, its text, then its key.
+
+    A caller that stores this as the writer's body and the adapter's own post are the
+    same bytes, so a lost reply settles by the key instead of staying in doubt. Export
+    it, never rebuild it.
+    """
+    text = getattr(plan, "body", None) or ""
+    note = plan_note(key, getattr(plan, "digest", None) or "")
+    body = note + ("\n" + text if text else "")
+    return body.rstrip("\n") + "\n"
+
+
 def field_note(key, field, value):
     return "field: %s %s=%s" % (key, field, value)
 
@@ -123,7 +136,12 @@ def _text(value):
 
 
 def _comment_id(value):
-    return _text(value)
+    """A comment's id as text: a platform that numbers them still names one."""
+    if isinstance(value, bool):
+        return ""
+    if isinstance(value, int):
+        return str(value)
+    return _text(value).strip()
 
 
 def _asked(transport, call, name, key=None, *args, **kwargs):
@@ -554,6 +572,10 @@ class JiraTrackerAdapter:
 
     @staticmethod
     def _comment(row, key):
+        if not _comment_id(row.get("id")):
+            raise ifc.InterfaceRefused(
+                INTERFACE, "read_comments", ifc.ADAPTER_UNKNOWN,
+                "a comment on %s carries no id, so nothing can name it" % key)
         author = row.get("author") if isinstance(row.get("author"), dict) else {}
         author_id = (author.get("accountId") or author.get("account_id") or "")
         try:
@@ -816,8 +838,7 @@ class JiraTrackerAdapter:
                                        ifc.VERSION_CONFLICT,
                                        "the home of %s is at version %s, not %s"
                                        % (key, current.version, expected_version))
-        note = plan_note(key, plan.digest or "")
-        body = _body_with_key(note + ("\n" + text if text else ""), intent_key)
+        body = _body_with_key(plan_body(key, plan), intent_key)
         try:
             answer = self._transport.comment(key, body)
         except Exception as exc:

@@ -251,10 +251,22 @@ def newest_scope_ruling(register, ticket):
                 "the scope rulings of %s stand on different hosts and their times "
                 "do not order them: the owner is asked" % ticket)
         order, row = max(moments, key=lambda pair: pair[0])
-    if re.search(r"\bwithdraw", row["text"], re.IGNORECASE):
-        raise ScopeRefused("ruled_scope", SCOPE_WITHDRAWN,
-                           "the newest scope ruling of %s withdraws the earlier one "
-                           "and names no new scope" % ticket)
+    acts = [act for act in owner_lines.acts_in_text(row["text"], whole=False)
+            if act.kind in ("SCOPE", "WITHDRAW")
+            and (act.ticket == ticket or act.ticket is None)]
+    stands = [act for act in acts if act.kind == "SCOPE"]
+    ends = [act for act in acts if act.kind == "WITHDRAW"]
+    prose = owner_lines.scope_noise_in_text(row["text"])
+    if ends and not stands:
+        raise ScopeRefused(
+            "ruled_scope", SCOPE_WITHDRAWN,
+            "the newest act of %s withdraws its scope (%d WITHDRAW line(s)) and "
+            "names no new one" % (ticket, len(ends)))
+    if not stands:
+        raise ScopeRefused(
+            "ruled_scope", SCOPE_RULING_MISSING,
+            "the newest ruling of %s carries no SCOPE line (%d sentence(s) about "
+            "scope are counted, not read)" % (ticket, prose))
     return row
 
 
@@ -307,7 +319,7 @@ def ruled_scope(register, ruling_id, *, ticket=None):
             "ruling %s is %s-authored: ticket text and harness words rule nothing"
             % (ruling_id, row["author_kind"]))
     paths = []
-    for act in owner_lines.acts_in_text(row["text"]):
+    for act in owner_lines.acts_in_text(row["text"], whole=False):
         if act.kind == "SCOPE" and (ticket is None or act.ticket == ticket):
             paths.extend(owner_lines.scope_paths(act.value))
     paths = paths or scope_from_text(row["text"])

@@ -484,7 +484,6 @@ class Mutants(Base):
                                   ' is None:'),
         ("transition_wrapper.py", 'if observed != state:'),
         ("closure_scope.py", 'if named and ticket not in named:'),
-        ("closure_scope.py", "if re.search("),
         ("closure_scope.py", 'if not out:\n        raise'),
         ("closure_scope.py", 'if holds:\n        raise'),
         ("closure_scope.py", 'if confirmed.strip().casefold() != "owner":'),
@@ -500,6 +499,85 @@ class Mutants(Base):
             if needle not in text:
                 missing.append((name, needle))
         self.assertEqual(missing, [], missing)
+
+
+class Fixes(Base):
+    """N1/N2/N3: the withdrawal is a line, the plan body is exported, a numeric id names."""
+
+    def test_a_withdrawal_is_an_act_line_and_prose_is_only_counted(self):
+        import test_closure_scope as tc
+
+        class Case(tc.Base):
+            def runTest(self):
+                pass
+        case = Case()
+        case.setUp()
+        self.addCleanup(lambda: case.conn.close())
+        case.register.record_ruling(tc.ruled("S1", "SCOPE PROJ-7: core/**\n", source_id="jira:comment:101"))
+        case.register.record_ruling(tc.ruled("S2", "I withdraw S0. The scope is now:\nSCOPE PROJ-7: docs/**\n", source_id="jira:comment:109"))
+        answer = closure_scope.dispatch_verdict(case.register, "PROJ-7",
+                                                scope_ruling=None,
+                                                changed=["docs/steps/x.md"])
+        self.assertEqual(answer["scope_ruling"], "S2")
+        case.register.record_ruling(tc.ruled("S3", "WITHDRAW SCOPE PROJ-7\n", source_id="jira:comment:120"))
+        with self.assertRaises(closure_scope.ScopeRefused) as ctx:
+            closure_scope.dispatch_verdict(case.register, "PROJ-7",
+                                           scope_ruling=None,
+                                           changed=["docs/steps/x.md"])
+        self.assertEqual(ctx.exception.code, closure_scope.SCOPE_WITHDRAWN)
+
+    def test_prose_about_withdraw_never_ends_a_scope(self):
+        import test_closure_scope as tc
+
+        class Case(tc.Base):
+            def runTest(self):
+                pass
+        case = Case()
+        case.setUp()
+        self.addCleanup(lambda: case.conn.close())
+        case.register.record_ruling(tc.ruled("S1", "SCOPE PROJ-7: core/**\n", source_id="jira:comment:101"))
+        case.register.record_ruling(tc.ruled("S2", "I withdraw the scope of PROJ-99, not this one.\n", source_id="jira:comment:109"))
+        with self.assertRaises(closure_scope.ScopeRefused) as ctx:
+            closure_scope.dispatch_verdict(case.register, "PROJ-7",
+                                           scope_ruling=None, changed=["a.py"])
+        self.assertEqual(ctx.exception.code, closure_scope.SCOPE_RULING_MISSING)
+        self.assertIn("counted", str(ctx.exception))
+
+    def test_the_plan_body_is_exported_and_settles_a_lost_reply(self):
+        scene, stand, adapter, project = mk()
+        self.addCleanup(project.close)
+        plan = ifc.PlanView(locator="", digest="f" * 64, version="0",
+                            body="## Plan\n- one")
+        body = ja.plan_body("PROJ-7", plan)
+        stand.faults["comment"] = ["after"]
+        first = project.writer.send(
+            project.adapter,
+            lambda gated, intent: gated.publish_plan("PROJ-7", plan, "0", intent),
+            kind="plan_publish", target="PROJ-7", body=body, key="bvh:p9",
+            ticket_key="PROJ-7")
+        self.assertEqual(first.intent.state, "CONFIRMED", first.why)
+        second = project.writer.send(
+            project.adapter,
+            lambda gated, intent: gated.publish_plan("PROJ-7", plan, "1", intent),
+            kind="plan_publish", target="PROJ-7", body=body, key="bvh:p9",
+            ticket_key="PROJ-7")
+        self.assertFalse(second.sent)
+        self.assertEqual(notes(scene, "bvh:p9"), 1)
+
+    def test_a_numeric_comment_id_is_that_number_as_text(self):
+        adapter = ja.JiraTrackerAdapter(transport=ja.SceneTransport({
+            "key": "PROJ-7", "state": "CODING",
+            "comments": [{"id": 1001, "author": {"accountId": "owner"},
+                          "body": "DONE PROJ-7 " + R}]}))
+        self.assertEqual(adapter.read_comments("PROJ-7")[0].comment_id, "1001")
+
+    def test_a_comment_with_no_id_is_refused(self):
+        adapter = ja.JiraTrackerAdapter(transport=ja.SceneTransport({
+            "key": "PROJ-7", "state": "CODING",
+            "comments": [{"author": {"accountId": "owner"}, "body": "x"}]}))
+        with self.assertRaises(ifc.InterfaceRefused) as ctx:
+            adapter.read_comments("PROJ-7")
+        self.assertEqual(ctx.exception.code, ifc.ADAPTER_UNKNOWN)
 
 
 class Random(Base):

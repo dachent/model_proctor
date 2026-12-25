@@ -139,6 +139,20 @@ def acts_in(comment, *, author_id=None):
     return found
 
 
+def _act_lines(text):
+    """The lines an act reader may read: quoted, fenced, listed and struck ones go."""
+    out = []
+    in_fence = False
+    for line in (text or "").splitlines():
+        if re.match(r"^[ 	]*(```|~~~)", line):
+            in_fence = not in_fence
+            continue
+        if in_fence or re.match(r"^[ 	>]+", line)                 or re.match(r"^[ 	]*(?:[-*+][ 	]+|\d+[.)][ 	]+|`|#)", line)                 or "~~" in line:
+            continue
+        out.append(line)
+    return out
+
+
 def acts_in_text(text, *, whole=True):
     """The acts of a bare text, as if the owner had written it (a ticket's own body).
 
@@ -152,7 +166,7 @@ def acts_in_text(text, *, whole=True):
     if whole:
         return acts_in(bare, author_id="text")
     found = []
-    for line in _outside(text):
+    for line in _act_lines(text):
         for kind in ACT_KINDS:
             match = _ACT[kind].match(line.strip())
             if not match:

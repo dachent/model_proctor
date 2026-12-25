@@ -232,7 +232,7 @@ class Newest(Base):
 
     def test_a_later_withdrawal_ends_the_earlier_act(self):
         self.scope("S1", 101, "SCOPE PROJ-7: core/**\n")
-        self.scope("S3", 120, "I withdraw S1\n")
+        self.scope("S3", 120, "WITHDRAW SCOPE PROJ-7")
         with self.assertRaises(closure_scope.ScopeRefused) as ctx:
             closure_scope.dispatch_verdict(self.register, TICKET,
                                            scope_ruling=None,
