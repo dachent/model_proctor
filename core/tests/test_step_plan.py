@@ -99,11 +99,26 @@ class PlanShapeTest(unittest.TestCase):
         self.assertIn("ledger-extra-item", owners)
         self.assertTrue(set(REQUIRED) <= set(owners))
 
-    def test_the_held_package_says_why(self):
-        """F5: `core/incidents.py` is outside the scope; P11's call sites wait."""
+    def test_no_package_is_held_and_a_held_one_would_say_why(self):
+        """F5, as ruled: AUT-4 was ruled on 2026-12-24 and `S2-P11-B` routed
+        `core/incidents.py`'s call sites, so **no** package is held now.
+
+        The rule the check keeps: a package that is held carries the reason in
+        its own words, so a later hold cannot arrive without one.
+        """
         held = [pkg for pkg in self.plan["packages"] if pkg.get("held")]
-        self.assertEqual([pkg["id"] for pkg in held], ["P11"])
-        self.assertTrue(any("HELD" in carried for carried in held[0]["carried"]))
+        self.assertEqual([pkg["id"] for pkg in held], [],
+                         "the AUT-4 hold was ruled on 2026-12-24")
+        for pkg in held:
+            self.assertTrue(any("HELD" in carried for carried in pkg["carried"]),
+                            f"{pkg['id']} is held and does not say why")
+        p11 = next(pkg for pkg in self.plan["packages"] if pkg["id"] == "P11")
+        self.assertFalse(p11.get("held"))
+        self.assertNotIn("held at the call sites", p11["name"])
+        self.assertTrue(any("HELD" in carried and "S2-P11-B" in carried
+                            for carried in p11["carried"]),
+                        "P11's carried items still say what was held and where "
+                        "it landed")
 
 
 class DefaultsTest(unittest.TestCase):

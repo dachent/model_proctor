@@ -53,9 +53,14 @@ The source is the store's own `incidents.json`, beside the `control.db` the
 connection has open: `path` may name it, and nothing else (the import is not a
 tool for loading a file from elsewhere).
 
-Held, and why: `core/incidents.py` is outside the approved S2 scope, so its call
-sites are not routed here yet (the owner's ruling is open, AUT-4). The import
-lands, and the gate in `core/outbound_gate.py` asks the store.
+Held once, and why: `core/incidents.py` was outside the approved S2 scope, so its
+call sites were not routed here when this module landed (the owner's ruling was
+open, AUT-4). The owner ruled on 2026-12-24 ("Yes, allow it") and step
+`S2-P11-B` routed them: the gates and the two writers live in
+`core/incidents_store.py`, and `core/incidents.py` routes to them. A hit recorded
+while the marker is still `unmigrated` is written to `incidents.json` under the
+store's write lock, so an import running at that moment either carries the row or
+the row was written to `control.db` — never both, never neither.
 
 Stdlib only, Python 3.10.
 """
@@ -319,8 +324,15 @@ def _row(index, row):
         if status != "closed":
             _refused("import_row_invalid",
                      f"row {incident_id!r}: an open incident carries a close record")
-    normalised = {"id": incident_id, "lane": row["lane"], "session": session,
-                  "target": row["target"], "rules": rules_text, "status": status,
+    hit_id = row.get("hit_id")
+    if hit_id is not None and not (type(hit_id) is str and _text(hit_id)):
+        _refused("import_row_invalid",
+                 f"row {incident_id!r}: hit_id must be non-empty text")
+    # the row is imported under its effective id: a repeat hit's own id, which is
+    # the id `incidents.open_incident` returned for it (lead ruling, 2026-12-24)
+    normalised = {"id": str(hit_id or incident_id), "lane": row["lane"],
+                  "session": session, "target": row["target"],
+                  "rules": rules_text, "status": status,
                   "opened_at": row["opened_at"], "opened_by": opened_by,
                   "closed_at": None, "close_record": None,
                   "close_source_id": None, "close_channel": None}
