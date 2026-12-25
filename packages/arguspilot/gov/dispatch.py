@@ -43,6 +43,7 @@ for _path in (os.path.join(_REPO, "core"), _HERE):
 import caps  # noqa: E402
 import clock  # noqa: E402
 import hold_eval  # noqa: E402
+import lane_view  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import targets as targets_module  # noqa: E402
 
@@ -481,6 +482,8 @@ def tick(governor, report, comparison, at=None):
             body["refused"].append({"target": (document or {}).get("key"),
                                     "code": exc.code, "detail": exc.detail})
     body["targets"] = [one.key for one in good]
+    views = lane_view.read(governor, [one.lane for one in good])
+    body["lanes"] = {lane: one.as_dict() for lane, one in views.items()}
     if not good:
         body["state"] = "no_targets"
         return body
@@ -508,7 +511,10 @@ def tick(governor, report, comparison, at=None):
         body["state"] = "paused"
         return body
     active_now = hold_eval.active(governor.register())
-    ready = [target for target in good if _dispatchable(conn, target, active_now)]
+    ready = [target for target in good
+             if _dispatchable(conn, target, active_now)
+             and lane_view.of(views, target.lane).state not in
+             (lane_view.UNKNOWN, lane_view.ENDED)]
     if governor.host is not None and hasattr(governor.host, "session"):
         wake = _will_wake(governor, ready)
         try:
@@ -558,7 +564,8 @@ def tick(governor, report, comparison, at=None):
                                               "so no start"})
             continue
         one = _start(governor, target, at=stamp, model=model,
-                     plan=plan.get("digest"))
+                     plan=plan.get("digest"),
+                     view=lane_view.of(views, target.lane))
         for state in ("started", "woken", "running"):
             if one.get("state") == state:
                 body[state].append(one)
@@ -628,7 +635,7 @@ def _plan(governor, target):
     return body
 
 
-def _start(governor, target, at=None, model=None, plan=None):
+def _start(governor, target, at=None, model=None, plan=None, view=None):
     """Start or wake one lane through the adapter; the slot comes first (B6/B7)."""
     host = governor.host
     if host is None:
@@ -832,6 +839,13 @@ def _bound(governor, target, binding, intent, stamp, plan=None):
                 "slot_key": binding.slot_key}
     renamed = caps.rename_slot(governor.leases(), binding.slot_id,
                                binding.slot_key, binding.session_id)
+    lease_row = governor.store().connection().execute(
+        "SELECT id FROM leases WHERE kind='session' AND scope=? AND "
+        "state='held'", (binding.slot_key,)).fetchone()
+    _record_intent(governor, target.lane,
+                   lease_row["id"] if lease_row is not None else "",
+                   binding.slot_key, "bound", at=stamp,
+                   session_id=binding.session_id)
     bound = _bind_run(governor, binding, target, plan=plan, at=stamp)
     return {"target": target.key, "state": "started", "plan": plan,
             "run": bound, 

@@ -203,6 +203,52 @@ class Recover(GovCase):
                       "intent open: %r" % (intent[-1],))
 
 
+class View(GovCase):
+    """W1: one lane view, read at the start of the tick, never NONE on an error."""
+
+    def test_the_view_reports_the_lane_it_started(self):
+        import lane_view
+        governor = self.governor()
+        empty = lane_view.read(governor, ["s7a/lane-a"])["s7a/lane-a"]
+        self.assertEqual(empty.state, lane_view.NONE)
+        first = self.tick(governor)
+        started = first.dispatch["started"][0]
+        self.assertEqual(first.dispatch["lanes"]["s7a/lane-a"]["state"],
+                         lane_view.NONE, "read before the start")
+        second = self.tick(governor)
+        views = second.dispatch["lanes"]
+        self.assertEqual(views["s7a/lane-a"]["session_id"],
+                         started["session_id"], views)
+        self.assertIn(views["s7a/lane-a"]["state"],
+                      (lane_view.RUNNING, lane_view.IDLE), views)
+        # the host cannot answer: unknown, never none, and nothing freed
+        self.host(governor).outage = True
+        before = len(governor.leases().held_slots())
+        third = self.tick(governor)
+        self.assertEqual(third.dispatch["lanes"]["s7a/lane-a"]["state"],
+                         lane_view.UNKNOWN, third.dispatch["lanes"])
+        self.assertEqual(len(governor.leases().held_slots()), before)
+        self.assertEqual(third.dispatch["started"], [])
+
+    def test_a_starting_intent_is_settled_by_its_lease_and_never_a_second_create(self):
+        import lane_view
+        governor = self.governor()
+        first = self.tick(governor)
+        started = first.dispatch["started"][0]
+        conn = self.conn
+        lease = conn.execute("SELECT * FROM leases WHERE kind='session' AND "
+                             "state='held'").fetchone()
+        dispatch._record_intent(governor, "s7a/lane-a", lease["id"],
+                                lease["scope"], "open", at=governor.now())
+        view = lane_view.read(governor, ["s7a/lane-a"])["s7a/lane-a"]
+        self.assertEqual(view.state, lane_view.STARTING, view)
+        report = self.tick(governor)
+        self.assertEqual(len(self.host(governor).sessions), 1,
+                         "the open intent is settled, never a second create")
+        self.assertEqual(report.dispatch["started"], [],
+                         "settling is not a start: %r" % (report.dispatch,))
+
+
 class Conditions(GovCase):
     """B3 and B4: one page per condition, a new one when it returns."""
 
