@@ -124,5 +124,218 @@ class Shipped(unittest.TestCase):
         self.assertNotIn("Traceback", done.stderr)
 
 
+class Filter(unittest.TestCase):
+    def context(self, **changes):
+        body = {"project": "harness", "rules": [], "capabilities": [],
+                "authority_steps": [], "authority_actions": [],
+                "answered": [], "sources": {},
+                "owner": {"shell": "powershell", "recorded_at": "now"}}
+        body.update(changes)
+        return body
+
+    def question(self, **changes):
+        body = {"id": "q-1", "text": "Which path should the lane read?",
+                "options": ["the drop folder", "the inbox folder"]}
+        body.update(changes)
+        return body
+
+    def ask(self, questions=None, **changes):
+        body = {"kind": "question", "questions": questions or [self.question()]}
+        body.update(changes)
+        return body
+
+    def test_an_answered_question_is_not_asked_twice(self):
+        question = self.question()
+        for row in ({"question_id": "q-1"},
+                    {"question_id": "other",
+                     "digest": ask._question_digest(question["text"])}):
+            with self.assertRaises(ask.AskRefused) as caught:
+                ask.filter_ask(self.ask(), self.context(answered=[row]))
+            self.assertEqual(caught.exception.code, "ask_already_answered")
+
+    def test_a_ruled_owner_rule_is_never_an_option(self):
+        rule = {"id": "own-1", "text": "never merge without a recorded verdict"}
+        for question in (
+                self.question(text="What should the lane do next?",
+                              options=["merge without a recorded verdict"]),
+                self.question(text="Is this fine?",
+                              options=["merging without a recorded verdict"]),
+                self.question(text="never merge without a recorded verdict",
+                              options=["yes", "no"])):
+            with self.assertRaises(ask.AskRefused) as caught:
+                ask.filter_ask(self.ask([question]), self.context(rules=[rule]))
+            self.assertEqual(caught.exception.code, "ask_owner_rule_option")
+
+    def test_a_step_the_agent_can_do_is_refused(self):
+        question = self.question(
+            text="Please run the suite.",
+            options=["yes", "no"],
+            step={"kind": "run", "what": "run the suite", "tool": "run_tests"})
+        with self.assertRaises(ask.AskRefused) as caught:
+            ask.filter_ask(self.ask([question]),
+                           self.context(capabilities=["run_tests"]))
+        self.assertEqual(caught.exception.code, "ask_agent_can_do")
+
+    def test_a_signature_ask_on_a_non_authority_step_is_refused(self):
+        question = self.question(
+            text="Sign the note.",
+            options=["yes", "no"],
+            step={"kind": "sign", "what": "sign the note", "authority": "note"})
+        with self.assertRaises(ask.AskRefused) as caught:
+            ask.filter_ask(self.ask([question]),
+                           self.context(authority_steps=["merge"]))
+        self.assertEqual(caught.exception.code,
+                         "ask_signature_not_authority")
+
+    def test_a_security_setting_is_an_owner_ask(self):
+        question = self.question(
+            text="Change the branch restriction on release/*.",
+            options=["do it", "leave it"],
+            setting={"name": "branch_restrictions", "security": True,
+                     "old": "one approver", "new": "two approvers",
+                     "why": "the plan requires it"})
+        out = ask.filter_ask(self.ask([question]), self.context())
+        self.assertEqual(out["routed"][0]["setting"], "branch_restrictions")
+        self.assertEqual(out["routed"][0]["old"], "one approver")
+        self.assertIn("Change the branch restriction", out["rendered"])
+
+    def test_a_missing_foreign_setting_is_not_an_ask(self):
+        question = self.question(
+            text="Turn the merge check on.",
+            options=["yes", "no"],
+            setting={"name": "merge_checks", "missing": True,
+                     "reason": "absent"})
+        with self.assertRaises(ask.AskRefused) as caught:
+            ask.filter_ask(self.ask([question]), self.context(project="other"))
+        self.assertEqual(caught.exception.code, "ask_foreign_setting_missing")
+        self.assertIn("merge_checks", caught.exception.detail)
+        self.assertIn("absent", caught.exception.detail)
+
+    def test_a_wrongly_marked_owner_action_is_released(self):
+        question = self.question(
+            text="May the lane merge it?",
+            options=["yes", "no"],
+            action={"action": "merge", "marked": "owner"})
+        out = ask.filter_ask(
+            self.ask([question]),
+            self.context(authority_actions=[{"action": "merge", "owners": False,
+                                             "reason": "the register records "
+                                                       "it as the lane's"}]))
+        self.assertTrue(out["nothing"])
+        self.assertEqual(out["released"][0]["released"], "merge")
+        self.assertIn("the lane's", out["released"][0]["reason"])
+        self.assertEqual(out["rendered"], "")
+
+    def test_a_measurement_that_answers_by_name_is_not_offered(self):
+        question = self.question(
+            text="Which grain should the count use?",
+            options=["per day", "per week"],
+            ruling={"id": "r-1", "text": "the grain is per day",
+                    "measurement": {"by_name": True,
+                                    "results": {"per day": 3, "per week": 3}}})
+        with self.assertRaises(ask.AskRefused) as caught:
+            ask.filter_ask(self.ask([question]), self.context())
+        self.assertEqual(caught.exception.code,
+                         "ask_measurement_not_discriminating")
+
+    def test_a_done_ask_uses_s6s_body_and_writes_no_second_body(self):
+        calls = []
+
+        class FakeDone:
+            @staticmethod
+            def ask_body(ticket, record, verdict, items):
+                calls.append((ticket, record, verdict, items))
+                return "DONE ASK for %s (%s)" % (ticket, record)
+
+        out = ask.filter_ask(
+            {"kind": "done",
+             "done": {"ticket": "T-1", "record": "r" * 64, "verdict": "v",
+                      "items": ["a"]}},
+            self.context(), done_module=FakeDone)
+        self.assertIn("DONE ASK for T-1", out["rendered"])
+        self.assertEqual(len(calls), 1)
+
+    def test_a_done_ask_without_s6s_module_is_refused_not_rebuilt(self):
+        with self.assertRaises(ask.AskRefused) as caught:
+            ask.filter_ask({"kind": "done",
+                            "done": {"ticket": "T-1", "record": "r" * 64,
+                                     "verdict": "v", "items": []}},
+                           self.context())
+        self.assertEqual(caught.exception.code, "done_unavailable")
+
+
+class OwnerCommand(unittest.TestCase):
+    def command(self, **changes):
+        body = {"template": "Get-ChildItem -LiteralPath {drop}",
+                "tokens": {"drop": {"value": "C:\\drop",
+                                     "source": {"kind": "config",
+                                                "key": "drop"}}},
+                "owner": {"shell": "powershell", "recorded_at": "now"}}
+        body.update(changes)
+        return body
+
+    def test_a_cmd_syntax_command_for_a_powershell_owner_is_not_shown(self):
+        command = {"template": "set ROW=1 && echo %ROW%", "tokens": {},
+                   "owner": {"shell": "powershell"}}
+        with self.assertRaises(ask.AskRefused) as caught:
+            ask.owner_command(command, {}, runner=lambda text: True)
+        self.assertEqual(caught.exception.code, "command_cmd_syntax")
+
+    def test_a_typed_unsourced_slug_is_not_shown(self):
+        command = self.command(
+            template="Get-ChildItem -LiteralPath {drop}\\{slug}",
+            tokens={"drop": {"value": "C:\\drop",
+                             "source": {"kind": "config", "key": "drop"}},
+                    "slug": {"value": "team-a"}})
+        with self.assertRaises(ask.AskRefused) as caught:
+            ask.owner_command(command, {"config": {"drop": "C:\\drop"}},
+                              runner=lambda text: True)
+        self.assertEqual(caught.exception.code, "command_unsourced")
+
+    def test_a_sourced_value_that_differs_from_its_source_is_not_shown(self):
+        command = self.command()
+        with self.assertRaises(ask.AskRefused) as caught:
+            ask.owner_command(command, {"config": {"drop": "C:\\inbox"}},
+                              runner=lambda text: True)
+        self.assertEqual(caught.exception.code, "command_unsourced")
+
+    def test_an_unresolved_placeholder_is_unsourced(self):
+        command = self.command(template="Get-ChildItem -LiteralPath {drop}\\{x}")
+        with self.assertRaises(ask.AskRefused) as caught:
+            ask.owner_command(command, {"config": {"drop": "C:\\drop"}},
+                              runner=lambda text: True)
+        self.assertEqual(caught.exception.code, "command_unsourced")
+
+    def test_a_parse_failure_is_not_shown(self):
+        command = self.command()
+        with self.assertRaises(ask.AskRefused) as caught:
+            ask.owner_command(command, {"config": {"drop": "C:\\drop"}},
+                              runner=lambda text: (_ for _ in ()).throw(
+                                  ask.AskRefused("owner_command",
+                                                 "command_unparsed", "bad")))
+        self.assertEqual(caught.exception.code, "command_unparsed")
+
+    def test_the_parse_check_parses_and_runs_nothing(self):
+        with tempfile.TemporaryDirectory(prefix="ask-run-") as scratch:
+            target = Path(scratch) / "wrote.txt"
+            command = {
+                "template": "Set-Content -LiteralPath {target} -Value x",
+                "tokens": {"target": {"value": str(target),
+                                      "source": {"kind": "config",
+                                                 "key": "target"}}},
+                "owner": {"shell": "powershell"}}
+            out = ask.owner_command(command, {"config": {"target": str(target)}})
+            self.assertIn("Set-Content", out["rendered"])
+            self.assertFalse(target.exists(),
+                             "the parse check ran the command")
+
+    def test_a_sourced_command_is_rendered_and_parsed_by_pwsh(self):
+        command = self.command()
+        out = ask.owner_command(command, {"config": {"drop": "C:\\drop"}})
+        self.assertEqual(out["rendered"],
+                         "Get-ChildItem -LiteralPath C:\\drop")
+        self.assertEqual(out["owner"]["shell"], "powershell")
+
+
 if __name__ == "__main__":
     unittest.main()
