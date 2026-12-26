@@ -26,10 +26,16 @@ For every configured target (a governed lane), the lane's branch is
      pages to the end or refuses), then `read_run` for each id, so each run's
      jobs and state are the ones the host states now. A run whose `sha` is not
      the head refuses the observation (`run_other_head`);
-  5. **the tree the host states for the head** — and for a host that states no
-     tree id (Bitbucket Cloud's REST surface) there is no receipt: the stage
-     says what it did prove (the runs of that exact SHA) and names the reason
-     `tree_unread`. It never substitutes the head's sha (S5's C5);
+  5. **the tree of the head** — the host's own answer, or, where the host
+     states no tree id (Bitbucket Cloud's REST surface), git's own object for
+     the commit: the governor's checkout (`repo_checkout`) is asked, a commit it
+     does not hold is fetched from `origin` by that exact id, `git cat-file -t`
+     must say `commit`, and `git rev-parse <id>^{tree}` is git's own tree. The
+     evidence records which answered (`tree_source`); `tree_of()` is the one
+     function, and the bar's receipt read uses the same one. No checkout, a
+     fetch that fails, an object that is not a commit or a head that is not a
+     commit id is `tree_unread`, and the head's sha is never substituted for a
+     tree (S5's C5);
   6. **the required jobs**, from the base branch's own inventory
      (`bar/inventory.py`), exactly as the bar reads them;
   7. **the head again, and the branch again** after the runs and the tree were
@@ -77,6 +83,8 @@ Stdlib only, Python 3.10.
 """
 import json
 import os
+import re
+import subprocess
 import sys
 from typing import NamedTuple
 
@@ -106,6 +114,8 @@ PASS_STATES = ("success", "green")
 BRANCH_PREFIX = "step/"
 #: A target's lane becomes one branch name the same way `dispatch` spells it.
 ASSIGNMENT = "assignment_start"
+#: A commit id, and nothing a shell could read as an option or a ref expression.
+COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 #: The stage's own reasons. Codes the bar also uses keep the bar's spelling, so
 #: one report reads alike; the ones only this stage has say what the governor
@@ -175,10 +185,113 @@ class Pending(NamedTuple):
     provider_id: str
     head: str
     tree: str
+    tree_source: str
     input_hash: str
     artifact_hash: str
     receipt_id: str
     runs: tuple
+
+
+class Tree(NamedTuple):
+    """The head's tree, where it came from, and why it is not here when it is not."""
+
+    tree: str = ""
+    source: str = ""       # "host" | "git object"
+    host_none: bool = False
+    why: str = ""
+
+
+#: The governor's checkout: the folder `git` may read the head from.
+CHECKOUT_KEY = "repo_checkout"
+REMOTE = "origin"
+
+
+def checkout_of(governor):
+    """The checkout the configuration names, or None (WIRE-C's `repo_checkout`)."""
+    value = getattr(governor, "checkout", None)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    config = getattr(governor, "config", None) or {}
+    value = config.get(CHECKOUT_KEY)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _git(where, *args, timeout=300):
+    """git in `where`, never through an inherited `GIT_*` or a replace ref."""
+    base = {key: value for key, value in os.environ.items()
+            if not key.startswith("GIT_")}
+    try:
+        done = subprocess.run(
+            ["git", "--no-replace-objects", "-C", str(where)]
+            + [str(argument) for argument in args],
+            capture_output=True, text=True, timeout=timeout, env=base)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, "%s: %s" % (type(exc).__name__, exc)
+    if done.returncode != 0:
+        return None, ((done.stderr or "") + (done.stdout or "")).strip()[:300]
+    return done.stdout.strip(), ""
+
+
+def tree_of(host, rev, checkout=None):
+    """The tree of `rev`: the host's answer, or git's own object for the commit.
+
+    A host that states no tree id (Bitbucket Cloud's REST surface answers
+    `not_implemented`) is not a host without trees: the commit id is a
+    content-addressed name, so the tree is proved from the object itself. The
+    governor's checkout is asked first; a commit it does not hold is fetched
+    from origin by that exact id, `git cat-file -t` must say `commit`, and
+    `git rev-parse <id>^{tree}` is git's own tree. `source` records which of the
+    two answered, because the receipt's evidence must say how the tree was
+    proved.
+    """
+    handler = getattr(host, "tree_of", None)
+    if callable(handler):
+        try:
+            stated = handler(rev)
+        except ifc.InterfaceRefused as exc:
+            if exc.code != ifc.NOT_IMPLEMENTED:
+                return Tree(why="the host's tree read refused: %s: %s"
+                            % (exc.code, exc.detail or ""))
+            stated = None
+        except Exception as exc:               # noqa: BLE001 - not read
+            return Tree(why="the host's tree read raised %s: %s"
+                        % (type(exc).__name__, str(exc)[:200]))
+        if isinstance(stated, str) and stated:
+            return Tree(tree=stated, source="host")
+        if stated is not None:
+            return Tree(why="the host states no tree for the head")
+        host_none = True
+    else:
+        host_none = True
+    rev = str(rev or "").strip()
+    if not COMMIT.fullmatch(rev):
+        return Tree(host_none=host_none,
+                    why="a tree is proved for a commit id, not %r"
+                    % (rev[:40],))
+    if not checkout:
+        return Tree(host_none=host_none,
+                    why="the host states no tree and the config names no %s"
+                    % (CHECKOUT_KEY,))
+    kind, why = _git(checkout, "cat-file", "-t", rev)
+    if kind is None:
+        fetched, fetch_why = _git(checkout, "fetch", "--no-tags", REMOTE, rev)
+        if fetched is None:
+            return Tree(host_none=host_none,
+                        why="the head is in no local object and the fetch from "
+                        "%s failed: %s" % (REMOTE, fetch_why or ""))
+        kind, why = _git(checkout, "cat-file", "-t", rev)
+    if kind != "commit":
+        return Tree(host_none=host_none,
+                    why="git does not hold %s as a commit (%s)"
+                    % (rev[:12], (why or kind or "no answer")[:200]))
+    tree, why = _git(checkout, "rev-parse", "--verify", rev + "^{tree}")
+    if tree is None or not COMMIT.fullmatch(tree):
+        return Tree(host_none=host_none,
+                    why="git cannot read the tree of %s: %s"
+                    % (rev[:12], (why or tree or "no answer")[:200]))
+    return Tree(tree=tree, source="git object")
 
 
 def assignment(conn, ticket, branch, lane=""):
@@ -304,10 +417,11 @@ def _verdict(read_runs, head, required):
     return chosen, None
 
 
-def _evidence_hash(read_runs, head, tree, required):
+def _evidence_hash(read_runs, head, tree, required, tree_source=""):
     """The artifact hash: the exact run evidence this receipt records."""
     import receipt_store
-    body = {"head": head, "tree": tree, "required": sorted(required),
+    body = {"head": head, "tree": tree, "tree_source": tree_source,
+            "required": sorted(required),
             "runs": [{"id": str(getattr(one, "run_id", "")),
                       "sha": str(getattr(one, "sha", "") or ""),
                       "status": str(getattr(one, "status", "") or ""),
@@ -379,22 +493,16 @@ def observe_lane(governor, target, at=None):
                            head)
     if why is not None:
         return None, why
-    try:
-        tree = host.tree_of(head)
-    except ifc.InterfaceRefused as exc:
-        proven = ", ".join(str(getattr(one, "run_id", ""))
-                           for one in read_runs) or "none"
-        if exc.code == ifc.NOT_IMPLEMENTED:
-            # Bitbucket's REST surface states no tree id: what can be proven is
-            # the runs of that exact commit, and a receipt names a tree.
-            return None, _reason(
-                "tree_unread", head,
-                "the host states no tree id (%s); proven: %d run(s) of %s (%s)"
-                % (exc.code, len(read_runs), head[:12], proven))
-        return None, _reason("tree_unread", head, "%s: %s"
-                             % (exc.code, exc.detail or ""))
-    if not tree:
-        return None, _reason("tree_unread", head, "the host states no tree")
+    answer = tree_of(host, head, checkout_of(governor))
+    if not answer.tree:
+        detail = answer.why
+        if answer.host_none:
+            proven = ", ".join(str(getattr(one, "run_id", ""))
+                               for one in read_runs) or "none"
+            detail = ("the host states no tree id; %s; proven: %d run(s) of %s "
+                      "(%s)" % (detail, len(read_runs), head[:12], proven))
+        return None, _reason("tree_unread", head, detail)
+    tree = answer.tree
     if not read_runs:
         return None, _reason("run_missing", head, "no run of the head")
     required, why = _required(host, str(getattr(view, "base_ref", "")
@@ -426,8 +534,10 @@ def observe_lane(governor, target, at=None):
         assignment_id=str(assigned.get("assignment_id") or ""),
         run_id=str(assigned.get("run_id") or ""),
         provider_id=str(getattr(chosen, "run_id", "") or ""),
-        head=head, tree=str(tree), input_hash=head,
-        artifact_hash=_evidence_hash(read_runs, head, str(tree), required),
+        head=head, tree=str(tree), tree_source=str(answer.source),
+        input_hash=head,
+        artifact_hash=_evidence_hash(read_runs, head, str(tree), required,
+                                     answer.source),
         receipt_id=_receipt_id(target.tracker_ticket, head),
         runs=tuple(str(getattr(one, "run_id", "")) for one in read_runs)), None
 

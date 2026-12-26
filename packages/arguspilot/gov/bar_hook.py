@@ -67,7 +67,8 @@ class Hook:
                  expected=None, bases=(), accounts=None, receipts=None,
                  rulings=None, trees=None, page=None, posted=None,
                  state_path=None, settle=60, check_authors=None,
-                 reports=None, conn=None, ledger=None, train=None):
+                 reports=None, conn=None, ledger=None, train=None,
+                 checkout=None):
         if not isinstance(account, str) or not account.strip():
             raise HookRefused("build", ifc.ARGUMENT_MISSING,
                               "the bar needs the account it approves as")
@@ -93,6 +94,7 @@ class Hook:
         self.conn = conn
         self.ledger = ledger
         self.train = train
+        self.checkout = checkout
         self._seen = []
         self.pending_revokes = []
         self.last = {}
@@ -413,7 +415,7 @@ class Hook:
             receipts=self.receipts, rulings=self.rulings,
             accounts=self.accounts, texts=self._texts, check_authors=self.check_authors,
             expected_contains=bool(self._expect_tree(pr)))
-        cfg = {"contains": None}
+        cfg = {"contains": None, "checkout": self.checkout}
         answer = decision.decide(self.host, number, stores, cfg=cfg)
         entry = {"number": number, "approved": answer.approved,
                  "codes": answer.codes, "unread": list(answer.unread),
@@ -534,7 +536,9 @@ def build(config, *, host=None, writer=None, page=None, posted=None,
                           "account's head is never ours to withdraw")
     accounts = _accounts_reader(body, conn)
     trees = _trees_reader(body, conn)
-    receipts = _receipts_reader(body, conn, ledger, host, trees)
+    checkout = body.get("repo_checkout") or (config or {}).get("repo_checkout")
+    receipts = _receipts_reader(body, conn, ledger, host, trees,
+                                checkout=checkout)
     rulings = _rulings_reader(body, conn, ledger)
     train = None
     if body.get("train"):
@@ -548,6 +552,7 @@ def build(config, *, host=None, writer=None, page=None, posted=None,
                 refs=body.get("refs") or (), expected=body.get("expected") or {},
                 bases=body.get("bases") or (), accounts=accounts,
                 receipts=receipts, rulings=rulings, trees=trees, page=page,
+                checkout=checkout,
                 posted=posted, state_path=state_path,
                 settle=body.get("settle") or 60, conn=conn, ledger=ledger,
                 train=train)
@@ -572,31 +577,31 @@ def _accounts_reader(body, conn):
     return read
 
 
-def _receipts_reader(body, conn, ledger=None, host=None, trees=None):
+def _receipts_reader(body, conn, ledger=None, host=None, trees=None,
+                     checkout=None):
     """The acceptance receipt for the head's tree, from the receipt store.
 
     The store's own table is read for one row at this tree whose terminal status
-    is a pass, and the row is validated through the store's own `validate`.
+    is a pass, and the row is validated through the store's own `validate`. The
+    tree is the one `receipts.tree_of` proves — the host's answer, or git's own
+    object for the commit where the host states no tree id — so the reader looks
+    up the tree the issuer wrote, no other.
     """
     def read(pr):
         import receipt_store
+        import receipts as receipts_module
         import refusal
         if conn is None:
             raise ifc.InterfaceRefused("ReceiptStore", "read",
                                        ifc.ADAPTER_UNKNOWN,
                                        "no control store is open")
         head = str(getattr(pr, "head_sha", "") or "")
-        tree = None
-        reader = getattr(host, "tree_of", None)
-        if callable(reader):
-            try:
-                stated = reader(head)
-            except Exception:                      # noqa: BLE001 - not read
-                stated = None
-            if isinstance(stated, str) and stated:
-                tree = stated
+        tree, why = None, ""
+        if host is not None:
+            answer = receipts_module.tree_of(host, head, checkout)
+            tree, why = answer.tree or None, answer.why
         if tree is None and trees is not None:
-            # a host that states no tree: the vehicle's tested tree, if it has one
+            # the vehicle's tested tree, if it has one: the admission path
             try:
                 stated = trees(pr)
             except Exception:                      # noqa: BLE001 - not read
@@ -607,7 +612,8 @@ def _receipts_reader(body, conn, ledger=None, host=None, trees=None):
             raise ifc.InterfaceRefused("CodeHost", "tree_of",
                                        ifc.ADAPTER_UNKNOWN,
                                        "no tree for this head was read, from the "
-                                       "host or from the tested record")
+                                       "host, from git or from the tested record"
+                                       + (": %s" % why if why else ""))
         try:
             rows = conn.execute(
                 "SELECT acceptance_item, id, terminal_status FROM receipts "
