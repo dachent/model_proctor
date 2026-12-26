@@ -369,11 +369,31 @@ def _watch_due(conn, lane, at):
     return out
 
 
+def _run_digest(conn, lane):
+    """The plan digest the lane's newest run started on, or None (PLN-5).
+
+    A plan the run was dispatched on is not news for that run: the lane is
+    already coding it, and a wake for it would spend a turn on nothing.
+    """
+    try:
+        row = conn.execute(
+            "SELECT r.id FROM runs r JOIN sessions s ON s.sid=r.session_id "
+            "WHERE s.lane=? OR s.name=? ORDER BY r.rowid DESC LIMIT 1",
+            (lane, ">> " + str(lane))).fetchone()
+        if row is None:
+            return None
+        import plan_watch
+        return plan_watch.run_digest(conn, row[0])
+    except Exception:                          # noqa: BLE001 - no reading, no news
+        return None
+
+
 def _new_input(conn, lane, ticket, at):
     """(c) a directive or a published plan for the ticket, after the last wake."""
     if not ticket:
         return []
     since = (last_wake(conn, lane) or {}).get("at") or ""
+    running = _run_digest(conn, lane)
     out = []
     for row in conn.execute(
             "SELECT id, created_at FROM directives WHERE ticket_key=? "
@@ -385,9 +405,10 @@ def _new_input(conn, lane, ticket, at):
                                 "the governor passes it on.",
                         "detail": "directive %s" % row["id"]})
     for row in conn.execute(
-            "SELECT id, published_at FROM plans WHERE ticket_key=? AND "
+            "SELECT id, published_at, digest FROM plans WHERE ticket_key=? AND "
             "published_at IS NOT NULL ORDER BY published_at, id", (ticket,)):
-        if str(row["published_at"] or "") > since:
+        if str(row["published_at"] or "") > since \
+                and (not running or row["digest"] != running):
             out.append({"kind": "new_input",
                         "reason_id": "plan:%s" % row["id"],
                         "text": "The lane's plan is published; the governor "

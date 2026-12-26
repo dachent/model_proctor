@@ -112,12 +112,21 @@ class Ready(GovCase):
                 if row["entity_id"] == "proj-wire"]
         self.assertEqual(len(rows), 1, "the same board is not a new fact")
 
-    def test_no_project_wires_nothing_and_says_so(self):
-        report = self.tick(self.governor())
+    def test_no_project_starts_nothing_and_names_it(self):
+        # the lead's ruling: an unguarded dispatch is refused, never run
+        report = self.tick(self.governor(project=None))
+        self.assertEqual(report.dispatch["started"], [], report.dispatch)
+        self.assertEqual(report.dispatch["refused"][0]["target"], "t-1")
+        self.assertEqual(report.dispatch["refused"][0]["code"], "project_missing")
         self.assertIsNone(report.dispatch.get("readiness"),
-                          "a governor with no project claims no board reading")
-        self.assertEqual([one["target"] for one in report.dispatch["started"]],
-                         ["t-1"])
+                          "no project, no board reading")
+        self.assertEqual(report.dispatch["lanes"].get("s7a/lane-a", {}).get(
+            "state"), "NONE")
+
+    def test_no_project_and_no_targets_may_go_without(self):
+        report = self.tick(self.governor(project=None, targets=[]))
+        self.assertEqual(report.dispatch["targets"], [])
+        self.assertIsNone(report.dispatch.get("readiness"))
 
 
 class Blocked(GovCase):
@@ -163,10 +172,12 @@ class Blocked(GovCase):
         self.assertEqual([one["target"] for one in dispatch["started"]], ["t-1"],
                          dispatch)
         (one,) = [row for row in dispatch["no_start"] if row["target"] == "t-2"]
-        self.assertEqual(one["code"], "readiness_read_fault", one)
-        self.assertEqual(one["readiness"]["status"], "READY",
+        # W6 reads the ticket before any board is asked, and names its refusal;
+        # the board is still READY for the other lane (one bad item, one fault)
+        self.assertEqual(one["code"], ifc.ADAPTER_UNKNOWN, one)
+        self.assertIn("cannot be read", one["detail"])
+        self.assertEqual(dispatch["readiness"]["status"], "READY",
                          "one bad ticket does not stop the board")
-        self.assertIn(OTHER, one["detail"])
 
     def test_a_board_that_cannot_be_read_starts_nothing_and_the_tick_goes_on(self):
         governor = self.governor(project=project())

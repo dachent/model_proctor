@@ -38,6 +38,12 @@ HEAD_SHA = sha_of("a second commit on the suite's branch")
 RUN_ID = "run-1"
 
 
+#: A counted rule stated `present` has something behind it (a rule with no text
+#: has no effect, and the settings preflight refuses it as absent).
+_COUNTED_VALUE = {"required_checks": "pinned-check", "required_approvals": "1",
+                  "governor_approval": "1"}
+
+
 class StrictCodeHost:
     """A host that knows only what the seed declares, with real ancestry.
 
@@ -92,11 +98,20 @@ class StrictCodeHost:
                 "run_id": RUN_ID, "repo": "example/repo",
                 "run_ids": (RUN_ID, "run-2"), "run_commit": BASE_SHA,
                 "count_settings": ("required_approvals",),
-                "host_settings": {BASE_REF: {"pr_only": "present",
+                "host_settings": {"main": {"no_direct_push": "present",
+                                           "owner_only_merge": "present",
+                                           "pr_only": "present",
+                                           "required_checks": "present",
+                                           "no_force_push": "present",
+                                           "no_deletion": "present",
+                                           "governor_approval": "present",
+                                           "required_approvals": "present"},
+                                  BASE_REF: {"pr_only": "present",
                                              "required_checks": "present",
                                              "no_force_push": "present",
-                                             "governor_approval": "unknown",
-                                             "required_approvals": "absent"},
+                                             "no_deletion": "present",
+                                             "governor_approval": "present",
+                                             "required_approvals": "present"},
                                   "release/1.0": {"pr_only": "present",
                                                   "no_force_push": "present"}},
                 "host_patterns": {"release/*": {"pr_only": "present",
@@ -339,13 +354,15 @@ class StrictCodeHost:
                     if setting not in states or rank.get(state, 1) < rank.get(
                             states[setting], 1):
                         states[setting] = state
-            return [ifc.SettingView(name, state)
+            return [ifc.SettingView(name, state, _COUNTED_VALUE.get(name)
+                                    if state == "present" else None)
                     for name, state in sorted(states.items())]
         stated = seed["host_settings"].get(ref)
         if stated is None:
             raise ifc.InterfaceRefused("CodeHost", "read_settings",
                                        ifc.ADAPTER_UNKNOWN, ref)
-        return [ifc.SettingView(name, state)
+        return [ifc.SettingView(name, state, _COUNTED_VALUE.get(name)
+                                if state == "present" else None)
                 for name, state in sorted(stated.items())]
 
     def runs_for_commit(self, repo, sha):

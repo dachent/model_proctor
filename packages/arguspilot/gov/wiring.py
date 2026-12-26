@@ -46,6 +46,17 @@ READINESS_ENTITY = "readiness"
 
 BLOCKED = "blocked"
 EMPTY = "empty"
+#: A target with no project config behind it: no checks, so no start (the lead's
+#: ruling of 2026-12-25: an unguarded dispatch is refused, never run).
+PROJECT_MISSING = "project_missing"
+#: MRG-4's cadence: the settings are read every ten minutes and on a webhook,
+#: and a read that could not be made is retried once a minute until it answers.
+SETTINGS_INTERVAL_S = 600
+SETTINGS_RETRY_S = 60
+#: LED-4/PLN-3: every open remote-write intent is looked up each tick, oldest
+#: first, a bounded number of them, so a condition that has gone away never
+#: leaves a row open for ever and one slow intent never starves the rest.
+SETTLE_PER_TICK = 4
 
 
 class WiringRefused(RuntimeError):
@@ -149,22 +160,219 @@ class Project(object):
         answer["recorded"] = event_id
         return answer
 
+    # -- CFG-2: the settings, at MRG-4's cadence --------------------------
+    def settings(self, at=None, integration=()):
+        """Read the project's settings when due, record one verdict, answer it.
+
+        CFG-2 says the reading happens before a project is dispatched to and
+        again on MRG-4's ten-minute cadence, and that an UNKNOWN refuses
+        dispatch: so a refusal is retried once a minute (MRG-4's own retry
+        sentence) and everything else waits out the interval. The module records
+        its own verdict; this call only decides *when* and reports what it got.
+        """
+        import settings_preflight as settings
+        store = self.governor.store()
+        conn = store.connection()
+        last = self._newest(conn, settings.ENTITY)
+        due, why = self._settings_due(last, at)
+        if not due:
+            return self._settings_body(last, "not_due", why)
+        try:
+            report = settings.refuse_or_run(
+                store, self.governor.code_host, self.governor.tracker,
+                self.config, integration=tuple(integration))
+            body = {"state": "ok", "recorded": report.recorded,
+                    "counted": report.counted,
+                    "refs": [list(one) for one in report.refs],
+                    "optional": [one.setting for one in report.optional]}
+        except ifc.InterfaceRefused as exc:
+            report = getattr(exc, "report", None)
+            first = (report.refused[0] if report is not None
+                     and report.refused else None)
+            body = {"state": "refused", "code": exc.code,
+                    "detail": (exc.detail or "")[:400],
+                    "setting": getattr(first, "setting", None),
+                    "reason": getattr(first, "reason", None),
+                    "ref": getattr(first, "ref", None),
+                    "recorded": getattr(report, "recorded", "")}
+        except Exception as exc:               # noqa: BLE001 - one named refusal
+            body = {"state": "refused", "code": getattr(exc, "code", None)
+                    or ifc.ADAPTER_UNKNOWN,
+                    "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
+        body["at"] = settings_clock(self.governor, at)
+        return body
+
+    def _settings_due(self, last, at):
+        """Is the reading due? (no entry, the interval, or a refusal's retry)"""
+        if last is None:
+            return True, "no reading is recorded"
+        stamp = last.get("at")
+        if not isinstance(stamp, str) or not stamp.strip():
+            return True, "the last reading names no time, so it is not a reading"
+        try:
+            import clock
+            age = (self._epoch(settings_clock(self.governor, at))
+                   - self._epoch(stamp))
+        except Exception:                      # noqa: BLE001 - unreadable time
+            return True, "the last reading's time cannot be read"
+        payload = last.get("payload") or {}
+        retry = str(payload.get("state") or "") == "refused" and str(
+            payload.get("reason") or "") in ("unreadable", "unknown")
+        bound = SETTINGS_RETRY_S if retry else SETTINGS_INTERVAL_S
+        if age < 0 or age >= bound:
+            return True, "the last reading is %ss old (bound %ss)" % (
+                int(age) if age >= 0 else "a future", int(bound))
+        return False, "the last reading is %ss old (bound %ss)" % (int(age),
+                                                                  int(bound))
+
+    @staticmethod
+    def _epoch(stamp):
+        import host_log
+        parsed = host_log.parse_time(str(stamp))
+        if parsed is None:
+            raise ValueError("no time")
+        return parsed.timestamp()
+
+    def _newest(self, conn, entity):
+        row = conn.execute(
+            "SELECT id, at, payload FROM events WHERE entity_type=? AND "
+            "entity_id=? ORDER BY seq DESC LIMIT 1",
+            (entity, self.project_id)).fetchone()
+        if row is None:
+            return None
+        import json
+        try:
+            payload = json.loads(row["payload"] or "{}")
+        except ValueError:
+            payload = {}
+        return {"id": row["id"], "at": row["at"],
+                "payload": payload if isinstance(payload, dict) else {}}
+
+    def _settings_body(self, last, state, why):
+        payload = (last or {}).get("payload") or {}
+        body = {"state": state, "why": why, "at": (last or {}).get("at"),
+                "recorded": (last or {}).get("id")}
+        if payload.get("ok") is False:
+            first = (payload.get("refused") or [{}])[0]
+            body.update({"state": "refused",
+                         "setting": first.get("setting"),
+                         "reason": first.get("reason"),
+                         "ref": first.get("ref"),
+                         "detail": (first.get("detail") or {}).get("why")})
+        return body
+
     # -- PLN-3: the plan gate ---------------------------------------------
     def plan(self, target):
-        """The `plan` seam: `plan_publish.dispatchable` before the start."""
+        """The `plan` seam: `plan_publish.dispatchable` before the start.
+
+        PLN-2 first: a plan the owner wrote on the ticket is used as it is, and
+        recording it is what makes it the ledger's current plan — the governor
+        adopts the home, it never writes one. A ticket whose home holds no
+        owner plan gets a draft request recorded and no dispatch (PLN-3: never
+        code an unpublished plan).
+        """
+        import plan_home
         import plan_publish
         store = self.governor.store()
+        conn = store.connection()
+        ticket = target.tracker_ticket
+        if plan_home.current(conn, ticket) is None:
+            if conn.execute("SELECT 1 FROM tickets WHERE key=?",
+                            (ticket,)).fetchone() is None:
+                # a plan and a run are the ledger's rows for a ticket, so the
+                # ticket row comes first (the same row `_bind_run` makes)
+                store.create_ticket(conn, ticket, "the lane %s" % target.lane,
+                                    at=store_clock(self.governor))
+            plan_home.existing_or_draft(
+                self.governor.tracker, store, conn, ticket,
+                self.config["plan_home"], config=self.config, lane=target.lane)
         binding = plan_publish.dispatchable(
-            store.connection(), self.governor.tracker, target.tracker_ticket,
-            store=store)
+            conn, self.governor.tracker, ticket, store=store)
         return {"ok": True, "digest": binding.digest, "locator": binding.locator,
                 "version": binding.version}
+
+    def record_start_plan(self, run_id, ticket, plan, at=None):
+        """The run's start event names the plan digest it started on (PLN-5).
+
+        `core/plan_watch.run_digest` reads exactly this payload; without the row
+        a run codes a plan nobody can watch. One event per run and digest, so a
+        tick that starts the same run again adds no second fact.
+        """
+        if not isinstance(plan, str) or not plan.strip():
+            return None
+        store = self.governor.store()
+        conn = store.connection()
+        event_id = "run_plan:%s:%s" % (run_id, plan[:16])
+        known = conn.execute("SELECT 1 FROM events WHERE id=?",
+                             (event_id,)).fetchone()
+        if known is not None:
+            return event_id
+        store.append(conn, ifc.Event(
+            event_id=event_id, kind="decision", entity_type="run",
+            entity_id=run_id, at=store_clock(self.governor, at),
+            actor="governor", actor_role="governor", ticket_key=ticket,
+            evidence_hash=plan,
+            payload={"plan_digest": plan, "cause": "dispatch_start"}),
+            store.current_revision(conn, "run", run_id))
+        return event_id
 
 
 def store_clock(governor, at=None):
     """The one clock `gov/` formats times with (B1)."""
     import clock
     return clock.now(at if at is not None else governor.now())
+
+
+def settings_clock(governor, at=None):
+    """The same instant in the form the settings reader writes it."""
+    import datetime
+    stamp = store_clock(governor, at)
+    moment = datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(
+        tzinfo=datetime.timezone.utc)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def integration_refs(governor):
+    """The `integration/*` refs the lanes integrate into, from the targets."""
+    refs = []
+    for document in governor.targets or ():
+        base = None
+        if isinstance(document, dict):
+            base = document.get("base_ref")
+        if isinstance(base, str) and base.startswith("integration/") \
+                and base not in refs:
+            refs.append(base)
+    return tuple(refs)
+
+
+def settings_verdict(governor, at=None):
+    """The tick's settings answer, or None when no project is wired (CFG-2)."""
+    wired = project_of(governor)
+    if wired is None:
+        return None
+    return wired.settings(at, integration_refs(governor))
+
+
+def settings_gate(governor, settings):
+    """A recorded refusal stops dispatch; None when the reading allows it.
+
+    A reading that has not been taken yet is not "fine": with no verdict at all
+    the target is refused and the reason says the settings were never read.
+    """
+    if settings is None:
+        return None
+    if settings.get("state") == "ok":
+        return None
+    return {"state": "refused", "code": settings.get("code")
+            or "settings_refused",
+            "detail": "the settings preflight refuses dispatch: %s %s on %s%s"
+                      % (settings.get("setting") or "the project",
+                         settings.get("reason") or settings.get("state"),
+                         settings.get("ref") or "the project",
+                         (": " + str(settings.get("detail")))
+                         if settings.get("detail") else ""),
+            "settings": {key: settings.get(key) for key in
+                         ("state", "setting", "reason", "ref", "recorded")}}
 
 
 # -- install and uninstall --------------------------------------------------
@@ -215,6 +423,17 @@ def readiness_verdict(governor, at=None):
     return wired.readiness(at)
 
 
+def record_start_plan(governor, run_id, ticket, plan, at=None):
+    """The run's start event names the plan digest it started on (PLN-5).
+
+    No project, no plan binding: the fixture governor writes nothing.
+    """
+    wired = project_of(governor)
+    if wired is None or not run_id:
+        return None
+    return wired.record_start_plan(run_id, ticket, plan, at)
+
+
 def target_verdict(governor, target, board):
     """None when this target's ticket may start; else its no-start body.
 
@@ -234,12 +453,14 @@ def target_verdict(governor, target, board):
         reason = one.get("reason")
         cause = one.get("cause")
         blocker = one.get("blocker")
+        state_word = one.get("state")
         return {"target": target.key, "state": "no_start", "lane": target.lane,
                 "code": "readiness_%s" % reason,
-                "detail": "readiness blocks %r: %s%s%s%s (board %s%s)"
+                "detail": "readiness blocks %r: %s%s%s%s%s (board %s%s)"
                           % (ticket, reason,
+                             (", state %s" % state_word) if state_word else "",
                              (", blocker %s" % blocker) if blocker else "",
-                             (", %s" % cause) if cause else "",
+                             (", %s" % cause) if cause and cause != reason else "",
                              (", cycle " + str(one.get("cycle")))
                              if one.get("cycle") else "",
                              board.get("status"),
@@ -254,6 +475,48 @@ def target_verdict(governor, target, board):
                       % (ticket, board.get("status") or "no answer"),
             "readiness": {"status": board.get("status"),
                           "digest": board.get("digest")}}
+
+
+def settle_writes(governor, at=None):
+    """Look up the open remote-write intents, oldest first, a bounded number.
+
+    A page written just before a kill leaves its intent `WRITTEN`; when the
+    condition is gone by the time the governor comes back, nothing asks for that
+    key again and the row would stay open for ever. `RemoteWriter.reconcile` is
+    the function for it (`core/remote_writes.py:1498`), and this is its
+    production caller. The bound is per tick: one slow intent never starves the
+    rest, and every tick takes the next oldest.
+    """
+    writer = governor.writer()
+    if writer is None:
+        return {"state": "not_configured"}
+    try:
+        pending = list(writer.pending())
+    except Exception as exc:                   # noqa: BLE001 - an unreadable queue
+        return {"state": "refused", "code": getattr(exc, "code", None)
+                or ifc.SCHEMA_REFUSED,
+                "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
+    order = sorted(pending, key=lambda one: (str(getattr(one, "created_at", "")),
+                                             str(getattr(one, "intent_id", ""))))
+    keys = [one.key for one in order[:SETTLE_PER_TICK]
+            if getattr(one, "key", None)]
+    if not keys:
+        return {"state": "nothing_open", "open": 0}
+    try:
+        outcomes = writer.reconcile(governor.tracker, keys=keys)
+    except Exception as exc:                   # noqa: BLE001 - one named refusal
+        return {"state": "refused", "keys": keys,
+                "code": getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN,
+                "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
+    settled = []
+    for one in outcomes or ():
+        intent = getattr(one, "intent", None)
+        settled.append({"key": getattr(intent, "key", None),
+                        "ok": bool(getattr(one, "ok", False)),
+                        "state": getattr(one, "state", None),
+                        "detail": str(getattr(one, "detail", ""))[:200]})
+    return {"state": "swept", "open": len(pending), "tried": len(keys),
+            "settled": settled}
 
 
 def no_ready_work(board):
