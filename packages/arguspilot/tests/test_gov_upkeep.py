@@ -66,14 +66,26 @@ class Base(GovCase):
             governor.host.prompt(sid, "the queued one", "p-2")
         return sid
 
-    def until_closed(self, governor, ticks=3):
-        """Tick until the stop closes; the ledger row carries it between ticks."""
+    def until_closed(self, governor, seconds=45.0):
+        """Tick until the stop closes, bounded by **time**, not by a tick count.
+
+        A slow machine needs more ticks than a fast one for the same stop, and a
+        tick closer than GOV-4's own wait (2 s, read from the ledger's clock) is
+        skipped — so the wait is a deadline, and the gap between two ticks is
+        never shorter than that wait.
+        """
+        import time as time_module
         seen = []
-        for _ in range(ticks):
+        deadline = time_module.monotonic() + seconds
+        while True:
             report = self.tick(governor)
-            seen.append(report.stops if hasattr(report, "stops") else {})
+            seen.append(getattr(report, "stops", {}) or {})
             if not (report.stops or {}).get("still_open"):
                 break
+            left = deadline - time_module.monotonic()
+            if left <= 0:
+                break
+            time_module.sleep(min(2.0, left))
         return seen
 
     def cancel(self, governor, lane=LANE, request_id="stop-1"):
@@ -180,7 +192,7 @@ class Cancel(Base):
             self.assertTrue(stop.alive(tree_ident), "the tree never started")
             request = self.cancel(governor)
             self.tick(governor)
-            self.until_closed(governor, ticks=4)
+            self.until_closed(governor)
             import json
             row = self.conn.execute(
                 "SELECT payload FROM events WHERE entity_type='stop' "
@@ -426,6 +438,30 @@ class Figures(Base):
         self.assertEqual(len(rows), 1, after.figures)
         self.assertTrue(json.loads(rows[-1]["payload"]).get("previous"),
                         "the restart event does not name the previous instance")
+
+    def test_two_facts_in_one_second_are_two_rows_and_one_fact_twice_is_one(self):
+        """GOV-5/OPS-1: the figure's id holds the fact, not only the instant.
+
+        Red when the id is `figure:<kind>:<at>` alone: two ticks inside one
+        second — a fast machine, a crash loop of two restarts, two 429s — write
+        the first row and drop the second, and the doctor's count under-reports
+        it. The same fact written twice stays one row.
+        """
+        import upkeep
+        governor = self.governor()
+        at = "2026-12-26T00:00:00Z"
+        first = upkeep._event(governor, "tracker_read", at,
+                              {"status": "READY", "ready": 1})
+        second = upkeep._event(governor, "tracker_read", at,
+                               {"status": "BLOCKED", "ready": 0})
+        again = upkeep._event(governor, "tracker_read", at,
+                              {"status": "READY", "ready": 1})
+        self.assertIsNotNone(first, first)
+        self.assertIsNotNone(second,
+                             "a second fact in one second was dropped")
+        self.assertIsNone(again, "the same fact twice wrote a second row")
+        rows = self._rows("tracker_read")
+        self.assertEqual(len(rows), 2, [dict(one) for one in rows])
 
     def test_a_turn_without_usage_is_stored_unknown_never_zero(self):
         governor = self.governor()

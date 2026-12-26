@@ -39,14 +39,12 @@ LATE_CLOCK = _HERE / "smoke" / "late_clock"
 TICKET = adapter_doubles.TICKET
 
 
-def child_env(tmp):
-    env = {key: value for key, value in os.environ.items()
-           if not key.upper().startswith("PYTHON")}
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
-    env["TEMP"] = str(tmp)
-    env["TMP"] = str(tmp)
-    env.pop("PYTHONPYCACHEPREFIX", None)
-    return env
+def child_env(tmp, offset=None):
+    """The kit's one child environment: the room, and the clock step if asked."""
+    extra = (LATE_CLOCK,) if offset else ()
+    overrides = ({"BVH_SMOKE_CLOCK_OFFSET_S": "%g" % float(offset)}
+                 if offset else {})
+    return gov_kit.child_env(temp=tmp, extra=extra, **overrides)
 
 
 def last_json(text):
@@ -123,10 +121,7 @@ class World:
 
     def tick(self, timeout=180, offset=None):
         """One tick as its own process; `offset` steps only this process's clock."""
-        env = child_env(self.tmp)
-        if offset:
-            env["PYTHONPATH"] = str(LATE_CLOCK)
-            env["BVH_SMOKE_CLOCK_OFFSET_S"] = "%g" % float(offset)
+        env = child_env(self.tmp, offset)
         proc = subprocess.run(
             [sys.executable, "-B", str(TICK), "--config", str(self.config_path),
              "--once"], env=env, cwd=str(self.tmp),

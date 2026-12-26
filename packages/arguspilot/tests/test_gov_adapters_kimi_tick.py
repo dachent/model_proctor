@@ -113,12 +113,11 @@ class Smoke(unittest.TestCase):
         return json.loads(self.host.stdout.readline())
 
     def child_env(self):
-        env = dict(os.environ)
-        env.pop("PYTHONPYCACHEPREFIX", None)
-        env["PYTHONDONTWRITEBYTECODE"] = "1"
-        env[selftest_gate.ENV] = jira_adapter.selftest_token()
-        env["KIMI_FIXTURES_SCENE"] = str(self.scene_path)
-        return env
+        """The kit's one child environment, plus this fixture's own two names."""
+        return gov_kit.child_env(**{selftest_gate.ENV:
+                                    jira_adapter.selftest_token(),
+                                    "KIMI_FIXTURES_SCENE":
+                                    str(self.scene_path)})
 
     def use_bitbucket(self):
         """The target repos' host: it can state the push restriction GitHub cannot."""

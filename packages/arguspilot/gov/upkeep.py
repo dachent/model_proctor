@@ -541,17 +541,32 @@ READ_FIGURES = ("tracker_read", "restriction_read")
 
 
 def _event(governor, kind, at, payload, suffix=None):
-    """One figure event, idempotent by kind, instant and suffix (a re-run writes none)."""
+    """One figure event, idempotent by its **fact**, not only by its instant.
+
+    The id holds the kind, the instant and a digest of the payload (and the
+    caller's suffix). Two different facts in one second — two ticks inside one
+    second whose board changed, two restarts, two 429s — are two rows; a re-run
+    of the same fact writes none. An id that held only the instant lost the
+    second row on a fast machine, and the doctor's count under-reported it.
+    """
     store = governor.store()
     conn = store.connection()
-    event_id = "figure:%s:%s" % (kind, at)
+    import hashlib
+    import json
+    digest = hashlib.sha256(json.dumps(payload, sort_keys=True,
+                                       default=str).encode("utf-8")
+                            ).hexdigest()[:12]
+    event_id = "figure:%s:%s:%s" % (kind, at, digest)
     if suffix is not None:
         event_id = "%s:%s" % (event_id, suffix)
     if conn.execute("SELECT 1 FROM events WHERE id=?", (event_id,)).fetchone():
         return None
+    # the revision is the entity's own (kind, instant): a second fact at one
+    # instant is a second event on the same row, and appending at 0 refused it
     store.append(conn, ifc.Event(
         event_id=event_id, kind="measurement", entity_type=kind, entity_id=at,
-        at=at, actor="governor", actor_role="governor", payload=payload), 0)
+        at=at, actor="governor", actor_role="governor", payload=payload),
+        store.current_revision(conn, kind, at))
     return event_id
 
 
@@ -647,12 +662,18 @@ def _rate_limits(governor, report, at):
     import adapters as adapters_module
     taken = adapters_module.take_rate_limits()
     written = []
+    # the suffix is the fact's place in the store, not its place in this tick:
+    # two ticks in one second each taking one 429 are two rows
+    conn = governor.store().connection()
+    base = int(conn.execute(
+        "SELECT COUNT(*) FROM events WHERE entity_type='code_host_429'"
+    ).fetchone()[0] or 0)
     for number, one in enumerate(taken):
         event = _event(governor, "code_host_429", at, {
             "retry_after_s": one.get("retry_after_s"),
             "retry_after_source": one.get("retry_after_source"),
             "at": one.get("at"), "url": one.get("url"),
-            "source": "the code host's own 429 reply"}, suffix=number)
+            "source": "the code host's own 429 reply"}, suffix=base + number)
         if event:
             written.append(event)
     return {"written": written}
