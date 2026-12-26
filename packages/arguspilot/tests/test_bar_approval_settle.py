@@ -60,10 +60,15 @@ class Answer:
 class Github:
     """A recorded GitHub: the PR, its comments, and the App's check runs."""
 
-    def __init__(self, app_slug=APP):
+    def __init__(self, app_slug=APP, no_time=False):
         self.app = app_slug
+        self.no_time = no_time
         self.checks = []
         self.calls = []
+
+    def calls_of(self, method, suffix):
+        return [one for one in self.calls
+                if one[0] == method and one[1].endswith(suffix)]
 
     def __call__(self, method, url, headers, payload):
         self.calls.append((method, url))
@@ -73,8 +78,10 @@ class Github:
                    "head_sha": body.get("head_sha"),
                    "status": "completed", "conclusion": body.get("conclusion"),
                    "output": body.get("output") or {},
-                   "app": ({"slug": self.app} if self.app else {}),
-                   "started_at": "2026-12-24T10:00:0%dZ" % (len(self.checks) + 1)}
+                   "app": ({"slug": self.app} if self.app else {})}
+            if not self.no_time:
+                run["started_at"] = "2026-12-24T10:00:0%dZ" % (
+                    len(self.checks) + 1)
             self.checks.append(run)
             return Answer(201, run)
         if "/commits/%s/check-runs" % HEAD in url:
@@ -217,6 +224,44 @@ class TheApprovalSettle(unittest.TestCase):
         one = approval.approve_one(host, self.read(host), self.verdict(),
                                    writer=self.Writer(), account="gh-app:%s" % APP)
         self.assertEqual(one.state, "approved", one.as_dict())
+
+    def test_github_our_check_read_failure_is_unknown_not_absent(self):
+        transport = Github()
+        host = hosts.GitHubHost(transport, "example/mission", principal=APP)
+        host.approve(NUMBER, HEAD, KEY)
+        # the next read of the checks fails: unread is not "no approval"
+        def broken(method, url, headers, payload):
+            if "/check-runs" in url:
+                return Answer(500, {"message": "boom"})
+            return transport(method, url, headers, payload)
+        host.transport = broken
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            host.approvals_at(NUMBER, HEAD)
+        self.assertEqual(caught.exception.code, ifc.ADAPTER_UNKNOWN)
+
+    def test_github_a_run_without_a_time_cannot_be_latest(self):
+        transport = Github(no_time=True)
+        host = hosts.GitHubHost(transport, "example/mission", principal=APP)
+        host.approve(NUMBER, HEAD, KEY)
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            host.approvals_at(NUMBER, HEAD)
+        self.assertEqual(caught.exception.code, ifc.ADAPTER_UNKNOWN)
+
+    def test_an_unreadable_check_leaves_approve_one_unknown_with_one_post(self):
+        transport = Github()
+        host = hosts.GitHubHost(transport, "example/mission", principal=APP)
+        original = host.approve
+
+        def approve_then_break(number, head, key):
+            original(number, head, key)
+            host.transport = lambda method, url, headers, payload: (
+                Answer(500, {}) if "/check-runs" in url else
+                transport(method, url, headers, payload))
+        host.approve = approve_then_break
+        one = approval.approve_one(host, self.read(host), self.verdict(),
+                                   writer=self.Writer(), account="gh-app:%s" % APP)
+        self.assertEqual(one.state, "unknown", one.as_dict())
+        self.assertEqual(len(transport.calls_of("POST", "/check-runs")), 1)
 
     # -- GitHub: the approval is the App's check ---------------------------
     def test_a_github_approval_confirms(self):
