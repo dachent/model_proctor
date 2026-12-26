@@ -128,6 +128,9 @@ class Exit(unittest.TestCase):
         state_service.write_snapshot(
             self.root, {"tracker_read_at": now, "restriction_read_at": now}, 1,
             at=now)
+        ops.probes(self.root, roots={"state": str(self.root),
+                                     "custody": str(self.root),
+                                     "gov": str(self.root)})
         done = run_module("ops.py", "doctor", "--state", str(self.root),
                           "--now", now)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)

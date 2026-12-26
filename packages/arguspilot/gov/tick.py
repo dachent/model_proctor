@@ -76,7 +76,8 @@ CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
                    "heartbeat_ticket", "retry",
                    "host_ttl_seconds", "backups", "backup_interval_seconds",
                    "wal_ceiling_bytes", "wal_read_bound_seconds", "project",
-                   "project_sha256", "anchor_issue", "anchor_author")
+                   "project_sha256", "anchor_issue", "anchor_author",
+                   "planner")
 ERROR_ALREADY_EXISTS = 183
 MARKER_KEYS = ("sid", "log", "trace")
 #: A marker that cannot be read is paged after this many ticks (Z1).
@@ -168,6 +169,8 @@ class TickReport:
     incidents: dict = field(default_factory=dict)
     turns: dict = field(default_factory=dict)
     closure_drift: dict = field(default_factory=dict)
+    planner: dict = field(default_factory=dict)
+    alarm: dict = field(default_factory=dict)
     conditions: list = field(default_factory=list)
     #: Every page's condition opened this tick: `clear_conditions` must keep it,
     #: or the next tick re-opens it at the next occurrence and a live condition
@@ -184,7 +187,7 @@ class TickReport:
         return {name: getattr(self, name) for name in
                 ("at", "tick", "adapters", "release", "schema", "env", "spool",
                  "hold", "cap", "backup", "wal", "anchor", "dispatch",
-                 "sweep", "figures", "stops",
+                 "sweep", "figures", "stops", "planner", "alarm",
                  "sessions", "pages", "incidents", "turns", "closure_drift",
                  "conditions", "drain",
                  "moved_aside", "named", "heartbeat", "asks", "elapsed_ns",
@@ -485,7 +488,11 @@ class Governor:
         seen.extend(report.hold.pop("_conditions", []))
         report.cap = self._cap()
         report.incidents = self._incidents(report)
+        import council_gate
+        council_gate.reset_cache(self)
         report.dispatch = self._dispatch(comparison, report)
+        report.planner = self._planner(report)
+        report.alarm = self._alarm(report)
         report.turns = self._turns(report)
         report.closure_drift = self._closure_drift(report)
         seen.extend(report.dispatch.pop("_conditions", []))
@@ -661,6 +668,19 @@ class Governor:
             return answer
         report.named.append(answer.as_dict())
         return {"state": "refused", "code": answer.code}
+
+    def _planner(self, report):
+        """PLN-2: one step for every draft request the ledger holds (WIRE-B)."""
+        import planner
+        try:
+            return planner.run(self, report, at=report.at)
+        except planner.PlannerRefused as exc:
+            return {"state": "refused", "code": exc.code, "detail": exc.detail}
+
+    def _alarm(self, report):
+        """R4/R12 on the tick's own counters: one page condition each (WIRE-B)."""
+        import alarm
+        return alarm.check(self, report, at=report.at)
 
     def _turns(self, report):
         """WIRE-A/E: the turn end, one call (gov/turns.py): record, then wake.

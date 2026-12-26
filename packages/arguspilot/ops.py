@@ -54,6 +54,7 @@ for _path in (str(_REPO / "core"), str(Path(__file__).resolve().parent)):
         sys.path.insert(0, _path)
 
 import grant_register  # noqa: E402
+import paths as paths_module  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import lease_store  # noqa: E402
 import ledger as ledger_module  # noqa: E402
@@ -68,21 +69,27 @@ import backup as backup_module  # noqa: E402
 import outbound_gate  # noqa: E402
 import remote_writes  # noqa: E402
 from gov import backups as backups_module  # noqa: E402
+from gov import probes as probes_module  # noqa: E402
 
 INTERFACE = "Ops"
 CONTROLS = ("ctl-s9-init-config",)
 SCHEMA = "bvh.ops/1"
 VERBS = ("init", "status", "reconcile", "next", "doctor", "pause", "resume",
          "cancel", "export-evidence", "backup", "restore", "accept-restore",
-         "settle")
+         "settle", "probes")
 READER_ROLE = "reader"
 DEFAULT_SID = "ops"
 LOOKUP_SCHEMA = "bvh.lookup/1"
 SETTLE_LANE = "ops-settle"
 SETTLE_REPO = "ops/settle"
-#: A figure whose absence is right by design, by name, with the reason. Nothing
-#: is exempt today: a clean doctor needs every figure it reads.
-DOCTOR_EXEMPT = {}
+#: A figure whose absence is right by design, by name, with the reason. The
+#: remote channels of 3.1 cannot be measured on this build: they print UNKNOWN
+#: and `needs the test repository`, and that absence is the fact, not a hole.
+MINT_KEY_NAME = "assignment.key"
+REMOTE_CHANNELS = ("push", "tracker_transition", "spool_write",
+                   "mutating_verb", "session_prompt")
+DOCTOR_EXEMPT = {name: "needs the test repository (3.1)"
+                 for name in REMOTE_CHANNELS}
 
 
 class OpsRefused(RuntimeError):
@@ -224,6 +231,20 @@ def doctor(state_root, *, now=None, db_path=None, spool_root=None):
                      "why": exc.detail, "at": None,
                      "module": "core/receipt_store.py",
                      "read_at": answer.get("read_at")})
+    key_root = paths_module.get("gov")
+    key = Path(key_root) / MINT_KEY_NAME if key_root else None
+    # PLN-4's limit, stated where the operator reads it: the signing key is a
+    # file under the governor's root, and under one login every lane can read it,
+    # so "a lane's own assignment refuses" rests on the key, not on a refusal.
+    present = key is not None and key.is_file()
+    rows.append({"name": "assignment_key", "label": "assignment signing key",
+                 "state": "OK",
+                 "value": ("under one login the key is readable: the mint's "
+                            "limit, stated not refused") if present
+                 else "no key yet; minted at the first start, readable under "
+                      "one login (stated, not refused)",
+                 "why": None, "at": None, "module": "gov/mint.py",
+                 "step": "S7a", "read_at": answer.get("read_at")})
     not_clean = [{"name": one["name"], "state": one["state"],
                   "why": one.get("why"), "module": one.get("module")}
                  for one in rows
@@ -445,6 +466,44 @@ class _Settler:
 
     def options(self):
         return {"writer": self.writer, "adapter": self.adapter}
+
+
+def probes(state_root, *, roots=None, out=None, now=None, stop="auto"):
+    """AT-ISO's channels, each with plan 3.1's three statements (§3.1, R20/R21).
+
+    The local channels are probed with `gov/probes.probe_all` — one direct write
+    each, recorded as refused or possible, with what a one-word verdict hides:
+    refused / deviation observable / attributable. The remote channels are
+    `remote_statements()`: UNKNOWN, "needs the test repository", never healthy.
+    The record is written to `<state>/probes.json` (or `out`), and `status` and
+    `doctor` show what it holds.
+    """
+    root = _state(state_root)
+    table = dict(roots or {})
+    table.setdefault("state", str(root))
+    for key in ("custody", "gov"):
+        if key not in table:
+            value = paths_module.get(key)
+            if value:
+                table[key] = str(value)
+    try:
+        answer = probes_module.probe_all(roots=table, stop=stop, at=now)
+        channels = list(answer.get("channels") or [])
+        channels.extend(probes_module.remote_statements(at=now))
+    except (probes_module.ProbeRefused, ifc.InterfaceRefused) as exc:
+        raise OpsRefused("probes", getattr(exc, "code", "probe_refused"),
+                         getattr(exc, "detail", str(exc))) from None
+    target = Path(out) if out else root / "probes.json"
+    try:
+        written = probes_module.write_record(channels, str(target.absolute()),
+                                             at=now)
+    except (probes_module.ProbeRefused, ifc.InterfaceRefused) as exc:
+        raise OpsRefused("probes", getattr(exc, "code", "spool_unreadable"),
+                         getattr(exc, "detail", str(exc))) from None
+    rows = views.probe_rows(root, path=target)
+    return {"schema": SCHEMA, "verb": "probes", "path": written,
+            "at": answer.get("at"), "rows": rows,
+            "clean": all(one["state"] != views.UNREADABLE for one in rows)}
 
 
 def _now_text():
@@ -742,6 +801,8 @@ def main(argv=None):
     parser.add_argument("--lookup")
     parser.add_argument("--keys", default="")
     parser.add_argument("--actor")
+    parser.add_argument("--roots-json")
+    parser.add_argument("--no-stop", action="store_true")
     parser.add_argument("--reason")
     args = parser.parse_args(argv)
     try:
@@ -780,6 +841,19 @@ def main(argv=None):
             answer = accept_restore(args.state, actor=args.actor,
                                     reason=args.reason, db_path=args.db,
                                     now=args.now)
+        elif args.verb == "probes":
+            roots = None
+            if args.roots_json:
+                try:
+                    roots = json.loads(args.roots_json)
+                except ValueError:
+                    raise OpsRefused("probes", "request_invalid",
+                                     "--roots-json is a JSON object") from None
+                if not isinstance(roots, dict):
+                    raise OpsRefused("probes", "request_invalid",
+                                     "--roots-json is a JSON object")
+            answer = probes(args.state, roots=roots, out=args.out,
+                            now=args.now, stop=None if args.no_stop else "auto")
         elif args.verb == "settle":
             answer = settle(args.state, lookup=args.lookup,
                             keys=_tickets(args.keys), db_path=args.db)
