@@ -93,7 +93,7 @@ MARKER = "CONTROLS"
 STATES = ("live", "deferred")
 ENTRY_FIELDS = ("id", "requirement", "owner_step", "module", "state",
                 "entry_point", "seed", "twin", "acceptance_test")
-SEED_FIELDS = ("files", "files_bytes", "dirs", "git_init", "args",
+SEED_FIELDS = ("files", "files_bytes", "dirs", "git_init", "args", "paths",
                "expect_exit", "expect_code", "expect_text")
 ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{2,63}$")
 TEST_PATTERN = re.compile(r"^(?P<path>[^:]+\.py)::(?P<cls>[A-Za-z_][\w.]*)::"
@@ -318,6 +318,18 @@ def _seed_problems(entry_id, spec, label, require_expectation=True, is_twin=Fals
                            or not all(isinstance(item, str) for item in spec["args"])):
         problems.append({"id": entry_id, "code": "control_registry_shape",
                          "detail": f"{label}.args must be a list of strings"})
+    if "paths" in spec:
+        # a root of core/paths.py moved into the seed's own tree, so a seed never
+        # reads what the workstation has installed; nothing else of the
+        # environment can be set, and nothing outside the tree can be named
+        rows = spec["paths"]
+        if not isinstance(rows, dict) or not all(
+                re.fullmatch(r"[a-z_]+", str(key)) and isinstance(value, str)
+                and re.fullmatch(r"[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*", value)
+                for key, value in rows.items()):
+            problems.append({"id": entry_id, "code": "control_registry_shape",
+                             "detail": f"{label}.paths must map a root's name to a "
+                                       f"folder inside the seed tree"})
     if "git_init" in spec and not isinstance(spec["git_init"], bool):
         problems.append({"id": entry_id, "code": "control_registry_shape",
                          "detail": f"{label}.git_init must be true or false"})

@@ -176,6 +176,28 @@ class CleanRun(Base):
         self.assertEqual((row.seed, row.twin, row.at_test), ("ok", "ok", "ok"))
 
 
+class SeedPaths(Base):
+    """A root is moved into the seed's own tree, and nowhere else."""
+
+    def test_a_named_root_points_into_the_seed_tree(self):
+        code, out, _err, problem = self.mod._run(
+            [sys.executable, "-c",
+             "import os; print(os.environ['BVH_PATH_SKILLS'])"],
+            str(self.tmp), 60, {"skills": "kimi/skills"})
+        self.assertEqual((code, problem), (0, None))
+        self.assertEqual(Path(out.strip()), self.tmp / "kimi" / "skills")
+
+    def test_a_folder_outside_the_tree_is_refused(self):
+        for folder in ("../skills", "C:/skills", "/skills", ""):
+            with self.subTest(folder=folder):
+                self.entries = [entry()]
+                self.entries[0]["seed"]["paths"] = {"skills": folder}
+                with self.assertRaises(
+                        self.mod.control_registry.RegistryRefused) as seen:
+                    self.run_all()
+                self.assertEqual(seen.exception.code, "control_registry_shape")
+
+
 class BrokenSeed(Base):
     def test_a_seed_that_passes_on_its_violation_is_not_live(self):
         self.frozen = list(FROZEN)
