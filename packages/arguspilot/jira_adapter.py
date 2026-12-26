@@ -83,9 +83,21 @@ def transition_note(key, state, source_id):
     return "transition: %s -> %s (source %s)" % (key, state, source_id)
 
 
-def comment_note(key, text):
+def comment_body(key, text):
+    """The exact bytes a comment posts before its key line: its note and its text.
+
+    One builder, as `plan_body` is for plans: a caller that stores this as the
+    writer's body and the adapter's own post are the same bytes (the key line is
+    appended once, at the end, by whoever posts), so a lost reply settles by the
+    content hash instead of staying in doubt. Export it, never rebuild it.
+    """
     text = text or ""
     return "comment: %s%s" % (key, (" " + text) if text.strip() else "")
+
+
+def comment_note(key, text):
+    """The note line of a comment; `comment_body` under its older name."""
+    return comment_body(key, text)
 
 
 def plan_note(key, digest):
@@ -872,6 +884,8 @@ class JiraTrackerAdapter:
 
     #: what `publish_plan` posts for a plan, for the caller that stores it
     plan_body = staticmethod(plan_body)
+    #: what `comment` posts for a comment, for the caller that stores it
+    comment_body = staticmethod(comment_body)
 
     def publish_plan(self, key, plan, expected_version, intent_key):
         """Publish the whole plan text, then one line with its key and digest.

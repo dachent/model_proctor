@@ -543,18 +543,24 @@ class JoinCase(GovCase):
     """The targets and the moved clock the N cases share."""
 
     def _target(self, n):
-        ticket = "N-%d" % n
+        ticket = "PROJ-%d" % n
         body = dict(gov_kit.TARGET)
         body.update(key="t-%d" % n, lane="s7b/n%d" % n,
                     tracker_ticket=ticket, repo="example/n%d" % n,
                     selection={"keys": [ticket]})
         return body
 
+
     def _seed(self, governor, count):
         for index in range(1, count + 1):
-            key = "N-%d" % index
+            key = "PROJ-%d" % index
             governor._raw_tracker.tickets[key] = ifc.TicketView(
                 key, "In Progress", 0, title=key, body="the acceptance text")
+        # WIRE-A: a queued ticket is dispatched only on a published plan; the
+        # kit's own seeding is what records it (PLN-3), as the plan step would
+        self.seed_plans(governor, self.roots.config(
+            targets=[{"tracker_ticket": "PROJ-%d" % index}
+                     for index in range(1, count + 1)]))
 
     @staticmethod
     def _plus(stamp, seconds):
@@ -701,8 +707,8 @@ class N3Orphan(JoinCase):
             targets=targets)
         self._seed(governor, 2)
         # the orphan's ticket is quiet, so no wake keeps its slot
-        governor._raw_tracker.tickets["N-1"] = ifc.TicketView(
-            "N-1", "DONE", 1)
+        governor._raw_tracker.tickets["PROJ-1"] = ifc.TicketView(
+            "PROJ-1", "DONE", 1)
         base = governor.now()
         governor._clock.set(base)
         orphan = self._orphan(governor, "s7b/n1")
@@ -796,7 +802,10 @@ class J4ConfigReaders(unittest.TestCase):
     def test_every_optional_key_has_a_reader_and_every_reader_a_key(self):
         known = set(tick.CONFIG_REQUIRED) | set(tick.CONFIG_OPTIONAL)
         readers = set()
-        for name in ("tick.py", "adapters.py", "dispatch.py"):
+        # WIRE-B's planner reads its own key (`planner`); the list names it so
+        # an optional key and its reader stay one list
+        for name in ("tick.py", "adapters.py", "dispatch.py", "planner.py",
+                     "upkeep.py"):
             readers |= self._names(_GOV / name)
         for name in ("backups.py", "wal.py"):
             readers |= self._names(_GOV / name, loose=True)

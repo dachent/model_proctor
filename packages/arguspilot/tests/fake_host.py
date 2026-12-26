@@ -106,6 +106,7 @@ class FakeHost:
         self.error_on = None
         self.lose_on = None
         self.drop_queue_on_cancel = False
+        self.ignore_cancel = False     # a cancel the host answers but does not honour
         self.prompt_answer = None      # fields to add to (or change in) a reply
         self.prompt_not_landed = False # the reply says submitted false, nothing queued
         self._seq = 0
@@ -537,6 +538,8 @@ class FakeHost:
                 return 200, OK, "success", {"aborted": True}
             return 200, NO_PROMPT, "prompt not found: %s" % prompt_id, None
         if name == "cancel":
+            if self.ignore_cancel:
+                return 200, OK, "success", {"cancelled": False}
             had = one.get("turn") is not None
             if had:
                 self.finish(sid, "interrupted")
@@ -633,7 +636,11 @@ class FakeHost:
         self._seq += 1
         item["status"] = "running"
         one["active"] = item
-        one["turn"] = self._turn(one, item["prompt_id"], "prompt")
+        # WIRE-A: the turn carries the prompt's own text, as the real host's
+        # turn carries the message it was given (it was the literal "prompt")
+        text = " ".join(part.get("text") or "" for part in
+                        (item.get("content") or () ) if isinstance(part, dict)).strip()
+        one["turn"] = self._turn(one, item["prompt_id"], text or "prompt")
         one["activity"] = "turn"
         one["updated_at"] = self._now_ms()
 

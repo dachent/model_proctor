@@ -253,22 +253,13 @@ def _turn_id(turn):
     return str((turn or {}).get("turn_id") or (turn or {}).get("ordinal") or "")
 
 
-def _turn_ended(governor, lane, view, at):
-    """(a) the session's newest ended turn, by its own id."""
-    turn = _newest_ended(governor, lane, view)
-    if turn is None:
-        return None
-    turn_id = _turn_id(turn)
-    if not turn_id:
-        return None
-    return {"kind": "turn_ended", "reason_id": "turn:%s:%s"
-            % (view.session_id, turn_id),
-            "text": "The lane's turn ended; the governor tells it to go on.",
-            "detail": "turn %s" % turn_id}
-
-
 def _ended_well(turn):
-    """Did this ended turn finish the work it was given (K2's "ended well")?"""
+    """Did this ended turn finish the work it was given (K2's "ended well")?
+
+    A turn that ends on a question did **not**: GOV-2 calls it a stall, so it
+    neither counts as a good turn for the provider attempts nor releases a hold
+    (the owner's own release does that, GOV-3's limit).
+    """
     if not isinstance(turn, dict):
         return False
     if str(turn.get("status") or "").lower() != "ended":
@@ -279,7 +270,20 @@ def _ended_well(turn):
             return False
     except Exception:                          # noqa: BLE001 - unreadable is not well
         return False
-    return str(turn.get("outcome") or "").lower() == "completed"
+    if str(turn.get("outcome") or "").lower() != "completed":
+        return False
+    return not ends_on_a_question(turn)
+
+
+def ends_on_a_question(turn):
+    """Is the turn's own last line a question? (GOV-2's stall, one rule)"""
+    parts = []
+    for item in (turn.get("items") if isinstance(turn, dict) else None) or ():
+        if isinstance(item, dict) and isinstance(item.get("text"), str):
+            parts.append(item["text"])
+    lines = [one.strip() for one in "\n".join(parts).splitlines()
+             if one.strip()]
+    return bool(lines) and lines[-1].endswith("?")
 
 
 def _last_good_ordinal(governor, view, turn):
@@ -369,11 +373,31 @@ def _watch_due(conn, lane, at):
     return out
 
 
+def _run_digest(conn, lane):
+    """The plan digest the lane's newest run started on, or None (PLN-5).
+
+    A plan the run was dispatched on is not news for that run: the lane is
+    already coding it, and a wake for it would spend a turn on nothing.
+    """
+    try:
+        row = conn.execute(
+            "SELECT r.id FROM runs r JOIN sessions s ON s.sid=r.session_id "
+            "WHERE s.lane=? OR s.name=? ORDER BY r.rowid DESC LIMIT 1",
+            (lane, ">> " + str(lane))).fetchone()
+        if row is None:
+            return None
+        import plan_watch
+        return plan_watch.run_digest(conn, row[0])
+    except Exception:                          # noqa: BLE001 - no reading, no news
+        return None
+
+
 def _new_input(conn, lane, ticket, at):
     """(c) a directive or a published plan for the ticket, after the last wake."""
     if not ticket:
         return []
     since = (last_wake(conn, lane) or {}).get("at") or ""
+    running = _run_digest(conn, lane)
     out = []
     for row in conn.execute(
             "SELECT id, created_at FROM directives WHERE ticket_key=? "
@@ -385,9 +409,10 @@ def _new_input(conn, lane, ticket, at):
                                 "the governor passes it on.",
                         "detail": "directive %s" % row["id"]})
     for row in conn.execute(
-            "SELECT id, published_at FROM plans WHERE ticket_key=? AND "
+            "SELECT id, published_at, digest FROM plans WHERE ticket_key=? AND "
             "published_at IS NOT NULL ORDER BY published_at, id", (ticket,)):
-        if str(row["published_at"] or "") > since:
+        if str(row["published_at"] or "") > since \
+                and (not running or row["digest"] != running):
             out.append({"kind": "new_input",
                         "reason_id": "plan:%s" % row["id"],
                         "text": "The lane's plan is published; the governor "
@@ -416,10 +441,11 @@ def collect(governor, lane, view, ticket=None, at=None, wait_base=None):
                               wait_base=wait_base)
         if one:
             found.append(one)
-    else:
-        one = _turn_ended(governor, lane, view, at)
-        if one:
-            found.append(one)
+    # GOV-2's wake for an ended turn is the turn's own record's decision
+    # (gov/turns.py, one answer per turn): recording it here as well sent two
+    # prompts for one turn, and a question turn past GOV-3's limit was prompted
+    # in the same tick it was held. Nothing is added to the found list for a
+    # turn; the hold's release below still reads the turn itself (K2).
     found.extend(_watch_due(conn, lane, at))
     found.extend(_new_input(conn, lane, ticket, at))
     # K2: a hold ends when a later turn of this session ended well, or when the
