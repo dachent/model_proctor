@@ -2588,6 +2588,102 @@ def cmd_status(args):
     return _emit(out, 1 if journal_state in ("stale", "unreadable") else 0)
 
 
+_ASSIGNMENT = None
+
+
+def _assignment():
+    """core/assignment.py — PLN-4's assignment, verified in the managed mode.
+
+    Same dual-layout resolution as `_task_schema`: the checkout
+    (`harnesses/kimi-code/runner/` -> `<repo>/core/`) and the flat install (a
+    sibling file). A missing module is a broken install and refuses.
+    """
+    global _ASSIGNMENT
+    if _ASSIGNMENT is None:
+        import importlib.util
+        here = Path(__file__).resolve().parent
+        candidates = [here / "assignment.py"]
+        if len(here.parents) > 2:
+            candidates.append(here.parents[2] / "core" / "assignment.py")
+        for cand in candidates:
+            if cand.is_file():
+                spec = importlib.util.spec_from_file_location("assignment",
+                                                              str(cand))
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                _ASSIGNMENT = mod
+                break
+        else:
+            raise SystemExit(_emit({"error": "assignment_module_missing"}, 4))
+    return _ASSIGNMENT
+
+
+def cmd_verify_assignment(args):
+    """PLN-4: verify the text the governor minted, from the text alone.
+
+    The managed mode holds the assignment's text (the field's value, written
+    where the dispatch put it) and the key it was signed with; it reads no
+    tracker, so the worker process keeps no tracker credential. Every check is
+    `core/assignment.verify`'s own: the signature, the ticket, the lane, the run,
+    the plan's locator and digest, and the times.
+    """
+    module = _assignment()
+    try:
+        text = Path(args.text_file).read_text(encoding="utf-8-sig")
+        key = Path(args.key_file).read_text(encoding="utf-8-sig").strip()
+    except OSError as exc:
+        return _emit({"ok": False, "code": "assignment_unreadable",
+                      "detail": "%s: %s" % (type(exc).__name__, exc)}, 4)
+    field = args.field or module.FIELD
+    expected = module.Expected(
+        ticket_key=args.ticket, lane=args.lane, run_id=args.run_id,
+        plan_locator=args.plan_locator, plan_digest=args.plan_digest,
+        now=_assignment_now(args.now), not_before=module.NO_EVENT,
+        minted_nonce=module.NO_EVENT)
+    reader = _AssignmentField(text, field)
+    try:
+        verified = module.verify(reader, expected, key=key, field=field)
+    except module.ifc.InterfaceRefused as exc:
+        return _emit({"ok": False, "code": exc.code, "call": exc.call,
+                      "detail": exc.detail}, 4)
+    return _emit({"ok": True, "assignment_id": verified.assignment_id,
+                  "ticket_key": verified.ticket_key, "lane": verified.lane,
+                  "run_id": verified.run_id, "locator": verified.locator,
+                  "digest": verified.digest,
+                  "intent_key": verified.intent_key,
+                  "expires_at": verified.expires_at})
+
+
+def _assignment_now(value):
+    """The clock the check reads: a stated time, or this process's own."""
+    if value is None:
+        import datetime
+        return datetime.datetime.now(datetime.timezone.utc).timestamp()
+    module = _assignment()
+    moment = module.parse_time(value)
+    if moment is None:
+        raise SystemExit(_emit({"ok": False, "code": "argument_missing",
+                                "detail": "--now is a time"}, 4))
+    return moment
+
+
+class _AssignmentField:
+    """The field's value as the managed mode holds it: read from the text."""
+
+    def __init__(self, text, field):
+        self.text = text
+        self.field = field
+
+    def read_field(self, ticket_key, field):
+        return _FieldView(self.text)
+
+
+class _FieldView:
+    def __init__(self, value):
+        self.value = value
+        self.version = ""
+
+
 def cmd_timeouts(args):
     """#108: the one place every timeout knob is discoverable, and the
     preflight that refuses an inverted stack (exit 1 with named
@@ -2740,6 +2836,20 @@ def main(argv=None):
     p = sub.add_parser("timeouts")
     p.add_argument("--task", required=True)
     p.add_argument("--delegate", default=None)
+    # PLN-4: the managed mode verifies the governor's assignment from its text —
+    # no tracker call, no tracker credential in this process.
+    p = sub.add_parser(
+        "verify-assignment",
+        help="verify an arguspilot.assignment/v1 text against the run's binding")
+    p.add_argument("--text-file", required=True)
+    p.add_argument("--key-file", required=True)
+    p.add_argument("--ticket", required=True)
+    p.add_argument("--lane", required=True)
+    p.add_argument("--run-id", required=True)
+    p.add_argument("--plan-locator", required=True)
+    p.add_argument("--plan-digest", required=True)
+    p.add_argument("--field", default=None)
+    p.add_argument("--now", default=None)
     args = parser.parse_args(argv)
     if args.cmd == "journal":
         return cmd_journal(args)
@@ -2747,6 +2857,7 @@ def main(argv=None):
         "lane": cmd_lane, "init": cmd_init, "dispatch": cmd_dispatch,
         "verify": cmd_verify, "accept": cmd_accept, "record": cmd_record,
         "status": cmd_status, "timeouts": cmd_timeouts,
+        "verify-assignment": cmd_verify_assignment,
     }[args.cmd](args)
 
 

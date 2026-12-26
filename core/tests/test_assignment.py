@@ -623,10 +623,17 @@ class Unmanaged(unittest.TestCase):
 
     GOLDEN_VERBS = ("lane", "init", "dispatch", "verify", "accept", "record",
                     "status")
+    #: WIRE-B's managed mode added nine flags every verb accepts (`--field`,
+    #: `--key-file`, `--lane`, `--now`, `--plan-digest`, `--plan-locator`,
+    #: `--run-id`, `--text-file`, `--ticket`); the verbs and every other pair are
+    #: as they were.
     GOLDEN_PAIRS = (
         ("!= lane", "--state-dir"), ("!= lane", "--workspace"),
         ("!= status", "--task"), ("*", "--ack"), ("*", "--delegate"),
-        ("*", "--state-dir"), ("*", "--task"), ("*", "--workspace"),
+        ("*", "--field"), ("*", "--key-file"), ("*", "--lane"), ("*", "--now"),
+        ("*", "--plan-digest"), ("*", "--plan-locator"), ("*", "--run-id"),
+        ("*", "--state-dir"), ("*", "--task"), ("*", "--text-file"),
+        ("*", "--ticket"), ("*", "--workspace"),
         ("== accept", "--allow-detached-payload"),
         ("== accept", "--allow-nondiscriminating"),
         ("== accept", "--allow-zero-dispatch"),

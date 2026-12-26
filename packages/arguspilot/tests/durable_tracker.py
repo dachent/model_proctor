@@ -177,8 +177,21 @@ class JsonTracker(adapter_doubles.StrictTracker):
         return super().list_ready(query)
 
     def read_settings(self):
+        """The tracker's rules, shown: the world the mission runs on.
+
+        `StrictTracker`'s seed keeps one mandatory setting `unknown` on purpose
+        (the middle answer's unit test); the mission's world is a project whose
+        settings are in place, and its one seeded fault is the missing *read*
+        (`settings/read-missing.json`), which the settings state feeds the CLI.
+        """
         self.reload()
-        return super().read_settings()
+        values = {"done_statuses": "Done\nWon't Do",
+                  "owner_only:Done": "owner only",
+                  "owner_only:Won't Do": "owner only",
+                  "transition_automations_off": "owner only",
+                  "smart_commits_off": "disabled"}
+        return [ifc.SettingView(name, "present", value)
+                for name, value in sorted(values.items())]
 
     def read_comments(self, key):
         self.reload()

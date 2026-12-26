@@ -1260,7 +1260,9 @@ class Ledger:
                 kind="decision", entity_type="plan_round",
                 entity_id=round_id, at=at, evidence_hash=artifact_hash,
                 payload={"plan_id": plan_id, "verdict": verdict,
-                         "round_no": round_no}), 0)
+                         "round_no": round_no,
+                         "artifact_hash": artifact_hash,
+                         "reviewer_count": reviewer_count}), 0)
 
     # -- the G0 manifest (AUT-2) -------------------------------------------
     def import_manifest(self, conn, host, repo, ref, sha, pusher=None, at="",

@@ -72,7 +72,7 @@ BODIES = ("## Implementation Plan\nStatus: APPROVED\n1. The first.\n",
 CONFIG = {
     "schema": "bvh.project-config/v1", "project_id": "proj-model",
     "tracker": {"kind": "fixture", "url": "https://tracker.invalid",
-                "project": "DEMO",
+                "project": "PROJ",
                 "statuses": {"workable": ["CODING"], "done": ["DONE"],
                              "held": []}},
     "code": {"host": "fixture-host", "repo": "org/model"},

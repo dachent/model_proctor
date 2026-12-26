@@ -79,6 +79,7 @@ class World:
         # machine's process takes it back so a tick can run (the guard's test
         # sets it again)
         self.saved_prefix = sys.pycache_prefix
+        self.saved_cache_env = os.environ.get("PYTHONPYCACHEPREFIX")
         sys.pycache_prefix = None
         os.environ.pop("PYTHONPYCACHEPREFIX", None)
         self.roots = roots or gov_kit.Roots()
@@ -141,10 +142,18 @@ class World:
         self.adapter = adapter
         family = adapters.Adapters("fake", self.tracker, self.code_host,
                                    adapter)
-        self.governor = tick.Governor(
-            self.roots.config(roster=["fake/one", "fake/two"],
-                              lock=str(self.lock_file)),
-            adapters=family)
+        body = self.roots.config(roster=["fake/one", "fake/two"],
+                                 lock=str(self.lock_file))
+        # the fixture states its platform's settings truthfully: the project's
+        # own words, all present (the kit's one place for it)
+        gov_kit.GovCase._settings_present(self.tracker, body.get("project"),
+                                          self.code_host)
+        self.governor = tick.Governor(body, adapters=family)
+        # the plan gate: the kit's owner plan for every target's ticket
+        class _Kit(object):
+            conn = self.conn
+
+        gov_kit.GovCase.seed_plans(_Kit(), self.governor, body)
         self._install_seats(self.governor)
         return self.governor
 
@@ -176,6 +185,10 @@ class World:
         finally:
             self.roots.close()
             sys.pycache_prefix = self.saved_prefix
+            if self.saved_cache_env is None:
+                os.environ.pop("PYTHONPYCACHEPREFIX", None)
+            else:
+                os.environ["PYTHONPYCACHEPREFIX"] = self.saved_cache_env
 
     # -- the store's facts ----------------------------------------------
     def activity(self):

@@ -73,9 +73,11 @@ CONFIG_REQUIRED = ("db", "spool", "state", "custody", "gov", "manifest",
 CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
                    "bar", "instance_id", "host_pages", "installed", "roster",
                    "seats", "lock", "fake_host", "fake_tracker",
-                   "heartbeat_ticket", "retry", "host_ttl_seconds",
-                   "backups", "backup_interval_seconds", "wal_ceiling_bytes",
-                   "wal_read_bound_seconds")
+                   "heartbeat_ticket", "retry",
+                   "host_ttl_seconds", "backups", "backup_interval_seconds",
+                   "wal_ceiling_bytes", "wal_read_bound_seconds", "project",
+                   "project_sha256", "anchor_issue", "anchor_author",
+                   "planner")
 ERROR_ALREADY_EXISTS = 183
 MARKER_KEYS = ("sid", "log", "trace")
 #: A marker that cannot be read is paged after this many ticks (Z1).
@@ -156,12 +158,19 @@ class TickReport:
     cap: dict = field(default_factory=dict)
     backup: dict = field(default_factory=dict)
     wal: dict = field(default_factory=dict)
+    anchor: dict = field(default_factory=dict)
+    figures: dict = field(default_factory=dict)
+    stops: dict = field(default_factory=dict)
     dispatch: dict = field(default_factory=dict)
     sweep: dict = field(default_factory=dict)
     sessions: list = field(default_factory=list)
     asks: dict = field(default_factory=dict)
     pages: list = field(default_factory=list)
     incidents: dict = field(default_factory=dict)
+    turns: dict = field(default_factory=dict)
+    closure_drift: dict = field(default_factory=dict)
+    planner: dict = field(default_factory=dict)
+    alarm: dict = field(default_factory=dict)
     conditions: list = field(default_factory=list)
     #: Every page's condition opened this tick: `clear_conditions` must keep it,
     #: or the next tick re-opens it at the next occurrence and a live condition
@@ -177,8 +186,10 @@ class TickReport:
     def as_dict(self):
         return {name: getattr(self, name) for name in
                 ("at", "tick", "adapters", "release", "schema", "env", "spool",
-                 "hold", "cap", "backup", "wal", "dispatch", "sweep",
-                 "sessions", "pages", "incidents", "conditions", "drain",
+                 "hold", "cap", "backup", "wal", "anchor", "dispatch",
+                 "sweep", "figures", "stops",
+                 "sessions", "pages", "incidents", "turns",
+                 "closure_drift", "planner", "alarm", "conditions", "drain",
                  "moved_aside", "named", "heartbeat", "asks", "elapsed_ns",
                  "refused")}
 
@@ -270,6 +281,7 @@ class Governor:
         self._raw_code_host = self.adapters.code_host
         self.host = self.adapters.session_host
         self._wire_seats()
+        self._wire_checks()
 
     def _wire_seats(self):
         """S7a-C's seat table, when this config carries one (P5 into P2).
@@ -293,6 +305,26 @@ class Governor:
             raise GovRefused("start", getattr(exc, "code", None)
                              or ifc.SCHEMA_REFUSED,
                              "the seat table cannot be read: %s: %s"
+                             % (type(exc).__name__, str(exc)[:400])) from None
+
+    def _wire_checks(self):
+        """WIRE-A: the checks the plan says the governor enforces (CFG-1 project).
+
+        The configuration names the project (`project`); with one, `gov/wiring.py`
+        registers the plan seam and the tick reads the board, the settings and the
+        anchor through it. Without one the governor wires none of them and says so
+        in its report — a check nobody's config asked for is not silently skipped.
+        """
+        if self.config.get("project") is None:
+            return None
+        try:
+            import wiring as wiring_module
+            return wiring_module.install(self)
+        except Exception as exc:               # noqa: BLE001 - one typed refusal
+            self.lock.release()
+            raise GovRefused("start", getattr(exc, "code", None)
+                             or ifc.SCHEMA_REFUSED,
+                             "the project's checks cannot be wired: %s: %s"
                              % (type(exc).__name__, str(exc)[:400])) from None
 
     # -- the pieces --------------------------------------------------------
@@ -375,6 +407,11 @@ class Governor:
             else None
 
     def close(self):
+        try:
+            import wiring as wiring_module
+            wiring_module.uninstall(self)
+        except Exception:                      # noqa: BLE001 - closing anyway
+            pass
         fake = getattr(self.host, "fake", None)
         if fake is not None:
             try:
@@ -445,12 +482,22 @@ class Governor:
             seen.append(self._release_condition(comparison, report))
         else:
             report.conditions.append({"state": "clear", "code": "release_changed"})
-        report.spool = self._spool()
+        report.spool = self._spool(report)
+        report.stops = self._stops(report)
         report.hold = self._holds(report)
         seen.extend(report.hold.pop("_conditions", []))
         report.cap = self._cap()
         report.incidents = self._incidents(report)
+        import council_gate
+        council_gate.reset_cache(self)
+        # the turn end runs **before** the dispatch: a turn's own record decides
+        # what the lane is told once, and a turn the scan has not seen gets no
+        # wake this tick (one answer per ended turn, decided in one place)
+        report.turns = self._turns(report)
         report.dispatch = self._dispatch(comparison, report)
+        report.planner = self._planner(report)
+        report.alarm = self._alarm(report)
+        report.closure_drift = self._closure_drift(report)
         seen.extend(report.dispatch.pop("_conditions", []))
         report.bar = self._bar(report)
         report.sweep = self._sweep()
@@ -462,6 +509,8 @@ class Governor:
         report.wal = self._wal(report)
         if report.wal.get("entity"):
             seen.append(report.wal["entity"])
+        report.anchor = self._anchor(report)
+        report.figures = self._figures(report)
         # K1: the conditions these last stages opened are kept for this tick too
         seen.extend(report.conditions_seen)
         seen.extend(self._conditions_seen)
@@ -528,11 +577,14 @@ class Governor:
                                   "key": entry.get("key")})
         return entry.get("entity", "")
 
-    def _spool(self):
+    def _spool(self, report=None):
+        """The spool's requests; an operator's `cancel` ends in `upkeep.stop_lane`."""
+        import upkeep
         commands = state_commands.StateCommands(
             self.db, self.spool, self.state, ledger=self._store(),
             register=self.register(), leases=self.leases(),
-            writer=self.writer(), adapter=self.tracker, tracker=self.tracker)
+            writer=self.writer(), adapter=self.tracker, tracker=self.tracker,
+            handlers={"cancel": upkeep.cancel(self, report, at=self.now())})
         try:
             answers, named = commands.take()
             held = list(getattr(commands, "held", ()) or ())
@@ -540,9 +592,39 @@ class Governor:
             commands.close()
         return {"answers": len(answers), "named": named, "held": held}
 
+    def _stops(self, report):
+        """GOV-4: every open stop takes its next pass; the tick never waits."""
+        import upkeep
+        try:
+            return upkeep.stops(self, report, at=report.at)
+        except Exception as exc:               # noqa: BLE001 - one named fault
+            return {"state": "refused", "code": getattr(exc, "code", None)
+                    or ifc.ADAPTER_UNKNOWN,
+                    "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
+
     def _holds(self, report):
         import dispatch
         return dispatch.holds(self, report, at=report.at)
+
+    def _figures(self, report):
+        """OPS-1's five figures and GOV-5's usage, written from what the tick saw."""
+        import upkeep
+        try:
+            return upkeep.figures(self, report, at=report.at)
+        except Exception as exc:               # noqa: BLE001 - one named fault
+            return {"state": "refused", "code": getattr(exc, "code", None)
+                    or ifc.ADAPTER_UNKNOWN,
+                    "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
+
+    def _anchor(self, report):
+        """LED-1: the chain head, posted once a day (WIRE-E through upkeep)."""
+        import upkeep
+        try:
+            return upkeep.anchor(self, at=report.at, report=report)
+        except Exception as exc:               # noqa: BLE001 - one named fault
+            return {"state": "refused", "code": getattr(exc, "code", None)
+                    or ifc.ADAPTER_UNKNOWN,
+                    "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
 
     def _cap(self):
         meter = self.meter()
@@ -565,6 +647,59 @@ class Governor:
     def _dispatch(self, comparison, report):
         import dispatch
         return dispatch.tick(self, report, comparison, at=report.at)
+
+    def _closure_drift(self, report):
+        """WIRE-A: CLO-4 — the board's Done drift, one read, one report."""
+        import dispatch
+        import wiring
+        ok, answer = dispatch._guarded("closure_drift", wiring.closure_drift,
+                                       self, report, at=report.at)
+        if ok:
+            answer = answer or {"state": "not_configured"}
+            for kind in answer.get("new_flags") or ():
+                rows = [one for one in answer.get("rows") or ()
+                        if one.get("kind") == kind]
+                dispatch.page_condition(
+                    self, report, "closure_drift_%s" % kind,
+                    [("project", (answer.get("config") or "")),
+                     ("tickets", ",".join(sorted(str(one.get("ticket"))
+                                                 for one in rows)))],
+                    "The board and the ledger disagree (%s): %s. The governor "
+                    "reports it in the tick that read both (CLO-4)."
+                    % (kind, ", ".join(sorted({str(one.get("ticket"))
+                                               for one in rows}))), report.at)
+            return answer
+        report.named.append(answer.as_dict())
+        return {"state": "refused", "code": answer.code}
+
+    def _planner(self, report):
+        """PLN-2: one step for every draft request the ledger holds (WIRE-B)."""
+        import planner
+        try:
+            return planner.run(self, report, at=report.at)
+        except planner.PlannerRefused as exc:
+            return {"state": "refused", "code": exc.code, "detail": exc.detail}
+
+    def _alarm(self, report):
+        """R4/R12 on the tick's own counters: one page condition each (WIRE-B)."""
+        import alarm
+        return alarm.check(self, report, at=report.at)
+
+    def _turns(self, report):
+        """WIRE-A/E: the turn end, one call (gov/turns.py): record, then wake.
+
+        The record is one `turn_check` event per (session, turn); the wake is
+        swept from those records, so nothing is woken twice and a kill between
+        the two loses nothing (GOV-2, GOV-3).
+        """
+        import dispatch
+        import turns
+        ok, answer = dispatch._guarded("turns", turns.turn_end, self, report,
+                                       at=report.at)
+        if not ok:
+            report.named.append(answer.as_dict())
+            return {"state": "named", "turns": [], "code": answer.code}
+        return answer
 
     def _asks(self, report):
         """The open Done asks, each made when it can be (W9); a fault is named."""
@@ -800,6 +935,8 @@ class Governor:
                                    "failed", "extra", "counts", "elapsed_ns",
                                    "at", "inside")},
                    "schema_version": state_schema.CONTROL_VERSION,
+                   # OPS-1's restart count: which process ran this tick
+                   "instance": (report.env or {}).get("instance"),
                    "adapters": report.adapters,
                    "spool": {key: report.spool.get(key)
                              for key in ("answers", "held")},

@@ -75,9 +75,16 @@ def routes(host):
 
 
 def snapshot(host):
-    """The whole answer one call gives: sessions, route counts, prompts, requests."""
-    return {"ok": True, "sessions": state(host), "routes": routes(host),
-            "prompts": len(getattr(host, "prompts_sent", ()) or ()),
+    """The whole answer one call gives: sessions, route counts, prompts, requests.
+
+    `prompts` is the number of prompts the host was asked to start (the
+    `prompt` route), read from the requests it recorded — the host keeps no
+    separate counter, and a field that always answered 0 was a lie in the
+    reading.
+    """
+    counts = routes(host)
+    return {"ok": True, "sessions": state(host), "routes": counts,
+            "prompts": int(counts.get("prompt") or 0),
             "requests": list(host.requests),
             "invalid_answers": list(host.invalid_answers)}
 

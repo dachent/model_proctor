@@ -262,13 +262,39 @@ def page(store, conn, writer, adapter, *, ticket, key, code, text, at=None,
     if writer is None:
         raise PageRefused("page", ifc.ARGUMENT_MISSING,
                           "the recorded path needs the remote writer")
-    call = lambda tracked, intent_key: tracked.comment(
-        ticket, remote_writes.body_with_key(body, intent_key), intent_key)
+    # The bytes the write is known by: what this adapter posts for a comment. An
+    # adapter that puts its own note above the text says so (`comment_body`, as
+    # `plan_body` says it for a plan) and appends the key itself; one that stores
+    # what it is given gets the key line from here, and either way the writer's
+    # hash is of the bytes that stand. The gate forwards the frozen methods only,
+    # so the builder is read from the adapter below it (the seam
+    # `remote_writes._watch` uses).
+    shaped = getattr(adapter, "_inner", adapter)
+    own = getattr(shaped, "comment_body", None)
+    if not callable(own):
+        own = getattr(adapter, "comment_body", None)
+    if callable(own):
+        body = own(ticket, body)
+        call = lambda tracked, intent_key: tracked.comment(ticket, body,
+                                                           intent_key)
+    else:
+        call = lambda tracked, intent_key: tracked.comment(
+            ticket, remote_writes.body_with_key(body, intent_key), intent_key)
     try:
         outcome = writer.send(adapter, call, kind="page", target=ticket,
                               body=body, key=key)
     except remote_writes.RemoteWriteRefused as exc:
         raise PageRefused("page", exc.code, exc.detail) from None
+    # The writer's own verdict decides, before the read-back: a page whose write
+    # is in doubt (another text under the key, a content that differs) is
+    # refused, not delivered because an object with the key happens to stand.
+    settled = str(getattr(getattr(outcome, "intent", None), "state", "") or "")
+    if settled not in ("CONFIRMED", "LANDED"):
+        raise PageRefused(
+            "page", ifc.ADAPTER_UNKNOWN,
+            "the write is %s: %s" % (settled or "unrecorded",
+                                     getattr(outcome, "why", "")
+                                     or "no reason stated"))
     remote_id = getattr(getattr(outcome, "result", None), "remote_id", None)
     comment_id = _read_back(adapter, ticket, key, remote_id)
     found = _lookup(adapter, key)
@@ -343,9 +369,14 @@ def page_unreadable(state_root, adapter, *, ticket, key, code, at=None,
     outbound_scan.require_allowed("write", ticket, body=body, policy=policy,
                                   scanner=scanner)
     stamp = clock.now(at)
+    own = getattr(adapter, "comment_body", None)
+    # a page's key line is what the read-back and the ledger look the page up
+    # by: an adapter with no builder of its own gets it from here, as 
+    # above does
+    note = own(ticket, body) if callable(own) else remote_writes.body_with_key(
+        body, key)
     try:
-        delivery = adapter.comment(
-            ticket, remote_writes.body_with_key(body, key), key)
+        delivery = adapter.comment(ticket, note, key)
     except outbound_gate.OutboundGateRefused as exc:
         raise PageRefused("page_unreadable", exc.code, exc.reason) from None
     except ifc.InterfaceRefused as exc:

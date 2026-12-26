@@ -173,6 +173,31 @@ READS = {
                  "read_run", "validate_delivery"),
 }
 
+def lane_refusal(conn, lane, *, op="decide", target=None):
+    """The incident reading for one lane: LANE_BLOCKED, or None when clear.
+
+    STO-4/R11: a tainted session's lanes stay blocked until the owner closes the
+    incident. The gate refuses its own writes this way; a governor that starts
+    or wakes a lane asks the same question here, so one rule answers both. A store that cannot be read is blocked too, named — an unreadable
+    incident store is not a clear lane.
+    """
+    try:
+        rows = store.open_incidents(conn)
+    except Exception as exc:                   # noqa: BLE001 - unreadable is blocked
+        return OutboundGateRefused(
+            op, target, LANE_BLOCKED,
+            "the incident store could not be read (%s: %s)"
+            % (type(exc).__name__, str(exc)[:200]))
+    mine = [row for row in rows if row["lane"] == lane]
+    if not mine:
+        return None
+    ids = [row["id"] for row in mine]
+    return OutboundGateRefused(
+        op, target, LANE_BLOCKED,
+        "lane %r is blocked: open incident(s) %s; only the owner closes one"
+        % (lane, ids), incident_ids=ids)
+
+
 class OutboundGateRefused(PermissionError):
     """An outbound write the gate would not let out."""
 
@@ -583,6 +608,7 @@ class OutboundGate:
                 op, target, LANE_BLOCKED,
                 f"lane {self._lane!r} is blocked: open incident(s) {ids}; only "
                 f"the owner closes one", field=field, incident_ids=ids)
+        # (the module's  asks the same question for the dispatch)
         twins = [row for row in rows
                  if row["lane"] != self._lane
                  and row["lane"].lower() == self._lane.lower()]

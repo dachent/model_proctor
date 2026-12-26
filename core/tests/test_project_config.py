@@ -69,7 +69,7 @@ def valid():
                                  "done": ["DONE"],
                                  "held": ["BLOCKED"]}},
         "code": {"host": "fixture-host", "repo": "org/name"},
-        "selection": {"keys": ["A-1", "A-2"]},
+        "selection": {"keys": ["DEMO-1", "DEMO-2"]},
         "plan_home": {"kind": "comment", "allowed_authors": ["owner"]},
         "verification": {"trusted_commands": [["make"]],
                          "verify_timeout_s": 600,
@@ -187,6 +187,9 @@ class KeyShapes(_Base):
             with self.subTest(kind=kind):
                 config = valid()
                 config["tracker"]["kind"] = kind
+                # this case is about the key's shape, not its project: a prefixed
+                # kind would also be judged against `tracker.project`
+                config["tracker"].pop("project", None)
                 config["selection"] = {"keys": [key]}
                 self.assertEqual(self.accepted(config)["selection"]["keys"],
                                  (key,))

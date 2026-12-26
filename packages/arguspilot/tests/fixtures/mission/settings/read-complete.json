@@ -1,0 +1,22 @@
+{
+  "schema": "bvh.settings-preflight/v1",
+  "project_id": "proj-mission-fixture",
+  "refs": {"main": "main", "integration": [], "release": []},
+  "read": {
+    "main": [
+      {"name": "no_direct_push", "state": "present", "value": "on"},
+      {"name": "owner_only_merge", "state": "present", "value": "owner only"},
+      {"name": "pr_only", "state": "present", "value": "pull request required"},
+      {"name": "required_checks", "state": "present", "value": "suites"},
+      {"name": "no_force_push", "state": "present", "value": "on"},
+      {"name": "no_deletion", "state": "present", "value": "on"},
+      {"name": "governor_approval", "state": "present", "value": "required"}
+    ]
+  },
+  "tracker": [
+    {"name": "done_statuses", "state": "present", "value": "Done"},
+    {"name": "transition_automations_off", "state": "present", "value": "off"},
+    {"name": "smart_commits_off", "state": "present", "value": "off"},
+    {"name": "owner_only:Done", "state": "present", "value": "owner only"}
+  ]
+}

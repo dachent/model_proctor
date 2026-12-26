@@ -476,15 +476,21 @@ class Seams(GovCase):
 
         def plan(target):
             seen["plan"] = target.key
-            return {"ok": True, "digest": "sha256:" + "a" * 64}
+            # the digest the ledger holds for this ticket (the kit's own plan):
+            # the council gate refuses one nothing is recorded at
+            return {"ok": True, "digest": "d"}
 
+        # WIRE-A: the governor's config names a project, and its real plan gate
+        # wins over a stand-in (as the seat table does); the stand-in is the
+        # test's own, so it is registered after the governor is built.
+        governor = self.governor()
         gov.register("plan", plan)
         self.addCleanup(gov.register, "plan", None)
-        governor = self.governor()
         report = self.tick(governor)
         started = report.dispatch["started"][0]
-        self.assertEqual(seen.get("plan"), "t-1", "dispatchable runs before the start")
-        self.assertEqual(started["plan"], "sha256:" + "a" * 64,
+        self.assertEqual(seen.get("plan"), "t-1",
+                         "dispatchable runs before the start")
+        self.assertEqual(started["plan"], "d",
                          "the plan digest is in the start's record")
         run = started["run"]
         self.assertEqual(run["branch"], "step/s7a/lane-a")
@@ -500,10 +506,13 @@ class Seams(GovCase):
 
     def test_a_plan_gate_that_says_no_refuses_the_start(self):
         import gov
+        # the project's real gate is registered at start; the stand-in that
+        # says no is the test's own, so it is registered after it
+        governor = self.governor()
         gov.register("plan", lambda target: {"ok": False, "code": "policy_refused",
                                              "detail": "the plan is unpublished"})
         self.addCleanup(gov.register, "plan", None)
-        report = self.tick(self.governor())
+        report = self.tick(governor)
         self.assertEqual(report.dispatch["started"], [])
         self.assertEqual([row["target"] for row in report.dispatch["refused"]],
                          ["t-1"])
