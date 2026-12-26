@@ -581,19 +581,27 @@ class Governor:
         return entry.get("entity", "")
 
     def _spool(self, report=None):
-        """The spool's requests; an operator's `cancel` ends in `upkeep.stop_lane`."""
+        """The spool's requests; `cancel` ends a lane, `child` opens a child session."""
+        import child_sessions
         import upkeep
         commands = state_commands.StateCommands(
             self.db, self.spool, self.state, ledger=self._store(),
             register=self.register(), leases=self.leases(),
             writer=self.writer(), adapter=self.tracker, tracker=self.tracker,
-            handlers={"cancel": upkeep.cancel(self, report, at=self.now())})
+            handlers={"cancel": upkeep.cancel(self, report, at=self.now()),
+                      child_sessions.VERB: child_sessions.handler(
+                          self, report, at=self.now())})
         try:
             answers, named = commands.take()
             held = list(getattr(commands, "held", ()) or ())
         finally:
             commands.close()
-        return {"answers": len(answers), "named": named, "held": held}
+        # a `child` request is opened after the spool's own transaction: the
+        # lease and the create are their own writes (the handler only records
+        # the intent), so nothing here holds two connections at once
+        opened = child_sessions.open_pending(self, report, at=self.now())
+        return {"answers": len(answers), "named": named, "held": held,
+                "children": opened}
 
     def _stops(self, report):
         """GOV-4: every open stop takes its next pass; the tick never waits."""

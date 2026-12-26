@@ -267,6 +267,7 @@ class Spool(Ordered):
         body, path, text = self.example(governor, row)
         # the order says: a new id for every request, and read the revision again
         self.assertIn("a NEW one for every request", text)
+        self.assertIn("verb ", text, "the order states the child verb")
         self.assertIn("ops.py revision", text)
         import subprocess
         command = text.split("read `register_revision` again before each "

@@ -478,9 +478,12 @@ def render(order, file=None):
         "```",
         "",
         "- the spool root is `%s`" % (order["spool"]["root"],),
-        "- a child session: the governor has no request verb for one yet (the",
-        "  spool takes `init`, `reconcile`, `next` and `cancel`); do not start",
-        "  a session yourself — say what you need in your last message",
+        "- a child session: the same kind of request, verb `child`, payload",
+        "  `{\"parent\": \"<your session id>\", \"purpose\": \"<one line>\", "
+        "\"order\": \"<the text>\"}` (or `\"brief\": \"<a file you wrote>\"`); the",
+        "  governor takes the child's own slot, creates it named `>> ` plus your",
+        "  name, links it to you in the store, and tells you its id. Never start",
+        "  a session yourself",
         "- the Done ask is %s" % (
             ("`%s` (state %s)" % (order["done"].get("id") or "open",
                                   order["done"].get("state") or "open"))
