@@ -1,0 +1,73 @@
+# WIRE-B — the operator's commands, and the guard against modules nobody calls
+
+Lane WIRE-B of sprint 2. Base `step/S7b` (7d0d158, then merged f58c5b0). Plan
+rows: 194 (OPS-1), 563 and 4.10, 3.4; the modules of `briefs/unused_modules.txt`.
+
+## Packages
+
+| Pkg | Delivers | Files |
+|---|---|---|
+| P1 | `backup`, `restore`, `accept-restore`, `settle`; `reconcile` says what it did not settle | `packages/arguspilot/ops.py`, `tests/test_ops_restore.py` |
+| P2 | doctor's figures with their reading times and the module that owes each; one clean exit code | `packages/arguspilot/views.py`, `ops.py`, `tests/test_doctor.py` |
+| P3 | one name to type: `arguspilot <verb>`, `runproctor doctor/status` | `packages/arguspilot/console.py`, `gov/install_release.py`, `tests/test_console.py` |
+| P4 | the wires: `run_lease --sandbox` (STO-1), `sprint_ab` → `quarantine` (CTL-5) | `run_lease.py`, `core/sprint_ab.py` |
+| P5 | the guard: every shipped module is reached, named, or owed | `core/tests/test_shipped_callers.py` |
+
+## The reachability rule (the lead's ruling of 2026-12-25)
+
+A module is **reached** when a shipped entry point really uses it: the governor
+(`gov/tick.py`), the operator verbs (`ops.py`), the installer
+(`gov/install_release.py`, `scripts/install.py`), another reached module, or a CI
+step that judges the repository itself (`--check`, `ab_spec before_b`, `produce`).
+
+A **registry row is not a caller**: `core/seed_runner.py` runs a module's own
+refusal on an invented input — that is its test, not a use. Neither is a test,
+nor a README's "how to run its selftest".
+
+Two more ways a module may stand, both checked by
+`core/tests/test_shipped_callers.py`:
+
+- **named**: a shipped instruction the lane loads (`AGENTS.md` or
+  `harnesses/kimi-code/skill/model-proctor/SKILL.md`) names the exact command
+  **and the moment** it is owed. The test reads the file and the text.
+- **owed**: another lane's module, with the place that lane calls it from. This
+  list must be empty at the merge; it is printed by the test.
+
+## Owed by WIRE-A (the governor's side, with the place)
+
+| module | plan row | the place the governor calls it from |
+|---|---|---|
+| core/assignment.py | PLN-4 | gov/dispatch.py mints it over the plan binding |
+| core/conformance.py | TRK-2 | gov/dispatch.py, where an adapter is loaded |
+| core/plan_home.py | PLN-1, PLN-2 | core/plan_publish.py's plan path |
+| core/plan_publish.py | PLN-3 | gov/dispatch.py, before coding starts |
+| core/plan_watch.py | PLN-5 | gov/tick.py, the material-change pause |
+| core/incidents_migrate.py | STO-3 | reached through plan_publish and plan_watch |
+| packages/arguspilot/closure_drift.py | CLO-4 | gov/tick.py, the board publish |
+| packages/arguspilot/closure_scope.py | CLO-1, CLO-2 | gov/tick.py, the complete/closure decision |
+| packages/arguspilot/council.py | COU-2 | core/plan_publish.py, the plan challenge |
+| packages/arguspilot/bar/train.py | MRG-3 | gov/tick.py, the merge train's turn |
+| packages/arguspilot/claim_detector.py | AUT-6 | gov/tick.py, the status reading |
+| packages/arguspilot/standing_rules.py | GOV-5 | gov/tick.py, the per-turn language check |
+| packages/arguspilot/gov/alarm.py | GOV-1 | gov/tick.py, the alarm on fixture time |
+| packages/arguspilot/gov/probes.py | 3.1 | gov/tick.py, the local channels probed |
+| packages/arguspilot/gov/stop.py | GOV-4 | gov/tick.py, the stop path |
+| packages/arguspilot/gov/worker.py | RUN-2 | gov/dispatch.py, the script worker |
+
+## Owed by WIRE-D (S5's lane wires the ported checks)
+
+| module | plan row | why it is WIRE-D's |
+|---|---|---|
+| packages/arguspilot/dispatch_gate.py | RUN-1 | S-IMP: S5 wires the kept checks into the bar evaluator |
+| packages/arguspilot/artifact_acceptance.py | RUN-1 (rule 7) | called by dispatch_gate |
+| packages/arguspilot/jira_intake.py | TRK-1 | called by dispatch_gate |
+| packages/arguspilot/receipts/validate_receipt.py | LED-3 | called by dispatch_gate |
+| packages/arguspilot/selected_set.py | TRK-1 | called by dispatch_gate, jira_intake |
+| packages/arguspilot/verify_board.py | TRK-1 | called by selected_set |
+
+## Named in the skill (the exact command and its moment)
+
+`harnesses/kimi-code/skill/model-proctor/SKILL.md`, section "The harness's own
+commands (run them, and here is when)": `run_lease.py start`, `falsifier.py
+check`, `perf_claim.py check`, `traceability_report.py`, `gate_calibration.py`,
+`counts.py`, `retroactive_audit.py`.

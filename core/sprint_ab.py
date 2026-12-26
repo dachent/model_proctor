@@ -34,6 +34,7 @@ import ab_git  # noqa: E402
 from ab_files import _load, files_under, plant, sha256_file  # noqa: E402
 from ab_host import attempt_state, results_short  # noqa: E402
 import ab_table  # noqa: E402
+import quarantine  # noqa: E402
 from ab_git import AbRefused  # noqa: E402
 from ab_table import (ADDED, CHANGED, GONE, ITEM_RESULTS, MISSING,
                       NOT_MEASURED_ITEM, SAME, Declared, happening, judge_item,
@@ -481,6 +482,38 @@ def _declared_added(path: str, declared) -> bool:
     return False
 
 
+def _serial_entries():
+    """The reviewed serial list, or nothing (a broken list quarantines by rule)."""
+    path = Path(_HERE).parent / quarantine.SERIAL_PATH
+    try:
+        return quarantine.load_serial(path)
+    except Exception:                                    # noqa: BLE001
+        return []
+
+
+def _same_tree_flips(a: Dict[str, Any], r: Dict[str, Any], tree) -> List[str]:
+    """The tests CTL-5 quarantines: red in A, green in A's own repeat."""
+    first = results_of(a)
+    again = results_of(r)
+    entries = _serial_entries()
+    blocking = []
+    for name in sorted(first):
+        if first[name] not in ("fail", "error"):
+            continue
+        if again.get(name) not in ("pass", "skipped"):
+            continue
+        verdict = quarantine.decide(
+            name,
+            {"run_id": str(a.get("run_id")), "sha": str(a.get("sha")),
+             "tree": str(tree or ""), "outcome": "failed"},
+            {"run_id": str(r.get("run_id")), "sha": str(r.get("sha")),
+             "tree": str(tree or ""), "outcome": "passed"},
+            serial_entries=entries)
+        if verdict["action"] != "allow":
+            blocking.append(name)
+    return blocking
+
+
 def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
     """Judge one collected record; the rebuild is the record it judges."""
     record = record_source if isinstance(record_source, dict) else _load(
@@ -586,6 +619,14 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
     if lagging:
         return _stop(result, NOT_MEASURED, "reference_not_green",
                      "A or its repeat was red where B is green", lagging)
+    # CTL-5: a test red in A and green in its own repeat on the same tree is not
+    # a pass; the gate is quarantined until the serial list carries it.
+    quarantined = _same_tree_flips(a, r, git.get("base_tree_sha"))
+    if quarantined:
+        return _stop(result, NOT_MEASURED, "quarantined",
+                     "a test went red and then green on one tree; the gate is "
+                     "quarantined until the serial list carries it",
+                     quarantined)
     if b["status"] != "complete":
         return _stop(result, NOT_MEASURED, "candidate_not_complete",
                      "the candidate run is %r" % b["status"])

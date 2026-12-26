@@ -119,6 +119,28 @@ that something was. It also carries `baseline_tree` and `verifier_nondiscriminat
 `dispatch_seq == 0` and `verifier_nondiscriminating == true`, `accept` refuses by default —
 `--allow-zero-dispatch` is the reviewed, counted exception.
 
+## The harness's own commands (run them, and here is when)
+
+Seven checks the harness ships for your own work; each line names the moment it
+is owed.
+
+- **Before a long run** (a full suite, an A/B arm): take the lease through the
+  shipped launcher, not by promise:
+  `python packages/arguspilot/run_lease.py start --kind suite --owner <you> --ttl-seconds 7200 --out <dir> -- <argv>`
+  A dry run adds `--sandbox <root>`: then nothing outside that root is written.
+- **Before you call a root cause, or that something is absent**:
+  `python packages/arguspilot/falsifier.py check --claims <claims.json>`
+- **Before a performance result is claimed**:
+  `python packages/arguspilot/perf_claim.py check --claim <claim.json> --store <control.db>`
+- **On every revision, before a step report says a plan row is covered**:
+  `python core/traceability_report.py --plan <plan.md> --contract <contract.md> --root .`
+- **Before a local check blocks a merge**:
+  `python core/gate_calibration.py --record <record.json>`
+- **Before a count goes into a pull request body or a sprint manifest**:
+  `python packages/arguspilot/counts.py --corpus <corpus-dir> --script <script>`
+- **Before the bootstrap regime is closed** (the retroactive audit):
+  `python core/retroactive_audit.py --records <records.json>`
+
 ## Lane table (live routing policy — flash-first with evidence-driven escalation)
 
 Bounded/spec-complete tasks start on `flash` (`deepseek-v4p1-flash-1017` since the
