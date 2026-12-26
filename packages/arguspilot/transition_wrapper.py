@@ -342,10 +342,19 @@ class TransitionWrapper:
                 "%s was written by %r, not by the owner account"
                 % (source, comment.author_id))
         acts = owner_lines.acts_in(comment, author_id=self._owner_account)
+        # the same DONE line again is the same yes (READ7-C F1): a later owner
+        # comment that is itself this record's line does not stop the close; any
+        # other later word does
+        def _same_yes(one):
+            if record_hash is None:
+                return False
+            again = owner_lines.acts_in(one, author_id=self._owner_account)
+            return owner_lines.done_for(list(again), key, record_hash) is not None
         later = [one for one in comments
                  if one.author_id == self._owner_account
                  and _later(one.comment_id, comment.comment_id)
-                 and one.comment_id != comment.comment_id]
+                 and one.comment_id != comment.comment_id
+                 and not _same_yes(one)]
         if later:
             raise WrapperRefused(
                 "transition", OWNER_SPOKE_AGAIN,

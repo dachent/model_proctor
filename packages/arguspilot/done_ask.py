@@ -544,7 +544,26 @@ class DoneGate:
                 "close", ANSWER_OLD_RECORD,
                 "the answer names another record's hash, so it is an answer to "
                 "an earlier ask: a new record needs a new line (CLO-1 R11)")
-        self._after(matches[0], comments, ticket, record_hash)
+        # the same line again for the open question is the same yes (READ7-C F1):
+        # the newest identical line is the act, and only a *different* later word
+        # of the owner stops the close (READ7-B's rule)
+        newest = self._newest_yes(comments, matches[0], ticket, record_hash)
+        self._after(newest, comments, ticket, record_hash)
+        return self._finish_answer(newest, ticket, record_hash)
+
+    def _newest_yes(self, comments, act_comment, ticket, record_hash):
+        """The owner's newest comment that is the same DONE line for this record."""
+        newest = act_comment
+        for one in comments:
+            if one.author_id != act_comment.author_id:
+                continue
+            acts = owner_lines.acts_in(one)
+            if acts and owner_lines.done_for(list(acts), ticket,
+                                             record_hash) is not None:
+                newest = one
+        return newest
+
+    def _finish_answer(self, act_comment, ticket, record_hash):
         try:
             import ask as ask_module
             question = self._question(ticket, record_hash)
@@ -558,7 +577,7 @@ class DoneGate:
                 raise DoneRefused("close", code,
                                   "the owner's answer could not be recorded: %s"
                                   % (exc,)) from None
-        return matches[0]
+        return act_comment
 
     def _question(self, ticket, record_hash):
         """The open ask's own key for this record, occurrence included."""
@@ -587,12 +606,14 @@ class DoneGate:
     def _after(self, act_comment, comments, ticket, record_hash):
         """A later owner comment refuses: the owner's **newest** word rules (C1).
 
-        Read from the same listing, by the comment's position: anything the owner
-        wrote on this ticket after the act — a no, a question, a corrected line, or
-        the same line again — is the owner's newest word, so this source is not the
-        one to close on, and the close must name that later comment as its source.
-        The transition wrapper holds the same rule; this is the close's own reading
-        of it, so the refusal comes before anything is written.
+        Read from the same listing, by the comment's position: a *different*
+        word of the owner after the act (a no, a HOLD, a question, a corrected
+        line, an edit) is the owner's newest word and stops the close, which must
+        name that later comment as its source. The same DONE line again is the
+        same yes (`_newest_yes`): the same line re-posted is not a new word, and
+        the close lands on the newest one. The transition wrapper holds the same
+        rule; this is the close's own reading of it, so the refusal comes before
+        anything is written.
         """
         later = []
         seen = False
@@ -1028,7 +1049,12 @@ class DoneGate:
         if settled == "confirmed":
             return self._record_done(ticket, record, ruling_id, residual, git,
                                      residual_options, source, key, at=at)
-        self._answer(ticket, source, record.record_hash)
+        act = self._answer(ticket, source, record.record_hash)
+        # the same line again is the same yes, and the close lands on the newest
+        # one: the wrapper's own reading and the transition's source name it
+        newest = str(getattr(act, "comment_id", "") or "")
+        if newest and newest != str(source).rsplit(":", 1)[-1]:
+            source = "%s:%s" % (str(source).rsplit(":", 1)[0], newest)
         if merged_pr is None:
             raise DoneRefused(
                 "close", LANDED_NOT_MERGED,

@@ -366,11 +366,16 @@ def _leases(path, ticket, sources, residuals):
                               "the ledger names no lane for this ticket, so its "
                               "leases cannot be told from another lane's"))
         return
+    store = None
     try:
-        held = lease_module.LeaseStore(path).held()
+        store = lease_module.LeaseStore(path)
+        held = store.held()
     except Exception as exc:
         sources.append(Source("leases", "failed", f"{type(exc).__name__}: {exc}"))
         return
+    finally:
+        if store is not None:
+            store.close()
     mine = [lease for lease in held if _is_this_lane(lease, ticket)]
     sources.append(Source("leases", "read",
                           f"{len(mine)} of {len(held)} held are this lane's",

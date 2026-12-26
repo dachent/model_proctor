@@ -1443,6 +1443,25 @@ class AuthorityRegister:
                 payload={"step": "activate_grant"}), revision)
             conn.execute("UPDATE grants SET state='active' WHERE id=? AND "
                          "state='pending'", (grant_id,))
+            # one active grant per scope (READ7-C F1): the owner's later comment
+            # replaces the source, so an earlier live grant on this scope is
+            # spent by the new one — two live grants would let one scope be
+            # answered twice, and a close would read the older source
+            for other in conn.execute(
+                    "SELECT id FROM grants WHERE scope=? AND state='active' "
+                    "AND id<>? ORDER BY rowid", (row["scope"], grant_id)):
+                other_id = str(other["id"])
+                other_rev = self.ledger.current_revision(conn, "grant", other_id)
+                self.ledger.append(conn, ifc.Event(
+                    event_id="grant:%s:replaced:%d" % (other_id, other_rev + 1),
+                    kind="grant", entity_type="grant", entity_id=other_id,
+                    at=when, state_from="active", state_to="consumed",
+                    payload={"step": "activate_grant",
+                             "replaced_by": grant_id}), other_rev)
+                conn.execute(
+                    "UPDATE grants SET state='consumed', consumed_at=?, "
+                    "action_id=? WHERE id=? AND state='active'",
+                    (when, "replaced:%s" % grant_id, other_id))
             return _as_grant(conn.execute("SELECT * FROM grants WHERE id=?",
                                           (grant_id,)).fetchone())
 

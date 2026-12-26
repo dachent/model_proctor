@@ -338,6 +338,10 @@ class RemoteWriter:
         self._gate = gate or outbound_gate.OutboundGate(
             conn=self._conn, lane=self.lane, policy=policy, scanner=scanner,
             scan_timeout=scan_timeout)
+        # a lease store the writer made is the writer's to close: one it was
+        # given belongs to the caller (a close that opens one per call would
+        # otherwise keep the store's file open on Windows)
+        self._own_leases = lease_store is None
         self._leases = lease_store or leases_module.LeaseStore(self.path)
         self._processes = tuple((ifc.ProcessIdentity.current(),)
                                 if processes is None else processes)
@@ -353,6 +357,12 @@ class RemoteWriter:
         if self._conn is not None:
             self._conn.close()
             self._conn = None
+        if getattr(self, "_own_leases", False) and self._leases is not None:
+            try:
+                self._leases.close()
+            except Exception:                  # noqa: BLE001 - closing anyway
+                pass
+            self._leases = None
 
     def _now(self):
         return _iso(self._clock())

@@ -49,7 +49,7 @@ MINE = "svc-agent"
 ANSWER_ID = 5001
 
 
-class Base(KitBase):
+class ClosingBase(KitBase):
     """One prepared world: a merged ticket, a verdict, a session, the governor."""
 
     def setUp(self):
@@ -213,7 +213,7 @@ class Base(KitBase):
         return governor._raw_tracker.read_ticket(TICKET).state
 
 
-class Whole(Base):
+class Whole(ClosingBase):
     """Points 1-2: one question, one line, and the whole way to Done."""
 
     def drive(self):
@@ -275,7 +275,7 @@ class Whole(Base):
         self.assertEqual(len(transitions), 1, transitions)
 
 
-class MovedBase(Base):
+class MovedBase(ClosingBase):
     """Point 3: another PR merges between the question and the answer."""
 
     def another_merge(self, governor, one):
@@ -317,7 +317,7 @@ class MovedBase(Base):
         self.assertEqual(len(asked_again), 1, [one.body for one in asked_again])
 
 
-class Spent(Base):
+class Spent(ClosingBase):
     """Point 4: killed after the grant is spent, the next tick finishes once."""
 
     def test_killed_after_the_grant_the_next_tick_finishes_once(self):
@@ -351,7 +351,7 @@ class Spent(Base):
         self.assertEqual(len(transitions), 1, transitions)
 
 
-class TextMoved(Base):
+class TextMoved(ClosingBase):
     """Point 5: the text changed after the owner's line: withdrawn, not closed."""
 
     def test_a_changed_text_withdraws_the_ask_and_does_not_close(self):
@@ -388,7 +388,7 @@ class TextMoved(Base):
             "kind='status_write' AND target=?", (TICKET,))], [])
 
 
-class RulingLate(Base):
+class RulingLate(ClosingBase):
     """Point 6: a ruling appears after the question: the record is stale."""
 
     def test_a_ruling_after_the_question_withdraws_and_does_not_close(self):
@@ -415,7 +415,7 @@ class RulingLate(Base):
                       json.dumps(second.closing), second.closing)
 
 
-class UnmetRule(Base):
+class UnmetRule(ClosingBase):
     """Point 7: the close is the owner's proxy; an unmet rule refuses it."""
 
     def test_a_rule_item_without_its_proof_refuses_the_close(self):
@@ -442,7 +442,7 @@ class UnmetRule(Base):
                           in (one.body or "")], [])
 
 
-class DoneCheap(Base):
+class DoneCheap(ClosingBase):
     """Point 8: a DONE ticket costs one read."""
 
     def test_a_done_ticket_is_one_ledger_read_and_nothing_else(self):
@@ -479,7 +479,7 @@ class DoneCheap(Base):
         self.assertEqual(seen, [], seen)
 
 
-class OwnSprint(Base):
+class OwnSprint(ClosingBase):
     """Point 9: the sprint is the ticket's own record, never a child's session."""
 
     def test_a_child_session_with_a_later_sprint_does_not_answer(self):
@@ -501,7 +501,7 @@ class OwnSprint(Base):
         row = self.row(report)
         self.assertEqual(row["state"], "verdict_waiting", row)
         self.assertIn("the ticket's sprint", row["missing"])
-class BranchGone(Base):
+class BranchGone(ClosingBase):
     """Point 1: the branch goes with the merge; a stated 404 is landed."""
 
     def test_a_deleted_branch_after_the_merge_still_closes(self):
@@ -548,7 +548,7 @@ class BranchGone(Base):
         self.assertIn(row["state"], ("named", "record_refused", "withdrawn"),
                       second.closing)
         self.assertEqual(self.ticket_state(), "INTEGRATE")
-class Squash(Base):
+class Squash(ClosingBase):
     """Point 2: a squash merge leaves the branch at the PR's head, not behind."""
 
     def squash(self):
@@ -593,7 +593,7 @@ class Squash(Base):
         self.assertIn(row["state"], ("named", "record_refused"), first.closing)
         self.assertIn(late, json.dumps(row), row)
         self.assertEqual(self.ticket_state(), "INTEGRATE")
-class WrongRepo(Base):
+class WrongRepo(ClosingBase):
     """Point 3: the ticket's own target answers; the first target never does."""
 
     class Spy:
@@ -659,7 +659,7 @@ class WrongRepo(Base):
                           if "May %s be marked done?" % TICKET
                           in (one.body or "")], [])
         self.assertEqual(self.ticket_state(), "INTEGRATE")
-class Worktree(Base):
+class Worktree(ClosingBase):
     """Point 3b: the lane's folder, where it stands, gives the local head and dirt."""
 
     def folder(self, governor):
@@ -696,7 +696,7 @@ class Worktree(Base):
         (path / "README.md").write_text("changed\n", encoding="utf-8")
         got, dirty = closing_module._local_state(governor, target)
         self.assertTrue(dirty, "a changed file is dirt")
-class AskedAgain(Base):
+class AskedAgain(ClosingBase):
     """Point 4: asked, withdrawn, asked again is a new question, answerable."""
 
     def test_a_second_ask_is_a_new_question_and_the_old_line_does_not_count(self):
@@ -783,7 +783,7 @@ class AskedAgain(Base):
             "SELECT intent_id FROM remote_write_intents WHERE "
             "kind='status_write' AND target=?", (TICKET,))
         self.assertEqual(len(transitions), 1, transitions)
-class LocalAhead(Base):
+class LocalAhead(ClosingBase):
     """Correction 1: a folder holding a later commit is not landed."""
 
     def folder(self, governor):
@@ -843,7 +843,7 @@ class LocalAhead(Base):
         self.assertEqual(self.ticket_state(), "INTEGRATE")
 
 
-class ShortHash(Base):
+class ShortHash(ClosingBase):
     """Correction 2: Bitbucket states the PR head in twelve characters."""
 
     def short_host(self, governor):
@@ -881,3 +881,84 @@ class ShortHash(Base):
         second = self.tick(governor)
         self.assertEqual(self.row(second)["state"], "done", second.closing)
         self.assertEqual(self.ticket_state(), "DONE")
+class SameLine(ClosingBase):
+    """READ7-C F1: the same line twice is the same yes; a different word stops."""
+
+    def asked(self):
+        governor = self.prepare(merged=False)
+        self.completion(governor)
+        self.merge()
+        first = self.tick(governor)
+        self.assertEqual(self.row(first)["state"], "asked", first.closing)
+        return governor, self.row(first)["record"]
+
+    def grants(self):
+        return self.rows("SELECT id, scope, source_id, state, action_id "
+                         "FROM grants")
+
+    def test_the_same_line_twice_closes_on_the_newest(self):
+        governor, record = self.asked()
+        line = done_ask.done_line(TICKET, record)
+        self.answer(governor, line, comment_id=7001)
+        self.answer(governor, line, comment_id=7002)
+        second = self.tick(governor)
+        self.assertEqual(self.row(second)["state"], "done", second.closing)
+        self.assertEqual(self.ticket_state(), "DONE")
+        # one active grant for the scope: the later comment replaced the source
+        live = [one for one in self.grants() if one["state"] == "active"]
+        self.assertLessEqual(len(live), 1, live)
+        # the Done went out on the owner's newest line
+        transitions = self.rows(
+            "SELECT intent_id FROM remote_write_intents WHERE "
+            "kind='status_write' AND target=?", (TICKET,))
+        self.assertEqual(len(transitions), 1, transitions)
+        # one live grant on the scope: the second identical line does not leave
+        # a second approval standing (the later comment replaces the source)
+        live = [one for one in self.grants()
+                if one["state"] == "active" and not one["action_id"]]
+        self.assertLessEqual(len(live), 1, self.grants())
+
+    def test_a_different_later_word_stops_the_close_and_pages_once(self):
+        governor, record = self.asked()
+        self.answer(governor, done_ask.done_line(TICKET, record),
+                    comment_id=7001)
+        self.answer(governor, "HOLD %s" % TICKET, comment_id=7002)
+        second = self.tick(governor)
+        row = self.row(second)
+        self.assertIn(row["state"], ("record_refused", "named"), second.closing)
+        self.assertIn("owner_spoke_again", json.dumps(row), row)
+        self.assertEqual(self.ticket_state(), "INTEGRATE")
+        # paged once: the first page stands, and a second tick adds none
+        pages = [one for one in self.rows("SELECT payload FROM events WHERE "
+                                          "entity_type='page'")
+                 if "owner_spoke_again" in (one["payload"] or "")]
+        self.assertEqual(len(pages), 1, pages)
+        third = self.tick(governor)
+        pages = [one for one in self.rows("SELECT payload FROM events WHERE "
+                                          "entity_type='page'")
+                 if "owner_spoke_again" in (one["payload"] or "")]
+        self.assertEqual(len(pages), 1, pages)
+
+    def test_a_line_edited_after_it_was_read_stops_the_close(self):
+        governor, record = self.asked()
+        self.answer(governor, done_ask.done_line(TICKET, record),
+                    comment_id=7001)
+        # the owner's line is read, and edited before the close
+        tracker = governor._raw_tracker
+        rows = tracker.comments[TICKET]
+        for index, one in enumerate(rows):
+            if one.comment_id == "7001":
+                rows[index] = ifc.Comment(
+                    "7001", one.author_id, one.at,
+                    body="DONE %s %s" % (TICKET, "0" * 64))
+        tracker._save()
+        second = self.tick(governor)
+        row = self.row(second)
+        # the edited line is not the line: nothing closes, and the question waits
+        self.assertIn(row["state"], ("asked", "record_refused", "named"),
+                      second.closing)
+        self.assertNotEqual(row["state"], "done", second.closing)
+        self.assertEqual(self.ticket_state(), "INTEGRATE")
+        self.assertEqual([one for one in self.rows(
+            "SELECT intent_id FROM remote_write_intents WHERE "
+            "kind='status_write' AND target=?", (TICKET,))], [])
