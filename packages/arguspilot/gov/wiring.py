@@ -656,45 +656,32 @@ def _already_checked(governor, sid, turn_id):
     return row is not None
 
 
-def land_facts(governor, ticket, *, pr=None, at=None):
-    """What the machine holds for a land condition, and nothing else.
-
-    `core/grant_register.evaluate_hold` reads five names: `ticket_status`,
-    `pr_merged`, `at_green`, `ruling_present` and `now`. Each is filled from the
-    ledger, the register or the read the ask path already made; a fact that is
-    not held stays absent, so its predicate is unmet — never guessed, and the
-    owner's typed ruling in the register is the one other way in.
-    """
-    conn = governor.store().connection()
-    body = {"now": settings_clock(governor, at), "ticket_status": {},
-            "pr_merged": {}, "at_green": {}, "ruling_present": {}}
-    try:
-        for row in conn.execute("SELECT key, state FROM tickets"):
-            body["ticket_status"][row[0]] = row[1]
-    except Exception:                          # noqa: BLE001 - no fact, unmet
-        pass
-    if isinstance(pr, dict) and pr.get("repo") and pr.get("number") is not None:
-        body["pr_merged"].setdefault(pr["repo"], {})[int(pr["number"])] =             bool(pr.get("merged"))
-    try:
-        for row in conn.execute("SELECT id FROM rulings"):
-            body["ruling_present"][row[0]] = True
-    except Exception:                          # noqa: BLE001 - no fact, unmet
-        pass
-    return body
-
-
-def closure_complete(governor, ticket, *, pr=None, at=None):
+def closure_complete(governor, ticket, *, at=None):
     """CLO-1/2's land condition, judged where completeness is decided.
 
-    The facts are the machine's (`land_facts`); the owner's land condition is the
-    register's hold, evaluated by `AuthorityRegister.evaluate_hold`. An unmet
-    condition raises, so the Done ask is not sent and the reason names it.
+    The facts are the machine's (`gov/land_facts.py` reads only what the held
+    predicates ask for); the owner's land condition is the register's hold,
+    evaluated by `AuthorityRegister.evaluate_hold`. An unmet condition raises, so
+    the Done ask is not sent and the reason names it — and a fact that could not
+    be read is unmet with its own reason beside the predicate's name.
     """
     import closure_scope
+    import land_facts as facts_module
     register = governor.register()
-    return closure_scope.land_verdict(register, ticket,
-                                      facts=land_facts(governor, ticket, pr=pr,
-                                                       at=at))
+    facts, unreadable = facts_module.read(governor, ticket, at=at)
+    try:
+        return closure_scope.land_verdict(register, ticket, facts=facts)
+    except closure_scope.ScopeRefused as exc:
+        if not unreadable:
+            raise
+        why = "; ".join(
+            "%s: %s%s" % (one["fact"],
+                          "not readable: " if one.get("unreadable") else "",
+                          one.get("why") or one.get("code"))
+            for one in unreadable)
+        raise closure_scope.ScopeRefused(
+            "land", getattr(exc, "code", None) or "land_condition_unmet",
+            "%s; %s" % (getattr(exc, "detail", "") or str(exc), why)) from exc
 
 
 def closure_drift(governor, report=None, at=None):
