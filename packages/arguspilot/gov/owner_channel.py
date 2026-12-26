@@ -178,6 +178,7 @@ def _own_comments(governor):
     return out
 
 
+NL = chr(10)
 MARKER = "bvh:"
 
 
@@ -384,6 +385,9 @@ def _open_asks(governor):
                                   "acceptance_hash")},
                     "question": question, "code": "ask",
                     "record_hash": record_hash_of(governor, ticket),
+                    "acceptance_text": ask_evidence(governor, ticket)["text"],
+                    "items": ask_evidence(governor, ticket)["items"],
+                    "text_state": ask_evidence(governor, ticket)["state"],
                     "channel": "tracker"})
     return out
 
@@ -400,25 +404,80 @@ def record_hash_of(governor, ticket):
     return str(getattr(record, "record_hash", "") or "") if record else ""
 
 
+def ask_evidence(governor, ticket):
+    """The record's hash, its items, and whether the text still is the one.
+
+    The page may print only the text the record's hash was made from: the ticket
+    read now is compared with the record's own `acceptance_text_hash`, and a text
+    that moved means the ask is withdrawn — no page, and the answer says so.
+    """
+    try:
+        import closure_record
+        record = closure_record.ClosureRecord(
+            governor.store(), governor.tracker, governor.register()
+        ).current(str(ticket))
+    except Exception:                          # noqa: BLE001 - no record, no page
+        return {"state": "record_missing", "record": None, "text": "",
+                "items": []}
+    if not record:
+        return {"state": "record_missing", "record": None, "text": "",
+                "items": []}
+    try:
+        body = governor.tracker.read_ticket(str(ticket)).body or ""
+    except Exception:                          # noqa: BLE001 - unreadable, no page
+        return {"state": "text_unreadable", "record": record, "text": "",
+                "items": list(getattr(record, "items", ()) or ())}
+    import closure_record as record_module
+    try:
+        text = record_module.canonical_text(body)
+    except Exception:                          # noqa: BLE001 - unreadable text
+        return {"state": "text_unreadable", "record": record, "text": "",
+                "items": list(getattr(record, "items", ()) or ())}
+    import hashlib
+    digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+    if digest != str(getattr(record, "acceptance_text_hash", "")):
+        return {"state": "withdrawn_text", "record": record, "text": "",
+                "items": list(getattr(record, "items", ()) or ())}
+    return {"state": "ok", "record": record, "text": text,
+            "items": list(getattr(record, "items", ()) or ())}
+
+
 def _ask_text(item):
-    """What the page tells the owner: the one line, and what saying no is."""
+    """What the page tells the owner: the text, each item, and the one line."""
     import done_ask
     ticket = item["subject"]
+    record = item.get("record_hash") or ""
     evidence = ", ".join("%s %s" % (one, item["evidence"].get(one))
                          for one in ("pr", "landed", "branch")
                          if item["evidence"].get(one)) or "none stated"
-    record = item.get("record_hash") or ""
     if not record:
-        return ("May %s be marked done? The evidence: %s.\n\n"
-                "No closure record is issued for this ticket yet, so no line "
-                "would be accepted; nothing is offered until one is.\n\n"
-                "To say no, write nothing: the ask stays open."
-                % (ticket, evidence))
-    return ("May %s be marked done? The evidence: %s.\n\n"
-            "To accept, answer with exactly one line:\n%s\n\n"
-            "That line marks the ticket done. To say no, write nothing: the ask "
-            "stays open." % (ticket, evidence, done_ask.done_line(ticket,
-                                                                  record)))
+        return ("May %s be marked done? The evidence: %s." + NL + NL
+                + "No closure record is issued for this ticket yet, so no "
+                + "line would be accepted; nothing is offered until one is."
+                + NL + NL
+                + "To say no, write nothing: the ask stays open.")
+    lines = ["May %s be marked done? The evidence: %s."
+             % (ticket, evidence), ""]
+    text = item.get("acceptance_text") or ""
+    if text:
+        lines += ["The acceptance this record was issued for, in full:",
+                  "", text, ""]
+    for one in item.get("items") or ():
+        body = one if isinstance(one, str) else (
+            one.get("text") or one.get("item") or "")
+        at = "" if isinstance(one, str) else (
+            one.get("at_id") or one.get("proof") or "")
+        lines.append("- %s | proof: %s | receipt: owed by "
+                     "gov/item_receipts.py"
+                     % (body or "(an item with no text)",
+                        at or "not named"))
+    if item.get("items"):
+        lines.append("")
+    lines += ["To accept, answer with exactly one line:",
+              done_ask.done_line(ticket, record), "",
+              "That line marks the ticket done. To say no, write nothing: "
+              "the ask stays open."]
+    return NL.join(lines)
 
 
 def ask_items(governor):
@@ -728,6 +787,13 @@ def stage(governor, at=None):
                 answer["paged"].append(dict(paged, item=item["id"]))
             continue
         if item.get("floor") is None:
+            if item["kind"] == "ask" and item.get("text_state") not in (
+                    None, "ok"):
+                answer["waiting"].append(
+                    {"item": item["id"], "code": str(item.get("text_state")),
+                     "detail": "the record's text is not the ticket's now, so "
+                               "the ask is withdrawn"})
+                continue
             if item["kind"] == "ask" and not item.get("record_hash"):
                 # not yet a question to the owner: no record, no page, no line
                 answer["waiting"].append(

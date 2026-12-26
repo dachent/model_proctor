@@ -352,6 +352,37 @@ class OwnerChannel(GovCase):
         self.assertNotEqual(items[0]["id"], items[1]["id"])
 
 
+    def test_16_a_page_shows_only_the_text_the_record_was_made_from(self):
+        """A text changed after the record is an ask withdrawn, not a page."""
+        governor = self._governor()
+        self._ask(governor)
+        import owner_channel
+        before = owner_channel.ask_evidence(governor, TICKET)
+        if before["state"] == "record_missing":
+            self.skipTest("no closure record for the kit's ticket on this base")
+        self._answer  # the ask's page, if any, carries this text
+        self.tick(governor)
+        pages = [one for one in governor._raw_tracker.comments.get(TICKET, [])
+                 if "bvh:page:ask:" in (getattr(one, "body", "") or "")]
+        for page in pages:
+            self.assertIn(before["text"][:40], page.body)
+            self.assertIn("DONE " + TICKET, page.body)
+        # the ticket's text moves after the record was issued
+        ticket = governor._raw_tracker.tickets[TICKET]
+        governor._raw_tracker.tickets[TICKET] = ifc.TicketView(
+            ticket.key, ticket.state, ticket.revision + 1, title=ticket.title,
+            body=(ticket.body or "") + " and one clause more",
+            dependencies=ticket.dependencies)
+        after = owner_channel.ask_evidence(governor, TICKET)
+        self.assertEqual(after["state"], "withdrawn_text")
+        written = len([one for one in governor._raw_tracker.comments.get(TICKET, [])
+                       if "bvh:page:ask:" in (getattr(one, "body", "") or "")])
+        self.tick(governor)
+        again = len([one for one in governor._raw_tracker.comments.get(TICKET, [])
+                     if "bvh:page:ask:" in (getattr(one, "body", "") or "")])
+        self.assertEqual(again, written)
+
+
 class PortAccount(unittest.TestCase):
     """The Jira port states its account; a declared one may only confirm it."""
 
