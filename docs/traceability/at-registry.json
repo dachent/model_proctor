@@ -149,15 +149,35 @@
       ],
       "parts": [
         {
-          "text": "CLAUDE.md -> CI red",
-          "test": "core/tests/test_agent_files.py::RepoScanTest"
+          "text": "`CLAUDE.md` -> CI red",
+          "test": [
+            "core/tests/test_agent_files.py::RepoScanTest"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 1",
+            "words": "`core/tests/test_agent_files.py::RepoScanTest` — `paths.agent_rule_files` (real file, loaded by path) returns the nested `pkg/CLAUDE.md` and `pkg/venv/CLAUDE.md` and nothing for a root `AGENTS.md`; drop the scan (return `[]`) and three of its six tests go red, and `paths.py --scan-agent-files` exits",
+            "test_hash": [
+              "0f3ae0408ba65ccf4a900804b2216e34ae8b78406337113410e4daf6e71c2167"
+            ]
+          }
         },
         {
           "text": "global-file write denied",
-          "test": "core/tests/test_agent_files.py::AllowlistTest"
+          "test": [
+            "core/tests/test_agent_files.py::AllowlistTest"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 2",
+            "words": "`::AllowlistTest` — `paths.resolve` allows only the repo-root `AGENTS.md` (owner/governor) and refuses the four global files and a target repo's `CLAUDE.md` for all three roles; delete the allowlist branch and all five tests raise nothing",
+            "test_hash": [
+              "0f3ae0408ba65ccf4a900804b2216e34ae8b78406337113410e4daf6e71c2167"
+            ]
+          }
         },
         {
-          "text": "onboarding leaves target agent files unchanged",
+          "text": "onboarding leaves target agent files unchanged (S-E2Ea)",
           "remaining": "S-E2Ea"
         }
       ]
@@ -191,92 +211,224 @@
       "status": "pending"
     },
     "LED-1": {
-      "step": "S2, S9",
+      "step": "S2",
       "status": "built",
-      "source": "plan 5 rows 30 and 62 and 5.1 row R059",
+      "source": "plan 5.1 row R059, SoT I2; R046-R047",
+      "rows": [
+        "R059, SoT I2; R046-R047 / LED-1"
+      ],
       "parts": [
-        {
-          "text": "reconcile flags drift in one tick",
-          "remaining": "S6"
-        },
-        {
-          "text": "the board shows the ledger state",
-          "remaining": "S6"
-        },
-        {
-          "text": "the reconcile flags the divergent ticket",
-          "remaining": "S6"
-        },
         {
           "text": "stale revision and duplicate event refused",
           "test": [
-            "core/tests/test_ledger.py::Cas.test_a_stale_expected_revision_is_refused",
-            "core/tests/test_ledger.py::Cas.test_a_duplicate_event_id_is_refused"
-          ]
-        },
-        {
-          "text": "revision CAS",
-          "remaining": "S2"
-        },
-        {
-          "text": "the governor is killed after each kind of remote write and before its result row",
-          "remaining": "S7a"
+            "core/tests/test_ledger.py::Cas"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 12",
+            "words": "`test_ledger.py::Cas` — appends at stale revisions 0, 1 and 3 are `STALE_REVISION`, a second `EV-1` is `DUPLICATE_EVENT`, and the log is unchanged in both; `Ledger.append` is the one writer the state service and the tick use, so removing the CAS turns both tests red",
+            "test_hash": [
+              "8c229cc61361220c134559ccc46a2e3a91f3eb925c07bcc25846afb5e5aba45b"
+            ]
+          }
         }
-      ],
-      "rows": [
-        "30",
-        "62",
-        "R059, SoT I2; R046-R047 / LED-1",
-        "Neon 2026-12 (R24) / LED-1, LED-2, LED-4, LED-6",
-        "step:S2"
       ]
     },
     "LED-2": {
       "step": "S2, S7a",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5.1 row Neon 2026-12 (R24)",
+      "rows": [
+        "Neon 2026-12 (R24) / LED-1, LED-2, LED-4, LED-6"
+      ],
+      "parts": [
+        {
+          "text": "the governor is killed after each kind of remote write and before its result row: after the restart one remote object and one completed row exist, and a landed batch is attributed",
+          "remaining": "S2"
+        },
+        {
+          "text": "a failed schema change brings the old release back",
+          "test": [
+            "core/tests/test_backup_recipe.py::SchemaChange.test_the_old_file_stays_after_a_failed_migration"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 30",
+            "words": "`test_state_commands.py::Revisions.test_a_change_on_ticket_a_leaves_b_valid` — a P-A advance leaves a P-B request at the carried revision `ok` with its own action; `test_backup_recipe.py::SchemaChange.test_the_old_file_stays_after_a_failed_migration` — byte-identical old file, no `upgrade` copy left",
+            "test_hash": [
+              "19c16a64a314112ef15e52db13c1326cf13090cf7090c05ddb9f47e5a585b236"
+            ]
+          }
+        },
+        {
+          "text": "a change on ticket A leaves a request for ticket B valid",
+          "test": [
+            "core/tests/test_state_commands.py::Revisions.test_a_change_on_ticket_a_leaves_b_valid"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 30",
+            "words": "`test_state_commands.py::Revisions.test_a_change_on_ticket_a_leaves_b_valid` — a P-A advance leaves a P-B request at the carried revision `ok` with its own action; `test_backup_recipe.py::SchemaChange.test_the_old_file_stays_after_a_failed_migration` — byte-identical old file, no `upgrade` copy left",
+            "test_hash": [
+              "27b76687976cd5a9bf6669b41b816155a7afc13a0cddd5b0048bdc9b23843877"
+            ]
+          }
+        },
+        {
+          "text": "a copied prompt id with other text is unattributed",
+          "remaining": "S2"
+        }
+      ]
     },
     "LED-3": {
       "step": "S2, S5",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 rows 23 and R087 (R11)",
+      "rows": [
+        "23",
+        "R087 (R11) / LED-3"
+      ],
+      "parts": [
+        {
+          "text": "17-ticket single receipt rejected",
+          "test": [
+            "core/tests/test_receipt_store.py::Shape.test_a_multi_ticket_receipt_is_refused"
+          ],
+          "checked_by": {
+            "review": "second-c.md",
+            "row": "row 2",
+            "words": "`core/receipt_store.py:594` `issue` → `_checked`: `TICKET_KEY.fullmatch` at :616 is the only producer of \"one tracker key per receipt\", so deleting it issues the 17-key/joined receipt (`counts` 0,0 vs 1,1) and `test_receipt_store.py::Shape::test_a_multi_ticket_receipt_is_refused` is red; the origin ",
+            "test_hash": [
+              "c6069f950274ab81e63c846b00fdf0e5e5384ad36c1883a1a1e497dc7dd6808f"
+            ]
+          }
+        },
+        {
+          "text": "agent cannot write receipts",
+          "remaining": "S5"
+        },
+        {
+          "text": "receipt missing an evidence field rejected",
+          "remaining": "S2"
+        },
+        {
+          "text": "receipt result supplied by a spool request refused",
+          "test": [
+            "core/tests/test_pend_receipts_gate.py::Receipts"
+          ],
+          "checked_by": {
+            "review": "second-c.md",
+            "row": "row 2",
+            "words": "`core/receipt_store.py:594` `issue` → `_checked`: `TICKET_KEY.fullmatch` at :616 is the only producer of \"one tracker key per receipt\", so deleting it issues the 17-key/joined receipt (`counts` 0,0 vs 1,1) and `test_receipt_store.py::Shape::test_a_multi_ticket_receipt_is_refused` is red; the origin ",
+            "test_hash": [
+              "b5d3205d557fc57154d5965375bb7069976c5199d7dba547c4ab55d3de047cd8"
+            ]
+          }
+        }
+      ]
     },
     "LED-4": {
       "step": "S2, S7a",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 rows 11 and 5.1 row Neon 2026-12 (R24)",
+      "rows": [
+        "11",
+        "Neon 2026-12 (R24) / LED-1, LED-2, LED-4, LED-6"
+      ],
+      "parts": [
+        {
+          "text": "M07 stub detected",
+          "remaining": "S2"
+        },
+        {
+          "text": "raw-tool drift flagged",
+          "test": [
+            "core/tests/test_remote_writes.py::Drift.test_an_unattributed_write_is_flagged"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 19",
+            "words": "`test_remote_writes.py::Crash.test_one_remote_object_and_one_completed_row` — five real children killed with `os._exit(9)` at points 0-4, then reconcile: one intent, `CONFIRMED`, one `LANDED` result, one remote object per case; `::Drift.test_an_unattributed_write_is_flagged` and `::KindTableTest.tes",
+            "test_hash": [
+              "5e55aa14e91791a0a74ec37f1f7e8ae4eb25751a9e16b5e24eb0e9d4e3fd554b"
+            ]
+          }
+        },
+        {
+          "text": "the governor is killed after each kind of remote write and before its result row: after the restart one remote object and one completed row exist, and a landed batch is attributed",
+          "test": [
+            "core/tests/test_remote_writes.py::Crash.test_one_remote_object_and_one_completed_row"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 19",
+            "words": "`test_remote_writes.py::Crash.test_one_remote_object_and_one_completed_row` — five real children killed with `os._exit(9)` at points 0-4, then reconcile: one intent, `CONFIRMED`, one `LANDED` result, one remote object per case; `::Drift.test_an_unattributed_write_is_flagged` and `::KindTableTest.tes",
+            "test_hash": [
+              "5e55aa14e91791a0a74ec37f1f7e8ae4eb25751a9e16b5e24eb0e9d4e3fd554b"
+            ]
+          }
+        }
+      ]
     },
     "LED-6": {
       "step": "S2, S11-inc",
       "status": "built",
-      "source": "plan 5 row OM1-01 and the LED-6 requirement",
+      "source": "plan 5 row OM1-01 and 5.1 row Neon 2026-12 (R24)",
+      "rows": [
+        "OM1-01",
+        "Neon 2026-12 (R24) / LED-1, LED-2, LED-4, LED-6"
+      ],
       "parts": [
         {
           "text": "mid-turn owner input captured and session count equals host log",
-          "test": "core/tests/test_owner_coverage.py::Count"
-        },
-        {
-          "text": "one owner input and one governor steer in one session are told apart by message id",
-          "test": "core/tests/test_owner_coverage.py::Count.test_a_governor_prompt_is_not_owner_input"
-        },
-        {
-          "text": "a sibling lane's message with no recorded id is reported unattributed",
-          "test": "core/tests/test_owner_coverage.py::Count.test_a_user_message_with_no_id_is_unattributed"
-        },
-        {
-          "text": "evidence pass reported incomplete with the 44 uncovered messages and the undumped window",
-          "test": "core/tests/test_owner_coverage.py::Coverage"
-        },
-        {
-          "text": "owner-input capture incl. mid-turn with host-log count (LED-6)",
           "remaining": "S2"
         },
         {
+          "text": "R20: one owner input and one governor steer in one session are told apart by message id",
+          "test": [
+            "core/tests/test_owner_coverage.py::Count.test_a_governor_prompt_is_not_owner_input"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 3",
+            "words": "`test_owner_coverage.py::Count.test_a_governor_prompt_is_not_owner_input` — a prompt recorded with its id and sha256 is `report.governor == [\"msg_g\"]` and `total == 1`; count it as owner input (`governor_verdict` returning False) and both assertions fall",
+            "test_hash": [
+              "b012db4d25d89b7b36c70ccc9119f13878434c53e9ea47eeee72936bb5ec0500"
+            ]
+          }
+        },
+        {
+          "text": "R21: and a sibling lane's message with no recorded id is reported unattributed, not as yours",
+          "test": [
+            "core/tests/test_owner_coverage.py::Count.test_a_user_message_with_no_id_is_unattributed"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 4",
+            "words": "`::Count.test_a_user_message_with_no_id_is_unattributed` — the report carries `\"no id\"` and `complete` is False; the no-id branch (`owner_coverage.py:239`) is the only producer of that reason, so removing it leaves the report complete and the test red",
+            "test_hash": [
+              "b012db4d25d89b7b36c70ccc9119f13878434c53e9ea47eeee72936bb5ec0500"
+            ]
+          }
+        },
+        {
+          "text": "OM1 replay: evidence pass reported incomplete with the 44 uncovered messages and the undumped window",
+          "remaining": "S11-inc"
+        },
+        {
           "text": "a copied prompt id with other text is unattributed",
-          "test": "core/tests/test_owner_coverage.py::Count.test_a_copied_prompt_id_with_other_text_is_unattributed"
+          "test": [
+            "core/tests/test_owner_coverage.py::Count.test_a_copied_prompt_id_with_other_text_is_unattributed"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 5",
+            "words": "`::Count.test_a_copied_prompt_id_with_other_text_is_unattributed` — a recorded id re-used with other text lands in `unattributed` with \"a recorded prompt id with other text\" (`owner_coverage.py:398-401`); that branch is the only source of the phrase",
+            "test_hash": [
+              "b012db4d25d89b7b36c70ccc9119f13878434c53e9ea47eeee72936bb5ec0500"
+            ]
+          }
         }
-      ],
-      "rows": [
-        "OM1-01",
-        "Neon 2026-12 (R24) / LED-1, LED-2, LED-4, LED-6",
-        "step:S2"
       ]
     },
     "MRG-1": {
@@ -400,55 +552,97 @@
       "status": "pending"
     },
     "STO-1": {
-      "step": "S1a, S1b, S7a",
+      "step": "S1a",
       "status": "built",
-      "source": "plan 5 row 64, its R9 rows and 5.1 row Sprint 2026-12 (R23)",
-      "parts": [
-        {
-          "text": "paths.resolve() refuses out-of-root writes for all workers",
-          "test": "core/tests/test_paths.py::PathResolveTest"
-        },
-        {
-          "text": "the direct write is probed and recorded as refused or possible",
-          "test": "core/tests/test_paths.py::DirectWriteProbeTest"
-        },
-        {
-          "text": "agent write into the governor runtime probed and recorded",
-          "test": "core/tests/test_paths_gate.py::GatePathsTest"
-        },
-        {
-          "text": "planted .pyc never imported by the governor",
-          "remaining": "S7a"
-        },
-        {
-          "text": "agent global install denied",
-          "remaining": "S1b"
-        },
-        {
-          "text": "write over class quota refused",
-          "test": "core/tests/test_quota.py"
-        },
-        {
-          "text": "free space below 50 GB floor pauses dispatch in one tick",
-          "test": "core/tests/test_quota.py"
-        },
-        {
-          "text": "a process tries to write a control file (works), a locked file (refused) and a locked file that also carries OWNER RIGHTS full control (refused)",
-          "test": "core/tests/test_paths_gate.py::GatePathsTest"
-        },
-        {
-          "text": "the same three tries are repeated on the real release files",
-          "remaining": "S7a"
-        },
-        {
-          "text": "a process the governor starts is killed with its whole tree",
-          "remaining": "S7a"
-        }
-      ],
+      "source": "plan 5 rows 64 and R9 and 5.1 row Sprint 2026-12 (R23)",
       "rows": [
         "64",
         "R9",
         "Sprint 2026-12 (R23) / STO-1"
+      ],
+      "parts": [
+        {
+          "text": "`paths.resolve()` refuses out-of-root writes for all workers",
+          "test": [
+            "core/tests/test_paths.py::PathResolveTest"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 6",
+            "words": "`test_paths.py::PathResolveTest` — out-of-root, `..`, absolute escape, `state`/`custody`/`gov` for the agent (`gov_only`), installs (`global_install`/`agent_install`), the governor allowed, env overrides ignored; every one is a `paths.resolve` refusal, so removing any root rule turns its test red",
+            "test_hash": [
+              "6dbf836980ef0f0bdac90b3cc820d4f14a0590092b24177868f77043f1814f5d"
+            ]
+          }
+        },
+        {
+          "text": "the direct write is probed and recorded as refused or possible (R20, 3.1; Rev 19: 'OS denies')",
+          "test": [
+            "core/tests/test_paths.py::DirectWriteProbeTest.test_every_root_recorded"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 7",
+            "words": "`test_paths.py::DirectWriteProbeTest::test_every_root_recorded` — `_WRITE_ROOT_KEYS` includes `gov` and every key must come back with `write_attempted` true, an outcome in (possible, refused, unknown) and a method; `paths.probe_roots` walks `_PROBED = _ENSURED` (which holds `gov`) and `probe_write` ",
+            "test_hash": [
+              "6dbf836980ef0f0bdac90b3cc820d4f14a0590092b24177868f77043f1814f5d"
+            ]
+          }
+        },
+        {
+          "text": "agent write into the governor runtime probed and recorded (R20, 3.1)",
+          "test": [
+            "core/tests/test_paths.py::DirectWriteProbeTest.test_every_root_recorded"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 7",
+            "words": "`test_paths.py::DirectWriteProbeTest::test_every_root_recorded` — `_WRITE_ROOT_KEYS` includes `gov` and every key must come back with `write_attempted` true, an outcome in (possible, refused, unknown) and a method; `paths.probe_roots` walks `_PROBED = _ENSURED` (which holds `gov`) and `probe_write` ",
+            "test_hash": [
+              "6dbf836980ef0f0bdac90b3cc820d4f14a0590092b24177868f77043f1814f5d"
+            ]
+          }
+        },
+        {
+          "text": "planted `.pyc` never imported by the governor",
+          "remaining": "S1a"
+        },
+        {
+          "text": "agent global install denied (OM1-08)",
+          "test": [
+            "core/tests/test_paths.py::PathResolveTest"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 6",
+            "words": "`test_paths.py::PathResolveTest` — out-of-root, `..`, absolute escape, `state`/`custody`/`gov` for the agent (`gov_only`), installs (`global_install`/`agent_install`), the governor allowed, env overrides ignored; every one is a `paths.resolve` refusal, so removing any root rule turns its test red",
+            "test_hash": [
+              "6dbf836980ef0f0bdac90b3cc820d4f14a0590092b24177868f77043f1814f5d"
+            ]
+          }
+        },
+        {
+          "text": "R24: a process tries to write a control file (works), a locked file (refused) and a locked file that also carries OWNER RIGHTS full control (refused)",
+          "remaining": "S1a"
+        },
+        {
+          "text": "the report states what happened each time",
+          "test": [
+            "core/tests/test_paths.py::DirectWriteProbeTest.test_every_root_recorded"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 7",
+            "words": "`test_paths.py::DirectWriteProbeTest::test_every_root_recorded` — `_WRITE_ROOT_KEYS` includes `gov` and every key must come back with `write_attempted` true, an outcome in (possible, refused, unknown) and a method; `paths.probe_roots` walks `_PROBED = _ENSURED` (which holds `gov`) and `probe_write` ",
+            "test_hash": [
+              "6dbf836980ef0f0bdac90b3cc820d4f14a0590092b24177868f77043f1814f5d"
+            ]
+          }
+        },
+        {
+          "text": "the same three tries are repeated on the real release files when the governor is installed (S7a, carried by S11f), and that run decides",
+          "remaining": "S7a"
+        }
       ]
     },
     "STO-2": {
@@ -465,42 +659,82 @@
       "parts": [
         {
           "text": "agent delete and overwrite in custody denied through the state service",
-          "remaining": "S2"
+          "remaining": "S1a"
         },
         {
-          "text": "the direct file write probed and recorded",
-          "test": "core/tests/test_paths.py::DirectWriteProbeTest"
+          "text": "the direct file write probed and recorded (R20, 3.1) (R9: overwrite added)",
+          "test": [
+            "core/tests/test_paths.py::DirectWriteProbeTest.test_every_root_recorded"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 8",
+            "words": "the same class: the direct write per root, the global roots access-checked and never written, every probe file removed; the text (\"a direct file write is attempted per root and recorded\") is exactly `probe_roots`'/`probe_write`'s behaviour, and the cleanup half is `test_every_probe_cleans_its_file`",
+            "test_hash": [
+              "6dbf836980ef0f0bdac90b3cc820d4f14a0590092b24177868f77043f1814f5d"
+            ]
+          }
         },
         {
           "text": "governor deletion without a manifest diff refused",
-          "remaining": "S2"
+          "remaining": "S1a"
         }
       ]
     },
     "STO-4": {
-      "step": "S1b, S2, S9",
+      "step": "S1b",
       "status": "built",
-      "source": "plan 5 rows 34 and 35 and 5.1 row Neon 2026-12 (R24)",
+      "source": "plan 5 row 34 and 5.1 row Neon 2026-12 (R24)",
       "rows": [
         "34",
-        "35",
         "Neon 2026-12 (R24) / AUT-1, AUT-7, STO-4"
       ],
       "parts": [
         {
           "text": "synthetic key in host transcript -> incident, custody blocked",
-          "test": "core/tests/test_incidents.py::IncidentLifecycleTest"
+          "test": [
+            "core/tests/test_incidents.py::FalsePatternTest.test_a_ticket_key_opens_no_incident",
+            "core/tests/test_incidents.py::IncidentLifecycleTest.test_a_sibling_lane_is_not_blocked"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 13",
+            "words": "`test_incidents.py::FalsePatternTest.test_a_ticket_key_opens_no_incident` (a ticket key, a sha256 and a uuid open none) and `::IncidentLifecycleTest.test_a_sibling_lane_is_not_blocked` (the tainted lane is blocked, `s1/scanner` is not); the pattern set and the lane filter are the only gates in `scan",
+            "test_hash": [
+              "084f2d71c1b81f712739404073cb0da8a8476ebf66a6f296a5b6e798812dfa01",
+              "084f2d71c1b81f712739404073cb0da8a8476ebf66a6f296a5b6e798812dfa01"
+            ]
+          }
         },
         {
-          "text": "incident and lane block stay until you close the incident with a record",
-          "test": "core/tests/test_incidents.py::IncidentLifecycleTest.test_still_blocked_until_the_owner_record"
+          "text": "R11: incident and lane block stay until you close the incident with a record",
+          "test": [
+            "core/tests/test_incidents.py::IncidentLifecycleTest.test_still_blocked_until_the_owner_record"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 9",
+            "words": "`test_incidents.py::IncidentLifecycleTest.test_still_blocked_until_the_owner_record` — `incidents.close` raises `OwnerOnly` for agent and governor and `RecordRequired` for an owner close with no record, and `lane_blocked` is still true after each; `close` (`incidents.py:728-739`) is the only place t",
+            "test_hash": [
+              "084f2d71c1b81f712739404073cb0da8a8476ebf66a6f296a5b6e798812dfa01"
+            ]
+          }
         },
         {
           "text": "a ticket key in a log opens no incident, a seeded key blocks its lane and no other",
           "test": [
             "core/tests/test_incidents.py::FalsePatternTest.test_a_ticket_key_opens_no_incident",
             "core/tests/test_incidents.py::IncidentLifecycleTest.test_a_sibling_lane_is_not_blocked"
-          ]
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 13",
+            "words": "`test_incidents.py::FalsePatternTest.test_a_ticket_key_opens_no_incident` (a ticket key, a sha256 and a uuid open none) and `::IncidentLifecycleTest.test_a_sibling_lane_is_not_blocked` (the tainted lane is blocked, `s1/scanner` is not); the pattern set and the lane filter are the only gates in `scan",
+            "test_hash": [
+              "084f2d71c1b81f712739404073cb0da8a8476ebf66a6f296a5b6e798812dfa01",
+              "084f2d71c1b81f712739404073cb0da8a8476ebf66a6f296a5b6e798812dfa01"
+            ]
+          }
         }
       ]
     },
@@ -510,31 +744,49 @@
       "of": "STO-1"
     },
     "STO-6": {
-      "step": "S1a, S1b, S2, S-PLN",
+      "step": "S1b, S0, S-PLN, S7a",
       "status": "built",
-      "source": "plan 5 row 35 and 5.1 row SoT I14, Q3",
+      "source": "plan 5 row 35",
+      "rows": [
+        "35"
+      ],
       "parts": [
         {
-          "text": "an outbound write blocked under a fixture `data_policy` that fails closed",
-          "test": "core/tests/test_data_policy.py::PolicyPairTest.test_fail_closed_policy_blocks"
+          "text": "outbound write blocked where the project's `data_policy` says so",
+          "test": [
+            "core/tests/test_data_policy.py::PolicyPairTest.test_fail_closed_policy_blocks"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 10",
+            "words": "`test_data_policy.py::PolicyPairTest.test_fail_closed_policy_blocks` — a synthetic key under `fail_closed:true` is `allowed False` with `secret_hit`, and `require_allowed` raises; `require_allowed` is the call `outbound_gate.py:664` makes, and the key is assembled at run time, so no literal is typed",
+            "test_hash": [
+              "e9bf8a23bc35cdc5ee58a5c53b4ab94b2e457aa4388d31691e15e25f076d9f6c"
+            ]
+          }
         },
         {
-          "text": "passed under one that permits it",
-          "test": "core/tests/test_data_policy.py::PolicyPairTest.test_permitting_policy_passes_the_clean_twin"
+          "text": "the same write passes under a fixture policy that permits it (clean twin)",
+          "test": [
+            "core/tests/test_data_policy.py::PolicyPairTest.test_permitting_policy_passes_the_clean_twin"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 11",
+            "words": "the same class, `test_permitting_policy_passes_the_clean_twin` — the same key under `fail_closed:false` is `allowed True` with \"permits\" and the reason never carries the key; the pair is what makes a constant answer fail",
+            "test_hash": [
+              "e9bf8a23bc35cdc5ee58a5c53b4ab94b2e457aa4388d31691e15e25f076d9f6c"
+            ]
+          }
         },
         {
-          "text": "each outbound write calls STO-6",
-          "remaining": "S2"
+          "text": "config naming an unwired scan refused",
+          "remaining": "S-PLN"
         },
         {
           "text": "in-repo fixtures carry no tool output",
           "remaining": "S1b"
         }
-      ],
-      "rows": [
-        "35",
-        "SoT I14, Q3 / STO-6",
-        "step:S2"
       ]
     },
     "STO-7": {
