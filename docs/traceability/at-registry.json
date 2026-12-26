@@ -350,16 +350,25 @@
         {
           "text": "ask for a step the agent can do, or a signature ask on a non-authority step, refused",
           "test": [
-            "packages/arguspilot/tests/test_gov_owner_asks.py::Step"
+            "packages/arguspilot/tests/test_gov_owner_asks.py::Step",
+            "packages/arguspilot/tests/test_ask_command_shipped.py::Questions.test_a_signature_on_a_step_that_is_not_the_owners_is_not_shown"
           ],
-          "note": "train 8 gave the governor a producer for the step and setting questions; for a second reader"
+          "note": "train 8 gave the governor a producer for the step and setting questions; for a second reader; second reading (row 1, DISAGREE): the signature half now has its shipped node; named until a second reading of this row"
         },
         {
           "text": "ask for a step the agent can do with its own tools (B 14:33 shape) refused",
           "test": [
             "packages/arguspilot/tests/test_gov_owner_asks.py::Step.test_a_step_the_agent_can_do_is_refused_and_not_written"
           ],
-          "note": "the S9 step row's own words; train 8 built it; for a second reader"
+          "note": "the S9 step row's own words; train 8 built it; for a second reader",
+          "checked_by": {
+            "review": "second-t8.md",
+            "row": "row 2",
+            "words": "`test_gov_owner_asks.py:73::Step::test_a_step_the_agent_can_do_is_refused_and_not_written` ticks a governor whose config names `agent_tools = [\"publish_plan\"]` and asserts `ask_agent_can_do` in `report.asks[\"owner\"][\"refused\"]`, `asked == []`, and no message body on the ticket. The producer is `gov/owner_asks.py:108` (`_step_asks`), reached from `gov/dispatch.py:2125` (`owner_asks.ask_now`); the refusal is `ask.py:532` (`_step_check`). Delete the `ask_agent_can_do` branch and the question is delivered — `asked == []` red.",
+            "test_hash": [
+              "4f371b9c7f530d384e21c8ab032d2063c9d48137c9f20e285edebed82e26fc61"
+            ]
+          }
         }
       ]
     },
@@ -434,7 +443,15 @@
           "test": [
             "packages/arguspilot/tests/test_gov_ruling_ask.py::NotDiscriminating.test_one_value_for_every_candidate_is_refused_and_not_shown"
           ],
-          "note": "the ask's own check, which no test asserted before (the reader's gap); train 8 built it; for a second reader"
+          "note": "the ask's own check, which no test asserted before (the reader's gap); train 8 built it; for a second reader",
+          "checked_by": {
+            "review": "second-t8.md",
+            "row": "row 3",
+            "words": "`test_gov_ruling_ask.py:88::NotDiscriminating::test_one_value_for_every_candidate_is_refused_and_not_shown` registers a ruling whose two candidates measure `1` and `\"1\"`, ticks, and asserts `ask_measurement_not_discriminating` in the refused rows, `asked == []` and no page. The rule is `ask.py:652-656` (`_measurement_check`: fewer than two distinct printed results), inside `filter_ask`, and the twin `Discriminating` (`:104`) shows a discriminating measurement is asked. Delete the branch and the ask is delivered — red.",
+            "test_hash": [
+              "1ff2ccf81757c555338ee2831f6936100eacee992cdc2b83a753672e6a890a5c"
+            ]
+          }
         },
         {
           "text": "conditional adjudication stays OPEN",
@@ -500,16 +517,18 @@
         {
           "text": "cmd.exe-syntax command for a PowerShell owner and unsourced slug not shown; ask template uses the renderer",
           "test": [
-            "packages/arguspilot/tests/test_ask_command_shipped.py::Shipped"
+            "packages/arguspilot/tests/test_ask_command_shipped.py::Shipped",
+            "packages/arguspilot/tests/test_ask_command_shipped.py::Questions.test_a_cmd_syntax_command_for_a_powershell_owner_is_not_shown"
           ],
-          "note": "train 8 parses the command with the owner's own shell through the shipped CLI; for a second reader"
+          "note": "train 8 parses the command with the owner's own shell through the shipped CLI; for a second reader; second reading (row 4, DISAGREE): the cmd.exe half now has its shipped node; named until a second reading"
         },
         {
           "text": "a cmd.exe-syntax command for a PowerShell owner and a command with a typed, unsourced workspace slug (B 14:30 shape) are not shown",
           "test": [
-            "packages/arguspilot/tests/test_ask_command_shipped.py::Shipped.test_a_typed_path_in_the_template_is_not_shown"
+            "packages/arguspilot/tests/test_ask_command_shipped.py::Shipped.test_a_typed_path_in_the_template_is_not_shown",
+            "packages/arguspilot/tests/test_ask_command_shipped.py::Questions.test_a_cmd_syntax_command_for_a_powershell_owner_is_not_shown"
           ],
-          "note": "the S9 step row's own words; for a second reader"
+          "note": "the S9 step row's own words; for a second reader; second reading (row 5, DISAGREE): the same node carries the conjunction; named until a second reading"
         }
       ]
     },
@@ -526,7 +545,15 @@
           "test": [
             "core/tests/test_project_config.py::Tracker.test_two_providers_are_refused"
           ],
-          "note": "train 8 wrote the test for the branch; for a second reader"
+          "note": "train 8 wrote the test for the branch; for a second reader",
+          "checked_by": {
+            "review": "second-t8.md",
+            "row": "row 6",
+            "words": "`core/tests/test_project_config.py:462::Tracker::test_two_providers_are_refused` puts a list and then a tuple into `tracker.kind` and asserts the refusal's own words (\"exactly one provider\"), with the single-provider twin at `:475`. The rule is `core/project_config.py:434-435` in the shipped validator; delete the `isinstance(..., (list, tuple))` branch and the list falls through to `_text()` with a different message — the `assertIn` red.",
+            "test_hash": [
+              "1e04b11366dbe17664bac8dc60ac0fed3fabf948c73aa6a17437517c16e85889"
+            ]
+          }
         },
         {
           "text": "the fixture target onboarded from config with no code change (R17: Rev 16 still said 'sandbox'; a real target from config alone is deferred live, 3.8)",
@@ -813,9 +840,19 @@
         {
           "text": "a provider timeout or malformed reply is a reviewer failure, never a verdict",
           "test": [
-            "packages/arguspilot/tests/test_t8c_council_http.py::Exchange"
+            "packages/arguspilot/tests/test_t8c_council_http.py::Exchange",
+            "packages/arguspilot/tests/test_council.py::Failure.test_a_timeout_or_malformed_reply_is_a_reviewer_failure"
           ],
-          "note": "train 8 ran the transport over a real socket; for a second reader"
+          "note": "train 8 ran the transport over a real socket; for a second reader; cite both: the timeout half is Failure's, the error shapes are Exchange's",
+          "checked_by": {
+            "review": "second-t8.md",
+            "row": "row 7",
+            "words": "`test_t8c_council_http.py:71 Exchange` completes real exchanges over a local socket: a 500 answer is `council_provider_failed` naming the status (`:81`), and a UTF-16 body is `council_reply_malformed` (\"not JSON\", `:88`) — the malformed half and the error shape, through the module's shipped `_reply`. The **timeout** half is not in this node: it is `test_council.py:211::Failure::test_a_timeout_or_malformed_reply_is_a_reviewer_failure`, which raises `socket.timeout` from a recorded opener and gets `council_provider_failed` and a `VOID` record through the shipped `run_case`. Cite both; delete `council.py:187-189` and only the second goes red.",
+            "test_hash": [
+              "ea116e2cbb02d7896d14c800688f57623f1e867ce394c5fd58bdb636bd9437cf",
+              "907d2b9b0edd2c1948e49be283b13629198f6f81e9ebcac3de9a31c5a34febcb"
+            ]
+          }
         }
       ]
     },
@@ -877,9 +914,10 @@
         {
           "text": "bar cases in S5 row; import scan",
           "test": [
-            "packages/arguspilot/tests/test_no_council_import.py"
+            "packages/arguspilot/tests/test_no_council_import.py",
+            "packages/arguspilot/tests/test_bar_suite.py::Council"
           ],
-          "note": "already registered before this work"
+          "note": "already registered before this work; second reading (row 8, DISAGREE): the missing bar-cases half is cited (the scan half stays the file); named"
         },
         {
           "text": "bar cases in S5 row; import scan",
@@ -887,7 +925,16 @@
             "packages/arguspilot/tests/test_no_council_import.py::NoCouncilImport",
             "packages/arguspilot/tests/test_cou4_import_scan.py::SelfCheck"
           ],
-          "note": "train 8 made the scan see a relative import and the bar's own entry; for a second reader"
+          "note": "train 8 made the scan see a relative import and the bar's own entry; for a second reader",
+          "checked_by": {
+            "review": "second-t8.md",
+            "row": "row 9",
+            "words": "`test_no_council_import.py::NoCouncilImport` and `test_cou4_import_scan.py::SelfCheck`: the self-check plants a council import (`:201`), the relative form is the same reach (`:214`), and `:232` drives the shipped scan command — `bar/cli.py council` through `bar_cli.council_imports` — which returns the same hit for a relative import. Delete the `node.level` branch in `imports()` and `:214` is red; delete `(\"bar/cli\", \"main\")` from the entry list and the last assertion of `test_a_relative_import_reaches_the_cut_module_too` fails on the entry list. The part's scan claim is exactly what these nodes assert.",
+            "test_hash": [
+              "b68c219115f0e5592cd7e052f670609ab968108be95d60d59fdf114e117acaf2",
+              "153b1622628aa2d0cec0586923aac43916106bcb466b61f7981d132047e6a4e7"
+            ]
+          }
         }
       ]
     },
@@ -1154,16 +1201,35 @@
           "text": "uncalibrated blocking gate refused",
           "test": [
             "core/tests/test_t8c_calibrated_gate.py::GateRefused",
-            "core/tests/test_t8c_calibrated_gate.py::GuardIntact"
+            "core/tests/test_t8c_calibrated_gate.py::GuardIntact",
+            "core/tests/test_t8c_calibrated_gate.py::GateRefused.test_the_registry_carries_the_control_that_refuses_them"
           ],
-          "note": "train 8 built the wiring; for a second reader"
+          "note": "train 8 built the wiring; for a second reader; the shipped red is the seed through the registry's own control; require_blocking alone is called by no product code",
+          "checked_by": {
+            "review": "second-t8.md",
+            "row": "row 10",
+            "words": "`core/tests/test_t8c_calibrated_gate.py:84::GateRefused` refuses an empty record (`gate_uncalibrated`, `:91`) and a stale digest (`gate_changed_since_calibration`, `:100`), and `:110` asserts the registry's own `ctl-6-uncalibrated-gate` seed (exit 1, `gate_uncalibrated`); `::GuardIntact` (`:56`) shows the runtime scanner still refuses a planted secret whatever the record says, and that `require_allowed` takes no calibration argument (`:77`). Correction: the first two assertions call `gate_calibration.require_blocking`, which no product code calls; the refusal that ships is `evaluate`/`evaluate_all` — the module CLI (`core/gate_calibration.py:235-252`, the control's own entry point) and the registry's barrier (`core/control_registry.py:526-532`). The seed test is the shipped red; deleting the calibration branch in `evaluate` reddens the CLI and the control, while deleting `require_blocking` alone changes nothing in the product.",
+            "test_hash": [
+              "e3a153a3630da6f5daa502bc6583dbb01efbb33f65221ff3dd01f4472ef5ca4f",
+              "e3a153a3630da6f5daa502bc6583dbb01efbb33f65221ff3dd01f4472ef5ca4f",
+              "e3a153a3630da6f5daa502bc6583dbb01efbb33f65221ff3dd01f4472ef5ca4f"
+            ]
+          }
         },
         {
           "text": "R9 (CTL-6, OM1-11): a local validator that passes a platform-rejected fixture is not counted calibrated",
           "test": [
             "packages/arguspilot/tests/test_s11f_b.py::Calibration.test_a_gate_that_passes_what_the_platform_rejected_is_not_calibrated"
           ],
-          "note": "the S4 step row states the rule the 5 row abbreviates; train 8 built it; for a second reader"
+          "note": "the S4 step row states the rule the 5 row abbreviates; train 8 built it; for a second reader",
+          "checked_by": {
+            "review": "second-t8.md",
+            "row": "row 11",
+            "words": "`test_s11f_b.py:268::Calibration::test_a_gate_that_passes_what_the_platform_rejected_is_not_calibrated` takes the shipped record, flips the one `platform: rejected` sample to `local: accepted`, and asserts the blocking gate is not calibrated with `calibration_missed_rejection` — the rule in `core/gate_calibration.py::evaluate` (the counts and the verdict), which is the function the shipped CLI and the registry run. Delete the missed-rejection counting and the gate stays calibrated — red.",
+            "test_hash": [
+              "2055cbb5387a92273dd3e9d730b97c3b5e14c8f5e7e28027091ba6f130217152"
+            ]
+          }
         }
       ]
     },
@@ -1202,9 +1268,20 @@
           "text": "non-English turn halts output on that turn, counted as a model fault",
           "test": [
             "packages/arguspilot/tests/test_gov_standing.py::Languages.test_the_project_languages_are_the_turn_policy",
-            "packages/arguspilot/tests/test_wire_turn.py::TurnEnd.test_a_foreign_turn_halts"
+            "packages/arguspilot/tests/test_wire_turn.py::TurnEnd.test_a_foreign_turn_halts",
+            "packages/arguspilot/tests/test_standing_rules.py::Language.test_a_foreign_turn_halts_and_counts_a_model_fault"
           ],
-          "note": "the second reader's correction: the earlier pair cannot go red for the wiring (the fixture seeds no register, so the default policy answers); the red node is Languages' own; this row waits for a fresh second reading"
+          "note": "the second reader's correction: the earlier pair cannot go red for the wiring (the fixture seeds no register, so the default policy answers); the red node is Languages' own; this row waits for a fresh second reading; the tick shows the notice; the counter half is Language's",
+          "checked_by": {
+            "review": "second-t8.md",
+            "row": "row 12",
+            "words": "the halt is on the tick: `test_wire_turn.py:96::TurnEnd::test_a_foreign_turn_halts` runs a German turn through `self.tick` and finds `language.halt` true in the `turn_check` row, and `test_gov_standing.py:259::Languages::test_the_project_languages_are_the_turn_policy` pins the other side (the base register's `en, de` means no halt). `gov/turns.py:167-170` renders the turn through `standing_rules.render_turn`, whose halt notice itself reads \"counted as a model fault\" (`standing_rules.py:317-326`). Correction: the **counter** half — a fault is counted in a passed dict — is `test_standing_rules.py:28::Language::test_a_foreign_turn_halts_and_counts_a_model_fault` (`counter[\"model_fault\"] == 2`), which must be cited with these; the tick passes no counter, so the tick shows the notice, not the count.",
+            "test_hash": [
+              "5f1726d847fa297b941f1cb7f64ca98900cf48792133cefcf44b7b27be66aa26",
+              "932c1fa0a56e99044ec6ae2ba7b159a72b4e965ed78c2dca627f5103c6768f13",
+              "1d8f8430418e976e5763635e0265945fbad8b90fd883b5d07e5747a8e37ce415"
+            ]
+          }
         }
       ]
     },
@@ -1263,23 +1340,41 @@
         {
           "text": "an agent's stop of the governor probed and recorded (R20, 3.1) and the governor restarts; dead-man pages",
           "test": [
-            "packages/arguspilot/tests/test_deadman_command.py::Command"
+            "packages/arguspilot/tests/test_deadman_command.py::Command",
+            "packages/arguspilot/tests/test_gov_probes.py::AgentStop.test_the_stop_is_recorded_and_the_task_restarts_it"
           ],
-          "note": "train 8 shipped the dead-man as its own command; the restart by the scheduled task is the owner's step; for a second reader"
+          "note": "train 8 shipped the dead-man as its own command; the restart by the scheduled task is the owner's step; for a second reader; the dead-man node shows the page; the probe and the restart are AgentStop's",
+          "checked_by": {
+            "review": "second-t8.md",
+            "row": "row 13",
+            "words": "the cited `test_deadman_command.py::Command` runs the shipped `gov/deadman.py` as its own process over a file tracker: a beat 2000 s old pages `governor_stale` once, a second run is skipped by the rule's own state **and** by the tracker's key when that state is deleted (`:95-118`), a fresh beat pages nothing, no beat pages `governor_unknown`, and a config with no page ticket exits 2 `argument_missing`. That is the \"dead-man pages\" half only. The other two halves are `test_gov_probes.py:97::AgentStop::test_the_stop_is_recorded_and_the_task_restarts_it`: the stop is probed (`probes.agent_stop`, `stopped_own_child`), the definition is built and compared but never registered, and `RestartOnFailure` holds on both a refused and a possible stop. Cite both; the dead-man node cannot go red for the probe or the restart, and the probe node cannot for the page.",
+            "test_hash": [
+              "72674e3aa61ea72e17107efe7bf44f4308b59ac84dd5f2ed726a90c6fd6fd090",
+              "129470be17800152e5063364c54ec7dd839ae9c9ff863ec789df900cc01c8caa"
+            ]
+          }
         },
         {
           "text": "smoke run with injected work (R16; Rev 15: soak)",
           "test": [
             "packages/arguspilot/tests/test_gov_smoke_legs.py::Legs"
           ],
-          "note": "the smoke legs at CI size; train 8 built them; for a second reader"
+          "note": "the smoke legs at CI size; train 8 built them; for a second reader",
+          "checked_by": {
+            "review": "second-t8.md",
+            "row": "row 14",
+            "words": "`test_gov_smoke_legs.py:39::Legs` runs the CI-sized twin of the long smoke: each case starts real governor processes through the kit's machine environment and asserts no faults, `integrity ok`, `chain ok`, no inconsistent and no duplicate revision (`_case`, `:53-62`), plus the `remote` kill, the `db` kill's store, a suspended tick that still holds its lease while a second governor refuses (`:75-80`), the pages case and the dead-man case. Delete the lease-taking or the chain verification and a case's own assertion falls. (The long soak stays a command, which the registry's note accepts.)",
+            "test_hash": [
+              "abeb5fb2aa5ae43b5f346be5204ceb4b7c61a7ee2a238476b7389aa463f31d81"
+            ]
+          }
         },
         {
           "text": "floor met each tick of the smoke run (R16)",
           "test": [
-            "packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_the_pages_case_has_its_page_kinds"
+            "packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_the_floor_case_meets_the_floor_each_tick"
           ],
-          "note": "train 8 built it; for a second reader"
+          "note": "second reading (row 15, DISAGREE): the cited pages case never runs the floor; this node does, at CI size; named"
         }
       ]
     },
@@ -1345,16 +1440,36 @@
         {
           "text": "0 processes and tasks remain",
           "test": [
-            "packages/arguspilot/tests/test_gov_host_tree.py::HostTree.test_a_start_writes_the_host_it_runs_in_on_the_lane_s_lease"
+            "packages/arguspilot/tests/test_gov_host_tree.py::HostTree.test_a_start_writes_the_host_it_runs_in_on_the_lane_s_lease",
+            "packages/arguspilot/tests/test_gov_upkeep.py::Cancel.test_the_stop_ends_the_tree_the_launcher_recorded"
           ],
-          "note": "the row a start writes, which the stop's read-back reads; the stop itself is the S3 adapter's. Train 8 built it; for a second reader"
+          "note": "the row a start writes, which the stop's read-back reads; the stop itself is the S3 adapter's. Train 8 built it; for a second reader; the host row is what the read-back reads; the zero is Cancel's",
+          "checked_by": {
+            "review": "second-t8.md",
+            "row": "row 16",
+            "words": "the cited `test_gov_host_tree.py:31` ticks a start and asserts the one process a start can name is written on the lane's lease with role `host` and a creation time, and that `upkeep.started` hands **none** of it to the killer — the host is never killed. That is the row the read-back reads, not the zero. The zero itself is `test_gov_upkeep.py:148::test_the_stop_ends_the_tree_the_launcher_recorded`: a real process recorded with role `tree` is dead after the shipped cancel (`stop.alive` false), a stranger survives, a process recorded as the governor survives, and the stop's own row is `closed` with `proven.quiet` naming the tree. Cite both; a stop that left the tree alive reddens the second, never the first.",
+            "test_hash": [
+              "cabe86bf710d5768d47d5d71f3e84a26bc8993be74afd4d7f91f5852230a1070",
+              "7a5ddfea6788f770a4bf14f0d5aa01183fe1c8092a75e343fff3b13b793f3308"
+            ]
+          }
         },
         {
           "text": "for a lane in a host session by the host's cancel and the read-back S3 established, GOV-4",
           "test": [
-            "packages/arguspilot/tests/test_gov_host_tree.py::HostTree.test_the_killer_still_takes_a_launcher_s_row"
+            "packages/arguspilot/tests/test_gov_host_tree.py::HostTree.test_the_killer_still_takes_a_launcher_s_row",
+            "packages/arguspilot/tests/test_gov_upkeep.py::Cancel.test_the_stop_ends_the_tree_the_launcher_recorded"
           ],
-          "note": "the killer reads the row the start wrote; train 8 built it; for a second reader"
+          "note": "the killer reads the row the start wrote; train 8 built it; for a second reader; the host-tree node pins the hand-off; the cancel and the read-back are Cancel's",
+          "checked_by": {
+            "review": "second-t8.md",
+            "row": "row 17",
+            "words": "the cited `test_gov_host_tree.py:58` adds a real sleeper recorded with role `run` and asserts `upkeep.started` hands exactly that pid **with its creation time** — the launcher-row rule, so a reused pid cannot be mistaken for the tree. The clause's own words (the host's cancel plus the read-back) are the flow of `test_gov_upkeep.py:148` (the spool's cancel through the tick, the tree ended, `proven.quiet` named, the stranger and the governor-role process alive). Cite both; the host-tree node alone pins the hand-off, not the cancel or the read-back.",
+            "test_hash": [
+              "cabe86bf710d5768d47d5d71f3e84a26bc8993be74afd4d7f91f5852230a1070",
+              "7a5ddfea6788f770a4bf14f0d5aa01183fe1c8092a75e343fff3b13b793f3308"
+            ]
+          }
         }
       ]
     },
@@ -1380,9 +1495,10 @@
             "words": "`test_gov_seats.py::Route.test_a_dead_route_fails_preflight` raises `SeatRefused` with `CHECK_REFUSED` and a `refused` record while the twin is `ok`; `Orchestrator`, `Token` exist with their claims; `test_gov_rules.py::SeatsWire` installs the configured table through `gov.hook(\"seats\")` and the tick",
             "test_hash": [
               "53c26bdf786b8bfed2320f4689fdd8a8903fc249b0ef4dfd5fefe4528a0fc2a7",
-              "d063ee68a7bfb89c27122dd8cd78f169cf5bfd40bd556de5f3daa42fee5c0686"
+              "2d4bc9beee123deeca78a6284488bac1f07ead60011a8d0dcb5dd2e9bcd3168e"
             ]
-          }
+          },
+          "note": "re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged"
         },
         {
           "text": "orchestrator seat with a dead leg or unrecorded model fails preflight",
@@ -1728,9 +1844,10 @@
             "row": "row 19",
             "words": "`test_remote_writes.py::Crash.test_one_remote_object_and_one_completed_row` — five real children killed with `os._exit(9)` at points 0-4, then reconcile: one intent, `CONFIRMED`, one `LANDED` result, one remote object per case; `::Drift.test_an_unattributed_write_is_flagged` and `::KindTableTest.tes",
             "test_hash": [
-              "5e55aa14e91791a0a74ec37f1f7e8ae4eb25751a9e16b5e24eb0e9d4e3fd554b"
+              "feb67d535d9ec8b41cf004a6895046c2a205b1b10706c03561a1d2554881e56c"
             ]
-          }
+          },
+          "note": "re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged"
         },
         {
           "text": "the governor is killed after each kind of remote write and before its result row: after the restart one remote object and one completed row exist, and a landed batch is attributed",
@@ -1742,16 +1859,30 @@
             "row": "row 19",
             "words": "`test_remote_writes.py::Crash.test_one_remote_object_and_one_completed_row` — five real children killed with `os._exit(9)` at points 0-4, then reconcile: one intent, `CONFIRMED`, one `LANDED` result, one remote object per case; `::Drift.test_an_unattributed_write_is_flagged` and `::KindTableTest.tes",
             "test_hash": [
-              "5e55aa14e91791a0a74ec37f1f7e8ae4eb25751a9e16b5e24eb0e9d4e3fd554b"
+              "feb67d535d9ec8b41cf004a6895046c2a205b1b10706c03561a1d2554881e56c"
             ]
-          }
+          },
+          "note": "re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged"
         },
         {
-          "text": "the governor is killed after each kind of remote write and before its result row: after the restart one remote object and one completed row exist, and a landed batch is attributed",
+          "text": "the governor is killed after each kind of remote write and before its result row",
           "test": [
-            "packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_the_remote_kill_leaves_one_comment_and_the_lookup_settles_it"
+            "core/tests/test_remote_writes.py::KillAfterTheWrite.test_each_kind_killed_after_its_write_leaves_one_object_and_one_row",
+            "core/tests/test_remote_writes.py::KillAfterTheWrite.test_the_trackers_status_kind_confirms_on_its_transition"
           ],
-          "note": "the remote kill in the suite (the reader's own gap); train 8 built it; for a second reader"
+          "note": "row 18: twelve kinds walked from the writer's own table; a kind without a case is red"
+        },
+        {
+          "text": "after the restart one remote object and one completed row exist",
+          "remaining": "S2",
+          "note": "the revoke's write is outside the writer (bar/approval.py:113): an absence, never a confirmation, so this half is owed"
+        },
+        {
+          "text": "and a landed batch is attributed",
+          "test": [
+            "core/tests/test_remote_writes.py::KillAfterTheWrite.test_each_kind_killed_after_its_write_leaves_one_object_and_one_row"
+          ],
+          "note": "the merge's row and its remote object both name the batch's PR"
         }
       ]
     },
@@ -1922,7 +2053,8 @@
       "source": "plan 5.1 rows Sprint 2026-12 (R23) and row 45",
       "rows": [
         "Sprint 2026-12 (R23) / MRG-3, MRG-2",
-        "45"
+        "45",
+        "step:S5"
       ],
       "parts": [
         {
@@ -1967,7 +2099,24 @@
           "test": [
             "packages/arguspilot/tests/test_wire_d.py::LandThroughTheTick.test_a_conflicting_pr_is_ejected_and_the_rest_lands"
           ],
-          "note": "the land through the tick (the reader's own gap); train 8 built it; for a second reader"
+          "note": "the land through the tick (the reader's own gap); train 8 built it; for a second reader",
+          "checked_by": {
+            "review": "second-t8.md",
+            "row": "row 19",
+            "words": "`test_wire_d.py:277::LandThroughTheTick::test_a_conflicting_pr_is_ejected_and_the_rest_lands` drives `Hook.tick` over a real bare remote with `land: True`: two PRs enter the queue, pr/2 edits the same line, the first tick starts the shipped train script, the next reads its report — the batch is `landed`, pr/2's decision names `conflict`, `merges == [1]`, exactly one push to a `train/…` ref, pr/1's change is on that ref in the remote, and the read-back is on base. Remove the eject-and-recompose rule and the batch either lands both or fails — `landed == [[1]]` red.",
+            "test_hash": [
+              "01f0574021684ed6ac6c65cdea8ad3ccedab3872a87b31fe9573c2bf0724954b"
+            ]
+          }
+        },
+        {
+          "text": "a green PR the agent bot merges outside the train is refused where the host restricts the merge right (V1 n), else it is missing from the batch record and paged",
+          "test": [
+            "packages/arguspilot/tests/test_wire_d.py::MergedSide.test_a_landed_merge_is_never_paged_outside_across_batches_and_restarts",
+            "packages/arguspilot/tests/test_wire_d.py::MergedSide.test_a_batch_that_landed_nothing_does_not_claim_its_candidates",
+            "packages/arguspilot/tests/test_wire_d.py::MergedSide.test_a_merge_while_the_train_runs_waits_for_its_record"
+          ],
+          "note": "merges outside the train: the merged side read every tick, from a start and a watermark; named, for a second reader"
         }
       ]
     },
@@ -2038,7 +2187,24 @@
           "test": [
             "packages/arguspilot/tests/test_gov_bar_grant_expiry.py::Expiry"
           ],
-          "note": "the S5 step row states it; train 8 built the tick-side revoke; for a second reader"
+          "note": "the S5 step row states it; train 8 built the tick-side revoke; for a second reader",
+          "checked_by": {
+            "review": "second-t8.md",
+            "row": "row 20",
+            "words": "`test_gov_bar_grant_expiry.py:79::Expiry::test_an_expired_merge_grant_revokes_the_approval`: a merge grant with a 6-second expiry, the hook ticks and approves the head's ticket, recording `grants == [\"G-1\"]`; seven seconds later the same hook's tick reports `expiry.ended == [\"G-1\"]` and one `reliance_revoked` row with code `grant_expired` and `stale_revoked == [\"revoked\"]`, and the host's approval is gone; the third tick does not approve again, naming `grant_expired`. The twin (`:101`) leaves a grant in force and an approval under no grant alone. Delete the reliance record or the expiry revoke and `host.approved == {}` fails — red.",
+            "test_hash": [
+              "657b59b875a6c2bf46622cd82ced740b0d9520fe02b3856bb96a84b552955a6a"
+            ]
+          }
+        },
+        {
+          "text": "an approval that relied on an expired grant is revoked",
+          "test": [
+            "packages/arguspilot/tests/test_gov_bar_grant_expiry.py::Killed.test_a_kill_between_the_expiry_and_the_revoke_loses_nothing",
+            "packages/arguspilot/tests/test_gov_bar_grant_expiry.py::Killed.test_a_kill_between_the_revoke_and_the_save_repeats_the_withdraw",
+            "packages/arguspilot/tests/test_gov_bar_grant_expiry.py::Unread.test_the_register_s_own_code_and_no_withdrawal"
+          ],
+          "note": "grant expires: the reliance revoke through a kill and an unread register; named, for a second reader"
         }
       ]
     },
@@ -2226,14 +2392,30 @@
           "test": [
             "packages/arguspilot/tests/test_s11f_b.py::PublishCount"
           ],
-          "note": "train 8 made the gate judge the typed count; for a second reader"
+          "note": "train 8 made the gate judge the typed count; for a second reader",
+          "checked_by": {
+            "review": "second-t8.md",
+            "row": "row 21",
+            "words": "`test_s11f_b.py:168::PublishCount` builds a real shop (config at a commit, a count corpus) and drives the publish gate's own `decide`: a config that names a count and a run with no count is refused `publish_count_unchecked` (`:181`); a typed count on the named corpus publishes with `count.total == 3` and `rows == 8` (`:186`); a count measured on another corpus is refused with the corpus named; totals the script disagrees with are refused with `count_mis_total`; a count that is not a record is `publish_invalid` through `validate_run` (`:213`); a config that names no count publishes without one (`:218`). `decide`/`validate_run` are the CLI's own (`publish_gate.py:511`, `:269`, `:672`). Delete the count ask in `decide` and the first test publishes — red.",
+            "test_hash": [
+              "2055cbb5387a92273dd3e9d730b97c3b5e14c8f5e7e28027091ba6f130217152"
+            ]
+          }
         },
         {
           "text": "R11: a script that mis-totals the control corpus (duplicates, contrary and unclassifiable rows) is not registered",
           "test": [
             "packages/arguspilot/tests/test_s11f_b.py::Corpus"
           ],
-          "note": "train 8 registered the shipped counting script; for a second reader"
+          "note": "train 8 registered the shipped counting script; for a second reader",
+          "checked_by": {
+            "review": "second-t8.md",
+            "row": "row 22",
+            "words": "`test_s11f_b.py:61::Corpus` drives the shipped counts CLI (`counts.main`, `run_counts`): the committed corpus and the shipped `scripts/count_rows.py` register with exactly `(rows 8, duplicate 2, contrary 1, unclassifiable 2, total 3)` and write a row (`:70`); a corpus whose expected file disagrees with its rows is `count_corpus_unfit` (`:81`); a script that returns totals other than the corpus's is `count_mis_total` and no row is written (`:92`). Delete the comparison and a mis-totalling script registers — red.",
+            "test_hash": [
+              "2055cbb5387a92273dd3e9d730b97c3b5e14c8f5e7e28027091ba6f130217152"
+            ]
+          }
         }
       ]
     },
@@ -2248,9 +2430,10 @@
         {
           "text": "perf claim without paired timer rejected",
           "test": [
-            "packages/arguspilot/tests/test_run_lease.py::Perf.test_the_run_reads_its_measurement_with_perf_claim"
+            "packages/arguspilot/tests/test_run_lease.py::Perf.test_the_run_reads_its_measurement_with_perf_claim",
+            "packages/arguspilot/tests/test_run_lease.py::PerfPairing"
           ],
-          "note": "train 8 feeds the claim from the run's own measurement row, not a test helper's store; for a second reader"
+          "note": "train 8 feeds the claim from the run's own measurement row, not a test helper's store; for a second reader; second reading (row 23, DISAGREE): the pairing rules on the launcher's path and the reader's CLI; named"
         }
       ]
     },
@@ -2430,7 +2613,16 @@
             "core/tests/test_skill_pins.py::SeedTest",
             "packages/arguspilot/tests/test_run_lease.py::Pins.test_the_launcher_seeds_the_child_home_and_the_report_says_so"
           ],
-          "note": "train 8 passes the pins from the launcher's own path; for a second reader"
+          "note": "train 8 passes the pins from the launcher's own path; for a second reader",
+          "checked_by": {
+            "review": "second-t8.md",
+            "row": "row 24",
+            "words": "the pair of nodes carries it: `core/tests/test_skill_pins.py:90::SeedTest` seeds a worker home and a verifier home and asserts each gets exactly its role's pins, the record names the source hashes, and what landed is the same bytes (`:91-115`); `test_run_lease.py:293::Pins::test_the_launcher_seeds_the_child_home_and_the_report_says_so` runs the launcher's CLI and asserts the child's home is `seeded`, the report names `skills_pinned`, `skills.pins.json` in the home names role `worker` with the same list, and the child ran with its own home in the environment. Delete the seed call on the launcher's path and `home.state == \"seeded\"` fails — red. (The per-role quantifier is the module node's; the shipped path shows one role end to end.)",
+            "test_hash": [
+              "7c6f459fd67c59ceae4da8a0b536e9df002d9ef3ea4f0fde0c6070c29eedebc2",
+              "a5a0554ce3373d4212805424d67a091eecffd2222c9d5ae9a43b91912b2795b7"
+            ]
+          }
         },
         {
           "text": "the invocation observed in a real child home is deferred live (3.8",
@@ -2449,7 +2641,20 @@
       "parts": [
         {
           "text": "lock mismatch refuses launch",
-          "test": "core/tests/test_preflight.py::CheckTest"
+          "test": [
+            "core/tests/test_preflight.py::CheckTest",
+            "packages/arguspilot/tests/test_launch_gate.py::Refusal"
+          ],
+          "note": "the gate's own subprocess is the refusal; CheckTest is the preflight's list",
+          "checked_by": {
+            "review": "second-t8.md",
+            "row": "row 25",
+            "words": "the cited `core/tests/test_preflight.py:52::CheckTest` asserts the preflight's `check` problem list: a version mismatch naming both versions, a hash mismatch naming `sha256`, a missing component, an unreadable one, and the major.minor comparison. `check` is the function `launch_gate.py:271` calls, but the clause's word is **launch**: the launch is refused in `test_launch_gate.py:130-160::Refusal`, which runs the shipped `launch_gate.py` as a subprocess and gets exit 1 with `preflight_refused` (a missing \"superpowers\", a second mismatch, an unreadable lock) and exit 0 on the clean twin. Cite both; a `check` that returned no problems would redden CheckTest, and a `require_launch` that ignored it would redden only the gate's node.",
+            "test_hash": [
+              "def16a4f99433d12736d7c1eb786d01504a43710634c56053e29e0d46bff3e1d",
+              "55bf28675dcc82dea722e22703a8b91748356e4eac1de5f3aea77fc100b59539"
+            ]
+          }
         },
         {
           "text": "the governor installed from the permitted sandbox integration head ticks",
@@ -2552,7 +2757,15 @@
           "test": [
             "scripts/tests/test_lock_release.py::ThreeTries"
           ],
-          "note": "train 8's ThreeTries: the three tries are each attempted and recorded, never skipped; the earlier citation (GatePathsTest) was the wrong class; for a second reader"
+          "note": "train 8's ThreeTries: the three tries are each attempted and recorded, never skipped; the earlier citation (GatePathsTest) was the wrong class; for a second reader",
+          "checked_by": {
+            "review": "second-t8.md",
+            "row": "row 26",
+            "words": "`scripts/tests/test_lock_release.py:54::ThreeTries::test_the_three_tries_are_each_attempted_and_recorded` writes its control file and asserts it works, calls the shipped `set_lock` on the release, and asserts both probes were attempted with an outcome each, that `set` is exactly \"the probe answered refused\", and that a set lock makes a new file raise `PermissionError`; on an elevated runner (where the lock cannot be set) it demands the reason naming \"elevated\" and never a pass. The earlier class skipped under elevation; this one records either result, as the plan's own sentence allows. Remove the probes from `set_lock` and `write_attempted` fails — red.",
+            "test_hash": [
+              "34baf285da131d1e05c05e898b9192205b5a236542304d2de88f77f9444320e5"
+            ]
+          }
         },
         {
           "text": "the report states what happened each time",
@@ -2631,10 +2844,10 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "15de1bda00c6479c94dbf51527ca098b9f30ad8f3fef468424f0911f94f01dcd"
+              "a5a0554ce3373d4212805424d67a091eecffd2222c9d5ae9a43b91912b2795b7"
             ]
           },
-          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged"
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged"
         },
         {
           "text": "an expired lease with a living or unreadable child is held and with none is reclaimed",
@@ -2651,11 +2864,11 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "15de1bda00c6479c94dbf51527ca098b9f30ad8f3fef468424f0911f94f01dcd",
-              "15de1bda00c6479c94dbf51527ca098b9f30ad8f3fef468424f0911f94f01dcd"
+              "a5a0554ce3373d4212805424d67a091eecffd2222c9d5ae9a43b91912b2795b7",
+              "a5a0554ce3373d4212805424d67a091eecffd2222c9d5ae9a43b91912b2795b7"
             ]
           },
-          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged"
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged"
         },
         {
           "text": "R24: a process that got the number of a dead one does not hold the lease",
@@ -2667,10 +2880,10 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "15de1bda00c6479c94dbf51527ca098b9f30ad8f3fef468424f0911f94f01dcd"
+              "a5a0554ce3373d4212805424d67a091eecffd2222c9d5ae9a43b91912b2795b7"
             ]
           },
-          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged"
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged"
         },
         {
           "text": "a lease past its end time pages",
@@ -2682,10 +2895,10 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "15de1bda00c6479c94dbf51527ca098b9f30ad8f3fef468424f0911f94f01dcd"
+              "a5a0554ce3373d4212805424d67a091eecffd2222c9d5ae9a43b91912b2795b7"
             ]
           },
-          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged"
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged"
         },
         {
           "text": "second remote-write lease refused",
@@ -2697,10 +2910,10 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "15de1bda00c6479c94dbf51527ca098b9f30ad8f3fef468424f0911f94f01dcd"
+              "a5a0554ce3373d4212805424d67a091eecffd2222c9d5ae9a43b91912b2795b7"
             ]
           },
-          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged"
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged"
         },
         {
           "text": "second lease refused",
@@ -2712,10 +2925,10 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "15de1bda00c6479c94dbf51527ca098b9f30ad8f3fef468424f0911f94f01dcd"
+              "a5a0554ce3373d4212805424d67a091eecffd2222c9d5ae9a43b91912b2795b7"
             ]
           },
-          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged"
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged"
         },
         {
           "text": "leftover worktree fails close",
@@ -2904,9 +3117,19 @@
         {
           "text": "config with an invalid `data_policy` or an unwired scan refused",
           "test": [
-            "core/tests/test_data_policy.py::ValidationTest.test_an_invalid_policy_never_allows_a_write"
+            "core/tests/test_data_policy.py::ValidationTest.test_an_invalid_policy_never_allows_a_write",
+            "core/tests/test_data_policy.py::ValidationTest.test_an_unwired_scan_is_refused"
           ],
-          "note": "already registered before this work"
+          "note": "already registered before this work; the unwired-scan half is its own node",
+          "checked_by": {
+            "review": "second-t8.md",
+            "row": "row 27",
+            "words": "`core/tests/test_data_policy.py:104::ValidationTest::test_an_invalid_policy_never_allows_a_write` refuses every bad policy (`None`, `{}`, a list, a string, a non-string scan name) through the scanner's own entry (`outbound_scan.scan`), which is what every outbound write asks. Correction: the clause's **\"or an unwired scan\"** half is the same class's `:80::test_an_unwired_scan_is_refused` (a policy naming an engine nobody wired is `scanner_unwired`, not allowed); cite it too. Delete the \"no policy, no allow\" branch and the first test allows a write — red.",
+            "test_hash": [
+              "e9bf8a23bc35cdc5ee58a5c53b4ab94b2e457aa4388d31691e15e25f076d9f6c",
+              "e9bf8a23bc35cdc5ee58a5c53b4ab94b2e457aa4388d31691e15e25f076d9f6c"
+            ]
+          }
         },
         {
           "text": "dispatch to it refused",
@@ -2914,7 +3137,16 @@
             "packages/arguspilot/tests/test_gov_data_policy.py::Refused.test_an_unwired_scan_refuses_the_dispatch",
             "packages/arguspilot/tests/test_gov_data_policy.py::Twin.test_the_wired_scan_starts_the_lane"
           ],
-          "note": "train 8 wired the dispatch refusal; for a second reader"
+          "note": "train 8 wired the dispatch refusal; for a second reader",
+          "checked_by": {
+            "review": "second-t8.md",
+            "row": "row 28",
+            "words": "`test_gov_data_policy.py:31::Refused::test_an_unwired_scan_refuses_the_dispatch` ticks a governor whose target names `no-such-engine/v1`: nothing starts, the dispatch state is `no_targets`, and the target's one refusal is `policy_refused` with the engine named; `::Twin` (`:45`) shows the wired engine starts the lane. Delete the policy ask before a start and the lane starts under an unwired scan — red at `started == []`.",
+            "test_hash": [
+              "38b458dfca29508fc860d376b425f111af5e6d1234b18b0a946219fe8194067f",
+              "38b458dfca29508fc860d376b425f111af5e6d1234b18b0a946219fe8194067f"
+            ]
+          }
         }
       ]
     },
@@ -3028,7 +3260,15 @@
           "test": [
             "core/tests/test_traceability_report.py::CommittedData.test_dispositions_cover_the_id_index_exactly_once"
           ],
-          "note": "already registered before this work"
+          "note": "already registered before this work",
+          "checked_by": {
+            "review": "second-t8.md",
+            "row": "row 29",
+            "words": "`core/tests/test_traceability_report.py:1202::CommittedData::test_dispositions_cover_the_id_index_exactly_once` reads the **committed** id index and the committed dispositions through the product's own loader (`tr.load_dispositions`) and asserts the two sets are equal (no id left, none invented), with 116 requirements and 28 acceptance rows. A dropped or duplicated disposition makes the set difference non-empty — red. It is data over the shipped reader, not a planted fixture.",
+            "test_hash": [
+              "f00c482e6c0fec0159c53d1daade8325a63930e31ac9802e96d35c1cf3d2c1a2"
+            ]
+          }
         },
         {
           "text": "every #121 id has an AT",
@@ -3036,14 +3276,31 @@
             "core/tests/test_traceability_report.py::CommittedData.test_a_committed_gap_is_named_and_never_counts_as_coverage",
             "core/tests/test_traceability_report.py::CommittedData.test_the_four_former_gaps_are_receipts_void_until_one_is_valid"
           ],
-          "note": "train 8 made a committed gap named and never coverage, and ran the report over the committed files; for a second reader"
+          "note": "train 8 made a committed gap named and never coverage, and ran the report over the committed files; for a second reader",
+          "checked_by": {
+            "review": "second-t8.md",
+            "row": "row 30",
+            "words": "`:1213::test_a_committed_gap_is_named_and_never_counts_as_coverage` reads the committed table, asserts it holds no `gap` kind now, then plants one and asserts the report is not ok, the gap is named with its own words and its row's state is `gap` (never `covered`); `:1237::test_the_four_former_gaps_are_receipts_void_until_one_is_valid` asserts the four former gaps are `receipt` rows, that each is void against the tree's own `changed_since`, and that a report over one of them is `receipt_void`, counted as a receipt and never as coverage. Both go through `report()`/`check`, the CLI's own (`core/traceability_report.py:1197`).",
+            "test_hash": [
+              "f00c482e6c0fec0159c53d1daade8325a63930e31ac9802e96d35c1cf3d2c1a2",
+              "f00c482e6c0fec0159c53d1daade8325a63930e31ac9802e96d35c1cf3d2c1a2"
+            ]
+          }
         },
         {
           "text": "an id with none fails GD",
           "test": [
             "core/tests/test_traceability_report.py::Issue121.test_an_id_with_no_disposition_is_reported_and_fails"
           ],
-          "note": "already registered before this work"
+          "note": "already registered before this work",
+          "checked_by": {
+            "review": "second-t8.md",
+            "row": "row 31",
+            "words": "`:693::Issue121::test_an_id_with_no_disposition_is_reported_and_fails` plants dispositions covering R001-R002 and AC01-AC02 only and asserts the report is not ok and names \"R003 has no disposition\"; the same class refuses an unknown id (`disposition_unknown_id`) and a duplicate one. The report builder is the shipped `check`; delete the missing-id gap and the report comes back ok — red.",
+            "test_hash": [
+              "f00c482e6c0fec0159c53d1daade8325a63930e31ac9802e96d35c1cf3d2c1a2"
+            ]
+          }
         }
       ]
     },
@@ -3098,14 +3355,32 @@
             "packages/arguspilot/tests/test_gov_plan_pause.py::PageRetried",
             "packages/arguspilot/tests/test_gov_plan_pause.py::HarnessPlan"
           ],
-          "note": "PLN-5 has no cell in 5 or 5.1; the step row states the rule and train 8 built it; for a second reader"
+          "note": "PLN-5 has no cell in 5 or 5.1; the step row states the rule and train 8 built it; for a second reader",
+          "checked_by": {
+            "review": "second-t8.md",
+            "row": "row 32",
+            "words": "`test_gov_plan_pause.py:101::Pause::test_a_material_edit_pauses_the_run_and_pages_the_line` ticks a started run (`ACTIVE`), edits the plan, and the next tick reads `PAUSED` with the run named in `report.plan_pause`, `plan_paused` in the dispatch codes, nothing started or woken, and one page carrying the exact `PLAN <key> <digest>` line the resume takes; the same edit on the next tick pages no second time. `PageRetried` (`:198`) shows a page refused for want of a policy is owed and written on a later tick, still `PAUSED`; `HarnessPlan` (`:230`) shows the harness's own publication moves the digest and pauses with `digest_moved`. The stage is the tick's own (`gov/tick.py:516` → `gov/plan_pause.py:159` → `plan_watch.watch`). Remove the watch and the run stays `ACTIVE` — red.",
+            "test_hash": [
+              "b5e64c5202af56ebec11f6a56d580aa9288e24290b955f971515c2a0e07eb627",
+              "b5e64c5202af56ebec11f6a56d580aa9288e24290b955f971515c2a0e07eb627",
+              "b5e64c5202af56ebec11f6a56d580aa9288e24290b955f971515c2a0e07eb627"
+            ]
+          }
         },
         {
           "text": "an unrelated ticket edit (label, comment) does not",
           "test": [
             "packages/arguspilot/tests/test_gov_plan_pause.py::Pause.test_a_relabelled_plan_is_not_material"
           ],
-          "note": "for a second reader"
+          "note": "for a second reader",
+          "checked_by": {
+            "review": "second-t8.md",
+            "row": "row 33",
+            "words": "`test_gov_plan_pause.py:128::Pause::test_a_relabelled_plan_is_not_material` rewrites the plan's label and version but not its text, ticks, and asserts the run is still `ACTIVE`, `plan_pause.paused` is empty and no `plan_paused` code appears. The reference is the digest (`plan_watch`), so a locator or version move is not material; make the watch compare the locator instead and this node is red while the material one stays green — the pair pins the \"digest, not the label\" rule.",
+            "test_hash": [
+              "b5e64c5202af56ebec11f6a56d580aa9288e24290b955f971515c2a0e07eb627"
+            ]
+          }
         }
       ]
     }
