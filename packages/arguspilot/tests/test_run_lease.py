@@ -374,9 +374,9 @@ class Perf(unittest.TestCase):
 
 
 class PinsWithoutOut(unittest.TestCase):
-    """RUN-4 has no exception for a run without --out."""
+    """RUN-4 has no exception for a run without --out, and the run cleans up."""
 
-    def test_a_run_with_no_out_seeds_its_home_under_the_state_folder(self):
+    def test_a_good_run_seeds_its_home_and_removes_it_at_the_end(self):
         with _temp(prefix="lease-pins-stat-") as tmp:
             work = Harness(tmp)
             run = work.cli(work.start_args(child=work.child()), cwd=work.root)
@@ -388,11 +388,45 @@ class PinsWithoutOut(unittest.TestCase):
             self.assertEqual(home.get("where"), "state", home)
             path = Path(home.get("path") or "")
             self.assertEqual(path.parent.parent, work.db.parent,
-                             "the home sits under the run's store folder")
-            self.assertTrue((path / "skills.pins.json").is_file(), path)
+                             "the home sat under the run's store folder")
             self.assertTrue(home.get("skills_pinned"), home)
+            # the child ran with its own home, and the run removed it after
             marker = work.marker()
             self.assertEqual(marker.get("kimi_code_home"), str(path), marker)
+            self.assertTrue(home.get("removed"), home)
+            self.assertFalse(path.exists(), "the folder this run made is gone")
+            self.assertIsNone(home.get("remove_refused"), home)
+
+    def test_a_failed_run_removes_its_home_too(self):
+        with _temp(prefix="lease-pins-failed-") as tmp:
+            work = Harness(tmp)
+            run = work.cli(work.start_args(child=work.child(exit_code=3)),
+                           cwd=work.root)
+            out, err = run.communicate(timeout=180)
+            self.assertEqual(run.returncode, 5, out + err)
+            payload = json.loads(out)
+            self.assertEqual(payload.get("code"), "child_failed", payload)
+            home = payload.get("child_home") or {}
+            self.assertTrue(home.get("removed"), home)
+            self.assertFalse(Path(home.get("path") or "").exists(), home)
+
+    def test_a_removal_that_fails_is_named_and_does_not_fail_the_run(self):
+        import run_lease as launcher
+        import shutil
+        real = shutil.rmtree
+
+        def refuses(path, *args, **kwargs):
+            raise OSError("the folder is held by another process")
+
+        shutil.rmtree = refuses
+        try:
+            report = {}
+            record = launcher._remove_home(Path(tempfile.mkdtemp(prefix="keep-")),
+                                           report)
+        finally:
+            shutil.rmtree = real
+        self.assertFalse(record["removed"], record)
+        self.assertIn("the folder is held", record["remove_refused"], record)
 
     def test_a_pin_that_cannot_be_seeded_refuses_the_run(self):
         import skill_pins
@@ -401,10 +435,10 @@ class PinsWithoutOut(unittest.TestCase):
             work = Harness(tmp)
             real = skill_pins.seed_from_shipped_lock
 
-            def refuses(home, role, **kwargs):
+            def seed_refuses(home, role, **kwargs):
                 raise skill_pins.PinRefused("the lock names no %s" % (role,))
 
-            skill_pins.seed_from_shipped_lock = refuses
+            skill_pins.seed_from_shipped_lock = seed_refuses
             try:
                 with self.assertRaises(launcher.RunRefused) as seen:
                     launcher._child_home(None, "suite", {}, db_path=work.db)
