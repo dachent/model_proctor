@@ -476,7 +476,9 @@ class Seams(GovCase):
 
         def plan(target):
             seen["plan"] = target.key
-            return {"ok": True, "digest": "sha256:" + "a" * 64}
+            # the digest the ledger holds for this ticket (the kit's own plan):
+            # the council gate refuses one nothing is recorded at
+            return {"ok": True, "digest": "d"}
 
         # WIRE-A: the governor's config names a project, and its real plan gate
         # wins over a stand-in (as the seat table does); the stand-in is the
@@ -486,8 +488,9 @@ class Seams(GovCase):
         self.addCleanup(gov.register, "plan", None)
         report = self.tick(governor)
         started = report.dispatch["started"][0]
-        self.assertEqual(seen.get("plan"), "t-1", "dispatchable runs before the start")
-        self.assertEqual(started["plan"], "sha256:" + "a" * 64,
+        self.assertEqual(seen.get("plan"), "t-1",
+                         "dispatchable runs before the start")
+        self.assertEqual(started["plan"], "d",
                          "the plan digest is in the start's record")
         run = started["run"]
         self.assertEqual(run["branch"], "step/s7a/lane-a")

@@ -121,3 +121,60 @@ the host reported nothing for is stored UNKNOWN with no numbers, a reported row
 is stored as reported, and a rate-limited turn is counted once (3 errors and 1
 failure on the base; the "reported" case exercises `usage_log` directly and is
 the guard for the branch the fixture host cannot produce).
+
+## 5. The lead's four corrections (round 2)
+
+**C1 — `code_host_429` counts the code host's own replies (Q6 was wrong).** A
+provider's 429 is not a code-host 429: the writer is now `adapters._observe`,
+the wrapper every code-host reply passes through, which counts a status 429 with
+the wait the platform stated (its body's field — `session_host.Answer` carries no
+headers — and the source is recorded, never a zero). The tick drains the count
+(`adapters.take_rate_limits`) and writes one event per reply; a provider failure
+is not counted, and the twin asserts exactly that.
+
+**C2 — `governor_restarts` counts restarts.** The first start a store sees is
+`governor_start`; only a different instance than the last tick's writes
+`governor_restart`, with the previous instance in the payload.
+
+**C3 — a stop is a state, not a moment.** GOV-4's read-back is a loop, so the
+tick never waits: a cancel (or a hold on `stop`) opens a `stop` row in the
+ledger and takes **one step** — abort the queue, then cancel, then the tree —
+and every following tick reads back and takes the next. Quiet closes the row
+with the proof; the pass after the last step gives it up and **one** page
+(`stop_unproven`). A closed row is not reopened for the same episode (a hold's
+id, an operator's request id), so a stop that stands is not redone every tick;
+a governor killed between two passes finds the row and carries on. The spool's
+answer is written once (the service's own rule): it names the pass and the
+row, and the row's last event is the proof.
+
+**C4 — an unconfigured anchor is visible.** Every tick writes one
+`anchor_state` event (`configured` / `not_configured` with the reason), the
+snapshot carries it, and `status`/`doctor` render a row for it in the new
+`NOT_CONFIGURED` state — a governor that posts no chain head is not clean. The
+installer's `SETTINGS` list takes `anchor_issue` and `anchor_author`.
+
+## 6. Round 3: the small three, and the turn end taken over from WIRE-A
+
+**(a) The anchor's setting is a fact, not a tick's news.** One `anchor_state`
+event per change; `doctor` reads the newest. A daily fact read at 1440 ticks a day
+is 1439 rows that say the same thing.
+
+**(b) One stop pass per tick and scope.** A pass is stamped with the tick's own
+instant: the second caller in that tick (the tick's sweep or a hold's call) is
+told `advanced this tick` and takes none, and a pass closer to the last than
+GOV-4's wait (2 s) is told `closer than GOV-4's wait`. What a pass is in seconds:
+one per governor tick — 30 s at the shipped interval — so an ordinary stop takes
+the abort at once, the cancel on the next tick and the tree after; a tick asked
+to run faster than the wait does not make the stop faster.
+
+**(c) The turn end moved to `gov/turns.py`** (GOV-2/GOV-3; WIRE-A's "Question
+limit", taken over). The record is one `turn_check` event per (session, turn); the
+wake is a **sweep over the records** — question events that have neither a wake
+reason with their own id (`question:<sid>:<turn>`) nor a hold — so a kill between
+the record and the wake loses nothing and a turn is never taken twice (the run
+that gave `[1, 3, 3, 4]` took one turn's effect twice). The streak is one SQL pass
+over the ledger: islands of question turns broken by a clean turn and by an
+owner's release, so the release starts a new count. Past the limit (2) the lane is
+held and paged once, and no further wake is recorded. A question turn is not a
+"well ended" turn (`reasons.ended_well` waits for one), which is what released
+the hold in the middle of a count before.

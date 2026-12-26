@@ -41,7 +41,7 @@ ENDED = ("closed", "missing")
 #: AUT-1's register: a hold on an action gates that action for every lane).
 STOP_ACTION = "stop"
 #: One stop's own bounds: the read-back is looped, never slept through.
-STOP_WAIT_S = 0.2
+STOP_POLL_S = 0.2
 STOP_DEADLINE_S = 2.0
 
 
@@ -92,7 +92,7 @@ def tree(conn, scope):
 def recorded(conn, sessions):
     """The processes the store recorded for a session's turns.
 
-    None, and said so: a session's lease names the governor that created it
+    None, and said so: a session lease names the governor that created it
     (`dispatch._bind_run` takes it with its own process), not the host's turn
     processes, and this build records no per-turn process anywhere (S3's
     observation is not a store row). The read-back therefore proves the host's
@@ -102,11 +102,15 @@ def recorded(conn, sessions):
     return []
 
 
-def _process_note(observed):
-    if observed:
-        return "the recorded processes are read back by pid and creation time"
-    return ("the store records no turn process for these sessions: the "
-            "read-back is the host's own (activity and queue)")
+def _plain(value):
+    """A read-back as JSON-able data (the spool answer is a file)."""
+    if isinstance(value, dict):
+        return {str(k): _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(one) for one in value]
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    return str(value)
 
 
 def _proven(report):
@@ -129,52 +133,151 @@ def _proven(report):
             "sessions_observed_before": len(((report or {}).get("before") or {}))}
 
 
-def stop_lane(governor, scope, at=None, why="", report=None):
-    """Stop one lane (or sprint) through `gov/stop.py`; answer what was proven.
+def _process_note(observed):
+    if observed:
+        return "the recorded processes are read back by pid and creation time"
+    return ("the store records no turn process for these sessions: the "
+            "read-back is the host's own (activity and queue)")
 
-    `scope` names a lane or a sprint; the tree is every session the store has
-    for it, children included, and the processes are the ones recorded on those
-    sessions' leases. Nothing is invented: a tree the store does not name is
-    `no_sessions`, and a stop whose read-back is not quiet is `not_proven` with
-    the failures listed and one page.
+
+# -- the stop that goes on ------------------------------------------------
+#: GOV-4's read-back is a loop, not a moment: a turn may need seconds to end
+#: its abort. The tick takes one pass per tick and never waits; the step the
+#: pass took says how far the stop has got (abort, then cancel, then the tree).
+STOP_ENTITY = "stop"
+STOP_STEPS = ("abort", "cancel", "tree")
+#: Passes before a stop is given up: one per step, and then one page.
+STOP_LIMIT = len(STOP_STEPS)
+#: GOV-4's own wait between the read-back's passes (): a stop's
+#: passes are one per tick (the governor's interval, 30 s by default) and never
+#: closer to the last than this, however fast a tick is asked to run.
+STOP_GOV4_WAIT_S = 2.0
+
+
+def _stop_event(governor, scope, at, body, suffix):
+    """One stop episode's own row: the ledger is where a stop lives."""
+    store = governor.store()
+    conn = store.connection()
+    event_id = "stop:%s:%s:%s" % (scope, at, suffix)
+    if conn.execute("SELECT 1 FROM events WHERE id=?", (event_id,)).fetchone():
+        return None
+    store.append(conn, ifc.Event(
+        event_id=event_id, kind="state", entity_type=STOP_ENTITY,
+        entity_id=str(scope), at=at, actor="governor",
+        actor_role="governor", payload=body),
+        store.current_revision(conn, STOP_ENTITY, str(scope)))
+    return event_id
+
+
+def stop_state(conn, scope):
+    """The newest stop row for a scope, as data, or None."""
+    import json
+    row = conn.execute(
+        "SELECT id, at, payload FROM events WHERE entity_type=? AND "
+        "entity_id=? ORDER BY seq DESC LIMIT 1", (STOP_ENTITY, str(scope))
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        body = json.loads(row["payload"] or "{}")
+    except ValueError:
+        body = {}
+    body = dict(body if isinstance(body, dict) else {})
+    body["event"] = row["id"]
+    body.setdefault("at", row["at"])
+    return body
+
+
+def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
+              passes=1):
+    """One pass of a stop that goes on; the answer is what that pass proved.
+
+    The first call opens the episode in the ledger (`stop` / the scope) and
+    takes the first step; each later tick reads the open row and takes the next
+    — abort the queue, then cancel, then the tree — because GOV-4's read-back is
+    a loop and a tick does not wait. A pass that reads back quiet closes the
+    episode with its proof; the pass after the last step gives it up
+    (`given_up`) and pages once. A closed episode is not opened again for the
+    same episode key (a hold's id, or the operator's request id), so a hold that
+    stands does not stop the same lane every tick, and a governor killed between
+    two passes finds the row and carries on.
     """
     conn = governor.store().connection()
+    at = at or governor.now()
+    episode = str(episode or why or "stop")
+    previous = stop_state(conn, scope)
+    same = previous is not None and previous.get("episode") == episode
+    if same and previous.get("state") in ("closed", "given_up"):
+        return dict(previous, done=True)
+    if same and previous.get("state") == "open":
+        # one pass per tick and scope: the tick's own sweep and a hold's call
+        # are one pass, and a pass is never closer to the last than GOV-4's
+        # wait (a tick asked to run faster does not make the stop faster)
+        if previous.get("at") == at:
+            return dict(previous, state="open", skipped="advanced this tick")
+        try:
+            import host_log
+            last = host_log.parse_time(str(previous.get("at") or ""))
+            now = host_log.parse_time(str(at))
+            if last is not None and now is not None and (now - last).                     total_seconds() < STOP_GOV4_WAIT_S:
+                return dict(previous, state="open",
+                            skipped="closer than GOV-4's wait")
+        except Exception:                  # noqa: BLE001 - an unreadable time
+            pass
+    passes_done = int((previous or {}).get("passes") or 0) if same else 0
     sessions = tree(conn, scope)
-    if not sessions:
-        return {"state": "no_sessions", "scope": scope, "why": why,
-                "stopped": True, "proven": {"sessions": 0, "quiet": True},
-                "failures": [], "sessions_named": []}
     host = getattr(governor, "host", None)
+    if not sessions:
+        body = {"state": "closed", "scope": scope, "why": why,
+                "episode": episode, "passes": passes_done, "stepped": None,
+                "sessions_named": [],
+                "proven": {"quiet": True, "sessions": 0}, "failures": []}
+        body["event"] = _stop_event(governor, scope, at, body, "closed")
+        return body
     if host is None:
-        body = {"state": "no_host", "scope": scope, "why": why,
-                "stopped": False, "sessions_named": [one["sid"] for one in sessions],
-                "failures": ["the governor has no session host to stop through"]}
+        failures = ["the governor has no session host to stop through"]
+        body = {"state": "open", "scope": scope, "why": why,
+                "episode": episode, "passes": passes_done,
+                "sessions_named": [one["sid"] for one in sessions],
+                "failures": failures, "proven": {"quiet": False}}
+        body["event"] = _stop_event(governor, scope, at, body,
+                                    "p%s" % passes_done)
         return _page_unproven(governor, scope, body, at, report)
-    observed = recorded(conn, sessions)
-    stopped = None
-    failures = []
+    step = STOP_STEPS[min(passes_done, len(STOP_STEPS) - 1)]
+    failures, aborted, readback, quiet = [], [], {}, False
     try:
-        stopped = stop_module.stop(host, sessions, observed=observed,
-                                   wait_seconds=STOP_WAIT_S,
-                                   deadline_s=STOP_DEADLINE_S)
+        one = stop_module.stop(
+            host, sessions, observed=recorded(conn, sessions),
+            steps=(step,), wait_seconds=0.0,
+            deadline_s=STOP_DEADLINE_S)
+        quiet = bool(one.get("quiet"))
+        failures = list(one.get("failures") or ())
+        aborted = list(one.get("aborted") or ())
+        readback = one.get("readback") or {}
     except stop_module.StopRefused as exc:
-        stopped = getattr(exc, "report", None) or {}
-        failures = list((stopped or {}).get("failures") or ()) or [
+        one = getattr(exc, "report", None) or {}
+        failures = list(one.get("failures") or ()) or [
             str(exc.detail or exc.code)]
-    quiet = bool((stopped or {}).get("quiet"))
-    body = {"state": "stopped" if quiet else "not_proven", "scope": scope,
-            "why": why, "stopped": quiet,
-            "sessions_named": [one["sid"] for one in sessions],
-            "readback": (stopped or {}).get("readback") or {},
-            "aborted": (stopped or {}).get("aborted") or [],
-            "abort_refusals": (stopped or {}).get("abort_refusals") or [],
-            "notes": (stopped or {}).get("notes") or [],
-            "killed": (stopped or {}).get("killed"),
-            "processes_recorded": observed,
-            "process_note": _process_note(observed),
-            "proven": _proven(stopped), "failures": failures}
-    if not quiet:
+        aborted = list(one.get("aborted") or ())
+        readback = one.get("readback") or {}
+    passes_done += 1
+    body = {"state": "closed" if quiet else "open", "scope": scope,
+            "why": why, "episode": episode, "passes": passes_done,
+            "stepped": step, "sessions_named": [x["sid"] for x in sessions],
+            "aborted": [_plain(one) for one in aborted],
+            "readback": {sid: _plain(one) for sid, one in readback.items()},
+            "processes_recorded": recorded(conn, sessions),
+            "process_note": _process_note(()), "failures": failures,
+            "proven": _proven(one)}
+    if quiet:
+        body["event"] = _stop_event(governor, scope, at, body, "closed")
+        return body
+    if passes_done >= STOP_LIMIT:
+        body["state"] = "given_up"
+        body["event"] = _stop_event(governor, scope, at, body, "given_up")
         return _page_unproven(governor, scope, body, at, report)
+    body["event"] = _stop_event(governor, scope, at, body,
+                                "p%s" % passes_done)
     return body
 
 
@@ -197,12 +300,13 @@ def _page_unproven(governor, scope, body, at, report):
 
 # -- the operator's cancel --------------------------------------------------
 def cancel(governor, report=None, at=None):
-    """The spool verb `cancel`: stop what it names, and answer what was proven.
+    """The spool verb `cancel`: open the stop it names, and answer the pass.
 
     `ops.cancel` writes the request; the governor is the only applier, so the
     answer in the spool is the operator's receipt: the sessions it named, what
-    the read-back proved, and every failure. A cancel that names no lane and no
-    ticket is refused here, never applied to a guess.
+    this pass proved, and where the stop lives (`stop` / the scope) while it is
+    still open. A cancel that names no lane and no ticket is refused here, never
+    applied to a guess.
     """
     def handler(conn, ledger, request):
         payload = request.payload if isinstance(request.payload, dict) else {}
@@ -219,11 +323,42 @@ def cancel(governor, report=None, at=None):
                 "lane the ledger knows")
         body = stop_lane(governor, scope, at=at,
                          why="an operator's cancel (%s)" % request.request_id,
-                         report=report)
+                         report=report,
+                         episode="cancel:%s" % request.request_id)
         body["verb"] = "cancel"
         body["request_id"] = request.request_id
         return body
     return handler
+
+
+def stops(governor, report=None, at=None):
+    """Every open stop takes its next pass (the tick's own call; no waiting)."""
+    import json
+    conn = governor.store().connection()
+    latest = {}
+    for row in conn.execute(
+            "SELECT entity_id, payload FROM events WHERE entity_type=? "
+            "ORDER BY seq", (STOP_ENTITY,)).fetchall():
+        try:
+            latest[row["entity_id"]] = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+    open_scopes = sorted(scope for scope, body in latest.items()
+                         if isinstance(body, dict)
+                         and body.get("state") == "open")
+    advanced = []
+    for scope in open_scopes:
+        body = latest.get(scope) or {}
+        advanced.append(stop_lane(
+            governor, scope, at=at, report=report,
+            why=body.get("why") or "", episode=body.get("episode")))
+    return {"open": len(open_scopes),
+            "closed": [one["scope"] for one in advanced
+                       if one.get("state") == "closed"],
+            "given_up": [one["scope"] for one in advanced
+                         if one.get("state") == "given_up"],
+            "still_open": [one["scope"] for one in advanced
+                           if one.get("state") == "open"]}
 
 
 # -- the hold that ends a lane ---------------------------------------------
@@ -232,8 +367,9 @@ def stop_held(governor, report, active, at=None):
 
     AUT-1's register gates an *action* as well as a lane or a ticket, so a hold
     on `stop` is the operator saying "nothing runs": each lane the store still
-    has a live session for goes through the same `stop.stop` and read-back as a
-    cancel, and the tick's body carries what was proven. No hold, no stop.
+    has a live session for opens (or advances) one stop, and the tick's body
+    names what was proved. The episode key is the hold's own id, so a proven
+    stop is not done again while the hold stands.
     """
     import hold_eval
     hold = hold_eval.gating(active, action=STOP_ACTION)
@@ -245,12 +381,15 @@ def stop_held(governor, report, active, at=None):
         "AND state NOT IN ('closed', 'missing')").fetchall() if one[0]})
     results = [stop_lane(governor, lane, at=at,
                          why="hold %s" % getattr(hold, "hold_id", ""),
-                         report=report)
+                         report=report,
+                         episode="hold:%s" % getattr(hold, "hold_id", ""))
                for lane in lanes]
     return {"hold": getattr(hold, "hold_id", None), "lanes": lanes,
-            "stopped": [one["scope"] for one in results if one.get("stopped")],
+            "stopped": [one["scope"] for one in results
+                        if one.get("state") == "closed"],
             "not_proven": [one["scope"] for one in results
-                           if not one.get("stopped")]}
+                           if one.get("state") != "closed"]}
+
 
 # -- the anchor the governor posts -----------------------------------------
 #: LED-1: the chain head is posted daily. The interval is the plan's, not a knob.
@@ -349,12 +488,13 @@ def _anchor_incident(governor, issue, posted, at):
 READ_FIGURES = ("tracker_read", "restriction_read")
 
 
-def _event(governor, kind, at, payload):
-    """One figure event, idempotent by kind and instant (a re-run writes none)."""
-    import ledger as ledger_module
+def _event(governor, kind, at, payload, suffix=None):
+    """One figure event, idempotent by kind, instant and suffix (a re-run writes none)."""
     store = governor.store()
     conn = store.connection()
     event_id = "figure:%s:%s" % (kind, at)
+    if suffix is not None:
+        event_id = "%s:%s" % (event_id, suffix)
     if conn.execute("SELECT 1 FROM events WHERE id=?", (event_id,)).fetchone():
         return None
     store.append(conn, ifc.Event(
@@ -369,12 +509,13 @@ def _status_events(conn, kind, limit=1):
 
 
 def _restart(governor, report, at):
-    """One event per process that starts ticking (OPS-1's restart count).
+    """One event per governor process, and a restart event only for a restart.
 
     The instance is the process's own identity (pid and creation time, 4.3a) and
-    the tick states it in its record; a different one than the last tick's is a
-    restart of the governor, and the payload says which starts were restarts so
-    the count can be read either way. A tick of the same process writes none.
+    the tick states it in its record. The first start a store sees is
+    `governor_start`; a different instance than the last tick's is
+    `governor_restart` — the figure's own name, and nothing that is not a
+    restart is counted as one.
     """
     ident = ifc.ProcessIdentity.current()
     mine = "%s/%s" % (ident.pid, ident.created_at)
@@ -395,39 +536,73 @@ def _restart(governor, report, at):
             before = None
     if before == mine:
         return {"state": "same", "instance": mine}
+    if before is None:
+        event = _event(governor, "governor_start", at, {"instance": mine})
+        return {"state": "first", "instance": mine, "event": event}
     event = _event(governor, "governor_restart", at,
-                   {"instance": mine, "previous": before,
-                    "restart": before is not None})
-    return {"state": "restarted" if before else "first", "instance": mine,
-            "previous": before, "event": event}
+                   {"instance": mine, "previous": before})
+    return {"state": "restarted", "instance": mine, "previous": before,
+            "event": event}
+
+
+def _anchor_state(governor, report, at):
+    """Whether the anchor is configured, written **when it changes**.
+
+    A chain nobody anchors is not a clean governor: `views` renders this as
+    NOT_CONFIGURED, and the word comes from the store, not from a config read
+    that a reader would have to repeat. The figure is a setting, not a tick's
+    news: a daily fact read at 1440 ticks a day is written once, and the doctor
+    reads the newest row.
+    """
+    issue = governor.config.get("anchor_issue")
+    author = governor.config.get("anchor_author")
+    state = "configured" if issue and author else "not_configured"
+    why = None
+    if not issue:
+        why = "no anchor_issue: the chain head is posted nowhere"
+    elif not author:
+        why = ("no anchor_author: a chain head posted as an account the "
+               "governor cannot name is not its own")
+    body = {"state": state, "anchor_issue": issue, "why": why}
+    conn = governor.store().connection()
+    last = None
+    try:
+        row = conn.execute("SELECT payload FROM events WHERE "
+                           "entity_type='anchor_state' ORDER BY seq DESC LIMIT 1"
+                           ).fetchone()
+        if row is not None:
+            import json
+            last = json.loads(row[0] or "{}")
+    except Exception:                      # noqa: BLE001 - no reading, write it
+        last = None
+    if isinstance(last, dict) and last.get("state") == state and             last.get("anchor_issue") == issue:
+        # one fact per change: a daily figure read at 1440 ticks a day is 1439
+        # records that say the same thing (the doctor reads the newest)
+        return {"state": "unchanged", "anchor_state": last}
+    return {"state": "written", "anchor_state": body,
+            "event": _event(governor, "anchor_state", at, body)}
 
 
 def _rate_limits(governor, report, at):
-    """One `code_host_429` event per provider failure this tick that was a 429.
+    """One event per 429 the code host answered since the last tick.
 
-    The only 429s this build can see are the provider's, read at a turn's end
-    (`gov/reasons.py` records the class); views calls the figure "code-host 429
-    replies", which is the same outbound channel's answer. A tick that saw none
-    writes none, and the figure reads NOT_RECORDED rather than a false zero.
+    The count is made where the reply is seen (`adapters._observe`, the wrapper
+    around the code host's transport), never from a provider's failure: the
+    platform's own status is the only source, and the wait it stated travels
+    with it (a header is not in the answer, so the body's field or 'not
+    stated' is what is recorded).
     """
-    import json
-    conn = governor.store().connection()
+    import adapters as adapters_module
+    taken = adapters_module.take_rate_limits()
     written = []
-    for row in conn.execute(
-            "SELECT entity_id, payload FROM events WHERE entity_type=? "
-            "AND at=? ORDER BY seq", ("wake_reason", at)).fetchall():
-        try:
-            body = json.loads(row["payload"] or "{}")
-        except ValueError:
-            continue
-        if not isinstance(body, dict) or body.get("class") != "rate_limited":
-            continue
-        reason = str(body.get("reason_id") or row["entity_id"])
-        event = _event(governor, "code_host_429", at,
-                       {"reason": reason, "class": body.get("class"),
-                        "source": "the turn's own failure record"})
+    for number, one in enumerate(taken):
+        event = _event(governor, "code_host_429", at, {
+            "retry_after_s": one.get("retry_after_s"),
+            "retry_after_source": one.get("retry_after_source"),
+            "at": one.get("at"), "url": one.get("url"),
+            "source": "the code host's own 429 reply"}, suffix=number)
         if event:
-            written.append(reason)
+            written.append(event)
     return {"written": written}
 
 
@@ -540,6 +715,7 @@ def figures(governor, report, at=None):
             "refs": settings.get("refs")})
     if report is not None:
         out["restart"] = _restart(governor, report, at)
+    out["anchor"] = _anchor_state(governor, report, at)
     out["rate_limits"] = _rate_limits(governor, report, at)
     out["usage"] = usage(governor, report, at)
     return out

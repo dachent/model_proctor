@@ -335,10 +335,7 @@ def ask_after_close(governor, sid, at=None):
         # facts are the machine's and an unmet condition sends nothing
         try:
             land = wiring.closure_complete(governor, target.tracker_ticket,
-                                           pr={"repo": target.repo,
-                                               "number": _pr_number(governor,
-                                                                    branch),
-                                               "merged": False}, at=at)
+                                           at=at)
         except Exception as exc:               # noqa: BLE001 - typed or unmet
             code = getattr(exc, "code", None) or ifc.POLICY_REFUSED
             return {"state": "refused", "code": code,
@@ -364,21 +361,6 @@ def ask_after_close(governor, sid, at=None):
                                           "the ask was recorded")
             except ifc.InterfaceRefused:
                 pass
-
-
-def _pr_number(governor, branch):
-    """The open pull request this branch has, or None (the landing is a merge)."""
-    try:
-        rows = governor.code_host.list_prs(governor.targets[0].get("base_ref")
-                                           if isinstance(governor.targets[0], dict)
-                                           else "") if governor.targets else []
-    except Exception:                          # noqa: BLE001 - no reading, no fact
-        return None
-    for one in rows or ():
-        head = getattr(one, "head_ref", None)
-        if head == branch:
-            return getattr(one, "number", None)
-    return None
 
 
 def _processes():
@@ -1041,6 +1023,12 @@ def _one_target(governor, target, views, active_holds, stamp, models=None,
     if not ok:
         return {"target": target.key, "state": "refused", "code": plan.code,
                 "detail": "the plan gate failed: %s" % plan.detail}
+    ok, _round = _guarded("council %s" % target.key, _council_round, governor,
+                          target, plan)
+    if not ok:
+        return {"target": target.key, "state": "refused",
+                "code": _round.code,
+                "detail": "the council gate failed: %s" % _round.detail}
     ok, checked = _guarded("preflight %s" % target.key,
                            targets_module.require_dispatchable, target,
                            preflight=seat)
@@ -1144,6 +1132,10 @@ def _bound(governor, target, binding, lease_id, slot_key, stamp, plan=None,
         run_id = (bound or {}).get("run_id") if isinstance(bound, dict) else None
         _guarded("run_plan %s" % target.key, _record_run_plan, governor,
                  run_id, target, plan, stamp)
+    ok, minted = _guarded("mint %s" % target.key, _mint_for_start, governor,
+                         target, plan, lease_id,
+                         (bound or {}).get("run_id")
+                         if isinstance(bound, dict) else None, at=stamp)
     read_back = _model_read_back(governor, binding.session_id, model)
     sent = _first_prompt(governor, target.lane, binding.session_id, stamp)
     one = {"target": target.key, "state": "started", "plan": plan,
@@ -1151,10 +1143,20 @@ def _bound(governor, target, binding, lease_id, slot_key, stamp, plan=None,
            "lane": target.lane, "session_id": binding.session_id,
            "slot": binding.slot_id, "renamed": renamed["renamed"],
            "name": binding.read_back, "model": model,
+           "assignment": minted if ok else None,
+           "assignment_error": None if ok else minted.code,
            "model_read_back": read_back, "prompt": sent}
     if isinstance(read_back, dict) and read_back.get("state") == "other":
         one["model_mismatch"] = True
     return one
+
+
+def _mint_for_start(governor, target, plan, lease_id, run_id, at=None):
+    """PLN-4: the assignment the run is bounded by, written where the runner reads it."""
+    import mint
+    return mint.mint_for_start(governor, target, plan, lease_id, run_id,
+                               branch="step/" + str(target.lane).strip("/"),
+                               worktree=str(target.repo), at=at)
 
 
 def _record_run_plan(governor, run_id, target, plan, at=None):
@@ -1753,6 +1755,12 @@ def seat_inputs(governor, cache):
              "ns": time.perf_counter_ns() - started}
     cache["seat"] = value
     return value
+
+
+def _council_round(governor, target, plan):
+    """COU-2: a generated plan needs the council's own PASS for its digest."""
+    import council_gate
+    return council_gate.require(governor, target, (plan or {}).get("digest"))
 
 
 def _plan(governor, target):

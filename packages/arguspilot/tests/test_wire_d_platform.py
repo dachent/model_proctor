@@ -33,6 +33,7 @@ for _path in (_REPO / "core", _PKG, _PKG / "bar", _HERE):
 
 import contract_suite  # noqa: E402
 import hosts  # noqa: E402
+import interfaces as ifc  # noqa: E402
 import platform_double as platform  # noqa: E402
 
 CASE = re.compile(r"(?:call|scenario)='([^']+)'")
@@ -42,13 +43,14 @@ def github_factory():
     state = platform.platform()
     _HOLDER.append(state)
     return hosts.GitHubHost(platform.github(state), state.repo,
-                            principal=platform.APP)
+                            principal=platform.APP, owner="owner")
 
 
 def bitbucket_factory():
     state = platform.platform()
     _HOLDER.append(state)
-    return hosts.BitbucketHost(platform.bitbucket(state), state.repo)
+    return hosts.BitbucketHost(platform.bitbucket(state), state.repo,
+                                 principal=platform.APP, owner="owner")
 
 
 _HOLDER = []
@@ -83,6 +85,12 @@ def labels(result):
         found = CASE.search(str(test)) or CASE.search(text)
         out.append((found.group(1) if found else str(test).split()[0], text))
     return out
+
+
+    state = platform.platform()
+    _HOLDER.append(state)
+    return Treeful(platform.bitbucket(state), state.repo,
+                   principal=platform.APP, owner="owner")
 
 
 class TheFrozenSuite(unittest.TestCase):
@@ -123,6 +131,41 @@ class TheFrozenSuite(unittest.TestCase):
             else:
                 self.assertIn("not_implemented", text)
         self.assertEqual(result.skipped, [], "the suite must not skip")
+
+    def test_bitbucket_holds_everything_once_the_tree_is_read(self):
+        def treeful():
+            state = platform.platform()
+            _HOLDER.append(state)
+            return platform.bitbucket_treeful(state,
+                                              principal=platform.APP,
+                                              owner="owner")
+        _case, result, states = run_suite(treeful)
+        found = labels(result)
+        # the one case a fixture without an approval cannot hold (the revoke
+        # names the approved sha); every tree-dependent call now runs to its end
+        self.assertEqual([label for label, _text in found], ["revoke_approval"],
+                         "\n".join(text for _label, text in found)[:4000])
+        self.assertGreaterEqual(len(states), 6, "every scenario gets a fresh host")
+        self.assertGreaterEqual(sum(len(s.prs) for s in states), 10,
+                                "the suite must open its pull requests")
+        self.assertEqual(result.skipped, [], "the suite must not skip")
+
+    def test_an_open_pr_states_a_test_merge_but_no_merge_commit(self):
+        """GitHub's `merge_commit_sha` is filled for an open PR: only `merged` decides."""
+        state = platform.platform()
+        state.add_pr("integration/s1", "integration/s1", "t", "b") if False else None
+        state.branches["topic-open"] = platform.HEAD_SHA
+        state.branches["base-open"] = platform.BASE_SHA
+        number = state.add_pr("topic-open", "base-open", "t", "b")
+        host = hosts.GitHubHost(platform.github(state), state.repo,
+                                principal=platform.APP)
+        view = host.pr_state(number)
+        self.assertEqual(view.state, "open")
+        self.assertIsNone(view.merge_sha, "a test merge is not a merge")
+        state.merge_now(number)
+        merged = host.pr_state(number)
+        self.assertEqual(merged.state, "merged")
+        self.assertTrue(merged.merge_sha)
 
     def test_an_unrecorded_path_is_a_failure_not_a_404(self):
         state = platform.platform()

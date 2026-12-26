@@ -75,6 +75,9 @@ SELECTED_KEY_MISSING = "selected_key_missing"
 NOT_SELECTED = "not_selected"
 UNREADABLE = "unreadable"
 UNUSABLE_KEY = "unusable_key"
+#: A row of another project: a query selection can carry other projects' work,
+#: and the board this scan judges is one project's (TRK-1).
+FOREIGN_KEY = "foreign_key"
 
 KNOWN_REASONS = (UNREADABLE, UNUSABLE_KEY, BLOCKER_UNKNOWN, BLOCKER_NOT_READ,
                  SELECTED_KEY_MISSING, READ_FAULT)
@@ -364,6 +367,7 @@ def scan(adapter, config, *, page_size=PAGE_SIZE, max_pages=MAX_PAGES,
     for _attempt in range(reads):
         rows, pages, reason, detail, page = _board_once(
             adapter, query, page_size, max_pages, kind)
+        rows = _one_project(rows, kind, config)
         if reason is not None:
             return Read(kind=kind, statuses=statuses, selection=selection,
                         tickets=rows, pages=pages, board_reads=agreeing,
@@ -405,6 +409,31 @@ def scan(adapter, config, *, page_size=PAGE_SIZE, max_pages=MAX_PAGES,
     return Read(kind=kind, statuses=statuses, selection=selection,
                 tickets=board, offboard=offboard, selected=selected,
                 pages=pages, board_reads=agreeing)
+
+
+def _one_project(rows, kind, config):
+    """A board row whose key is not this project's is named, never judged.
+
+    A `keys` selection is checked at the config (`project_config._selection`);
+    a query selection is not, so the board it answers is filtered here: another
+    project's ticket is a fault of the read, not work of this project.
+    """
+    project = (config.get("tracker") or {}).get("project")
+    if kind not in project_config.PREFIXED_KINDS or not isinstance(project, str)             or not project.strip():
+        return rows
+    head = project.strip() + "-"
+    out = []
+    for row in rows:
+        key = row.get("key")
+        if isinstance(key, str) and key and not key.startswith(head):
+            out.append({"key": key, "state": row.get("state"),
+                        "dependencies": [], "source": row.get("source"),
+                        "reason": FOREIGN_KEY,
+                        "cause": "%s is not %s's key"
+                                 % (key, project.strip())})
+            continue
+        out.append(row)
+    return out
 
 
 def _read_one(adapter, key, kind, missing, source="offboard"):
@@ -561,9 +590,9 @@ def judge(read, *, ledger_states=None):
         if row.get("reason"):
             # a ticket that could not be read is blocked with its own cause: an
             # unreadable row, an unusable key, a bound, a timeout, a missing key
-            reason = row["reason"] if row["reason"] in (BLOCKER_NOT_READ,
-                                                        SELECTED_KEY_MISSING,
-                                                        READ_FAULT)                 else UNREADABLE
+            reason = row["reason"] if row["reason"] in (
+                BLOCKER_NOT_READ, SELECTED_KEY_MISSING, READ_FAULT,
+                FOREIGN_KEY) else UNREADABLE
             blocked.append({"key": key, "reason": reason,
                             "cause": safe(row.get("cause")), "blocker": None,
                             "state": row.get("state")})

@@ -221,7 +221,11 @@ class World:
             targets=self.targets, roster=["fake/one"], lock=str(self.lock_file),
             seats=SEAT, host_ttl_seconds=5, fake_host=str(self.host_dir),
             fake_tracker=str(self.tracker_path),
-            project=str(self.mission_dir / "target.json"))
+            project=str(self.mission_dir / "target.json"),
+            # the hash of the bytes the mission's project was accepted at: the
+            # governor compares it at start (adapters.read_project)
+            project_sha256=__import__("hashlib").sha256(
+                (self.mission_dir / "target.json").read_bytes()).hexdigest())
         body["page_ticket"] = adapter_doubles.TICKET
         delay_file = durable_tracker.delay_path(self.tracker_path)
         if delay:

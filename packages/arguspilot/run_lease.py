@@ -77,6 +77,7 @@ import interfaces as ifc  # noqa: E402
 import launch_gate  # noqa: E402
 import lease_store  # noqa: E402
 import paths  # noqa: E402
+import sandbox as sandbox_module  # noqa: E402
 import state_schema as schema  # noqa: E402
 
 # The controls this module ships, read by core/control_registry.py.
@@ -163,14 +164,29 @@ def _tree(tree):
     return path
 
 
-def _out(out):
-    """The run's own folder: resolved, and never a file."""
+def _out(out, sandbox_root=None):
+    """The run's own folder: resolved, never a file, and inside a dry run's box.
+
+    STO-1: a dry run writes nothing outside its sandbox. The sandbox root is the
+    one place that rule is applied to the launcher's own writes (the brief, the
+    child's log); Sandbox.path refuses the escape.
+    """
     if out is None:
         return None
     path = Path(out).resolve()
     if path.exists() and not path.is_dir():
         raise RunRefused("out_not_a_directory",
                          f"{path} is a file; the brief is written into a folder")
+    if sandbox_root is not None:
+        box = sandbox_module.Sandbox(Path(sandbox_root).resolve())
+        try:
+            relative = path.relative_to(box.root)
+            checked = box.path(*relative.parts)
+        except (ValueError, sandbox_module.SandboxRefused) as exc:
+            raise RunRefused("sandbox_escape",
+                             f"{path} is not inside the dry run's sandbox "
+                             f"{box.root} ({exc})") from None
+        return Path(checked).resolve()
     return path
 
 
@@ -302,7 +318,7 @@ def _child_argv(document, brief_path, argv):
 def start(argv, *, kind, owner, ttl_seconds=None, config=None, db=None, tree=None,
           out=None, brief_text=None, session_id=None, output_file=None,
           limits=None, target=None, observed=None, lock=None, environ=None,
-          store=None, child_log=None):
+          store=None, child_log=None, sandbox_root=None):
     """Gate, lease, brief, child, record, release. Returns the run's report."""
     try:
         return _start(argv, kind=kind, owner=owner, ttl_seconds=ttl_seconds,
@@ -310,7 +326,8 @@ def start(argv, *, kind, owner, ttl_seconds=None, config=None, db=None, tree=Non
                       brief_text=brief_text, session_id=session_id,
                       output_file=output_file, limits=limits, target=target,
                       observed=observed, lock=lock, environ=environ,
-                      store=store, child_log=child_log)
+                      store=store, child_log=child_log,
+                      sandbox_root=sandbox_root)
     except RunRefused:
         raise
     except BaseException as exc:            # noqa: BLE001 - the frame of last resort
@@ -319,7 +336,7 @@ def start(argv, *, kind, owner, ttl_seconds=None, config=None, db=None, tree=Non
 
 def _start(argv, *, kind, owner, ttl_seconds, config, db, tree, out, brief_text,
            session_id, output_file, limits, target, observed, lock, environ,
-           store, child_log):
+           store, child_log, sandbox_root=None):
     """The body; every fault inside it is turned into `RunRefused`."""
     # -- everything checkable, before a store is opened or a lease is taken --
     if kind not in KINDS:
@@ -337,7 +354,7 @@ def _start(argv, *, kind, owner, ttl_seconds, config, db, tree, out, brief_text,
                          f"a lease of {ttl_seconds!r} s is overdue from its first "
                          f"second; the smallest is {MIN_TTL_SECONDS}")
     tree_path = _tree(tree)
-    out_path = _out(out)
+    out_path = _out(out, sandbox_root)
     if brief_text is not None and out_path is None:
         raise RunRefused("brief_folder_missing",
                          "a brief needs --out: the run's own folder")
@@ -552,6 +569,9 @@ def main(given=None):
     runner.add_argument("--observed", default=None)
     runner.add_argument("--lock", default=None)
     runner.add_argument("--child-log", default=None)
+    runner.add_argument("--sandbox", default=None,
+                        help="a dry run's sandbox root: --out must lie inside it "
+                             "(STO-1; nothing outside it is written)")
     runner.add_argument("--json", action="store_true")
     runner.add_argument("child", nargs=argparse.REMAINDER,
                         help="-- <argv...>")
@@ -602,7 +622,7 @@ def main(given=None):
                        brief_text=brief_text, session_id=args.session_id,
                        output_file=args.output, limits=limits,
                        target=args.target, observed=observed, lock=args.lock,
-                       child_log=args.child_log)
+                       child_log=args.child_log, sandbox_root=args.sandbox)
     except RunRefused as exc:
         return _print_refusal(exc)
     except BaseException as exc:            # noqa: BLE001 - always JSON

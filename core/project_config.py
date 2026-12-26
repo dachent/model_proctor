@@ -68,7 +68,7 @@ TOP_KEYS = ("schema", "project_id", "tracker", "code", "selection", "plan_home",
 OWNER_SHELLS = ("powershell", "cmd")
 TRACKER_KEYS = ("kind", "url", "project", "statuses", "blocks_link",
                 "blocker_wait")
-CODE_KEYS = ("host", "repo", "default_branch")
+CODE_KEYS = ("host", "repo", "default_branch", "owner")
 SELECTION_KEYS = ("keys", "epic", "milestone")
 PLAN_HOME_KEYS = ("kind", "allowed_authors")
 PLAN_HOME_KINDS = ("comment",)
@@ -84,6 +84,9 @@ TRACKER_KINDS = ("jira", "bitbucket", "github", "fixture")
 # R5: the key's shape per tracker kind, in one closed table, matched with
 # fullmatch. Jira allows an underscore and digits in the project part and up to
 # ten digits; Bitbucket and GitHub number their issues plainly.
+#: The kinds whose keys carry their project's own prefix (`PROJ-1`, `DEMO-7`).
+PREFIXED_KINDS = ("jira", "fixture")
+
 KEY_PATTERNS = {
     "jira": r"[A-Z][A-Z0-9_]{0,9}-[0-9]{1,10}",
     "fixture": r"[A-Z][A-Z0-9_]{0,9}-[0-9]{1,10}",
@@ -471,6 +474,12 @@ def _code(config):
         if any(char.isspace() for char in code["default_branch"]):
             # git allows no such ref name (G5)
             _shape("code.default_branch", "a branch name carries no space")
+    if "owner" in code:
+        # the account the project names as the only one that may merge: a host
+        # reads its rules against it, and nothing here guesses one
+        _text(code["owner"], "code.owner")
+        if not _full(AUTHOR_PATTERN, code["owner"]):
+            _shape("code.owner", "is not a platform account name")
     return code
 
 
@@ -491,6 +500,14 @@ def _selection(config):
             if not key_ok(kind, key):
                 _shape("selection.keys", "is not a key of a %r tracker"
                        % (kind,))
+            # a prefixed kind names its project in the key: a key of another
+            # project is another project's work, refused here and not later
+            if kind in PREFIXED_KINDS:
+                project = (config.get("tracker") or {}).get("project")
+                if isinstance(project, str) and project.strip()                         and not key.startswith(project.strip() + "-"):
+                    _shape("selection.keys",
+                           "%r is not a key of project %r on a %r tracker"
+                           % (key, project.strip(), kind))
     else:
         _text(selection[named[0]], "selection." + named[0])
     return selection

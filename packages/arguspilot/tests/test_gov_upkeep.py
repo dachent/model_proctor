@@ -65,6 +65,16 @@ class Base(GovCase):
             governor.host.prompt(sid, "the queued one", "p-2")
         return sid
 
+    def until_closed(self, governor, ticks=3):
+        """Tick until the stop closes; the ledger row carries it between ticks."""
+        seen = []
+        for _ in range(ticks):
+            report = self.tick(governor)
+            seen.append(report.stops if hasattr(report, "stops") else {})
+            if not (report.stops or {}).get("still_open"):
+                break
+        return seen
+
     def cancel(self, governor, lane=LANE, request_id="stop-1"):
         request = ifc.StateRequest(
             request_id=request_id, sid="ops", verb="cancel",
@@ -88,17 +98,33 @@ class Cancel(Base):
                         "the fixture has no queued prompt to abort")
         request = self.cancel(governor)
         self.tick(governor)
-        answer = self.answer(governor, request)
-        self.assertTrue(answer.ok, "the cancel was refused: %s" % (answer,))
-        payload = answer.payload or {}
-        self.assertEqual(payload.get("verb"), "cancel", answer)
-        self.assertEqual(payload.get("state"), "stopped", answer)
+        first = self.answer(governor, request)
+        self.assertTrue(first.ok, "the cancel was refused: %s" % (first,))
+        self.assertEqual((first.payload or {}).get("state"), "open",
+                         "the first pass is one step of a stop, not its end: %s"
+                         % (first.payload,))
+        self.until_closed(governor)
+        # an answer is written once: the receipt names the stop's row, and the
+        # proof is that row's own last event
+        import json
+        row = self.conn.execute(
+            "SELECT payload FROM events WHERE entity_type='stop' "
+            "ORDER BY seq DESC LIMIT 1").fetchone()
+        final = json.loads(row[0])
+        self.assertEqual(final.get("state"), "closed", final)
+        self.assertTrue((final.get("proven") or {}).get("quiet"), final)
+        self.assertEqual(final.get("stepped"), "cancel",
+                         "the second pass was not the cancel: %s" % (final,))
+        self.assertTrue((first.payload or {}).get("event"), first.payload)
+        payload = first.payload or {}
+        self.assertEqual(payload.get("verb"), "cancel", first)
+        self.assertEqual(payload.get("state"), "open",
+                         "the first pass answered a stop it had not proven")
         self.assertEqual(payload.get("sessions_named"), [sid], payload)
         self.assertEqual(self.queued(governor, sid), [],
                          "the queued prompt survived the stop")
         proven = payload.get("proven") or {}
-        self.assertTrue(proven.get("quiet"), "the stop is not quiet: %s" % (payload,))
-        self.assertIn(sid, proven.get("idle") or [], proven)
+        self.assertFalse(proven.get("quiet"), payload)
         self.assertEqual(proven.get("with_a_queued_prompt"), [], proven)
         self.assertEqual(payload.get("aborted") and
                          [one["prompt_id"] for one in payload["aborted"]], ["p-2"],
@@ -125,20 +151,27 @@ class Unproven(Base):
         # and a busy session after the cancel is never quiet
         governor.host.fake.ignore_cancel = True
         request = self.cancel(governor)
-        first = self.tick(governor)
-        answer = self.answer(governor, request)
-        self.assertEqual(answer.code, None, "the refusal lost the answer: %s"
-                        % (answer,))
-        payload = answer.payload or {}
-        self.assertEqual(payload.get("state"), "not_proven", payload)
-        self.assertTrue(payload.get("failures"), payload)
-        self.assertFalse((payload.get("proven") or {}).get("quiet", True), payload)
-        pages = [one for one in first.pages if one.get("code") == "stop_unproven"]
-        self.assertTrue(pages, "the unproven stop paged nothing: %s"
-                        % (first.pages,))
-        again = self.tick(governor)
-        twice = [one for one in again.pages if one.get("code") == "stop_unproven"]
-        self.assertFalse(twice, "the same unproven stop paged twice: %s" % (twice,))
+        pages = []
+        for number in range(4):
+            report = self.tick(governor)
+            pages += [one for one in report.pages
+                      if one.get("code") == "stop_unproven"]
+            if number == 0:
+                first = report
+        state = governor.store().connection().execute(
+            "SELECT payload FROM events WHERE entity_type='stop' "
+            "ORDER BY seq DESC LIMIT 1").fetchone()
+        import json
+        body = json.loads(state[0])
+        self.assertEqual(body.get("state"), "given_up", body)
+        self.assertTrue([one for one in pages],
+                        "the stop that could not be proven paged nothing")
+        self.tick(governor)
+        comments = [one for one in governor._raw_tracker.comments.get(
+            gov_kit.adapter_doubles.TICKET, ())
+            if "stop_unproven" in str(one.body)]
+        self.assertEqual(len(comments), 1,
+                         "the unproven stop was paged %d times" % len(comments))
 
 
 class Held(Base):
@@ -148,22 +181,56 @@ class Held(Base):
         sid = self.lane_with_a_queue(governor)
         register = grant_register.AuthorityRegister(
             governor.store(), clock=lambda: "2026-12-24T10:00:00")
-        register.place_hold("stop", "nothing runs", "github:comment:1",
-                            (ifc.HoldPredicate("ticket_status",
-                                               ticket_key="PROJ-1",
-                                               ticket_state="DONE"),))
+        hold = register.place_hold(
+            "stop", "nothing runs", "github:comment:1",
+            (ifc.HoldPredicate("ticket_status", ticket_key="PROJ-1",
+                               ticket_state="DONE"),))
         report = self.tick(governor)
         body = report.hold.get("stop")
         self.assertIsNotNone(body, "the tick has no stop step: %s"
                              % (sorted(report.hold),))
-        self.assertEqual(body.get("stopped"), [LANE], body)
-        self.assertEqual(body.get("not_proven"), [], body)
+        # GOV-4's steps are taken one per tick: the abort first, then the cancel
+        self.assertEqual(body.get("not_proven"), [LANE], body)
+        second = self.tick(governor)
+        self.assertEqual((second.hold.get("stop") or {}).get("stopped"), [LANE],
+                         second.hold)
+        third = self.tick(governor)
+        again = (third.hold.get("stop") or {}).get("stopped") or []
+        self.assertEqual(again, [LANE],
+                         "the proven stop was not reported as done: %s"
+                         % (third.hold,))
         self.assertEqual(self.queued(governor, sid), [],
                          "the hold's lane kept its queue")
+        import json
+        hold_events = [json.loads(row["payload"]) for row in self.conn.execute(
+            "SELECT payload FROM events WHERE entity_type='stop' ORDER BY seq")
+            if json.loads(row["payload"]).get("episode") ==
+            "hold:%s" % hold.hold_id]
+        self.assertTrue(hold_events, "the hold's stop left no record")
+        self.assertEqual(len(hold_events), int(hold_events[-1].get("passes") or 0),
+                         "one pass per tick and scope was not kept: %s"
+                         % ([one.get("stepped") for one in hold_events],))
 
-
-if __name__ == "__main__":
-    unittest.main()
+class StopPass(Base):
+    def test_one_pass_per_tick_and_scope_and_never_closer_than_the_wait(self):
+        import upkeep
+        governor = self.governor()
+        self.lane_with_a_queue(governor)
+        first = upkeep.stop_lane(governor, LANE, at="2030-01-01T00:00:10Z",
+                                 episode="hold:probe")
+        same = upkeep.stop_lane(governor, LANE, at="2030-01-01T00:00:10Z",
+                                episode="hold:probe")
+        self.assertEqual(same.get("skipped"), "advanced this tick", same)
+        self.assertEqual(same.get("passes"), first.get("passes"), same)
+        near = upkeep.stop_lane(governor, LANE, at="2030-01-01T00:00:11Z",
+                                episode="hold:probe")
+        self.assertEqual(near.get("skipped"), "closer than GOV-4's wait",
+                         near)
+        self.assertEqual(near.get("passes"), first.get("passes"), near)
+        later = upkeep.stop_lane(governor, LANE, at="2030-01-01T00:00:13Z",
+                                 episode="hold:probe")
+        self.assertNotEqual(later.get("passes"), first.get("passes"),
+                            "a pass past the wait did not run: %s" % (later,))
 
 
 class Anchor(Base):
@@ -210,7 +277,6 @@ class Anchor(Base):
         # the prefix is rewritten behind the anchor's back: the tracker states a
         # head at the anchored seq that the store does not compute
         import anchor as anchor_module
-        import interfaces as ifc
         stated = self._anchors(governor)[0]
         parsed = anchor_module.parse_body(stated.body)
         governor._raw_tracker.comments[gov_kit.adapter_doubles.TICKET].append(
@@ -219,7 +285,6 @@ class Anchor(Base):
                                                     "f" * 64),
                         key="bvh:anchor-rewritten"))
         stated_before = len(self._anchors(governor))
-
         governor._clock.set(self._plus(governor.now(), ANCHOR_DAY_S))
         withheld = self.tick(governor)
         self.assertEqual(withheld.anchor.get("state"), "withheld",
@@ -246,9 +311,8 @@ class Figures(Base):
     """OPS-1's five figures and GOV-5's usage, written by the shipped tick."""
 
     def _rows(self, kind):
-        conn = self.conn
-        return conn.execute("SELECT at, payload FROM events WHERE entity_type=? "
-                            "ORDER BY seq", (kind,)).fetchall()
+        return self.conn.execute("SELECT at, payload FROM events WHERE "
+                                 "entity_type=? ORDER BY seq", (kind,)).fetchall()
 
     def test_the_two_reads_and_the_restart_are_written(self):
         governor = self.governor()
@@ -259,13 +323,15 @@ class Figures(Base):
         self.assertTrue(self._rows("restriction_read"),
                         "the tick read no settings figure: %s"
                         % (first.figures,))
-        restarts = self._rows("governor_restart")
-        self.assertEqual(len(restarts), 1,
-                         "the first tick did not count its own start: %s"
+        # the first start is not a restart, and the figure counts restarts
+        self.assertEqual(self._rows("governor_restart"), [],
+                         "the first start was counted as a restart: %s"
                          % (first.figures,))
+        self.assertEqual((first.figures.get("restart") or {}).get("state"),
+                         "first", first.figures)
         self.tick(governor)
-        self.assertEqual(len(self._rows("governor_restart")), 1,
-                         "an unchanged instance was counted again")
+        self.assertEqual(self._rows("governor_restart"), [],
+                         "an unchanged instance was counted as a restart")
         # another process: its own pid and creation time is a different instance
         import json
         import ledger as ledger_module
@@ -274,16 +340,16 @@ class Figures(Base):
                 event_id="tick:probe", kind="measurement", entity_type="tick",
                 entity_id="1", at=governor.now(), actor="governor",
                 actor_role="governor",
-                payload={"env": {"instance": "1/1"}}), 0)
+                payload={"instance": "1/1"}), 0)
         after = self.tick(governor)
         self.assertEqual((after.figures.get("restart") or {}).get("state"),
                          "restarted",
                          "a different instance was not a restart: %s"
                          % (after.figures,))
         rows = self._rows("governor_restart")
-        self.assertEqual(len(rows), 2, after.figures)
-        self.assertTrue(json.loads(rows[-1]["payload"]).get("restart"),
-                        "the restart event does not say it was one")
+        self.assertEqual(len(rows), 1, after.figures)
+        self.assertTrue(json.loads(rows[-1]["payload"]).get("previous"),
+                        "the restart event does not name the previous instance")
 
     def test_a_turn_without_usage_is_stored_unknown_never_zero(self):
         governor = self.governor()
@@ -318,16 +384,69 @@ class Figures(Base):
         ).fetchone()
         self.assertEqual(total["n"], 1, "a reported row was not readable")
 
-    def test_a_rate_limited_turn_is_counted_once(self):
-        governor = self.governor(retry={"wait_base_s": 0})
+    def test_a_code_host_429_is_counted_where_the_reply_is_seen(self):
+        import adapters as adapters_module
+
+        class Answer():
+            def __init__(self, status, body):
+                self.status = status
+                self.body = body
+
+        seen = []
+
+        def transport(method, url, headers, body=None):
+            seen.append((method, url))
+            return Answer(429, {"retry_after": 42})
+
+        wrapped = adapters_module._observe(transport)
+        wrapped("GET", "https://host.invalid/comments", {})
+        taken = adapters_module.take_rate_limits()
+        self.assertEqual(len(taken), 1, taken)
+        self.assertEqual(taken[0].get("retry_after_s"), 42, taken)
+        self.assertEqual(adapters_module.take_rate_limits(), [],
+                         "the drain did not empty the count")
+        # the count reaches the tick: one event, and no provider failure counts
+        governor = self.governor()
+        wrapped("GET", "https://host.invalid/comments", {})
+        report = self.tick(governor)
+        rows = self._rows("code_host_429")
+        self.assertEqual(len(rows), 1, "the tick did not write the 429: %s"
+                         % (report.figures,))
+        import json
+        self.assertEqual(json.loads(rows[0]["payload"]).get("retry_after_s"), 42)
         sid = self.lane_with_a_queue(governor, queued=False)
         governor.host.fake.finish(
             sid, "completed",
             error={"status_code": 429, "message": "rate limited",
                    "code": "rate_limited"})
         self.tick(governor)
-        rows = self._rows("code_host_429")
-        self.assertTrue(rows, "the 429 was not counted: the figure has no writer")
+        self.assertEqual(len(self._rows("code_host_429")), 1,
+                         "a provider's 429 was counted as the code host's")
+
+    def test_the_anchor_state_is_written_when_it_changes(self):
+        governor = self.governor()
+        first = self.tick(governor)
+        rows = self._rows("anchor_state")
+        self.assertEqual(len(rows), 1, "the anchor's setting was not stated")
+        import json
+        self.assertEqual(json.loads(rows[0]["payload"]).get("state"),
+                         "not_configured", rows[0]["payload"])
+        self.assertIn("anchor", first.figures)
+        # a daily fact is not this tick's news: a second tick writes nothing
         self.tick(governor)
-        self.assertEqual(len(self._rows("code_host_429")), len(rows),
-                         "the same 429 was counted twice")
+        self.tick(governor)
+        self.assertEqual(len(self._rows("anchor_state")), 1,
+                         "the setting was written on every tick")
+        # a changed configuration is a new fact (one governor at a time)
+        governor.close()
+        changed = self.governor(anchor_issue=gov_kit.adapter_doubles.TICKET,
+                                anchor_author="author")
+        self.tick(changed)
+        rows = self._rows("anchor_state")
+        self.assertEqual(len(rows), 2, "the change was not written")
+        self.assertEqual(json.loads(rows[-1]["payload"]).get("state"),
+                         "configured", rows[-1]["payload"])
+
+
+if __name__ == "__main__":
+    unittest.main()

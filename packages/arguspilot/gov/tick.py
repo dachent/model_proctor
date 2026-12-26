@@ -73,10 +73,10 @@ CONFIG_REQUIRED = ("db", "spool", "state", "custody", "gov", "manifest",
 CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
                    "bar", "instance_id", "host_pages", "installed", "roster",
                    "seats", "lock", "fake_host", "fake_tracker",
-                   "heartbeat_ticket", "retry", "host_ttl_seconds",
-                   "backups", "backup_interval_seconds", "wal_ceiling_bytes",
-                   "wal_read_bound_seconds", "project", "anchor_issue",
-                   "anchor_author")
+                   "heartbeat_ticket", "retry",
+                   "host_ttl_seconds", "backups", "backup_interval_seconds",
+                   "wal_ceiling_bytes", "wal_read_bound_seconds", "project",
+                   "project_sha256", "anchor_issue", "anchor_author")
 ERROR_ALREADY_EXISTS = 183
 MARKER_KEYS = ("sid", "log", "trace")
 #: A marker that cannot be read is paged after this many ticks (Z1).
@@ -159,6 +159,7 @@ class TickReport:
     wal: dict = field(default_factory=dict)
     anchor: dict = field(default_factory=dict)
     figures: dict = field(default_factory=dict)
+    stops: dict = field(default_factory=dict)
     dispatch: dict = field(default_factory=dict)
     sweep: dict = field(default_factory=dict)
     sessions: list = field(default_factory=list)
@@ -183,7 +184,7 @@ class TickReport:
         return {name: getattr(self, name) for name in
                 ("at", "tick", "adapters", "release", "schema", "env", "spool",
                  "hold", "cap", "backup", "wal", "anchor", "dispatch",
-                 "sweep", "figures",
+                 "sweep", "figures", "stops",
                  "sessions", "pages", "incidents", "turns", "closure_drift",
                  "conditions", "drain",
                  "moved_aside", "named", "heartbeat", "asks", "elapsed_ns",
@@ -479,6 +480,7 @@ class Governor:
         else:
             report.conditions.append({"state": "clear", "code": "release_changed"})
         report.spool = self._spool(report)
+        report.stops = self._stops(report)
         report.hold = self._holds(report)
         seen.extend(report.hold.pop("_conditions", []))
         report.cap = self._cap()
@@ -580,6 +582,16 @@ class Governor:
             commands.close()
         return {"answers": len(answers), "named": named, "held": held}
 
+    def _stops(self, report):
+        """GOV-4: every open stop takes its next pass; the tick never waits."""
+        import upkeep
+        try:
+            return upkeep.stops(self, report, at=report.at)
+        except Exception as exc:               # noqa: BLE001 - one named fault
+            return {"state": "refused", "code": getattr(exc, "code", None)
+                    or ifc.ADAPTER_UNKNOWN,
+                    "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
+
     def _holds(self, report):
         import dispatch
         return dispatch.holds(self, report, at=report.at)
@@ -651,41 +663,19 @@ class Governor:
         return {"state": "refused", "code": answer.code}
 
     def _turns(self, report):
-        """WIRE-A: the lanes' finished turns, scanned for claims and language.
+        """WIRE-A/E: the turn end, one call (gov/turns.py): record, then wake.
 
-        AUT-6: an unbacked claim is **counted**, in the record (and in `status`);
-        no page per turn. GOV-2: a turn that ends on a question is a stall the
-        governor resumes in the same session through the queue, with the lane's
-        standing answer, once per turn; after GOV-3's limit the lane is held and
-        paged once.
+        The record is one `turn_check` event per (session, turn); the wake is
+        swept from those records, so nothing is woken twice and a kill between
+        the two loses nothing (GOV-2, GOV-3).
         """
         import dispatch
-        import reasons
-        import wiring
-        ok, answer = dispatch._guarded("turns", wiring.turn_end, self, report,
+        import turns
+        ok, answer = dispatch._guarded("turns", turns.turn_end, self, report,
                                        at=report.at)
         if not ok:
             report.named.append(answer.as_dict())
             return {"state": "named", "turns": [], "code": answer.code}
-        conn = self._store().connection()
-        asked = {}
-        for one in answer.get("turns") or ():
-            effect = one.get("effect") if isinstance(one, dict) else None
-            if not isinstance(effect, dict):
-                continue
-            lane = one.get("lane")
-            if effect.get("kind") == "resume":
-                reasons.record(self._store(), conn, lane, "turn_ended",
-                               effect["reason_id"], effect["text"],
-                               at=report.at, detail="the turn ended on a "
-                                                   "question")
-                asked[lane] = asked.get(lane, 0) + 1
-                if asked[lane] > wiring.GOV3_LIMIT:
-                    dispatch.page_condition(
-                        self, report, "turn_question_limit",
-                        [("lane", lane)], "The lane %r has ended more turns on "
-                        "a question than the retry limit allows; it is held for "
-                        "the owner (GOV-2, GOV-3)." % (lane,), report.at)
         return answer
 
     def _asks(self, report):

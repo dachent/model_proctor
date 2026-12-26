@@ -51,12 +51,18 @@ class Answer:
         return None
 
 
+SETTING_NAMES = ("pr_only", "no_direct_push", "owner_only_merge",
+                 "required_checks", "governor_approval",
+                 "no_force_push", "no_deletion")
+GOVERNOR_CHECK = "governor-bar"
+
+
 class Platform:
     """The state one test's platform holds, with the seed that describes it."""
 
-    def __init__(self):
+    def __init__(self, present=None):
         self.repo = REPO
-        self.branches = {BASE_BRANCH: BASE_SHA}
+        self.branches = {BASE_BRANCH: BASE_SHA, "main": BASE_SHA}
         self.commits = {
             BASE_SHA: {"tree": "tree-base", "message": "base", "parents": []},
             HEAD_SHA: {"tree": "tree-head", "message": "one change",
@@ -73,19 +79,12 @@ class Platform:
         self.comments = {}
         self.checks = {}
         self.statuses = {}
-        self.settings = {BASE_BRANCH: {
-            "no_direct_push": "absent", "required_approvals": "present",
-            "required_checks": "present", "no_force_push": "present",
-            "no_deletion": "present"},
-            PATTERN: {"no_direct_push": "absent",
-                      "required_approvals": "absent",
-                      "required_checks": "absent",
-                      "no_force_push": "absent", "no_deletion": "absent"}}
-        self.rules = {BASE_BRANCH: [
-            {"type": "deletion"},
-            {"type": "non_fast_forward"},
-            {"type": "required_status_checks",
-             "parameters": {"required_status_checks": [{"context": "suites"}]}}]}
+        # A rightly configured repository: every CFG-2 name present on main and
+        # on the base branch; the pattern states nothing. Tests drop one name at
+        # a time (`present={BASE_BRANCH: {...} - {"no_deletion"}}`).
+        self.present = dict(present or {BASE_BRANCH: set(SETTING_NAMES),
+                                        "main": set(SETTING_NAMES),
+                                        PATTERN: set()})
         self.runs = {
             RUN_ONE: {"sha": HEAD_SHA, "status": "completed",
                       "conclusion": "success", "started_at": "2026-12-24T10:00:00Z",
@@ -97,16 +96,103 @@ class Platform:
         self.next_pr = 1
         self.next_check = 900
         self.next_comment = 90
+        self.next_ruleset = 100
+        self.rulesets = {}
+        #: Whether the caller may see a ruleset's bypass list (GitHub states it
+        #: only to a caller allowed to see it; a test can hide it).
+        self.bypass_visible = True
+        #: Bitbucket's default reviewers, as the platform names them.
+        self.owner = "owner"
+        self.default_reviewers = [{"account_id": APP, "nickname": "gov"}]
         self.calls = []
+
+    # -- what the platform states, in each dialect's own shapes -------------
+    def rules_for(self, ref):
+        """GitHub's branch rules for one ref, in the documented shape.
+
+        A branch rule carries `type`, `parameters`, `ruleset_id` and `source` —
+        **no** `bypass_actors`; those are the ruleset's, read by id (`rulesets`).
+        """
+        here = self.present.get(ref, set())
+        rules = []
+        if "pr_only" in here:
+            self.next_ruleset += 1
+            rid = self.next_ruleset
+            self.rulesets[rid] = {"id": rid, "name": "pr-%d" % rid,
+                                  "bypass_actors": [] if "no_direct_push" in here
+                                  else [{"actor_type": "Team", "actor_id": 9}]}
+            rules.append({"type": "pull_request", "ruleset_id": rid,
+                          "source": "repo",
+                          "parameters": {"required_approving_review_count": 1}})
+        if "owner_only_merge" in here:
+            self.next_ruleset += 1
+            rid = self.next_ruleset
+            self.rulesets[rid] = {"id": rid, "name": "merge-%d" % rid,
+                                  "bypass_actors": [
+                                      {"actor_type": "OrganizationAdmin",
+                                       "actor_id": 1}]}
+            rules.append({"type": "update", "ruleset_id": rid, "source": "repo",
+                          "parameters": {"update_allows_fetch_and_merge": True}})
+        if "required_checks" in here or "governor_approval" in here:
+            contexts = []
+            if "required_checks" in here:
+                contexts.append({"context": "suites"})
+            if "governor_approval" in here:
+                contexts.append({"context": GOVERNOR_CHECK})
+            rules.append({"type": "required_status_checks", "source": "repo",
+                          "parameters": {"required_status_checks": contexts}})
+        if "no_deletion" in here:
+            rules.append({"type": "deletion", "source": "repo"})
+        if "no_force_push" in here:
+            rules.append({"type": "non_fast_forward", "source": "repo"})
+        return rules
+
+    def restrictions_for(self, ref):
+        """Bitbucket's branch restrictions, from the same names."""
+        here = self.present.get(ref, set())
+        rows = []
+
+        def add(kind, **extra):
+            row = {"kind": kind, "pattern": ref,
+                   "branch_match_kind": "glob" if "*" in ref else "exact"}
+            row.update(extra)
+            rows.append(row)
+
+        if "no_direct_push" in here:
+            add("push", users=[], groups=[])
+        elif "pr_only" in here:
+            add("push", users=[{"nickname": "agent"}, {"nickname": "owner"}])
+        if "owner_only_merge" in here:
+            add("restrict_merges", users=[{"nickname": self.owner}])
+        if "required_checks" in here:
+            add("require_passing_builds_to_merge", value=1)
+        if "governor_approval" in here:
+            # the restriction that requires default reviewers; who they are is
+            # the repository's list (`default_reviewers`), read separately
+            add("require_default_reviewer_approvals_to_merge", value=1)
+        if "no_deletion" in here:
+            add("delete")
+        if "no_force_push" in here:
+            add("force")
+        return rows
+
+    def reviewers_for(self):
+        """Bitbucket's default reviewers: the governor's own account, if named."""
+        return self.default_reviewers
 
     # -- the fixture's own words -------------------------------------------
     def contract_seed(self):
+        def declared(ref):
+            here = self.present.get(ref, set())
+            return {name: ("present" if name in here else "absent")
+                    for name in SETTING_NAMES}
         return {"base_ref": BASE_BRANCH, "repo": REPO,
                 "head_sha": HEAD_SHA, "base_sha": BASE_SHA,
                 "blob_path": "README.md", "run_id": RUN_ONE,
                 "run_ids": [RUN_ONE, RUN_TWO], "run_commit": HEAD_SHA,
-                "host_settings": {BASE_BRANCH: dict(self.settings[BASE_BRANCH])},
-                "host_patterns": {PATTERN: dict(self.settings[PATTERN])},
+                "host_settings": {BASE_BRANCH: declared(BASE_BRANCH),
+                                  "main": declared("main")},
+                "host_patterns": {PATTERN: declared(PATTERN)},
                 "count_settings": ("required_approvals",),
                 "settle_seconds": 0}
 
@@ -217,12 +303,19 @@ class GitHub:
             one = s.prs.get(int(tail.split("/")[-1]))
             if one is None:
                 return Answer(404, {"message": "Not Found"})
+            merged = one["state"] == "merged"
             return Answer(200, {
                 "number": one["number"], "state": one["state"].lower(),
+                "merged": merged,
+                "merged_at": "2026-12-24T12:00:00Z" if merged else None,
                 "mergeable": one["mergeable"],
                 "head": {"ref": one["head_ref"], "sha": one["head"]},
                 "base": {"ref": one["base_ref"], "sha": one["base"]},
-                "user": one["author"], "merge_commit_sha": one["merge_sha"]})
+                "user": one["author"],
+                # GitHub states a **test merge** on an open pull request too:
+                # the sha is there, and only `merged` says whether it landed
+                "merge_commit_sha": (one["merge_sha"] if merged
+                                     else "f" * 40)})
         if method == "PUT" and re.fullmatch(r"/pulls/\d+/merge", tail):
             number = int(tail.split("/")[2])
             one = s.prs.get(number)
@@ -264,25 +357,28 @@ class GitHub:
             return Answer(200, s.comments.get(int(tail.split("/")[2]), []))
         if method == "GET" and tail.startswith("/branches/") and tail.endswith("/protection"):
             ref = tail[len("/branches/"):-len("/protection")]
-            if ref not in s.settings:
+            if ref not in s.present:
                 return Answer(404, {"message": "Branch not protected"})
-            stated = s.settings[ref]
+            here = s.present.get(ref, set())
             body = {"required_pull_request_reviews":
                     {"required_approving_review_count": 1}
-                    if stated.get("required_approvals") == "present" else None,
+                    if "required_approvals" in here else None,
                     "required_status_checks":
                     {"strict": False, "contexts": ["suites"]}
-                    if stated.get("required_checks") == "present" else None,
-                    "enforce_admins": {"enabled":
-                                       stated.get("no_direct_push") == "present"},
-                    "allow_force_pushes":
-                    {"enabled": stated.get("no_force_push") != "present"},
-                    "allow_deletions":
-                    {"enabled": stated.get("no_deletion") != "present"}}
+                    if "required_checks" in here else None,
+                    "enforce_admins": {"enabled": True},
+                    "allow_force_pushes": {"enabled": "no_force_push" not in here},
+                    "allow_deletions": {"enabled": "no_deletion" not in here}}
             return Answer(200, body)
         if method == "GET" and tail.startswith("/rules/branches/"):
             ref = tail[len("/rules/branches/"):]
-            return Answer(200, list(s.rules.get(ref, [])))
+            return Answer(200, s.rules_for(ref))
+        if method == "GET" and tail.startswith("/rulesets/"):
+            rid = int(tail[len("/rulesets/"):] or 0)
+            one = s.rulesets.get(rid)
+            if one is None or not s.bypass_visible:
+                return Answer(404, {"message": "Not Found"})
+            return Answer(200, one)
         if method == "GET" and tail == "/actions/runs":
             sha = re.search(r"head_sha=([^&]+)", query)
             sha = sha.group(1) if sha else ""
@@ -383,13 +479,31 @@ class Bitbucket:
             return Answer(200, {"hash": sha, "message": one["message"]})
         if method == "GET" and tail.startswith("/src/"):
             rest = tail[len("/src/"):]
-            rev, _, rel = rest.partition("/")
-            sha = s.branches.get(rev, rev)
+            rel, sha = "", ""
+            for name in sorted(s.branches, key=len, reverse=True):
+                if rest.startswith(name + "/"):
+                    sha, rel = s.branches[name], rest[len(name) + 1:]
+                    break
+            else:
+                rev, _, rel = rest.partition("/")
+                sha = s.branches.get(rev, rev)
             tree = s.commits.get(sha, {}).get("tree")
             blob = s.trees.get(tree, {}).get(rel)
             if blob is None:
                 return Answer(404, {"type": "error", "error": {}})
             return Answer(200, s.blobs[blob])
+        if method == "GET" and tail.startswith("/diffstat/"):
+            pair = tail[len("/diffstat/"):]
+            left, _, right = pair.partition("..")
+            left_sha = s.branches.get(left, left)
+            right_sha = s.branches.get(right, right)
+            one = s.commits.get(left_sha, {}).get("tree")
+            other = s.commits.get(right_sha, {}).get("tree")
+            if one == other:
+                return Answer(200, {"values": [], "size": 0})
+            return Answer(200, {"size": 1, "values": [
+                {"status": "modified", "old": {"path": "README.md"},
+                 "new": {"path": "README.md"}}]})
         if method == "GET" and tail == "/commits":
             include = re.search(r"include=([^&]+)", parsed.query)
             exclude = re.search(r"exclude=([^&]+)", parsed.query)
@@ -484,15 +598,13 @@ class Bitbucket:
             return Answer(200, {"values": list(s.statuses.get(sha, []))})
         if method == "GET" and tail == "/branch-restrictions":
             rows = []
-            for ref, stated in s.settings.items():
-                for name, state in stated.items():
-                    kind = {v: k for k, v in _BB_KINDS.items()}.get(name)
-                    if not kind or state != "present":
-                        continue
-                    rows.append({"kind": kind, "pattern": ref,
-                                 "branch_match_kind": "glob" if "*" in ref
-                                 else "exact", "value": 1})
+            for ref in s.present:
+                rows.extend(s.restrictions_for(ref))
             return Answer(200, {"values": rows})
+        if method == "GET" and tail == "/default-reviewers":
+            if s.default_reviewers is None:
+                return Answer(500, {"type": "error", "error": {}})
+            return Answer(200, {"values": list(s.default_reviewers)})
         if method == "GET" and tail == "/pipelines":
             sha = re.search(r"target\.commit\.hash=([^&]+)", parsed.query)
             sha = sha.group(1) if sha else ""
@@ -552,8 +664,8 @@ def _distance(commits, left, right):
     return len(right_side - left_side), len(left_side - right_side)
 
 
-def platform():
-    return Platform()
+def platform(present=None):
+    return Platform(present)
 
 
 def github(state):
@@ -574,3 +686,28 @@ TREE_OF_FAMILY = (
     "read_pr_comments", "validate_delivery",
 )
 
+
+
+def bitbucket_treeful(state, *, principal="", owner=""):
+    """Bitbucket with a `tree_of` the double can answer (test-only).
+
+    Kept here, not in a test module: `count_tests` reads a class whose base is
+    another module's class as undecidable, and a test that subclasses a host
+    would trip it. The real host's `tree_of` stays `not_implemented`.
+    """
+    import hosts as hosts_module
+
+    class Treeful(hosts_module.BitbucketHost):
+        def tree_of(self, rev):
+            import interfaces as ifc
+            rev = rev if isinstance(rev, str) else ""
+            sha = state.branches.get(rev, rev)
+            commit = state.commits.get(sha)
+            if commit is None:
+                raise ifc.InterfaceRefused("CodeHost", "tree_of",
+                                           ifc.ADAPTER_UNKNOWN,
+                                           "the double holds no commit %r" % rev)
+            return commit["tree"]
+
+    return Treeful(bitbucket(state), state.repo, principal=principal,
+                   owner=owner)

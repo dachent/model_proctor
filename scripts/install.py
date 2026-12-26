@@ -78,6 +78,12 @@ RUNNER_FILES = [(KIMI, "runner", "runner.py"), (KIMI, "runner", "pilot.py"),
                 (ROOT, "core", "scan_engine.py"),
                 (ROOT, "core", "skill_pins.py"),
                 (ROOT, "core", "preflight.py"),
+                # PLN-4: the runner's managed mode verifies an assignment from
+                # its text; assignment.py imports interfaces.py, which imports
+                # state_schema.py, so the three travel together.
+                (ROOT, "core", "assignment.py"),
+                (ROOT, "core", "interfaces.py"),
+                (ROOT, "core", "state_schema.py"),
                 (ROOT, "evals", "pricing.yaml"),
                 (ROOT, "", "versions.lock.json")]
 # The advancement gate and the files its loopctl needs, installed flat into
@@ -103,7 +109,8 @@ REQUIRED_AFTER_INSTALL = ["runner.py", "delegate.py", "killauthority.py", "catal
                           "seat_override.py", "task_schema.py", "timeout_stack.py",
                           "paths.py", "scan_engine.py", "skill_pins.py",
                           "preflight.py", "versions.lock.json", "pricing.yaml",
-                          "heartbeat.py", "stall_guard.py"
+                          "heartbeat.py", "stall_guard.py",
+                          "assignment.py", "interfaces.py", "state_schema.py"
                           ] + [f"loop/{name}" for _b, _s, name in LOOP_FILES]
 MANIFEST_NAME = "install-manifest.json"
 # Distinct from 1 (incomplete install) so a caller can tell a refusal from a
@@ -300,6 +307,26 @@ def main(argv=()):
         "--runtime", type=Path, default=None,
         help="with --governor-release: the interpreter to copy into the release "
              "(default: the running one)")
+    parser.add_argument(
+        "--project", type=Path, default=None,
+        help="with --governor-release: the project's own config (CFG-1); its "
+             "bytes' hash is recorded with it")
+    parser.add_argument(
+        "--credentials", type=Path, default=None,
+        help="with --governor-release: the machine-local mapping (a JSON file "
+             "naming the profile and the argv that prints each credential)")
+    parser.add_argument(
+        "--transports", type=Path, default=None,
+        help="with --governor-release: a JSON file naming this machine's "
+             "transports (module:attr)")
+    parser.add_argument(
+        "--settings", type=Path, default=None,
+        help="with --governor-release: a JSON file of the governor settings an "
+             "owner sets (targets, page_ticket, roster, cap, ...)")
+    parser.add_argument(
+        "--no-first-tick", action="store_true",
+        help="with --governor-release: build and authorize the release, do not "
+             "run its first tick (a fixture's path; the shipped path runs it)")
     args = parser.parse_args(list(argv))
     if args.governor_release:
         if args.gov_root is None:
@@ -313,6 +340,16 @@ def main(argv=()):
             forwarded += ["--principal", args.principal]
         if args.runtime is not None:
             forwarded += ["--runtime", str(args.runtime)]
+        if args.project is not None:
+            forwarded += ["--project", str(args.project)]
+        if args.credentials is not None:
+            forwarded += ["--credentials", str(args.credentials)]
+        if args.transports is not None:
+            forwarded += ["--transports", str(args.transports)]
+        if args.settings is not None:
+            forwarded += ["--settings", str(args.settings)]
+        if args.no_first_tick:
+            forwarded += ["--no-first-tick"]
         return governor.main(forwarded)
     tool_dir = args.tool_dir or TOOL_DIR
     skills_dir = args.skills_dir or Path(_paths().get("skills"))

@@ -162,6 +162,72 @@ def _keyed(body, intent_key):
     return remote_writes.body_with_key(body or "", intent_key)
 
 
+GOVERNOR_CHECK = "governor-bar"
+
+
+def _best(current, verdict):
+    """Two rules of one kind add up: the strongest verdict wins.
+
+    `"unknown"` beats nothing (a rule whose bypass cannot be read proves
+    nothing); `"none"` (no bypass) and `"owner"` are both sufficient; `"others"`
+    says somebody else may go around, so a sufficient rule beside it still
+    holds and only an `"others"`-only set is absent.
+    """
+    order = {None: 0, "unknown": 1, "others": 2, "owner": 3, "none": 4}
+    if current is None:
+        return verdict
+    if verdict is None:
+        return current
+    return verdict if order.get(verdict, 0) > order.get(current, 0) else current
+
+
+def _bypass_verdict(bypass, owner):
+    """What a bypass list states: `none`, `owner`, `others` or `unknown`.
+
+    An **empty list that the platform states** is "no bypass"; a list of org
+    admins or the admin role, or the owner's own login, is "the owner"; any other
+    actor is "others". The list is never guessed: a missing one is `unknown`.
+    """
+    if not isinstance(bypass, list):
+        return "unknown"
+    if not bypass:
+        return "none"
+    result = "none"
+    for one in bypass:
+        if not isinstance(one, dict):
+            return "unknown"
+        kind = str(one.get("actor_type") or "")
+        login = str(one.get("login") or one.get("slug") or "")
+        if kind == "OrganizationAdmin":
+            continue
+        if kind == "RepositoryRole" and str(one.get("actor_id")) == "5":
+            continue
+        if owner and (login == owner or str(one.get("actor_id")) == owner):
+            result = "owner"
+            continue
+        return "others"
+    return result if result == "owner" else "owner"
+
+
+def _classic_owner_only(body, owner):
+    """GitHub's classic push restrictions: `none`, `owner` or `others`.
+
+    `None` when the rules state no restrictions at all. A restrictions object
+    with users/teams names who may push: the owner alone is `owner`, anybody
+    else is `others`.
+    """
+    restrictions = body.get("restrictions") if isinstance(body, dict) else None
+    if not restrictions:
+        return None
+    users = [str(one) for one in restrictions.get("users") or ()]
+    teams = [str(one) for one in restrictions.get("teams") or ()]
+    if teams:
+        return "others"
+    if not users:
+        return "none"
+    return "owner" if owner and set(users) == {owner} else "others"
+
+
 def _branch(ref):
 
     """One path segment for a branch: `integration/s1` is one ref, not two."""
@@ -206,20 +272,19 @@ class RestHost:
     HOSTS = ()
 
     def __init__(self, transport, repo, *, credential=None, principal="",
-                 base_url=None):
+                 base_url=None, owner=""):
         if transport is None:
             raise TransportRefused("a host needs a transport")
         self.transport = transport
         self.repo = _text(repo, "init", "repo")
         self.principal = principal or ""
+        #: The owner the project names: the only account that may bypass a rule.
+        self.owner = owner or ""
         self._credential = credential
         self.base_url = (base_url or self.API).rstrip("/")
         self._approved_head = {}
         self._accounts = {}
         self._me = ""
-        # what this host wrote under an intent key, in this process: the
-        # platform's search can lag a write, and an object written with a key
-        # the platform did not index is still the host's own
 
     # -- one call ---------------------------------------------------------
     def _auth(self):
@@ -546,7 +611,15 @@ class GitHubHost(RestHost):
         return Account("gh:%s" % number, login)
 
     def approvals_at(self, number, head):
-        """The latest review per account, on this head only (`H2`)."""
+        """The latest review per account, on this head, **and our own check**.
+
+        GitHub's approval is the App's check, not a review (`approve` posts
+        `governor-bar` at the head). So the read-back reads the surface that was
+        written: the latest run of that name at this head, posted by our App and
+        green, is the governor's own approval — as its own account id
+        (`gh-app:<slug>`), so people's reviews stay people's and the governor's
+        vote is never counted twice or as a person.
+        """
         reviews = self.pages(self._path("/pulls/%d/reviews?per_page=100"
                                         % int(number)), call="approvals_at")
         latest = {}
@@ -569,7 +642,54 @@ class GitHubHost(RestHost):
             if commit and not (commit == head or _short_matches(head, commit)):
                 continue                     # an approval of another head
             out.append((account, head if commit else None))
+        ours = self._our_check_at(head)
+        if ours is not None:
+            out.append(ours)
         return tuple(out)
+
+    def _our_check_at(self, head):
+        """The governor's own approval at this head, or None.
+
+        The latest `governor-bar` run at the head decides: a green one of **our**
+        App is the approval, a `failure` (a revoke) ends it, another App's run is
+        not ours. A read that fails, and a run whose moment the platform does not
+        state (so "the latest" cannot be told), raise `ADAPTER_UNKNOWN`: unread is
+        not "no approval", and the writer must not post again on a guess.
+        """
+        mine = str(self.principal or "").strip()
+        if not mine or not head:
+            return None
+        try:
+            runs = self.pages(self._path("/commits/%s/check-runs?check_name=%s"
+                                         "&per_page=100"
+                                         % (quote(head), quote(CHECK_NAME))),
+                             call="approvals_at", key="check_runs")
+        except ifc.InterfaceRefused:
+            raise
+        except Exception as exc:                   # noqa: BLE001 - unread
+            _refuse("approvals_at", ifc.ADAPTER_UNKNOWN,
+                    "the checks at %s were not read (%s)"
+                    % (head[:12], type(exc).__name__))
+        latest = None
+        for one in runs:
+            if not isinstance(one, dict) or str(one.get("name") or "") != CHECK_NAME:
+                continue
+            slug = str(((one.get("app") or {}).get("slug")) or "")
+            if slug != mine:
+                continue
+            when = str(one.get("started_at") or one.get("completed_at") or "")
+            if not when:
+                _refuse("approvals_at", ifc.ADAPTER_UNKNOWN,
+                        "a %s run at %s states no time, so which is latest "
+                        "cannot be told" % (CHECK_NAME, head[:12]))
+            rank = (when, int(one.get("id") or 0))
+            if latest is None or rank > latest[0]:
+                latest = (rank, one)
+        if latest is None:
+            return None
+        if str(latest[1].get("conclusion") or "") not in GREEN:
+            return None
+        return (Account("gh-app:%s" % mine, mine), head)
 
     def check_authors(self, sha):
         """GitHub's check runs by app slug, and its commit statuses by creator."""
@@ -604,6 +724,11 @@ class GitHubHost(RestHost):
         head = ((body.get("head") or {}).get("sha")) or ""
         approved = [one.id for one, _head in self.approvals_at(number, head)]
         mergeable = body.get("mergeable")
+        # GitHub fills `merge_commit_sha` for an **open** pull request too (the
+        # test merge): only the platform's own state says merged, and only then
+        # is there a merge commit this host states.
+        merged = (body.get("merged") is True or bool(body.get("merged_at"))
+                  or str(body.get("state") or "").lower() == "merged")
         return ifc.PrView(
             repo=self.repo, number=number,
             head_ref=((body.get("head") or {}).get("ref")) or "",
@@ -611,9 +736,9 @@ class GitHubHost(RestHost):
             base_ref=((body.get("base") or {}).get("ref")) or "",
             base_sha=((body.get("base") or {}).get("sha")) or "",
             author_id=self._account(body.get("user")).id,
-            state=str(body.get("state") or ""),
+            state="merged" if merged else str(body.get("state") or ""),
             mergeable=None if mergeable is None else bool(mergeable),
-            merge_sha=body.get("merge_commit_sha"),
+            merge_sha=body.get("merge_commit_sha") if merged else None,
             approvals=tuple(approved),
             checks=())
 
@@ -737,6 +862,10 @@ class GitHubHost(RestHost):
             if slug != mine:
                 continue
             when = str(one.get("started_at") or one.get("completed_at") or "")
+            if not when:
+                _refuse("lookup_by_key", ifc.ADAPTER_UNKNOWN,
+                        "a %s run at %s states no time, so which is latest "
+                        "cannot be told" % (CHECK_NAME, head[:12]))
             rank = (when, int(one.get("id") or 0))
             if latest is None or rank > latest[0]:
                 latest = (rank, one)
@@ -858,8 +987,9 @@ class GitHubHost(RestHost):
         if rules is None and not body and not unreadable:
             # neither classic protection nor a rule: a stated absence
             return [ifc.SettingView(name, "absent", None) for name in
-                    ("no_direct_push", "required_approvals", "required_checks",
-                     "no_force_push", "no_deletion")]
+                    ("pr_only", "no_direct_push", "owner_only_merge",
+                     "required_approvals", "required_checks",
+                     "governor_approval", "no_force_push", "no_deletion")]
         if rules is None:
             unreadable = True
         out = []
@@ -880,45 +1010,103 @@ class GitHubHost(RestHost):
                 "present" if checks.get("strict") or contexts else "absent",
                 "strict: %s; required: %s" % (bool(checks.get("strict")),
                                               len(contexts))))
-        # `enforce_admins` alone is not "no direct push" (`H4`)
-        by_rule = {"push": False, "delete": False, "force": False,
-                   "approvals": None, "checks": False}
+        # `enforce_admins` alone is not "no direct push" (`H4`), and a branch
+        # rule states `type`, `parameters`, `ruleset_id` and `source` — **no**
+        # `bypass_actors`: those live on the ruleset, read by its id, and only a
+        # caller allowed to see them is told. Rules add up: one sufficient rule
+        # is enough, and a weaker second one does not spoil it.
+        push_best, merge_best = None, None      # None: no such rule at all
+        delete = force = False
+        contexts, approvals = [], None
         for rule in rules or ():
-            kind = str((rule or {}).get("type") or "")
-            params = (rule or {}).get("parameters") or {}
+            if not isinstance(rule, dict):
+                continue
+            kind = str(rule.get("type") or "")
+            params = rule.get("parameters") or {}
             if kind == "pull_request":
+                push_best = _best(push_best, self._bypass_of(rule))
                 count = params.get("required_approving_review_count")
                 if isinstance(count, int) and count > 0:
-                    by_rule["approvals"] = max(by_rule["approvals"] or 0, count)
+                    approvals = max(approvals or 0, count)
+            elif kind == "update":
+                merge_best = _best(merge_best, self._bypass_of(rule))
             elif kind == "required_status_checks":
-                by_rule["checks"] = bool(params.get("required_status_checks"))
-            elif kind in ("deletion",):
-                by_rule["delete"] = True
-            elif kind in ("non_fast_forward",):
-                by_rule["force"] = True
-            elif kind in ("update", "creation", "required_linear_history",
-                          "required_signatures"):
-                pass
-        if by_rule["approvals"]:
+                for one in params.get("required_status_checks") or ():
+                    context = one.get("context") if isinstance(one, dict) else one
+                    if context:
+                        contexts.append(str(context))
+            elif kind == "deletion":
+                delete = True
+            elif kind == "non_fast_forward":
+                force = True
+        classic_push = _classic_owner_only(body, self.owner)
+        if classic_push is not None:
+            merge_best = _best(merge_best, classic_push)
+        contexts = list(((body.get("required_status_checks") or {})
+                         .get("contexts")) or ()) + contexts
+        if approvals:
             out = [one for one in out if one.name != "required_approvals"]
             out.append(ifc.SettingView("required_approvals", "present",
-                                       "required: %d" % by_rule["approvals"]))
-        if by_rule["checks"]:
+                                       "required: %d" % approvals))
+        if contexts:
             out = [one for one in out if one.name != "required_checks"]
             out.append(ifc.SettingView("required_checks", "present",
-                                       "a rule requires status checks"))
-        out.append(ifc.SettingView("no_direct_push",
-                                   "unknown" if unreadable else "absent",
-                                   "the platform states no push restriction; "
-                                   "enable_admins is not one" if not unreadable
-                                   else None))
+                                       "required: %d" % len(contexts)))
+        pr_only = push_best is not None
+        no_direct = push_best in ("none", "owner")
+        owner_only = merge_best in ("none", "owner")
+        out.append(ifc.SettingView(
+            "pr_only", "present" if pr_only else
+            ("unknown" if unreadable else "absent"),
+            "a pull_request rule" if pr_only else None))
+        out.append(ifc.SettingView(
+            "no_direct_push",
+            "present" if no_direct else
+            ("unknown" if (pr_only and push_best == "unknown" and not unreadable)
+             else ("unknown" if unreadable else "absent")),
+            "a pull_request rule with no bypass but the owner"
+            if push_best == "owner" else
+            ("a pull_request rule with no bypass at all"
+             if push_best == "none" else None)))
+        out.append(ifc.SettingView(
+            "owner_only_merge",
+            "present" if owner_only else
+            ("unknown" if (merge_best == "unknown" or (merge_best is None
+                                                       and unreadable))
+             else "absent"),
+            "owner: an update rule's only bypass" if owner_only else None))
+        governor = [one for one in contexts if str(one) == GOVERNOR_CHECK]
+        out.append(ifc.SettingView(
+            "governor_approval",
+            "present" if governor else ("unknown" if unreadable else "absent"),
+            "required: %s" % GOVERNOR_CHECK if governor else None))
         out.append(ifc.SettingView("no_force_push",
-                                   "present" if by_rule["force"] else
+                                   "present" if force else
                                    ("unknown" if unreadable else "absent"), None))
         out.append(ifc.SettingView("no_deletion",
-                                   "present" if by_rule["delete"] else
+                                   "present" if delete else
                                    ("unknown" if unreadable else "absent"), None))
         return out
+
+    def _bypass_of(self, rule):
+        """The bypass list a branch rule's ruleset states: `unknown` if unreadable.
+
+        A branch-rules answer carries the `ruleset_id` and no bypass list; the
+        ruleset read (by id) states it, and only to a caller allowed to see it.
+        A ruleset that cannot be read is `"unknown"` — never "no bypass".
+        """
+        ruleset = rule.get("ruleset_id")
+        if ruleset in (None, ""):
+            return "unknown"
+        try:
+            body = self.json("GET", self._path("/rulesets/%s"
+                                               % quote(str(ruleset))),
+                             call="read_settings")
+        except Exception:                          # noqa: BLE001 - unreadable
+            return "unknown"
+        if "bypass_actors" not in body:
+            return "unknown"
+        return _bypass_verdict(body.get("bypass_actors"), self.owner)
 
     def runs_for_commit(self, repo, sha):
         sha = _text(sha, "runs_for_commit", "sha")
@@ -981,6 +1169,7 @@ class BitbucketHost(RestHost):
         "require_approvals_to_merge": "required_approvals",
         "require_merges_to_merge": "required_merges",
         "require_passing_builds_to_merge": "required_checks",
+        "restrict_merges": "owner_only_merge",
         "require_default_reviewer_approvals_to_merge": "required_approvals",
         "require_tasks_to_be_completed": "required_tasks",
         "enforce_merge_checks": "enforce_merge_checks",
@@ -1363,7 +1552,7 @@ class BitbucketHost(RestHost):
                 for one in listed if isinstance(one, dict)]
 
     def _restrictions(self, ref):
-        """The rules that match this ref, by the closed kind table (`H6`)."""
+        """The rules that match this ref, with the fields the settings need."""
         out = []
         for one in self.pages("%s/branch-restrictions?pagelen=50" % self.api,
                               call="read_settings"):
@@ -1377,15 +1566,108 @@ class BitbucketHost(RestHost):
             match_kind = str(one.get("branch_match_kind") or "glob")
             if not self._matches(ref, pattern, match_kind):
                 continue
-            value = one.get("value")
-            if name == "required_approvals" and isinstance(value, int):
-                text = "required: %d" % value
-            elif value is not None:
-                text = str(value)
-            else:
-                text = None
-            out.append(ifc.SettingView(name, "present", text))
+            out.append({"name": name, "kind": kind, "value": one.get("value"),
+                        "users": one.get("users"), "groups": one.get("groups")})
         return out
+
+    def _settings_from(self, ref, rows, unreadable):
+        """The seven names of CFG-2, from the restrictions the platform states.
+
+        `push` names who may push: nobody (or the owner alone) is
+        `no_direct_push`, and `pr_only` follows from it — a branch nobody pushes
+        to takes changes only through a pull request. `restrict_merges` names who
+        may merge: exactly the owner is `owner_only_merge`, another single user
+        is not. A count restriction is a rule with a number behind it. The
+        governor's approval is the platform's own default reviewers compared with
+        the governor's account, or `unknown` when either cannot be read.
+        """
+        by_kind = {}
+        for one in rows:
+            by_kind.setdefault(one["kind"], []).append(one)
+
+        def state(kind):
+            if unreadable:
+                return "unknown"
+            return "present" if by_kind.get(kind) else "absent"
+
+        def value(kind):
+            for one in by_kind.get(kind) or ():
+                if isinstance(one["value"], int) and one["value"] > 0:
+                    return "required: %d" % one["value"]
+            return None
+
+        def names(rows_here, field):
+            out = []
+            for row in rows_here:
+                for one in (row.get(field) or ()):
+                    out.append(str(one.get("nickname") or one.get("uuid")
+                                   or one.get("account_id") or one)
+                               if isinstance(one, dict) else str(one))
+            return out
+
+        push = by_kind.get("push") or []
+        pushers = names(push, "users") + names(push, "groups")
+        owner = str(self.owner or "")
+        push_clear = bool(push) and (not pushers or
+                                     (owner and set(pushers) == {owner}))
+        no_direct = "present" if push_clear else (
+            "unknown" if unreadable else "absent")
+        merge = by_kind.get("restrict_merges") or []
+        mergers = names(merge, "users")
+        merge_groups = names(merge, "groups")
+        merge_owner = (bool(merge) and len(mergers) == 1 and not merge_groups
+                       and owner and mergers[0] == owner)
+        governor, governor_state = self._governor_approval(by_kind)
+        return [
+            ifc.SettingView("no_direct_push", no_direct,
+                            ("users listed: %d" % len(pushers))
+                            if push and not push_clear else
+                            ("users: %d" % len(pushers)) if push else None),
+            ifc.SettingView("required_approvals",
+                            state("require_approvals_to_merge"),
+                            value("require_approvals_to_merge")),
+            ifc.SettingView("pr_only", no_direct if no_direct != "unknown"
+                            else "unknown",
+                            "taken from no_direct_push" if push_clear else None),
+            ifc.SettingView("owner_only_merge",
+                            "present" if merge_owner else
+                            ("unknown" if (unreadable or (merge and not owner))
+                             else "absent"),
+                            "owner: %s" % owner if merge_owner else None),
+            ifc.SettingView("required_checks", state("require_passing_builds_to_merge"),
+                            value("require_passing_builds_to_merge")),
+            ifc.SettingView("governor_approval", governor_state, governor),
+            ifc.SettingView("no_force_push", state("force"), None),
+            ifc.SettingView("no_deletion", state("delete"), None),
+        ]
+
+    def _governor_approval(self, by_kind):
+        """`("reviewer: <account>", "present")` or the honest absence/unknown.
+
+        The restriction for this ref must first require default reviewers (a
+        reviewer list is repo-wide, so a branch with no such restriction has no
+        reviewer rule); then `GET /default-reviewers` is the one documented place
+        an account's approval is required. No principal, or a list that cannot be
+        read, is `unknown` — never a guess that the governor is there.
+        """
+        if not by_kind.get("require_default_reviewer_approvals_to_merge"):
+            return None, "absent"
+        if not self.principal:
+            return None, "unknown"
+        try:
+            listed = self.pages("%s/default-reviewers?pagelen=100" % self.api,
+                                call="read_settings")
+        except Exception:                          # noqa: BLE001 - unreadable
+            return None, "unknown"
+        accounts = []
+        for one in listed:
+            if not isinstance(one, dict):
+                continue
+            accounts.append(str(one.get("account_id") or one.get("uuid")
+                                or one.get("nickname") or ""))
+        if self.principal in accounts:
+            return "reviewer: %s" % self.principal, "present"
+        return None, "absent"
 
     @staticmethod
     def _matches(ref, pattern, match_kind):
@@ -1403,9 +1685,9 @@ class BitbucketHost(RestHost):
         return ref == pattern
 
     def required_checks(self, ref):
-        _text(ref, "required_checks", "ref")
-        return [one.name for one in self._restrictions(ref)
-                if one.name == "required_checks"]
+        ref = _text(ref, "required_checks", "ref")
+        return [one["name"] for one in self._restrictions(ref)
+                if one["name"] == "required_checks"]
 
     def read_settings(self, ref):
         """Bitbucket's restrictions for a ref, and for a pattern (`release/*`)."""
@@ -1419,22 +1701,13 @@ class BitbucketHost(RestHost):
             except Exception:                      # noqa: BLE001 - unreadable
                 pass                   # a ref that will not answer is not absent
         try:
-            out = self._restrictions(ref)
+            rows = self._restrictions(ref)
         except ifc.InterfaceRefused as exc:
             if exc.code == ifc.ADAPTER_UNKNOWN:
-                return [ifc.SettingView(name, "unknown", None) for name in
-                        ("no_direct_push", "required_approvals", "required_checks",
-                         "no_force_push", "no_deletion")]
+                rows = []
+                return self._settings_from(ref, rows, True)
             raise
-        present = dict((one.name, one) for one in out)
-        names = ("no_direct_push", "required_approvals", "required_checks",
-                 "no_force_push", "no_deletion")
-        settings = list(out)
-        for name in names:
-            if name not in present:
-                settings.append(ifc.SettingView(name, "absent", None))
-        settings.append(ifc.SettingView("governor_approval", "unknown", None))
-        return settings
+        return self._settings_from(ref, rows, False)
 
     def runs_for_commit(self, repo, sha):
         sha = _text(sha, "runs_for_commit", "sha")

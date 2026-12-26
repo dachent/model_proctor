@@ -84,7 +84,7 @@ class Surface(unittest.TestCase):
         import hosts
         names = self.host_names()
         self.assertTrue(names, "the walker found no host name: it is broken")
-        base = hosts.RestHost
+        rest_base = hosts.RestHost
         missing = {}
         for name, where in sorted(names.items()):
             if name.startswith("__"):
@@ -93,8 +93,8 @@ class Surface(unittest.TestCase):
             for label, cls in (("GitHub", hosts.GitHubHost),
                                ("Bitbucket", hosts.BitbucketHost)):
                 own = getattr(cls, name, None)
-                if own is None or (name in vars(base) and own is getattr(
-                        base, name)):
+                if own is None or (name in vars(rest_base) and own is getattr(
+                        rest_base, name)):
                     lost.append(label)
             if lost:
                 missing[name] = (sorted(where), lost)
@@ -297,6 +297,14 @@ class GreenTicks(GovCase):
             ("GET", api + "/branch-restrictions?pagelen=50"): (200, {"values": [
                 {"kind": "require_approvals_to_merge", "value": 1,
                  "branch_match_kind": "glob", "pattern": "integration/*"},
+                {"kind": "require_passing_builds_to_merge", "value": 1,
+                 "branch_match_kind": "glob", "pattern": "integration/*"},
+                {"kind": "require_default_reviewer_approvals_to_merge", "value": 1,
+                 "branch_match_kind": "glob", "pattern": "integration/*"},
+                {"kind": "delete", "branch_match_kind": "glob",
+                 "pattern": "integration/*"},
+                {"kind": "force", "branch_match_kind": "glob",
+                 "pattern": "integration/*"},
                 {"kind": "push", "branch_match_kind": "glob",
                  "pattern": "main"}]}),
             ("GET", api + "/commit/%s/statuses?pagelen=100" % sha): (200, {

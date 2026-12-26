@@ -1823,6 +1823,7 @@ class StateCommands:
             "ledger_head": self._ledger.chain_head(self._conn),
             "tracker_read_at": self._last_read("tracker_read"),
             "restriction_read_at": self._last_read("restriction_read"),
+            "anchor": self._last_fact("anchor_state"),
             "store": str(self.db_path),
             "parts": self._parts()}
 
@@ -1832,6 +1833,20 @@ class StateCommands:
             "SELECT at FROM events WHERE entity_type=? ORDER BY seq DESC "
             "LIMIT 1", (kind,)).fetchone()
         return None if row is None else row["at"]
+
+    def _last_fact(self, entity_type):
+        """The newest event of one figure kind as data, or None."""
+        import json
+        row = self._conn.execute(
+            "SELECT payload FROM events WHERE entity_type=? ORDER BY seq DESC "
+            "LIMIT 1", (entity_type,)).fetchone()
+        if row is None:
+            return None
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            return {"state": "unreadable"}
+        return body if isinstance(body, dict) else None
 
     def _read_held_reasons(self):
         """The lanes held by a reason, with why (K2: on the board, not only in a log)."""
