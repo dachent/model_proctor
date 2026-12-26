@@ -379,11 +379,13 @@ def _ticket(name):
     """The board's key for a case's lane name: a `fixture` key is prefixed.
 
     The kind's key table wants `<PREFIX>-<digits>`, and the project's selection
-    is validated against it, so a case's lane name is numbered here once.
+    is validated against it; the digits carry no leading zero, because the
+    ledger's own key shape (`closure_scope._ticket_key`) has none and the bar
+    refuses `S7B2-01` as "not a ticket key as the ledger writes it".
     """
     if name == "lane-a":
         return "S7B2-1"
-    digits = "".join(ch for ch in str(name) if ch.isdigit())
+    digits = "".join(ch for ch in str(name) if ch.isdigit()).lstrip("0")
     return "S7B2-" + (digits or "1")
 
 
@@ -402,9 +404,13 @@ def _ok(case, entry):
 
 
 # -- (a) the lane floor -----------------------------------------------------
-def floor(root, seed, ticks, machine=False):
-    """12 injected items, cap 3: the floor from the ledger, the idle runs counted."""
-    items = ["i%02d" % index for index in range(1, 13)]
+def floor(root, seed, ticks, machine=False, items=12):
+    """`items` injected items, cap 3: the floor from the ledger, idle runs counted.
+
+    Twelve is the long smoke's size; a CI node runs a few, and the arithmetic
+    (`ready >= 3`, `busy` from the ledger) is the same at either size.
+    """
+    items = ["i%02d" % index for index in range(1, int(items) + 1)]
     drawn = random.Random(seed)
     # a seeded order: which items hold their turn to the end, which fail their
     # target's config, and when the rest finish
