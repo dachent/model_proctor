@@ -1,5 +1,9 @@
 [
   {
+    "test": "core/tests/test_cap_meter.py",
+    "kind": "changed"
+  },
+  {
     "test": "core/tests/test_project_config.py",
     "kind": "changed"
   },
