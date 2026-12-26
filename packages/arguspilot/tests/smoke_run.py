@@ -55,6 +55,7 @@ import plan_home  # noqa: E402
 import platform_double  # noqa: E402
 import project_config  # noqa: E402
 import scan_engine  # noqa: E402
+import state_schema  # noqa: E402
 
 SCHEMA = "bvh.smoke.bundle/1"
 MANIFEST = "bundle.json"
@@ -107,9 +108,6 @@ NOT_SHOWN_LIVE = (
     ("the S7b dead-man delivery",
      "a real page to a real channel",
      "S11f host receipt"),
-    ("the unused-module clause (CTL-1[6])",
-     "its rule is on step/S3-O5, not on this head",
-     "S3-O5's merge, then S11f"),
 )
 
 
@@ -172,7 +170,13 @@ def _plan_digests(mission, root):
 
 
 def check_mission(report, mission=None, root=None):
-    """The cell's clauses, read from the states the mission wrote."""
+    """The cell's clauses, read from the states the mission wrote.
+
+    A clause whose reading is absent is a problem **by name**: an empty reading
+    is not "nothing to check", it is the state having written nothing, and a
+    check that skips itself on an empty reading would pass a run that measured
+    none of the cell's clauses.
+    """
     problems = []
     by_id = {one["id"]: one for one in report["states"]}
     if not report["ok"]:
@@ -186,14 +190,22 @@ def check_mission(report, mission=None, root=None):
     if missing:
         problems.append("states_not_run: %s" % sorted(missing))
 
-    reading = (by_id.get("blocked-dispatch") or {}).get("reading") or {}
+    readings = {}
+    for name in ("blocked-dispatch", "kill-page", "page-settle", "plan-publish",
+                 "bar-repair"):
+        reading = (by_id.get(name) or {}).get("reading") or {}
+        readings[name] = reading
+        if not reading:
+            problems.append("no reading recorded for %s" % name)
+
+    reading = readings["blocked-dispatch"]
     if reading.get("started"):
         problems.append("blocked ticket dispatched: %s" % (reading["started"],))
     if reading.get("blocked_lane") and any(
             reading["blocked_lane"] in one for one in reading.get("lanes") or ()):
         problems.append("blocked lane started: %s" % (reading.get("lanes"),))
 
-    reading = (by_id.get("kill-page") or {}).get("reading") or {}
+    reading = readings["kill-page"]
     if reading and not (reading.get("kill") or {}).get("landed"):
         problems.append("the kill did not land inside the write")
     if reading and not reading.get("keys_unique"):
@@ -202,7 +214,7 @@ def check_mission(report, mission=None, root=None):
     # intent is left open after the lease's end and that every key is written
     # once, and the loop above requires that state green.
 
-    reading = (by_id.get("plan-publish") or {}).get("reading") or {}
+    reading = readings["plan-publish"]
     if reading and mission is not None and root is not None:
         draft, revision = _plan_digests(mission, root)
         published = {draft, revision}
@@ -233,8 +245,27 @@ def _code_host():
                                    principal=platform_double.APP)
 
 
+#: The write kinds the ledger speaks (`state_schema.REMOTE_WRITE_KINDS`), each
+#: either tried here or named with the reason this world cannot try it. A kind
+#: in the ledger's table that is in neither is a problem by name, so a new kind
+#: cannot enter the product without this leg saying something about it.
+CENSUS_TRIED = ("comment", "page", "status_write", "pr_open", "approval",
+                "pr_merge")
+CENSUS_NAMED = {
+    "plan_publish": "the plan publisher writes through plan_publish.publish with"
+                    " the gate in hand; the mission's plan-publish state is that"
+                    " write",
+    "prompt": "the session host's prompt, not an adapter method",
+    "push": "a lane's git push, not an adapter method",
+    "anchor_post": "anchor.py posts it as a comment carrying the anchor's key",
+    "custody_export": "a custody file write, not an adapter method",
+    "field_write": "the tracker's set_field, behind the same check_write; the"
+                   " bar's grant tests drive it",
+}
+
+
 def leg_outbound_scan(out):
-    """Every write kind the governor uses is scanned, and the fake says so."""
+    """Every write kind the ledger speaks is scanned, and the fake says so."""
     mission, root = mission_runner.load()
     world = mission_runner.World(mission, root, host_variant="github")
     store = None
@@ -247,12 +278,12 @@ def leg_outbound_scan(out):
             policy=config["data_policy"])
         tracker = gate.gated_tracker(world.tracker)
         state, host = _code_host()
-        state.branches["step/7"] = platform_double.HEAD_SHA
+        head = platform_double.HEAD_SHA
+        state.branches["step/7"] = head
         code_host = gate.gated_code_host(host)
         ticket = mission["tickets"]["blocker"]["key"]
         key = "bvh:scan:%s" % uuid.uuid4().hex[:8]
         clean = "a hand-written line, %s\n" % uuid.uuid4().hex[:6]
-        sha = platform_double.BASE_SHA
 
         def comment_landed(body):
             return any(body in str(one.body)
@@ -260,25 +291,46 @@ def leg_outbound_scan(out):
 
         def check_landed(body):
             return any(one.get("name") == "suites"
-                       for one in state.checks.get(sha, []))
+                       for one in state.checks.get(head, []))
 
         def pr_landed(body):
             return any(body in str(one.get("body") or "")
                        for one in state.prs.values())
 
+        def approval_landed(body):
+            return any(one.get("name") == "governor-bar"
+                       for one in state.checks.get(head, []))
+
+        def merge_landed(body):
+            return any(one.get("state") == "merged"
+                       for one in state.prs.values())
+
         writes = (
-            {"kind": "tracker.comment",
+            {"kind": "comment",
              "call": lambda body: tracker.comment(ticket, body, key + ":c"),
              "landed": comment_landed},
-            {"kind": "codehost.check",
+            {"kind": "page",
+             "call": lambda body: tracker.comment(
+                 ticket, body, "bvh:page:release_changed:%s" % key[-8:]),
+             "landed": comment_landed},
+            {"kind": "status_write",
              "call": lambda summary: code_host.post_check(
-                 sha, "suites", "success", summary, key + ":k"),
+                 head, "suites", "success", summary, key + ":k"),
              "landed": check_landed},
-            {"kind": "codehost.pr",
+            {"kind": "pr_open",
              "call": lambda body: code_host.open_pr(
                  "step/7", platform_double.BASE_BRANCH, "a change", body,
                  key + ":p"),
              "landed": pr_landed},
+            {"kind": "approval",
+             "call": lambda body: code_host.approve(
+                 max(state.prs), head, key + ":a:" + body),
+             "landed": approval_landed},
+            {"kind": "pr_merge",
+             "call": lambda body: code_host.merge(
+                 max(state.prs), head, state.prs[max(state.prs)]["base"], body,
+                 key + ":m"),
+             "landed": merge_landed},
         )
         secret = synthetic_secret()
         entries = []
@@ -298,12 +350,22 @@ def leg_outbound_scan(out):
                            and entry["secret_landed"] is False
                            and entry["clean_landed"] is True)
             entries.append(entry)
+        ledger_kinds = list(state_schema.REMOTE_WRITE_KINDS)
+        accounted = set(CENSUS_TRIED) | set(CENSUS_NAMED)
         reading = {"gate": {"lane": "mission/scan",
                             "policy": config["data_policy"]},
+                   "ledger_kinds": ledger_kinds,
+                   "tried": list(CENSUS_TRIED),
+                   "named": [{"kind": name, "why": why}
+                             for name, why in sorted(CENSUS_NAMED.items())],
                    "writes": entries}
         _write_json(Path(out) / "census.json", reading)
         problems = ["%s: %s" % (one["kind"], one) for one in entries
                     if not one["ok"]]
+        problems += ["%s: neither tried nor named" % name
+                     for name in sorted(set(ledger_kinds) - accounted)]
+        problems += ["%s: tried and named" % name
+                     for name in sorted(set(CENSUS_TRIED) & set(CENSUS_NAMED))]
         return {"ok": not problems, "code": None if not problems
                 else "outbound_write_not_scanned", "problems": problems,
                 "reading": reading}
@@ -338,22 +400,55 @@ def leg_fault(out, fault, state, code):
                         "got": entry["code"], "red": entry["red"]}}
 
 
+def leg_counts(text):
+    """(ran, skipped) from a unittest report; a report without a count ran none."""
+    ran = re.search(r"(?m)^Ran (\d+) tests?", text or "")
+    skipped = re.search(r"skipped=(\d+)", text or "")
+    return (int(ran.group(1)) if ran else 0,
+            int(skipped.group(1)) if skipped else 0)
+
+
+def leg_verdict(rc, ran, skipped):
+    """(code, why): a leg is green only when its file ran every one of its tests.
+
+    Python 3.10 answers exit 0 for `Ran 0 tests` — a file that was moved or
+    renamed answers green — and a skipped test measured nothing.
+    """
+    why = []
+    if rc != 0:
+        why.append("the file is red")
+    if not ran:
+        why.append("no test ran (a missing or renamed file answers 0)")
+    if skipped:
+        why.append("%d test(s) skipped" % skipped)
+    if rc != 0:
+        return "test_leg_red", why
+    if not ran:
+        return "no_tests_ran", why
+    if skipped:
+        return "tests_skipped", why
+    return None, why
+
+
 def leg_test(out, pattern, what):
+    """One acceptance file as its own process, judged by `leg_verdict`."""
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
     run = run_process([sys.executable, "-B", "-m", "unittest", "discover",
                        "-s", "packages/arguspilot/tests", "-p", pattern],
                       cwd=_REPO)
-    (Path(out) / "output.txt").write_text(
+    text = run["out"] + run["err"]
+    (out / "output.txt").write_text(
         "%s\n--- stderr ---\n%s" % (run["out"], run["err"]), encoding="utf-8",
         newline="\n")
-    ran = re.search(r"(?m)^Ran (\d+) tests?", run["out"] + run["err"])
-    tail = [one for one in (run["out"] + run["err"]).strip().splitlines()
-            if one.strip()][-1:]
-    return {"ok": run["rc"] == 0, "exit": run["rc"], "seconds": run["seconds"],
-            "code": None if run["rc"] == 0 else "test_leg_red",
-            "problems": [] if run["rc"] == 0 else [{"pattern": pattern,
-                                                    "tail": tail}],
-            "reading": {"file": pattern, "what": what,
-                        "ran": int(ran.group(1)) if ran else 0, "tail": tail}}
+    ran, skipped = leg_counts(text)
+    tail = [one for one in text.strip().splitlines() if one.strip()][-1:]
+    code, why = leg_verdict(run["rc"], ran, skipped)
+    return {"ok": code is None, "exit": run["rc"], "seconds": run["seconds"],
+            "code": code,
+            "problems": [{"why": one, "tail": tail} for one in why],
+            "reading": {"file": pattern, "what": what, "ran": ran,
+                        "skipped": skipped, "tail": tail}}
 
 
 # -- the bundle ------------------------------------------------------------
@@ -372,12 +467,27 @@ def collect(bundle):
     return out
 
 
-def run(out, hosts_=("github", "bitbucket"), only=None):
+def expected_legs(hosts_):
+    """The unit's closed leg list for these hosts: a bundle holding less is red."""
+    return (["mission-%s" % one for one in hosts_]
+            + ["fault-%s" % one[0] for one in FAULTS]
+            + ["outbound-scan"] + [one[0] for one in TEST_LEGS])
+
+
+def run(out, hosts_=("github", "bitbucket"), only=None, expect=None):
+    """Run the unit and write one bundle.
+
+    `only` narrows what runs; the expectation does **not** narrow with it, so a
+    partial run is red naming the legs it did not run. `expect` is the closed
+    list a bundle is judged against (the tests use it to build a small bundle
+    whose list is its own).
+    """
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     head = head_of()
     tree = tree_state()
+    expected = list(expect or expected_legs(hosts_))
     legs = []
 
     def do(leg_id, kind, fn, report_name="report.json"):
@@ -418,14 +528,24 @@ def run(out, hosts_=("github", "bitbucket"), only=None):
            report_name="output.txt")
 
     artifacts = collect(out)
+    ran_ids = [one["id"] for one in legs]
+    problems = []
+    missing = [one for one in expected if one not in ran_ids]
+    extra = [one for one in ran_ids if one not in expected]
+    if missing:
+        problems.append("legs missing: %s" % ", ".join(missing))
+    if extra:
+        problems.append("legs not expected: %s" % ", ".join(extra))
+    problems += ["leg red: %s (%s)" % (one["id"], one["code"])
+                 for one in legs if not one["ok"]]
     data = {"schema": SCHEMA, "head": head, "tree": tree,
             "started_at": started,
             "ended_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "python": sys.version.split()[0],
-            "legs": legs, "artifacts": artifacts,
+            "expected": expected, "legs": legs, "artifacts": artifacts,
             "not_shown_live": [{"clause": c, "why": w, "deferred_to": d}
                                for c, w, d in NOT_SHOWN_LIVE],
-            "ok": bool(legs) and all(one["ok"] for one in legs)}
+            "problems": problems, "ok": not problems}
     manifest = _write_json(out / MANIFEST, data)
     (out / MANIFEST_DIGEST).write_text(
         "%s  %s\n" % (digest_of(manifest), MANIFEST), encoding="utf-8",
@@ -459,6 +579,26 @@ def verify(bundle, head=None, repo=None):
                 "findings": findings + ["manifest_unreadable: %s" % exc]}
     if data.get("schema") != SCHEMA:
         findings.append("manifest_schema: %r" % (data.get("schema"),))
+    # the bundle's own facts: a run that answered red or on a dirty tree is not
+    # a pass just because its files are intact
+    if data.get("ok") is not True:
+        findings.append("bundle_red: the run answered ok=%r (%s)"
+                        % (data.get("ok"), data.get("problems")))
+    if data.get("tree") != "clean":
+        findings.append("tree_dirty: the bundle ran on a %r tree"
+                        % (data.get("tree"),))
+    expected = data.get("expected")
+    ran_ids = [one.get("id") for one in data.get("legs") or ()]
+    if not isinstance(expected, list) or not expected:
+        findings.append("expected_missing: the bundle names no expected leg"
+                        " list, so a missing leg cannot be seen")
+    else:
+        for name in expected:
+            if name not in ran_ids:
+                findings.append("legs_missing: %s" % name)
+        for name in ran_ids:
+            if name not in expected:
+                findings.append("legs_unexpected: %s" % name)
     wanted = head or head_of(repo)
     if data.get("head") != wanted:
         findings.append("other_head: the bundle ran on %s, this is %s"
