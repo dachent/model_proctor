@@ -20,15 +20,18 @@ red with the step that owes it.
 - `packages/arguspilot/tests/mission_schema.py`,
   `test_mission_schema.py`, `test_mission_e2e.py` — the schema and its mutants,
   and the one end-to-end CI unit.
+- `packages/arguspilot/tests/test_bar_approval_settle.py` — the approval settle's
+  product fault over a recorded transport (for S5/WIRE-D).
 
 **Run.**
-`python -m unittest discover -s packages/arguspilot/tests -p "test_mission_*.py" -v`
+`python -m unittest discover -s packages/arguspilot/tests -p "test_mission_*.py" -v` and `-p "test_bar_approval_settle.py"`
 
 **Open, by step.**
 - WIRE-A: the governor does not yet read settings, bind a run to the published
-  plan, or ask readiness before a start. States `preflight-dispatch`,
-  `plan-gate-dispatch`, `blocked-dispatch` are red with those codes.
-- S7a-B: `RemoteWriter.reconcile` has no caller, so a page intent left WRITTEN by
-  a kill stays open.
-- The `fake` family's `fake_code_host` key (the line above), and the bar's
-  approval settle, which reports `unknown` while the approval row is written once.
+  plan, ask readiness before a start, or settle a page intent left open by a kill.
+  States `preflight-dispatch`, `plan-gate-dispatch`, `blocked-dispatch` and
+  `page-settle` are red with those codes.
+- S5/WIRE-D: an approval's look-up must answer `Found.kind` `"approval"`; both
+  real hosts answer `"pull"`/`"issue"`, so every approval ends `OUTCOME_UNKNOWN`
+  (`test_bar_approval_settle.py`).
+- The `fake` family's `fake_code_host` key (a path, as `fake_tracker` is one).
