@@ -40,10 +40,13 @@ for _path in (str(_REPO / "core"), str(Path(__file__).resolve().parent)):
         sys.path.insert(0, _path)
 
 import rule_register  # noqa: E402
+import interfaces as ifc  # noqa: E402
 
 INTERFACE = "StandingRules"
 CONTROLS = ("ctl-s9-language-halt",)
 SCHEMA = "bvh.standing-rules/1"
+#: The governed project's register, read at the target's base (CTL-7).
+REGISTER_PATH = "docs/controls/rule-register.json"
 DEFAULT_LANGUAGES = ("en",)
 HALT = "OUTPUT HALTED"
 FAULT = "model_fault"
@@ -123,29 +126,8 @@ def rule_conflicts(rules):
     return problems
 
 
-def load_rules(root=None, policy=None):
-    """The register's rules and the language policy; refused, never empty.
-
-    `root` defaults to the repository this module ships in — the register the
-    root file indexes (CTL-7), never a second one. The project's languages are
-    the register document's own `policy` (its `languages` list), and two active
-    rules that pin one key to two values are `rules_conflict`.
-    """
-    root = str(_REPO) if root is None else root
-    rules = []
-    document = {}
-    try:
-        loaded = rule_register.load(root)
-    except Exception as exc:                        # noqa: BLE001
-        code = getattr(exc, "code", None) or "rules_unreadable"
-        raise RuleRefused("load", code, str(exc)) from None
-    if isinstance(loaded, tuple):
-        document, rules = loaded
-    elif isinstance(loaded, dict):
-        document = loaded
-        rules = loaded.get("rules")
-    else:
-        rules = loaded
+def _loaded(document, rules, policy):
+    """The one reading of a register document and its rules (no second list)."""
     if policy is None and isinstance(document, dict):
         policy = document.get("policy")
     if policy is None:
@@ -166,15 +148,69 @@ def load_rules(root=None, policy=None):
             "languages": list(languages)}
 
 
-def render(loaded=None, *, root=None, languages=None, policy=None):
+def load_rules(root, policy=None):
+    """A register read from a folder (the CLI's path): refused, never empty.
+
+    The governed project's register is read at its base through the code host
+    (`read` below); a module's own repository is never the default here.
+    """
+    if root is None:
+        raise RuleRefused("load", "rules_shape",
+                          "no register named; the governed project's is read "
+                          "at its base, never a module's own repository")
+    try:
+        loaded = rule_register.load(root)
+    except rule_register.RuleRefused as exc:
+        raise RuleRefused("load", exc.code, exc.detail or str(exc)) from None
+    except Exception as exc:                        # noqa: BLE001
+        code = getattr(exc, "code", None) or "rules_unreadable"
+        raise RuleRefused("load", code, str(exc)) from None
+    if isinstance(loaded, tuple):
+        document, rules = loaded
+    elif isinstance(loaded, dict):
+        document, rules = loaded, loaded.get("rules")
+    else:
+        document, rules = {}, loaded
+    return _loaded(document, rules, policy)
+
+
+def load_text(text, source, policy=None):
+    """The governed project's register, read from the text at its base."""
+    try:
+        document, rules = rule_register.load_text(text, source)
+    except rule_register.RuleRefused as exc:
+        raise RuleRefused("load", exc.code, exc.detail or str(exc)) from None
+    except Exception as exc:                        # noqa: BLE001
+        code = getattr(exc, "code", None) or "rules_unreadable"
+        raise RuleRefused("load", code, str(exc)) from None
+    return _loaded(document, rules, policy)
+
+
+def render(loaded=None, *, governor=None, target=None, root=None,
+           languages=None, policy=None):
     """The standing rules in force, one numbered line each — the start's canary.
 
-    `loaded` is what `load_rules` (or a tick's `read`) answered: the dict with
-    `rules`, `languages` and `policy`, or a bare rules list. With nothing passed
-    it reads the register under `root` (the shipped repository by default). A
-    refused read is raised, never rendered as an empty block.
+    `governor` and `target` render the read this tick made for that target's
+    base (the start's order text calls it that way); `loaded` is what
+    `load_rules`/`load_text` answered (a dict, or a bare rules list); `root`
+    reads a folder. A project with no register renders the LANGUAGE line only;
+    a refused or unknown read is raised, never rendered as an empty block.
     """
+    if governor is not None and target is not None:
+        body = body_for(governor, target)
+        if body is None:
+            raise RuleRefused("render", "rules_unknown",
+                              "no register was read for this target's base")
+        if body.get("state") == "none":
+            return _language_text(body.get("languages"), body.get("policy"))
+        if body.get("state") != "ok":
+            raise RuleRefused("render", body.get("code") or "rules_conflict",
+                              body.get("detail"))
+        loaded = body
     if loaded is None:
+        if root is None:
+            raise RuleRefused("render", "rules_shape",
+                              "no register named; render a target's own read")
         loaded = load_rules(root)
     if isinstance(loaded, dict):
         if loaded.get("state") not in (None, "ok"):
@@ -190,7 +226,7 @@ def render(loaded=None, *, root=None, languages=None, policy=None):
     languages = list(languages or DEFAULT_LANGUAGES)
     if not isinstance(rules, list):
         raise RuleRefused("render", "rules_shape", "rules is a list")
-    lines = ["STANDING RULES"]
+    body_lines = []
     for number, rule in enumerate(rules, 1):
         if isinstance(rule, dict):
             text = rule.get("text") or rule.get("id")
@@ -199,11 +235,17 @@ def render(loaded=None, *, root=None, languages=None, policy=None):
         if not isinstance(text, str) or not text.strip():
             raise RuleRefused("render", "rules_shape",
                               "rule %d has no text" % (number,))
-        lines.append("%d. %s" % (number, text))
-    source = (policy or {}).get("source") or "CTL-7"
-    lines.append("LANGUAGE: %s only (from %s)"
-                 % (", ".join(languages), source))
+        body_lines.append("%d. %s" % (number, text))
+    lines = (["STANDING RULES"] + body_lines) if body_lines else []
+    lines.append(_language_text(languages, policy).rstrip("\n"))
     return "\n".join(lines) + "\n"
+
+
+def _language_text(languages, policy):
+    """The LANGUAGE line, alone when the project has no register."""
+    languages = list(languages or DEFAULT_LANGUAGES)
+    source = (policy or {}).get("source") or "CTL-7"
+    return "LANGUAGE: %s only (from %s)\n" % (", ".join(languages), source)
 
 
 def _bare(text):
@@ -282,36 +324,124 @@ def render_turn(text, *, languages=None, counter=None, turn_id=""):
                verdict["fault"]))
 
 
-def read(governor, report=None, at=None, root=None):
-    """Read the project's register once for this tick (GOV-5, CTL-7).
-
-    A register that cannot be read, or whose active rules conflict, is a named
-    refusal of every start and one page — never a silent English default. The
-    answer is kept on `governor.standing`, where the dispatch's gate, the turn
-    check and the start's order text read it.
-    """
-    config = getattr(governor, "config", None) or {}
-    root = root or config.get("register") or str(_REPO)
-    try:
-        loaded = load_rules(root)
-    except RuleRefused as exc:
-        body = {"state": "refused", "code": exc.code, "detail": exc.detail,
-                "languages": list(DEFAULT_LANGUAGES), "rules": [],
-                "policy": None, "canary": None, "register": str(root)}
-        _page_refusal(governor, report, exc, at)
+def base_of(target):
+    """A target's base ref (a parsed target or the raw config document)."""
+    if target is None:
+        return None
+    if isinstance(target, dict):
+        value = target.get("base_ref")
     else:
-        body = {"state": "ok", "code": None, "detail": None,
-                "languages": list(loaded["languages"]),
-                "rules": list(loaded["rules"]),
-                "policy": dict(loaded["policy"]),
-                "canary": render(loaded), "register": str(root)}
-    governor.standing = body
-    return body
+        value = getattr(target, "base_ref", None)
+    return value if isinstance(value, str) and value.strip() else None
 
 
-def languages_of(governor):
-    """The languages a turn is checked against: the register's, or English."""
-    body = getattr(governor, "standing", None)
+def target_for(governor, lane):
+    """The target document a lane belongs to, for a turn's language check."""
+    for document in getattr(governor, "targets", ()) or ():
+        if isinstance(document, dict) and str(document.get("lane")) == str(lane):
+            return document
+    return None
+
+
+def body_for(governor, target):
+    """The read this tick made for the target's base, or None."""
+    base = base_of(target)
+    standing = getattr(governor, "standing", None)
+    if not base or not isinstance(standing, dict):
+        return None
+    return standing.get(base)
+
+
+def read(governor, report=None, at=None):
+    """Read each target's register **at its base**, once per base, this tick.
+
+    The register is the governed project's: `read_blob` at the target's
+    `base_ref` through the code host, never a module's own repository and never
+    a checkout a lane could have edited. The answer is kept per base on
+    `governor.standing`, so one project's bad register does not stop another's
+    start. A refused register pages once; an unreadable base refuses its starts
+    by name; a project with no register is `none` and starts under English.
+    """
+    code_host = getattr(governor, "code_host", None)
+    bases = []
+    for document in getattr(governor, "targets", ()) or ():
+        if not isinstance(document, dict):
+            continue
+        base = base_of(document)
+        if base and base not in bases:
+            bases.append(base)
+    standing = {}
+    for base in bases:
+        body = _read_base(code_host, base)
+        if body["state"] == "refused":
+            _page_refusal(governor, report, base, body, at)
+        standing[base] = body
+    governor.standing = standing
+    states = {body["state"] for body in standing.values()}
+    if "refused" in states:
+        summary = "refused"
+    elif "unknown" in states:
+        summary = "unknown"
+    elif "ok" in states:
+        summary = "ok"
+    elif "none" in states:
+        summary = "none"
+    else:
+        summary = "ok"
+    return {"bases": standing, "state": summary}
+
+
+def _read_base(code_host, base):
+    """One base's register: readable base + no file = none; else the read."""
+    empty = {"rules": [], "languages": list(DEFAULT_LANGUAGES),
+             "policy": None, "canary": None, "register": REGISTER_PATH}
+    if code_host is None:
+        return dict(empty, state="unknown", code=ifc.ADAPTER_UNKNOWN,
+                    detail="the governor has no code host to read %r" % (base,))
+    try:
+        code_host.read_head(base)
+    except Exception as exc:                        # noqa: BLE001
+        return dict(empty, state="unknown",
+                    code=getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN,
+                    detail="the base %r cannot be read: %s"
+                           % (base, str(exc)[:200]))
+    try:
+        raw = code_host.read_blob(base, REGISTER_PATH)
+    except Exception as exc:                        # noqa: BLE001
+        code = getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN
+        if code in (ifc.ADAPTER_UNKNOWN, ifc.KEY_LOOKUP_MISSING,
+                    ifc.BRANCH_MISSING):
+            source = "no register at %s" % base
+            return dict(empty, state="none", code=None,
+                        detail="no %s at %r" % (REGISTER_PATH, base),
+                        policy={"languages": list(DEFAULT_LANGUAGES),
+                                "source": source},
+                        canary=_language_text(DEFAULT_LANGUAGES,
+                                              {"source": source}))
+        return dict(empty, state="unknown", code=code,
+                    detail="the register at %r cannot be read: %s"
+                           % (base, str(exc)[:200]))
+    source = "%s@%s" % (REGISTER_PATH, base)
+    try:
+        text = (raw.decode("utf-8") if isinstance(raw, (bytes, bytearray))
+                else str(raw))
+    except UnicodeDecodeError as exc:
+        return dict(empty, state="refused", code="rules_shape",
+                    detail="%s is not UTF-8: %s" % (source, exc))
+    try:
+        loaded = load_text(text, source)
+    except RuleRefused as exc:
+        return dict(empty, state="refused", code=exc.code, detail=exc.detail)
+    return {"state": "ok", "code": None, "detail": None,
+            "rules": list(loaded["rules"]),
+            "languages": list(loaded["languages"]),
+            "policy": dict(loaded["policy"]),
+            "canary": render(loaded), "register": REGISTER_PATH}
+
+
+def languages_of(governor, target=None):
+    """The languages a turn is checked against: its target's register, or English."""
+    body = body_for(governor, target)
     if isinstance(body, dict) and body.get("state") == "ok":
         values = body.get("languages")
         if isinstance(values, (list, tuple)) and values:
@@ -320,29 +450,32 @@ def languages_of(governor):
 
 
 def refuse(governor, target):
-    """A start's refusal when the register is bad or conflicting, else None."""
-    body = getattr(governor, "standing", None)
-    if not isinstance(body, dict) or body.get("state") in (None, "ok"):
+    """A start's refusal when its base's register is refused or unknown."""
+    body = body_for(governor, target)
+    if not isinstance(body, dict) or body.get("state") not in ("refused",
+                                                               "unknown"):
         return None
     return {"target": getattr(target, "key", None), "state": "refused",
             "lane": getattr(target, "lane", None),
             "code": body.get("code") or "rules_conflict",
-            "detail": ("the project's rule register is %s, so nothing starts: %s"
-                       % (body.get("code"),
+            "detail": ("the project's rule register at %r is %s, so nothing "
+                       "starts: %s"
+                       % (base_of(target), body.get("state"),
                           (body.get("detail") or "")[:300]))}
 
 
-def _page_refusal(governor, report, exc, at):
-    """One page per refusal condition; the ledger's key is what dedupes it."""
+def _page_refusal(governor, report, base, body, at):
+    """One page per base and condition; the ledger's key is what dedupes it."""
     if report is None:
         return None
     import dispatch
     return dispatch.page_condition(
         governor, report, "standing_rules_refused",
-        [("code", exc.code), ("detail", (exc.detail or "")[:160])],
-        "The project's standing-rules register cannot be read (%s): %s. No "
-        "lane starts under a register nobody can read (CTL-7)."
-        % (exc.code, exc.detail or ""), at)
+        [("base", base), ("code", body.get("code") or "rules_conflict"),
+         ("detail", (body.get("detail") or "")[:160])],
+        "The standing-rules register at %r cannot be read (%s): %s. No lane "
+        "whose target is based at %r starts under it (CTL-7)."
+        % (base, body.get("code"), body.get("detail") or "", base), at)
 
 
 def main(argv=None):

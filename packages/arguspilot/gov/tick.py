@@ -78,7 +78,7 @@ CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
                    "host_ttl_seconds", "backups", "backup_interval_seconds",
                    "wal_ceiling_bytes", "wal_read_bound_seconds", "project",
                    "project_sha256", "anchor_issue", "anchor_author",
-                   "planner", "register")
+                   "planner")
 ERROR_ALREADY_EXISTS = 183
 MARKER_KEYS = ("sid", "log", "trace")
 #: A marker that cannot be read is paged after this many ticks (Z1).
@@ -492,8 +492,7 @@ class Governor:
         report.incidents = self._incidents(report)
         import council_gate
         council_gate.reset_cache(self)
-        report.standing = standing_rules.read(
-            self, report, at=report.at, root=self.config.get("register"))
+        report.standing = standing_rules.read(self, report, at=report.at)
         # the turn end runs **before** the dispatch: a turn's own record decides
         # what the lane is told once, and a turn the scan has not seen gets no
         # wake this tick (one answer per ended turn, decided in one place)

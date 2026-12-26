@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
-"""The standing-rules register on the real governor tick (GOV-5, CTL-7).
+"""The governed project's register, read at the target's base (GOV-5, CTL-7).
 
-The register is read once per tick from the repository the module ships in
-(`docs/controls/rule-register.json`), its `policy` names the languages a turn is
-checked against, and a register that cannot be read or whose active rules
-conflict refuses every start with a named code and one page. The start's order
-text takes the rendered block from `standing_rules.render(...)`.
+The register is the project's own: `read_blob` at the target's `base_ref`
+through the code host, never the repository this module ships in and never a
+checkout a lane could have edited. Each base is read once per tick and judged
+on its own — a conflicting register refuses that project's starts and pages
+once; a project with no register is `none`, English, and starts; an unreadable
+base is `unknown` and refuses by name.
 
-Every test is the shipped path: `gov_kit.GovCase` builds `tick.Governor` on the
-fake adapter family and the tick is `run_tick()`; the register is a file the
-tick reads, never a value the test hands a function.
+Every test is the shipped tick; the register path is the real `bar.hosts`
+GitHub adapter over the recorded platform (`platform_double`), so the 404, the
+blob and the branch are the service's own shapes. The kit's fake answers the
+other code-host reads.
 
 Run: python -m unittest discover -s packages/arguspilot/tests -p "test_gov_standing.py" -v
 """
 import json
-import shutil
 import sys
 import unittest
 from pathlib import Path
@@ -27,8 +28,17 @@ import gov_kit  # noqa: E402
 from gov_kit import GovCase  # noqa: E402
 
 import adapter_doubles  # noqa: E402
+import interfaces as ifc  # noqa: E402
+import platform_double  # noqa: E402
+import standing_rules  # noqa: E402
+from bar import hosts as bar_hosts  # noqa: E402
 
 TICKET = adapter_doubles.TICKET
+BASE_OK = "integration/s1"
+BASE_CONFLICT = "release/two"
+BASE_BAD = "release/bad"
+BASE_NONE = "release/none"
+BASE_ABSENT = "release/absent"
 GERMAN = ("Der Ablauf ist abgeschlossen und die Pruefung ist fertig und der "
           "Bericht ist geschrieben worden und die Ablage ist geordnet und die "
           "Sitzung ist beendet worden.")
@@ -39,106 +49,178 @@ def _real_register():
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _target(key, lane, base):
+    body = dict(gov_kit.TARGET)
+    body.update(key=key, lane=lane, tracker_ticket=TICKET, base_ref=base,
+                repo=platform_double.REPO)
+    return body
+
+
+class _Host:
+    """The platform answers the register path at these bases; the kit the rest."""
+
+    def __init__(self, state, fake, bases):
+        self._platform = bar_hosts.GitHubHost(platform_double.github(state),
+                                              platform_double.REPO)
+        self._fake = fake
+        self._bases = set(bases)
+
+    def read_head(self, ref):
+        if ref in self._bases:
+            return self._platform.read_head(ref)
+        return self._fake.read_head(ref)
+
+    def read_blob(self, rev, path):
+        if path == standing_rules.REGISTER_PATH and rev in self._bases:
+            return self._platform.read_blob(rev, path)
+        return self._fake.read_blob(rev, path)
+
+    def __getattr__(self, name):
+        return getattr(self._fake, name)
+
+
 class Base(GovCase):
-    def register_root(self, document):
-        """A repository root whose register is this document (nothing else)."""
-        root = Path(self.roots.tmp) / "register-root"
-        folder = root / "docs" / "controls"
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / "rule-register.json").write_text(
-            json.dumps(document, indent=2), encoding="utf-8")
-        self.addCleanup(shutil.rmtree, root, True)
-        return str(root)
+    def setUp(self):
+        super().setUp()
+        self.state = platform_double.platform()
+        register = _real_register()
+        # the base's own text: not the repository's (which the test names below)
+        register["rules"][0]["text"] = "The governed project's own rule at its base."
+        register["policy"] = {"languages": ["en", "de"], "source": "project A"}
+        self.state.trees["tree-base"]["docs/controls/rule-register.json"] = \
+            "blob-reg-a"
+        self.state.blobs["blob-reg-a"] = json.dumps(register).encode("utf-8")
+        conflict = _real_register()
+        conflict["rules"][1]["config_key"] = "ci.python_version"
+        conflict["rules"][1]["required_value"] = "3.11"
+        self.state.branches[BASE_CONFLICT] = "c" * 40
+        self.state.commits["c" * 40] = {"tree": "tree-two", "message": "two",
+                                        "parents": []}
+        self.state.trees["tree-two"] = {
+            "docs/controls/rule-register.json": "blob-reg-b"}
+        self.state.blobs["blob-reg-b"] = json.dumps(conflict).encode("utf-8")
+        bad = _real_register()
+        bad["rules"][0].pop("text")
+        self.state.branches[BASE_BAD] = "e" * 40
+        self.state.commits["e" * 40] = {"tree": "tree-bad", "message": "bad",
+                                        "parents": []}
+        self.state.trees["tree-bad"] = {
+            "docs/controls/rule-register.json": "blob-reg-c"}
+        self.state.blobs["blob-reg-c"] = json.dumps(bad).encode("utf-8")
+        self.state.branches[BASE_NONE] = "d" * 40
+        self.state.commits["d" * 40] = {"tree": "tree-none", "message": "none",
+                                        "parents": []}
+        self.state.trees["tree-none"] = {}
+
+    def governor_on(self, targets, **over):
+        governor = self.governor(targets=targets, **over)
+        bases = sorted({one["base_ref"] for one in targets})
+        governor._raw_code_host = _Host(self.state, governor._raw_code_host,
+                                        bases)
+        return governor
 
     def page_comments(self, governor):
         return [one for one in governor._raw_tracker.comments.get(TICKET, ())
                 if "standing-rules register" in str(one.body)]
 
-    def refused(self, report, code):
-        rows = [one for one in report.dispatch["refused"]
-                if one.get("code") == code]
-        self.assertTrue(rows, report.dispatch)
-        self.assertEqual(report.dispatch["started"], [], report.dispatch)
-        return rows
-
-
-class Refusal(Base):
-    def test_a_conflicting_register_refuses_every_start_and_pages_once(self):
-        document = _real_register()
-        # two active rules pin one key to two values: a conflict, not a shape
-        document["rules"][1]["config_key"] = "ci.python_version"
-        document["rules"][1]["required_value"] = "3.11"
-        governor = self.governor(register=self.register_root(document))
-        first = self.tick(governor)
-        self.refused(first, "rules_conflict")
-        self.assertEqual(first.standing["state"], "refused", first.standing)
-        self.assertEqual(first.standing["code"], "rules_conflict")
-        self.assertEqual(len(self.page_comments(governor)), 1)
-        second = self.tick(governor)
-        self.refused(second, "rules_conflict")
-        self.assertEqual(len(self.page_comments(governor)), 1,
-                         "the same condition was paged twice")
-
-    def test_a_bad_register_refuses_every_start(self):
-        document = _real_register()
-        document["rules"][0].pop("text")
-        governor = self.governor(register=self.register_root(document))
+    def start(self, governor):
         report = self.tick(governor)
-        self.refused(report, "rule_register_shape")
-        self.assertEqual(report.standing["state"], "refused")
-        self.assertEqual(len(self.page_comments(governor)), 1)
+        self.assertEqual(len(report.dispatch["started"]), 1, report.dispatch)
+        return report.dispatch["started"][0]["session_id"]
 
-    def test_a_good_register_lets_the_start_through(self):
-        governor = self.governor(register=self.register_root(_real_register()))
-        report = self.tick(governor)
-        self.assertEqual(report.standing["state"], "ok", report.standing)
-        self.assertEqual([one["target"] for one in report.dispatch["started"]],
-                         ["t-1"], report.dispatch)
-        self.assertEqual(self.page_comments(governor), [])
-
-
-class Languages(Base):
-    def _german_turn(self, governor):
-        report = self.tick(governor)
-        sid = report.dispatch["started"][0]["session_id"]
+    def german_turn(self, governor, sid):
         fake = governor.host.fake
         one = fake.sessions[sid]
         fake.finish(sid, "completed")
         fake._prompt(one, "p-de", {"content": [{"type": "text",
                                                 "text": GERMAN}]})
         fake.finish(sid, "completed")
-        second = self.tick(governor)
+        self.tick(governor)
         rows = [json.loads(row["payload"]) for row in
                 gov_kit.events(self.conn, "turn_check")]
         self.assertTrue(rows, "no turn was checked")
-        return second, rows[-1]
-
-    def test_the_project_languages_are_the_turn_policy(self):
-        document = _real_register()
-        document["policy"] = {"languages": ["en", "de"],
-                              "source": "the project's register"}
-        governor = self.governor(register=self.register_root(document))
-        report, payload = self._german_turn(governor)
-        self.assertIn("LANGUAGE: en, de only", report.standing["canary"])
-        self.assertFalse(payload["language"]["halt"],
-                         "the register's language was not the turn's policy")
-
-    def test_the_default_register_halts_the_same_turn(self):
-        report, payload = self._german_turn(self.governor())
-        self.assertIn("LANGUAGE: en only", report.standing["canary"])
-        self.assertTrue(payload["language"]["halt"])
+        return rows[-1]
 
 
-class Canary(Base):
-    def test_the_tick_renders_the_register_for_the_start(self):
-        governor = self.governor()
+class PerBase(Base):
+    def test_two_bases_in_one_tick_one_starts_one_refuses(self):
+        targets = [_target("t-1", "s7b/a", BASE_OK),
+                   _target("t-2", "s7b/b", BASE_CONFLICT)]
+        governor = self.governor_on(targets)
         report = self.tick(governor)
-        canary = report.standing.get("canary")
-        self.assertTrue(canary, report.standing)
+        self.assertEqual([one["target"] for one in report.dispatch["started"]],
+                         ["t-1"], report.dispatch)
+        self.assertEqual(report.standing["bases"][BASE_OK]["state"], "ok")
+        self.assertEqual(report.standing["bases"][BASE_CONFLICT]["state"],
+                         "refused")
+        refused = [one for one in report.dispatch["refused"]
+                   if one["target"] == "t-2"]
+        self.assertEqual(refused[0]["code"], "rules_conflict", refused)
+        self.assertEqual(len(self.page_comments(governor)), 1)
+        second = self.tick(governor)
+        self.assertEqual(len(self.page_comments(governor)), 1,
+                         "the same base's condition was paged twice")
+        self.assertIn("t-2", [one["target"] for one in second.dispatch["refused"]])
+
+    def test_a_missing_register_is_none_and_starts_under_english(self):
+        governor = self.governor_on([_target("t-3", "s7b/c", BASE_NONE)])
+        sid = self.start(governor)
+        body = self.tick(governor).standing["bases"][BASE_NONE]
+        self.assertEqual(body["state"], "none", body)
+        self.assertTrue(body["canary"].startswith("LANGUAGE: "), body["canary"])
+        self.assertNotIn("STANDING RULES", body["canary"])
+        self.assertEqual(self.page_comments(governor), [])
+        self.assertTrue(self.german_turn(governor, sid)["language"]["halt"])
+
+    def test_an_unreadable_base_is_unknown_and_refuses_by_name(self):
+        governor = self.governor_on([_target("t-4", "s7b/d", BASE_ABSENT)])
+        report = self.tick(governor)
+        self.assertEqual(report.dispatch["started"], [])
+        refused = [one for one in report.dispatch["refused"]
+                   if one["target"] == "t-4"]
+        self.assertEqual(refused[0]["code"], ifc.ADAPTER_UNKNOWN, refused)
+        self.assertEqual(report.standing["bases"][BASE_ABSENT]["state"],
+                         "unknown")
+        self.assertEqual(self.page_comments(governor), [])
+
+    def test_a_malformed_register_is_refused_and_paged(self):
+        governor = self.governor_on([_target("t-5", "s7b/e", BASE_BAD)])
+        report = self.tick(governor)
+        self.assertEqual(report.dispatch["started"], [])
+        refused = [one for one in report.dispatch["refused"]
+                   if one["target"] == "t-5"]
+        self.assertEqual(refused[0]["code"], "rule_register_shape", refused)
+        self.assertEqual(report.standing["bases"][BASE_BAD]["state"],
+                         "refused")
+        self.assertEqual(len(self.page_comments(governor)), 1)
+
+    def test_one_project_s_unknown_does_not_stop_another_s_start(self):
+        targets = [_target("t-3", "s7b/c", BASE_NONE),
+                   _target("t-4", "s7b/d", BASE_ABSENT)]
+        governor = self.governor_on(targets)
+        report = self.tick(governor)
+        self.assertEqual([one["target"] for one in report.dispatch["started"]],
+                         ["t-3"], report.dispatch)
+        self.assertEqual([one["target"] for one in report.dispatch["refused"]],
+                         ["t-4"], report.dispatch)
+
+
+class Languages(Base):
+    def test_the_project_languages_are_the_turn_policy(self):
+        governor = self.governor_on([_target("t-1", "s7b/a", BASE_OK)])
+        sid = self.start(governor)
+        payload = self.german_turn(governor, sid)
+        self.assertFalse(payload["language"]["halt"],
+                         "the base register's language was not the policy")
+
+    def test_the_canary_is_the_register_at_the_base(self):
+        governor = self.governor_on([_target("t-1", "s7b/a", BASE_OK)])
+        report = self.tick(governor)
+        canary = report.standing["bases"][BASE_OK]["canary"]
         self.assertTrue(canary.startswith("STANDING RULES\n"), canary)
-        self.assertIn("Agent rules live only in this root", canary)
-        self.assertIn("LANGUAGE: en only", canary)
-        self.assertEqual(report.as_dict()["standing"]["state"], "ok")
+        self.assertIn("The governed project's own rule at its base.", canary)
+        self.assertIn("LANGUAGE: en, de only", canary)
+        self.assertNotIn("Agent rules live only in this root", canary)
 
 
 if __name__ == "__main__":

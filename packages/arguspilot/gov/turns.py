@@ -165,8 +165,10 @@ def _one_turn(governor, lane, sid, at):
     else:
         claims = claim_detector.scan(text, reads)
         claims["state"] = "scanned"
+    target = standing_rules.target_for(governor, lane)
     rendered = standing_rules.render_turn(
-        text, languages=standing_rules.languages_of(governor), turn_id=turn_id)
+        text, languages=standing_rules.languages_of(governor, target),
+        turn_id=turn_id)
     halted = rendered != text
     body = {"lane": lane, "sid": sid, "turn_id": turn_id,
             "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
