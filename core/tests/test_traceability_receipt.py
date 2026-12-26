@@ -68,6 +68,44 @@ class Receipts(unittest.TestCase):
             for field_name in ("receipt", "step", "revision", "voided_by"):
                 self.assertTrue(rows[one].get(field_name), (one, field_name))
 
+    def test_a_receipt_whose_voiding_file_changed_is_void(self):
+        row = dict(RECEIPT, revision="abcdef1")
+        standing, why = report.receipt_standing(
+            row, lambda rev: ["scripts/count_tests.py"])
+        self.assertTrue(standing, "a changed voiding file left it standing")
+        self.assertIn("count_tests.py", why)
+        again, why = report.receipt_standing(
+            row, lambda rev: ["some/other/file.py"])
+        self.assertFalse(again, "an untouched receipt was called void: %s" % why)
+        self.assertEqual(why, "")
+
+    def test_an_unreadable_or_absent_revision_is_never_standing(self):
+        row = dict(RECEIPT, revision="not-a-commit")
+        for answer in (None, RuntimeError("git refused")):
+            def changed(_rev, answer=answer):
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+            standing, why = report.receipt_standing(row, changed)
+            self.assertTrue(standing, "an unreadable revision stood: %s" % why)
+            self.assertTrue(why, "the void gives no reason")
+        standing, why = report.receipt_standing(row, None)
+        self.assertTrue(standing, "with no reading at all it stood")
+
+    def test_the_four_s0_receipts_are_void_on_this_head(self):
+        path = _ROOT / "docs" / "traceability" / "issue121-dispositions.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        rows = {one["ids"]: one for one in data["dispositions"]}
+        for one in ("R089", "R102", "AC15", "AC16"):
+            revision = report._first_token(rows[one]["revision"])
+            self.assertTrue(revision, (one, rows[one]["revision"]))
+            changed = report.changed_since(_ROOT, rows[one]["revision"])
+            self.assertIsNotNone(changed, "the revision is not in this repo")
+            standing, why = report.receipt_standing(rows[one], lambda rev: changed)
+            self.assertTrue(standing,
+                            "%s stands although its files changed: %s"
+                            % (one, why))
+
     def test_no_committed_disposition_is_a_gap(self):
         path = _ROOT / "docs" / "traceability" / "issue121-dispositions.json"
         data = json.loads(path.read_text(encoding="utf-8"))

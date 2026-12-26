@@ -537,12 +537,12 @@
    "kind": "receipt",
    "receipt": "the S0 baseline re-run",
    "step": "S0",
-   "revision": "CI run 44667533765 on main at 22f118e (810 tests, 4 skipped, 0 failed)",
+   "revision": "22f118e",
    "voided_by": [
     ".github/workflows/ci.yml",
     "scripts/count_tests.py"
    ],
-   "about": "the S0 baseline record; the plan gives this id no AT"
+   "about": "the S0 baseline record; the plan gives this id no AT (the run id is in the receipt name)"
   },
   {
    "ids": "R090",
@@ -622,12 +622,12 @@
    "kind": "receipt",
    "receipt": "the pinned-commit baseline record",
    "step": "S0",
-   "revision": "the baseline counted at main 22f118e and raised per step in docs/baseline/TEST_BASELINE.md",
+   "revision": "22f118e",
    "voided_by": [
     "docs/baseline/baseline.json",
     "scripts/count_tests.py"
    ],
-   "about": "the pinned-commit record; the plan gives this id no AT"
+   "about": "the pinned-commit record; the plan gives this id no AT (the run id is in the receipt name)"
   },
   {
    "ids": "R103",
@@ -803,24 +803,24 @@
    "kind": "receipt",
    "receipt": "the Phase 0 proof (the S0 baseline record)",
    "step": "S0",
-   "revision": "CI run 44667533765 on main at 22f118e",
+   "revision": "22f118e",
    "voided_by": [
     ".github/workflows/ci.yml",
     "scripts/count_tests.py"
    ],
-   "about": "the Phase 0 proof is the S0 baseline record; the plan gives this id no AT"
+   "about": "the Phase 0 proof is the S0 baseline record; the plan gives this id no AT (the run id is in the receipt name)"
   },
   {
    "ids": "AC16",
    "kind": "receipt",
    "receipt": "the per-step rows of the baseline record",
    "step": "S0",
-   "revision": "the rows of docs/baseline/TEST_BASELINE.md as counted after train 6",
+   "revision": "22f118e",
    "voided_by": [
     "docs/baseline/TEST_BASELINE.md",
     "scripts/count_tests.py"
    ],
-   "about": "each phase proof is its own step acceptance cell; the plan gives this id no AT"
+   "about": "each phase proof is its own step acceptance cell; the plan gives this id no AT (the run id is in the receipt name)"
   },
   {
    "ids": "AC17",
