@@ -113,8 +113,9 @@ def read(governor, ticket, *, at=None):
                                "unreadable": True})
             continue
         views[(hold.hold_id, int(number))] = view
-        merged = (str(getattr(view, "state", "") or "") in MERGED
-                  or bool(getattr(view, "merge_sha", None)))
+        # The platform's own state decides: a merge commit is not a merge (an
+        # open pull request states a test merge), so `merge_sha` never votes.
+        merged = str(getattr(view, "state", "") or "") in MERGED
         facts.setdefault("pr_merged", {}).setdefault(repo or mine,
                                                       {})[int(number)] = merged
         if not merged:

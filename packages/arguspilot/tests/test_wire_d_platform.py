@@ -150,6 +150,23 @@ class TheFrozenSuite(unittest.TestCase):
                                 "the suite must open its pull requests")
         self.assertEqual(result.skipped, [], "the suite must not skip")
 
+    def test_an_open_pr_states_a_test_merge_but_no_merge_commit(self):
+        """GitHub's `merge_commit_sha` is filled for an open PR: only `merged` decides."""
+        state = platform.platform()
+        state.add_pr("integration/s1", "integration/s1", "t", "b") if False else None
+        state.branches["topic-open"] = platform.HEAD_SHA
+        state.branches["base-open"] = platform.BASE_SHA
+        number = state.add_pr("topic-open", "base-open", "t", "b")
+        host = hosts.GitHubHost(platform.github(state), state.repo,
+                                principal=platform.APP)
+        view = host.pr_state(number)
+        self.assertEqual(view.state, "open")
+        self.assertIsNone(view.merge_sha, "a test merge is not a merge")
+        state.merge_now(number)
+        merged = host.pr_state(number)
+        self.assertEqual(merged.state, "merged")
+        self.assertTrue(merged.merge_sha)
+
     def test_an_unrecorded_path_is_a_failure_not_a_404(self):
         state = platform.platform()
         transport = platform.github(state)

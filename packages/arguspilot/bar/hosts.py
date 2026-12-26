@@ -652,7 +652,9 @@ class GitHubHost(RestHost):
 
         The latest `governor-bar` run at the head decides: a green one of **our**
         App is the approval, a `failure` (a revoke) ends it, another App's run is
-        not ours, and no stated App identity proves nothing.
+        not ours. A read that fails, and a run whose moment the platform does not
+        state (so "the latest" cannot be told), raise `ADAPTER_UNKNOWN`: unread is
+        not "no approval", and the writer must not post again on a guess.
         """
         mine = str(self.principal or "").strip()
         if not mine or not head:
@@ -662,8 +664,12 @@ class GitHubHost(RestHost):
                                          "&per_page=100"
                                          % (quote(head), quote(CHECK_NAME))),
                              call="approvals_at", key="check_runs")
-        except Exception:                          # noqa: BLE001 - not read
-            return None
+        except ifc.InterfaceRefused:
+            raise
+        except Exception as exc:                   # noqa: BLE001 - unread
+            _refuse("approvals_at", ifc.ADAPTER_UNKNOWN,
+                    "the checks at %s were not read (%s)"
+                    % (head[:12], type(exc).__name__))
         latest = None
         for one in runs:
             if not isinstance(one, dict) or str(one.get("name") or "") != CHECK_NAME:
@@ -672,6 +678,10 @@ class GitHubHost(RestHost):
             if slug != mine:
                 continue
             when = str(one.get("started_at") or one.get("completed_at") or "")
+            if not when:
+                _refuse("approvals_at", ifc.ADAPTER_UNKNOWN,
+                        "a %s run at %s states no time, so which is latest "
+                        "cannot be told" % (CHECK_NAME, head[:12]))
             rank = (when, int(one.get("id") or 0))
             if latest is None or rank > latest[0]:
                 latest = (rank, one)
@@ -714,6 +724,11 @@ class GitHubHost(RestHost):
         head = ((body.get("head") or {}).get("sha")) or ""
         approved = [one.id for one, _head in self.approvals_at(number, head)]
         mergeable = body.get("mergeable")
+        # GitHub fills `merge_commit_sha` for an **open** pull request too (the
+        # test merge): only the platform's own state says merged, and only then
+        # is there a merge commit this host states.
+        merged = (body.get("merged") is True or bool(body.get("merged_at"))
+                  or str(body.get("state") or "").lower() == "merged")
         return ifc.PrView(
             repo=self.repo, number=number,
             head_ref=((body.get("head") or {}).get("ref")) or "",
@@ -721,9 +736,9 @@ class GitHubHost(RestHost):
             base_ref=((body.get("base") or {}).get("ref")) or "",
             base_sha=((body.get("base") or {}).get("sha")) or "",
             author_id=self._account(body.get("user")).id,
-            state=str(body.get("state") or ""),
+            state="merged" if merged else str(body.get("state") or ""),
             mergeable=None if mergeable is None else bool(mergeable),
-            merge_sha=body.get("merge_commit_sha"),
+            merge_sha=body.get("merge_commit_sha") if merged else None,
             approvals=tuple(approved),
             checks=())
 
@@ -847,6 +862,10 @@ class GitHubHost(RestHost):
             if slug != mine:
                 continue
             when = str(one.get("started_at") or one.get("completed_at") or "")
+            if not when:
+                _refuse("lookup_by_key", ifc.ADAPTER_UNKNOWN,
+                        "a %s run at %s states no time, so which is latest "
+                        "cannot be told" % (CHECK_NAME, head[:12]))
             rank = (when, int(one.get("id") or 0))
             if latest is None or rank > latest[0]:
                 latest = (rank, one)
