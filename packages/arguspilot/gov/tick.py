@@ -75,7 +75,7 @@ CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
                    "seats", "lock", "fake_host", "fake_tracker",
                    "heartbeat_ticket", "retry", "host_ttl_seconds",
                    "backups", "backup_interval_seconds", "wal_ceiling_bytes",
-                   "wal_read_bound_seconds")
+                   "wal_read_bound_seconds", "project")
 ERROR_ALREADY_EXISTS = 183
 MARKER_KEYS = ("sid", "log", "trace")
 #: A marker that cannot be read is paged after this many ticks (Z1).
@@ -162,6 +162,8 @@ class TickReport:
     asks: dict = field(default_factory=dict)
     pages: list = field(default_factory=list)
     incidents: dict = field(default_factory=dict)
+    turns: dict = field(default_factory=dict)
+    closure_drift: dict = field(default_factory=dict)
     conditions: list = field(default_factory=list)
     #: Every page's condition opened this tick: `clear_conditions` must keep it,
     #: or the next tick re-opens it at the next occurrence and a live condition
@@ -178,7 +180,7 @@ class TickReport:
         return {name: getattr(self, name) for name in
                 ("at", "tick", "adapters", "release", "schema", "env", "spool",
                  "hold", "cap", "backup", "wal", "dispatch", "sweep",
-                 "sessions", "pages", "incidents", "conditions", "drain",
+                 "sessions", "pages", "incidents", "turns", "closure_drift", "conditions", "drain",
                  "moved_aside", "named", "heartbeat", "asks", "elapsed_ns",
                  "refused")}
 
@@ -270,6 +272,7 @@ class Governor:
         self._raw_code_host = self.adapters.code_host
         self.host = self.adapters.session_host
         self._wire_seats()
+        self._wire_checks()
 
     def _wire_seats(self):
         """S7a-C's seat table, when this config carries one (P5 into P2).
@@ -293,6 +296,26 @@ class Governor:
             raise GovRefused("start", getattr(exc, "code", None)
                              or ifc.SCHEMA_REFUSED,
                              "the seat table cannot be read: %s: %s"
+                             % (type(exc).__name__, str(exc)[:400])) from None
+
+    def _wire_checks(self):
+        """WIRE-A: the checks the plan says the governor enforces (CFG-1 project).
+
+        The configuration names the project (`project`); with one, `gov/wiring.py`
+        registers the plan seam and the tick reads the board, the settings and the
+        anchor through it. Without one the governor wires none of them and says so
+        in its report — a check nobody's config asked for is not silently skipped.
+        """
+        if self.config.get("project") is None:
+            return None
+        try:
+            import wiring as wiring_module
+            return wiring_module.install(self)
+        except Exception as exc:               # noqa: BLE001 - one typed refusal
+            self.lock.release()
+            raise GovRefused("start", getattr(exc, "code", None)
+                             or ifc.SCHEMA_REFUSED,
+                             "the project's checks cannot be wired: %s: %s"
                              % (type(exc).__name__, str(exc)[:400])) from None
 
     # -- the pieces --------------------------------------------------------
@@ -375,6 +398,11 @@ class Governor:
             else None
 
     def close(self):
+        try:
+            import wiring as wiring_module
+            wiring_module.uninstall(self)
+        except Exception:                      # noqa: BLE001 - closing anyway
+            pass
         fake = getattr(self.host, "fake", None)
         if fake is not None:
             try:
@@ -451,6 +479,8 @@ class Governor:
         report.cap = self._cap()
         report.incidents = self._incidents(report)
         report.dispatch = self._dispatch(comparison, report)
+        report.turns = self._turns(report)
+        report.closure_drift = self._closure_drift(report)
         seen.extend(report.dispatch.pop("_conditions", []))
         report.bar = self._bar(report)
         report.sweep = self._sweep()
@@ -565,6 +595,92 @@ class Governor:
     def _dispatch(self, comparison, report):
         import dispatch
         return dispatch.tick(self, report, comparison, at=report.at)
+
+    def _closure_drift(self, report):
+        """WIRE-A: CLO-4 — the board's Done drift, one read, one report."""
+        import dispatch
+        import wiring
+        ok, answer = dispatch._guarded("closure_drift", wiring.closure_drift,
+                                       self, report, at=report.at)
+        if ok:
+            answer = answer or {"state": "not_configured"}
+            for kind in answer.get("new_flags") or ():
+                rows = [one for one in answer.get("rows") or ()
+                        if one.get("kind") == kind]
+                dispatch.page_condition(
+                    self, report, "closure_drift_%s" % kind,
+                    [("project", (answer.get("config") or "")),
+                     ("tickets", ",".join(sorted(str(one.get("ticket"))
+                                                 for one in rows)))],
+                    "The board and the ledger disagree (%s): %s. The governor "
+                    "reports it in the tick that read both (CLO-4)."
+                    % (kind, ", ".join(sorted({str(one.get("ticket"))
+                                               for one in rows}))), report.at)
+            return answer
+        report.named.append(answer.as_dict())
+        return {"state": "refused", "code": answer.code}
+
+    def _turns(self, report):
+        """WIRE-A: the lanes' finished turns, scanned for claims and language.
+
+        AUT-6: an unbacked claim is **counted**, in the record (and in `status`);
+        no page per turn. GOV-2: a turn that ends on a question is a stall the
+        governor resumes in the same session through the queue, with the lane's
+        standing answer, once per turn; after GOV-3's limit the lane is held and
+        paged once.
+        """
+        import dispatch
+        import reasons
+        import wiring
+        ok, answer = dispatch._guarded("turns", wiring.turn_end, self, report,
+                                       at=report.at)
+        if not ok:
+            report.named.append(answer.as_dict())
+            return {"state": "named", "turns": [], "code": answer.code}
+        conn = self._store().connection()
+        for one in answer.get("turns") or ():
+            effect = one.get("effect") if isinstance(one, dict) else None
+            if not isinstance(effect, dict):
+                continue
+            lane = one.get("lane")
+            if effect.get("kind") != "resume":
+                continue
+            streak = self._question_streak(conn, lane)
+            if streak > wiring.GOV3_LIMIT:
+                # GOV-3's limit: the lane is held and paged once, and no
+                # further wake is recorded (a fresh governor reads this from the
+                # ledger, so a restart does not hand it a new count)
+                dispatch.page_condition(
+                    self, report, "turn_question_limit", [("lane", lane)],
+                    "The lane %r has ended %d turns in a row on a question; it "
+                    "is held for the owner (GOV-2, GOV-3)." % (lane, streak),
+                    report.at)
+                continue
+            reasons.record(self._store(), conn, lane, "turn_ended",
+                           effect["reason_id"], effect["text"], at=report.at,
+                           detail="the turn ended on a question")
+        return answer
+
+    @staticmethod
+    def _question_streak(conn, lane):
+        """Consecutive turns of one lane that ended on a question, from the ledger."""
+        import json
+        streak = 0
+        for row in conn.execute(
+                "SELECT payload FROM events WHERE entity_type='turn_check' "
+                "ORDER BY seq DESC LIMIT 200"):
+            try:
+                payload = json.loads(row[0] or "{}")
+            except ValueError:
+                break
+            if not isinstance(payload, dict) or payload.get("lane") != lane:
+                continue
+            kind = (payload.get("effect") or {}).get("kind")
+            if kind == "resume":
+                streak += 1
+                continue
+            break
+        return streak
 
     def _asks(self, report):
         """The open Done asks, each made when it can be (W9); a fault is named."""

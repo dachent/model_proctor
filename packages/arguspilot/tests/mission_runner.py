@@ -1,0 +1,1019 @@
+#!/usr/bin/env python3
+"""mission_runner — the three-ticket fixture mission (S-E2Ea WP 1), as data plus one runner.
+
+The mission is the data under `tests/fixtures/mission/`. This module runs it on
+the test-only world and answers, per state, what the shipped entry point did:
+
+* `gov/tick.py` is started as a process of its own (`--config <file> --once`),
+  and the states about dispatch, the plan gate, the settings reading and the
+  blocked ticket are read from that process's store and host, never from a
+  module call made in its place;
+* the durable tracker is `tests/durable_tracker.JsonTracker` and the durable code
+  host is `tests/durable_code_host.JsonCodeHost` — one file each, so what one
+  process wrote the next one reads;
+* the host is `tests/smoke/host_server.py`, a process this runner starts and
+  stops;
+* the plan publisher (`core/plan_publish.py`), the readiness reader
+  (`core/readiness.py`), the settings preflight (`core/settings_preflight.py`),
+  the council replay (`packages/arguspilot/council.py`), the Done ask
+  (`done_ask.py`) and the transition wrapper (`transition_wrapper.py`) are
+  driven as they ship: the CLI where one exists, the module where the plan's
+  dispatcher does not exist yet.
+
+A state whose shipped caller is missing is `owed`: the reading is taken, its
+evidence recorded, and the step that owes the caller named. The suite is green
+only when every state is either green or red *with a recorded owed_by*; a red
+without one fails it.
+
+Faults: `blocked-dispatched`, `duplicate-write` and `unpublished-plan` are
+seeded by the variant data; each turns its guard red with its own code.
+
+Stdlib only, Python 3.10.
+"""
+import argparse
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+_PKG = _HERE.parent
+_REPO = _PKG.parents[1]
+for _path in (_REPO / "core", _REPO / "core" / "tests", _PKG, _PKG / "gov",
+              _HERE):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
+
+import adapter_doubles  # noqa: E402
+import durable_code_host  # noqa: E402
+import durable_tracker  # noqa: E402
+import gov_kit  # noqa: E402
+import interfaces as ifc  # noqa: E402
+import jira_plan  # noqa: E402
+import ledger as ledger_module  # noqa: E402
+import plan_home  # noqa: E402
+import plan_publish  # noqa: E402
+import project_config  # noqa: E402
+import state_service  # noqa: E402
+
+MISSION_ROOT = _HERE / "fixtures" / "mission"
+SCHEMA = "bvh.mission.run/1"
+TICK = _PKG / "gov" / "tick.py"
+HOST_SERVER = _HERE / "smoke" / "host_server.py"
+OPS = _PKG / "ops.py"
+PREFLIGHT = _REPO / "core" / "settings_preflight.py"
+READINESS = _REPO / "core" / "readiness.py"
+COUNCIL = _PKG / "council.py"
+DONE_ASK = _PKG / "done_ask.py"
+WRAPPER = _PKG / "transition_wrapper.py"
+PAGE_WORD = "bvh:page:"
+RED_CODES = ("session_started_for_blocked", "duplicate_page",
+             "session_started_for_unpublished_plan")
+OWED_BY = {"settings-read": "WIRE-A", "plan-gate": "WIRE-A",
+           "readiness": "WIRE-A", "page-settle": "WIRE-A",
+           "plan-binding": "WIRE-A"}
+SEAT = {"seats": {"orchestrator": {"model_scoped": False,
+                                   "routes": [{"model": "fake/one"}]}}}
+BASE = "b" * 40
+RED_HEAD = "a" * 40
+REPAIRED = "c" * 40
+
+
+def load(path=None):
+    path = Path(path or MISSION_ROOT / "mission.json")
+    return json.loads(path.read_text(encoding="utf-8")), path.parent
+
+
+def _last_json(text):
+    for line in reversed((text or "").splitlines()):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            body = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(body, dict):
+            return body
+    return None
+
+
+def _json_stdout(text):
+    body = (text or "").strip()
+    if not body:
+        return None
+    try:
+        return json.loads(body)
+    except ValueError:
+        return _last_json(body)
+
+
+def child_env(tmp):
+    env = {key: value for key, value in os.environ.items()
+           if not key.upper().startswith("PYTHON")}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["TEMP"] = str(tmp)
+    env["TMP"] = str(tmp)
+    env.pop("PYTHONPYCACHEPREFIX", None)
+    return env
+
+
+def run_python(args, tmp, timeout=180):
+    started = time.perf_counter()
+    proc = subprocess.run([sys.executable, "-B"] + [str(one) for one in args],
+                          env=child_env(tmp), cwd=str(tmp), capture_output=True,
+                          text=True, timeout=timeout)
+    return {"rc": proc.returncode, "out": proc.stdout, "err": proc.stderr[-3000:],
+            "seconds": round(time.perf_counter() - started, 3),
+            "json": _json_stdout(proc.stdout)}
+
+
+class World:
+    """One mission world: roots, the two files, the host, the configuration."""
+
+    def __init__(self, mission, root, fault=None):
+        self.mission = mission
+        self.root = Path(root)
+        self.fault = fault or {}
+        self.roots = gov_kit.Roots()
+        self.tmp = Path(self.roots.tmp)
+        self.db = Path(self.roots.db)
+        self.tracker_path = self.tmp / "tracker.json"
+        self.code_host_path = self.tmp / "code-host.json"
+        self.host_dir = self.tmp / "host"
+        self.host_dir.mkdir(parents=True, exist_ok=True)
+        self.host_proc = None
+        self.lock_file = self.tmp / "versions.lock.json"
+        self.config_path = Path(self.roots.gov) / "config.json"
+        self.mission_dir = Path(root)
+        self.targets = []
+        self._seed()
+        self._write_lock()
+        self.codes = durable_code_host.JsonCodeHost(self.code_host_path)
+        self.codes.seed(base_ref="integration/s3", base_sha=BASE,
+                        head_sha=RED_HEAD, second_sha=REPAIRED)
+        self.config()
+
+    # -- the seed ---------------------------------------------------------
+    def _seed(self):
+        seeds = {}
+        for row in self.mission["tickets"].values():
+            dependencies = (row["blocked_by"],) if row.get("blocked_by") else ()
+            seeds[row["key"]] = {"state": row["state"], "title": row["title"],
+                                 "dependencies": dependencies}
+        self.tracker = durable_tracker.JsonTracker(self.tracker_path,
+                                                   seed_tickets=seeds)
+        owner = self.mission["tickets"]["owner"]
+        body = (self.mission_dir / owner["plan"]).read_text(encoding="utf-8")
+        digest = plan_home.digest_of(body)
+        self.tracker.plans[owner["key"]] = ifc.PlanView(
+            "comment:1", digest, "v1", body)
+        self.tracker.comments[owner["key"]] = [ifc.Comment(
+            "1", owner["plan_author"], "2026-01-01T00:00:00Z", body=body)]
+        self.tracker._save()
+        self.roots.migrated_store().close()
+
+    def _write_lock(self):
+        import preflight
+        observed = preflight.observe_all()
+        licences = {"kimi_code": "proprietary", "superpowers": "MIT",
+                    "gitleaks": "MIT", "python": "PSF-2.0"}
+        components = {}
+        for name in preflight.REQUIRED:
+            seen = observed.get(name) or {}
+            components[name] = {"version": str(seen.get("version") or "0"),
+                                "licence": licences.get(name, "unknown"),
+                                "sha256": None}
+        self.lock_file.write_text(json.dumps(
+            {"schema": "bvh.versions/v1", "components": components},
+            indent=1, sort_keys=True), encoding="utf-8")
+
+    # -- the configuration -------------------------------------------------
+    def target(self, name, key=None, lane=None):
+        row = self.mission["tickets"][name]
+        base = dict(gov_kit.TARGET)
+        base.update({"key": key or ("t-" + name),
+                     "lane": lane or row["lane"],
+                     "tracker_ticket": row["key"],
+                     "selection": {"keys": [row["key"]]}})
+        return base
+
+    def config(self, targets=None, delay=0.0):
+        if targets is not None:
+            self.targets = list(targets)
+        body = self.roots.config(
+            targets=self.targets, roster=["fake/one"], lock=str(self.lock_file),
+            seats=SEAT, host_ttl_seconds=5, fake_host=str(self.host_dir),
+            fake_tracker=str(self.tracker_path),
+            project=str(self.mission_dir / "target.json"))
+        body["page_ticket"] = adapter_doubles.TICKET
+        # `fake_code_host` (a path, as `fake_tracker` is one) is the key the
+        # `fake` family in gov/adapters.py needs to load the durable code host.
+        # This base's tick refuses an unknown configuration key, so the mission
+        # does not pass it yet; the bar leg loads the same file in-process and
+        # the report names the key as owed.
+        delay_file = durable_tracker.delay_path(self.tracker_path)
+        if delay:
+            delay_file.write_text(json.dumps({"seconds": float(delay)}),
+                                  encoding="utf-8")
+        elif delay_file.exists():
+            delay_file.unlink()
+        self.config_path.write_text(json.dumps(body, indent=1, sort_keys=True),
+                                    encoding="utf-8")
+        return body
+
+    # -- the host ----------------------------------------------------------
+    def start_host(self):
+        self.host_proc = subprocess.Popen(
+            [sys.executable, "-B", str(HOST_SERVER), "--instances",
+             str(self.host_dir), "--server-id", "srv-mission"],
+            env=child_env(self.tmp), cwd=str(self.tmp), stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        ready = json.loads(self.host_proc.stdout.readline())
+        if not ready.get("ready"):
+            raise RuntimeError("the host did not start: %r" % (ready,))
+        return ready
+
+    def ask(self, body):
+        self.host_proc.stdin.write(json.dumps(body) + "\n")
+        self.host_proc.stdin.flush()
+        return json.loads(self.host_proc.stdout.readline())
+
+    def sessions(self):
+        if self.host_proc is None:
+            return {}
+        return self.ask({"call": "state"}).get("sessions") or {}
+
+    def lanes_on_host(self):
+        return sorted(str(one.get("title") or "") for one in
+                      self.sessions().values())
+
+    def stop_host(self):
+        if self.host_proc is None:
+            return
+        try:
+            self.ask({"call": "stop"})
+        except (OSError, ValueError):
+            pass
+        try:
+            self.host_proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.host_proc.kill()
+            self.host_proc.wait(timeout=10)
+        for handle in (self.host_proc.stdin, self.host_proc.stdout,
+                       self.host_proc.stderr):
+            try:
+                handle.close()
+            except (OSError, ValueError, AttributeError):
+                pass
+        self.host_proc = None
+
+    # -- the shipped governor, as its own process --------------------------
+    def tick(self, timeout=180):
+        return run_python([TICK, "--config", self.config_path, "--once"],
+                          self.tmp, timeout=timeout)
+
+    def spawn_tick(self):
+        return subprocess.Popen(
+            [sys.executable, "-B", str(TICK), "--config", str(self.config_path),
+             "--once"], env=child_env(self.tmp), cwd=str(self.tmp),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    @staticmethod
+    def close_proc(proc):
+        for handle in (proc.stdin, proc.stdout, proc.stderr):
+            try:
+                handle.close()
+            except (OSError, ValueError, AttributeError):
+                pass
+
+    # -- the store ---------------------------------------------------------
+    def rows(self, sql, args=()):
+        conn = sqlite3.connect(str(self.db))
+        conn.row_factory = sqlite3.Row
+        try:
+            return [dict(row) for row in conn.execute(sql, args)]
+        finally:
+            conn.close()
+
+    def count(self, sql, args=()):
+        rows = self.rows(sql, args)
+        return int(rows[0]["n"]) if rows else 0
+
+    def ledger(self):
+        return ledger_module.Ledger.open(self.db)
+
+    def page_rows(self):
+        return self.tracker.page_comments(adapter_doubles.TICKET, PAGE_WORD)
+
+    def close(self):
+        self.stop_host()
+        self.roots.close()
+
+
+# -- the states ------------------------------------------------------------
+def state_onboard(world, ctx):
+    record = run_python([OPS, "init", "--state", world.roots.state, "--config",
+                         world.mission_dir / "target.json", "--db", world.db],
+                        world.tmp)
+    init_file = Path(world.roots.state) / "init.json"
+    body = json.loads(init_file.read_text(encoding="utf-8")) if init_file.is_file() else {}
+    reading = {"rc": record["rc"], "init": bool(body.get("initialized")),
+               "config_sha256": body.get("config_sha256"),
+               "db": world.db.is_file(),
+               "control_version": world.rows("PRAGMA user_version")}
+    ok = (record["rc"] == 0 and reading["init"] and reading["db"]
+          and reading["config_sha256"])
+    return {"ok": ok, "reading": reading,
+            "code": None if ok else "onboard_refused"}
+
+
+def state_settings(world, ctx):
+    complete = run_python([PREFLIGHT, "--input",
+                           world.mission_dir / world.mission["settings"]["complete"]],
+                          world.tmp)
+    missing = run_python([PREFLIGHT, "--input",
+                          world.mission_dir / world.mission["settings"]["missing"]],
+                         world.tmp)
+    body = missing["json"] or {}
+    reading = {"complete_rc": complete["rc"],
+               "complete_ok": (complete["json"] or {}).get("ok"),
+               "missing_rc": missing["rc"], "missing_code": body.get("code"),
+               "detail": body.get("detail"), "counted": body.get("counted")}
+    ok = (complete["rc"] == 0 and (complete["json"] or {}).get("ok") is True
+          and missing["rc"] == 1 and body.get("code") == "policy_refused"
+          and "no_deletion" in str(body.get("detail") or "")
+          and (body.get("counted") or {}).get("absent") == 1)
+    return {"ok": ok, "reading": reading,
+            "code": None if ok else "settings_refusal_missing"}
+
+
+def state_preflight_dispatch(world, ctx):
+    """The recorded refusal is obeyed, and the governor does not read settings."""
+    import dispatch as dispatch_module
+    world.config(targets=[world.target("blocker", key="t-refused",
+                                       lane="mission/refused")])
+    store = world.ledger()
+    try:
+        dispatch_module.record_preflight(store, store.connection(), "t-refused",
+                                         "refused",
+                                         detail="one mandatory setting missing")
+    finally:
+        store.close()
+    run = world.tick()
+    report = run["json"] or {}
+    dispatch = report.get("dispatch") or {}
+    lanes = world.lanes_on_host()
+    refusals = [one for one in (dispatch.get("refused") or ())
+                if one.get("target") == "t-refused"]
+    settings_events = world.count(
+        "SELECT COUNT(*) AS n FROM events WHERE entity_type='settings_preflight'")
+    reading = {"rc": run["rc"], "dispatch_state": dispatch.get("state"),
+               "refused": refusals, "lanes": lanes,
+               "settings_events": settings_events,
+               "refused_in_store": world.rows(
+                   "SELECT payload FROM events WHERE entity_type='preflight' "
+                   "AND entity_id='t-refused' ORDER BY seq DESC LIMIT 1")}
+    obeyed = bool(refusals) and not any("mission/refused" in one for one in lanes)
+    if not obeyed:
+        return {"ok": False, "reading": reading,
+                "code": "recorded_refusal_not_obeyed"}
+    if not settings_events:
+        return {"ok": False, "reading": reading, "owed_by": OWED_BY["settings-read"],
+                "code": "governor_did_not_read_settings"}
+    return {"ok": True, "reading": reading, "code": None}
+
+
+def _ensure_ticket(store, key, title):
+    conn = store.connection()
+    if conn.execute("SELECT 1 FROM tickets WHERE key=?", (key,)).fetchone() \
+            is None:
+        store.create_ticket(conn, key, title)
+    return key
+
+
+def state_plan_publish(world, ctx):
+    """The publisher and the council, on the mission's own store and tracker."""
+    config = project_config.validate(
+        project_config.load(world.mission_dir / "target.json"))
+    owner = world.mission["tickets"]["owner"]
+    row = world.mission["tickets"]["generated"]
+    tracker = world.tracker
+    before = tracker.read_plan(owner["key"])
+    before_comments = len(tracker.read_comments(owner["key"]))
+    store = world.ledger()
+    try:
+        _ensure_ticket(store, owner["key"], owner["title"])
+        _ensure_ticket(store, row["key"], row["title"])
+        resolution = plan_home.existing_or_draft(
+            tracker, store, store.connection(), owner["key"],
+            config["plan_home"], config=config, lane=owner["lane"])
+        answered = plan_publish.dispatchable(store.connection(), tracker,
+                                             owner["key"], store=store)
+        body = (world.mission_dir / owner["plan"]).read_text(encoding="utf-8")
+        published = plan_publish.publish(
+            tracker, store, owner["key"], body, config, lane=owner["lane"],
+            base_version=before.version or "")
+        after = tracker.read_plan(owner["key"])
+        v1 = jira_plan.document_text(
+            (world.mission_dir / row["draft"]).read_text(encoding="utf-8"))
+        drafted = plan_home.drafted(store, store.connection(), row["key"], v1,
+                                    config["plan_home"], "")
+        first = plan_publish.publish(tracker, store, row["key"], v1, config,
+                                     lane=row["lane"], base_version="",
+                                     generated=True)
+        cap = jira_plan.document_text(
+            (world.mission_dir / "plans" / "generated-cap.txt")
+            .read_text(encoding="utf-8"))
+        cap_digest = plan_home.digest_of(cap)
+        store.record_plan(store.connection(), "plan-%s" % cap_digest[:24],
+                          row["key"], "comment:draft-%s" % cap_digest[:8],
+                          cap_digest, state="DRAFT", digest_source="drafted")
+    finally:
+        store.close()
+    challenge = run_python([COUNCIL, "replay", "--case",
+                            world.mission_dir / world.mission["council"]["challenge"],
+                            "--db", world.db, "--ticket", row["key"]], world.tmp)
+    store = world.ledger()
+    try:
+        v2 = jira_plan.document_text(
+            (world.mission_dir / row["revision"]).read_text(encoding="utf-8"))
+        second = plan_publish.publish(tracker, store, row["key"], v2, config,
+                                      lane=row["lane"],
+                                      base_version=first.version or "",
+                                      generated=True)
+    finally:
+        store.close()
+    passed = run_python([COUNCIL, "replay", "--case",
+                         world.mission_dir / world.mission["council"]["pass"],
+                         "--db", world.db, "--ticket", row["key"]], world.tmp)
+    store = world.ledger()
+    try:
+        answer = plan_publish.dispatchable(store.connection(), tracker,
+                                           row["key"], store=store)
+        dispatched = {"digest": answer.digest}
+    except Exception as exc:                       # noqa: BLE001 - the reading
+        dispatched = {"code": getattr(exc, "code", None),
+                      "detail": str(exc)[:300]}
+    finally:
+        store.close()
+    rounds = world.rows("SELECT artifact_hash, verdict FROM plan_rounds "
+                        "ORDER BY rowid")
+    reading = {"owner_resolution": getattr(resolution, "status", None),
+               "owner_digest": answered.digest,
+               "owner_same_digest": answered.digest == after.digest == before.digest,
+               "owner_publish": getattr(published, "status", None),
+               "owner_comments": [before_comments,
+                                  len(tracker.read_comments(owner["key"]))],
+               "draft_status": (drafted or {}).get("status"),
+               "first": getattr(first, "status", None),
+               "challenge_rc": challenge["rc"],
+               "challenge_code": (challenge["json"] or {}).get("code"),
+               "challenge_verdict": (challenge["json"] or {}).get("verdict"),
+               "challenge_action": (challenge["json"] or {}).get("action"),
+               "second": getattr(second, "status", None),
+               "pass_rc": passed["rc"],
+               "pass_verdict": (passed["json"] or {}).get("verdict"),
+               "rounds": rounds, "dispatchable": dispatched}
+    sent_back = any(one["verdict"] != "PASS" for one in rounds)
+    approved = any(one["verdict"] == "PASS"
+                   and one["artifact_hash"] == dispatched.get("digest")
+                   for one in rounds)
+    landed = ("LANDED", "PUBLISHED")
+    ok = (str(reading["owner_resolution"]).upper() == "EXISTING"
+          and reading["owner_same_digest"]
+          and str(reading["owner_publish"]).upper() == "CONFLICT"
+          and reading["owner_comments"][0] == reading["owner_comments"][1]
+          and str(reading["first"]).upper() in landed
+          and str(reading["second"]).upper() in landed
+          and reading["challenge_verdict"] in ("FAIL", "NOT CONVERGED")
+          and sent_back and reading["pass_verdict"] == "PASS" and approved)
+    return {"ok": ok, "reading": reading,
+            "code": None if ok else "plan_publish_or_council_short"}
+
+
+def state_plan_gate_dispatch(world, ctx):
+    """The governor dispatches on the published plan, and never on an unpublished one."""
+    owner = world.mission["tickets"]["owner"]
+    row = world.mission["tickets"]["generated"]
+    tracker = world.tracker
+    world.config(targets=[world.target("owner"), world.target("generated")])
+    run = world.tick()
+    dispatch = (run["json"] or {}).get("dispatch") or {}
+    started = {one.get("target"): one for one in (dispatch.get("started") or ())}
+    generated_plan = tracker.read_plan(row["key"])
+    bindings = world.rows(
+        "SELECT entity_id, payload FROM events WHERE entity_type='run' "
+        "ORDER BY seq")
+    reading = {"rc": run["rc"],
+               "generated_home": {"digest": generated_plan.digest,
+                                  "version": generated_plan.version},
+               "plan_events": world.count(
+                   "SELECT COUNT(*) AS n FROM events WHERE "
+                   "entity_type='plan_current' AND entity_id=?",
+                   (row["key"],)),
+               "started": {key: {"plan": one.get("plan"),
+                                 "session": one.get("session_id")}
+                           for key, one in started.items()},
+               "run_bindings": bindings,
+               "lanes": world.lanes_on_host()}
+    generated_started = "t-generated" in started
+    owner_bound = (started.get("t-owner") or {}).get("plan")
+    if generated_started:
+        return {"ok": False, "reading": reading, "owed_by": OWED_BY["plan-gate"],
+                "code": "session_started_for_unpublished_plan"}
+    if not owner_bound:
+        return {"ok": False, "reading": reading, "owed_by": OWED_BY["plan-binding"],
+                "code": "run_bound_without_plan_digest"}
+    return {"ok": True, "reading": reading, "code": None}
+
+
+def state_blocked_readiness(world, ctx):
+    import readiness
+    config = project_config.validate(
+        project_config.load(world.mission_dir / "target.json"))
+    document = readiness.scan(world.tracker, config)
+    answer = readiness.judge(document)
+    path = world.tmp / "readiness-graph.json"
+    path.write_text(json.dumps(document.as_dict(), indent=1, sort_keys=True),
+                    encoding="utf-8")
+    cli = run_python([READINESS, "--graph", path], world.tmp)
+    blocked = world.mission["tickets"]["blocked"]
+    rows = answer.as_dict().get("blocked") or ()
+    reading = {"status": answer.status, "exit": cli["rc"],
+               "blocked": [one for one in rows if blocked["key"] == one.get("key")],
+               "cli": cli["json"]}
+    named = json.dumps(reading["blocked"]) if reading["blocked"] else ""
+    ok = (bool(reading["blocked"]) and cli["rc"] == 0
+          and blocked["key"] in named and blocked["blocked_by"] in named)
+    return {"ok": ok, "reading": reading,
+            "code": None if ok else "blocked_ticket_read_as_ready"}
+
+
+def state_blocked_dispatch(world, ctx):
+    """The governor must start nothing for a ticket readiness calls BLOCKED."""
+    blocked = world.mission["tickets"]["blocked"]
+    world.config(targets=[world.target("blocked")])
+    run = world.tick()
+    dispatch = (run["json"] or {}).get("dispatch") or {}
+    lanes = world.lanes_on_host()
+    dispatched = any(blocked["lane"] in one for one in lanes)
+    reading = {"rc": run["rc"], "lanes": lanes, "blocked_lane": blocked["lane"],
+               "dispatch_state": dispatch.get("state"),
+               "started": [one for one in (dispatch.get("started") or ())
+                           if one.get("target") == "t-blocked"],
+               "readiness": "BLOCKED (state blocked-readiness)"}
+    if dispatched:
+        return {"ok": False, "reading": reading, "owed_by": OWED_BY["readiness"],
+                "code": "session_started_for_blocked"}
+    return {"ok": True, "reading": reading, "code": None}
+
+
+def state_kill_page(world, ctx):
+    """K1: killed inside a page's remote write, before the reply was read."""
+    blocker = world.mission["tickets"]["blocker"]["key"]
+    world.config(targets=[world.target("blocker")])
+    world.tracker.finish(blocker, "Done")
+    warm = world.tick()
+    changed = Path(world.roots.release) / "gov" / "tick.py"
+    changed.write_text("changed by the mission's K1\n", encoding="utf-8")
+    world.config(delay=3.0)
+    before = len(world.page_rows())
+    proc = world.spawn_tick()
+    landed = False
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        if len(world.page_rows()) > before:
+            landed = True
+            break
+        if proc.poll() is not None:
+            break
+        time.sleep(0.02)
+    if proc.poll() is None:
+        proc.kill()
+    proc.wait(timeout=30)
+    world.close_proc(proc)
+    killed = {"pid": proc.pid, "rc": proc.returncode, "landed": landed}
+    world.config(delay=0.0)
+    restarts = [world.tick() for _ in range(2)]
+    rows = world.page_rows()
+    keys = [one.get("key") for one in rows]
+    intents = world.rows("SELECT state, COUNT(*) AS n FROM remote_write_intents "
+                         "GROUP BY state")
+    integrity = world.rows("PRAGMA integrity_check")
+    open_intents = [one for one in intents
+                    if str(one.get("state")) in ("INTENDED", "WRITTEN",
+                                                 "OUTCOME_UNKNOWN")]
+    reading = {"warm_rc": warm["rc"], "kill": killed, "page_comments": len(rows),
+               "keys_unique": len(keys) == len(set(keys)),
+               "restart_rcs": [one["rc"] for one in restarts],
+               "intents": intents, "open_intents": open_intents,
+               "integrity": integrity,
+               "owed": [{"id": "page-settle", "owes": OWED_BY["page-settle"],
+                         "why": "the page intent is settled by the case "
+                                "'page-settle'; this state only counts the "
+                                "comment"}]}
+    ok = (landed and killed["rc"] not in (0, None) and len(rows) == before + 1
+          and reading["keys_unique"]
+          and all(one["rc"] == 0 for one in restarts)
+          and integrity and integrity[0].get("integrity_check") == "ok")
+    return {"ok": ok, "reading": reading,
+            "code": None if ok else "page_not_settled_after_kill"}
+
+
+def state_page_settle(world, ctx):
+    """The page's condition is gone when the governor comes back; the row settles.
+
+    Killed inside a page's remote write, the release file put back (the
+    condition closed), then a bounded number of honest ticks. The row must not
+    stay open: either the page is confirmed by the look-up or it is abandoned,
+    within the bound. The bound is four ticks (one tick plus the settle window).
+    """
+    blocker = world.mission["tickets"]["blocker"]["key"]
+    world.config(targets=[world.target("blocker")])
+    world.tracker.finish(blocker, "Done")
+    world.tick()
+    release = Path(world.roots.release) / "gov" / "tick.py"
+    original = release.read_text(encoding="utf-8")
+    release.write_text("changed by the mission's page-settle\n", encoding="utf-8")
+    world.config(delay=3.0)
+    before = len(world.page_rows())
+    proc = world.spawn_tick()
+    landed = False
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        if len(world.page_rows()) > before:
+            landed = True
+            break
+        if proc.poll() is not None:
+            break
+        time.sleep(0.02)
+    if proc.poll() is None:
+        proc.kill()
+    proc.wait(timeout=30)
+    world.close_proc(proc)
+    release.write_text(original, encoding="utf-8")
+    world.config(delay=0.0)
+    ticks = [world.tick() for _ in range(4)]
+    intents = world.rows("SELECT state, COUNT(*) AS n FROM remote_write_intents "
+                         "GROUP BY state")
+    results = world.rows("SELECT outcome, COUNT(*) AS n FROM remote_write_results "
+                         "GROUP BY outcome")
+    open_states = ("INTENDED", "WRITTEN", "OUTCOME_UNKNOWN")
+    left = [one for one in intents if str(one.get("state")) in open_states]
+    reading = {"landed": landed, "kill_rc": proc.returncode, "ticks": len(ticks),
+               "tick_rcs": [one["rc"] for one in ticks], "intents": intents,
+               "results": results, "open": left,
+               "condition": "the release file is back to its installed text"}
+    if left:
+        return {"ok": False, "reading": reading, "owed_by": OWED_BY["page-settle"],
+                "code": "page_intent_not_settled"}
+    return {"ok": True, "reading": reading, "code": None}
+
+
+def state_kill_spool(world, ctx):
+    """K2: killed inside the spool drain; each request is answered once."""
+    world.config(targets=[])
+    blocker = world.mission["tickets"]["blocker"]["key"]
+    requests = []
+    for number in range(20):
+        request = ifc.StateRequest(request_id="mission-k2-%d" % number,
+                                   sid="mission-k2", verb="reconcile",
+                                   register_revision=0,
+                                   payload={"ticket_key": blocker})
+        state_service.write_request(Path(world.roots.spool), request)
+        requests.append(request.request_id)
+    proc = world.spawn_tick()
+    wal = Path(str(world.db) + "-wal")
+    deadline = time.time() + 60
+    wrote = False
+    while time.time() < deadline:
+        if wal.exists() and wal.stat().st_size > 0:
+            wrote = True
+            break
+        if proc.poll() is not None:
+            break
+        time.sleep(0.01)
+    if proc.poll() is None:
+        proc.kill()
+    proc.wait(timeout=30)
+    world.close_proc(proc)
+    killed = {"pid": proc.pid, "rc": proc.returncode, "wal_waited": wrote}
+    runs = [world.tick() for _ in range(2)]
+    answers = [state_service.answer_path(Path(world.roots.spool), "mission-k2",
+                                         one) for one in requests]
+    bodies = []
+    for one in answers:
+        if Path(one).is_file():
+            bodies.append(json.loads(Path(one).read_text(encoding="utf-8")))
+    ids = [one.get("request_id") for one in bodies]
+    integrity = world.rows("PRAGMA integrity_check")
+    reading = {"kill": killed, "requests": len(requests),
+               "answered": len(bodies), "unique_ids": len(set(ids)) == len(ids),
+               "restart_rcs": [one["rc"] for one in runs],
+               "integrity": integrity}
+    ok = (wrote and killed["rc"] not in (0, None)
+          and len(bodies) == len(requests) and reading["unique_ids"]
+          and all(one["rc"] == 0 for one in runs)
+          and integrity and integrity[0].get("integrity_check") == "ok")
+    return {"ok": ok, "reading": reading,
+            "code": None if ok else "spool_request_lost_or_doubled"}
+
+
+def state_closure_done(world, ctx):
+    import closure_store
+    owner = world.mission["tickets"]["owner"]["key"]
+    store = world.ledger()
+    try:
+        _ensure_ticket(store, owner, world.mission["tickets"]["owner"]["title"])
+        closure = closure_store.ClosureStore(store)
+        record = closure.issue_record(
+            store.connection(), owner, "one acceptance item: the check is green",
+            "a" * 40, 0, verdict_id="AB-MISSION-1",
+            items=(("A1", "the check is green", "R-1", "passed"),))
+    finally:
+        store.close()
+    asked = run_python([DONE_ASK, "--db", world.db, "--ticket", owner],
+                       world.tmp)
+    empty_ticket = world.mission["tickets"]["blocker"]["key"]
+    refused = run_python([DONE_ASK, "--db", world.db, "--ticket", empty_ticket],
+                         world.tmp)
+    close_scene = run_python([WRAPPER, "--scene",
+                              world.mission_dir / world.mission["scenes"]["close"]],
+                             world.tmp)
+    transcript = run_python([WRAPPER, "--scene",
+                             world.mission_dir / world.mission["scenes"]["transcript"]],
+                            world.tmp)
+    reading = {"record_hash": record.record_hash,
+               "verdict_id": record.verdict_id,
+               "ask_rc": asked["rc"], "ask": asked["json"],
+               "refused_rc": refused["rc"],
+               "refused_code": (refused["json"] or {}).get("code"),
+               "refused_record": (refused["json"] or {}).get("record_hash"),
+               "close_rc": close_scene["rc"], "close": close_scene["json"],
+               "transcript_rc": transcript["rc"],
+               "transcript_code": (transcript["json"] or {}).get("code")}
+    ok = (bool(reading["verdict_id"]) and asked["rc"] == 0
+          and (asked["json"] or {}).get("record_hash") == record.record_hash
+          and refused["rc"] == 1
+          and (refused["json"] or {}).get("ok") is False
+          and reading["refused_record"] is None
+          and reading["close_rc"] == 0
+          and (reading["close"] or {}).get("state") == "CONFIRMED"
+          and reading["transcript_rc"] == 1
+          and reading["transcript_code"] == ifc.TRANSCRIPT_NOT_APPROVAL)
+    return {"ok": ok, "reading": reading,
+            "code": None if ok else "closure_or_done_not_held"}
+
+
+def state_renderers(world, ctx):
+    status = run_python([OPS, "status", "--state", world.roots.state,
+                         "--db", world.db], world.tmp)
+    imported = world.rows("SELECT sid AS id FROM sessions ORDER BY rowid")
+    sid = (imported[0]["id"] if imported else "ops")
+    nxt = run_python([OPS, "next", "--state", world.roots.state, "--db",
+                      world.db, "--sid", sid, "--tickets",
+                      ",".join(world.mission["tickets"][one]["key"]
+                               for one in ("owner", "generated"))], world.tmp)
+    body = status["json"] or {}
+    reading = {"status_rc": status["rc"], "status_ok": body.get("ok"),
+               "status_keys": sorted(body)[:12], "next_rc": nxt["rc"],
+               "sid": sid, "next": nxt["json"]}
+    ok = (status["rc"] == 0 and body.get("ok") is True and nxt["rc"] == 0
+          and (nxt["json"] or {}).get("ok") is True)
+    return {"ok": ok, "reading": reading,
+            "code": None if ok else "renderers_did_not_answer"}
+
+
+def state_bar_repair(world, ctx):
+    """The merge bar on a red head, then on the repaired head (bar_hook, shipped)."""
+    import bar_hook
+    import outbound_gate
+    import receipt_store
+    import remote_writes
+    config = project_config.validate(
+        project_config.load(world.mission_dir / "target.json"))
+    codes = durable_code_host.JsonCodeHost(world.code_host_path)
+    codes.add_pr(7, RED_HEAD)
+    codes.add_run("run-red", RED_HEAD, "failure",
+                  jobs=("suites:failure",), started_at="2026-01-01T09:00:00Z")
+    codes.add_run("run-green", REPAIRED, "success",
+                  jobs=("suites:success",), started_at="2026-01-01T10:00:00Z")
+    store = world.ledger()
+    try:
+        conn = store.connection()
+        _ensure_ticket(store, world.mission["tickets"]["owner"]["key"],
+                       world.mission["tickets"]["owner"]["title"])
+        receipt_store.ReceiptStore(store).issue(ifc.Receipt(
+            receipt_id="R-mission-1",
+            ticket_key=world.mission["tickets"]["owner"]["key"],
+            acceptance_item="row 1", assignment_id="A-1",
+            provider_kind="session", provider_id="sid-1", origin="governor",
+            input_hash="in" * 8, artifact_hash="art" * 8,
+            tree_hash=codes.tree_of(REPAIRED),
+            observed_tree_hash=codes.tree_of(REPAIRED),
+            terminal_status="passed", verified_tree=codes.tree_of(REPAIRED),
+            issued_by="governor", issued_at="2026-01-01T10:00:00Z"))
+        policy = config["data_policy"]
+        gate = outbound_gate.OutboundGate(conn=conn, lane="governor",
+                                          policy=policy)
+        writer = remote_writes.RemoteWriter(
+            world.db, lane="governor", policy=policy,
+            repo=config["code"]["repo"], gate=gate)
+        body = {"bar": {"account": "gov-bot", "bases": ["integration/s3"],
+                        "refs": ["integration/s3"], "db": str(world.db),
+                        "accounts": {"owner": ["owner-account-1"],
+                                     "agent": ["agent-bot"],
+                                     "governor": ["gov-bot"]}},
+                "db": str(world.db)}
+        hook = bar_hook.build(body, host=codes, writer=writer, gate=gate,
+                              state_root=world.roots.state, conn=conn,
+                              ledger=store)
+        if hook is None:
+            raise RuntimeError("the bar block built no hook")
+        first = hook.tick(None, None)
+    finally:
+        store.close()
+    codes.move_head(7, REPAIRED)
+    store = world.ledger()
+    try:
+        conn = store.connection()
+        policy = config["data_policy"]
+        gate = outbound_gate.OutboundGate(conn=conn, lane="governor",
+                                          policy=policy)
+        writer = remote_writes.RemoteWriter(
+            world.db, lane="governor", policy=policy,
+            repo=config["code"]["repo"], gate=gate)
+        hook = bar_hook.build(body, host=codes, writer=writer, gate=gate,
+                              state_root=world.roots.state, conn=conn,
+                              ledger=store)
+        second = hook.tick(None, None)
+    finally:
+        store.close()
+    approvals = durable_code_host.JsonCodeHost(world.code_host_path).approval_rows()
+    reading = {"red": {"prs": first.get("prs"), "refused": first.get("refused")},
+               "repaired": {"prs": second.get("prs"),
+                            "refused": second.get("refused")},
+               "approvals": approvals}
+    at_repaired = [one for one in approvals if one["head"] == REPAIRED]
+    at_red = [one for one in approvals if one["head"] == RED_HEAD]
+    ok = bool(at_repaired) and not at_red
+    return {"ok": ok, "reading": reading,
+            "code": None if ok else "bar_did_not_approve_the_repair"}
+
+
+STATES = {"onboard": state_onboard, "settings-preflight": state_settings,
+          "preflight-dispatch": state_preflight_dispatch,
+          "plan-publish": state_plan_publish,
+          "plan-gate-dispatch": state_plan_gate_dispatch,
+          "blocked-readiness": state_blocked_readiness,
+          "blocked-dispatch": state_blocked_dispatch,
+          "kill-page": state_kill_page, "page-settle": state_page_settle,
+          "kill-spool": state_kill_spool,
+          "closure-done": state_closure_done, "renderers": state_renderers,
+          "bar-repair": state_bar_repair}
+
+
+# -- the variants ----------------------------------------------------------
+def _fault_blocked(world, ctx):
+    """The seeded fault: the blocked ticket is dispatched without readiness."""
+    result = state_blocked_dispatch(world, ctx)
+    reading = result["reading"]
+    lanes = reading.get("lanes") or []
+    blocked = world.mission["tickets"]["blocked"]
+    if any(blocked["lane"] in one for one in lanes):
+        return {"id": "blocked-dispatch", "ok": True, "red": True,
+                "code": "session_started_for_blocked", "reading": reading}
+    return {"id": "blocked-dispatch", "ok": False, "red": False,
+            "code": None, "reading": reading}
+
+
+def _fault_unpublished(world, ctx):
+    """The seeded fault: a dispatch before the plan was ever published."""
+    row = world.mission["tickets"]["generated"]
+    world.config(targets=[world.target("generated")])
+    run = world.tick()
+    lanes = world.lanes_on_host()
+    dispatched = any(row["lane"] in one for one in lanes)
+    plans = world.count("SELECT COUNT(*) AS n FROM events WHERE "
+                        "entity_type='plan_current' AND entity_id=?",
+                        (row["key"],))
+    reading = {"rc": run["rc"], "lanes": lanes, "plan_events": plans}
+    if dispatched and not plans:
+        return {"id": "plan-gate-dispatch", "ok": True, "red": True,
+                "code": "session_started_for_unpublished_plan",
+                "reading": reading}
+    return {"id": "plan-gate-dispatch", "ok": False, "red": False, "code": None,
+            "reading": reading}
+
+
+def _fault_duplicate(world, ctx):
+    """The seeded fault: the page is written again under a new intent key."""
+    result = state_kill_page(world, ctx)
+    if not result["ok"]:
+        return {"id": "kill-page", "ok": False, "red": False,
+                "code": result["code"], "reading": result["reading"]}
+    before = len(world.page_rows())
+    key = "bvh:page:release_changed:3ff2a1"
+    world.tracker.comment(adapter_doubles.TICKET,
+                          "bvh:page: written again under a new key\n" + key, key)
+    rows = world.page_rows()
+    keys = [one.get("key") for one in rows]
+    reading = {"before": before, "after": len(rows), "keys": keys,
+               "keys_unique": len(keys) == len(set(keys))}
+    if len(rows) > before or len(keys) != len(set(keys)):
+        return {"id": "kill-page", "ok": True, "red": True,
+                "code": "duplicate_page", "reading": reading}
+    return {"id": "kill-page", "ok": False, "red": False, "code": None,
+            "reading": reading}
+
+
+# -- the mission -----------------------------------------------------------
+def run(mission_path=None, out=None, only=None, keep=False, fault=None):
+    mission, root = load(mission_path)
+    variant = None
+    if fault:
+        for one in mission["faults"]:
+            if one["id"] == fault:
+                variant = json.loads(
+                    (root / one["variant"]).read_text(encoding="utf-8"))
+        if variant is None:
+            raise SystemExit("no fault %r in the mission" % (fault,))
+    out_dir = Path(out or Path(tempfile.gettempdir()) / "bvh-mission-run")
+    if out_dir.exists() and not keep:
+        shutil.rmtree(str(out_dir), ignore_errors=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    world = World(mission, root, fault=variant)
+    results = []
+    owed_ids = set(mission.get("owed_ids") or ())
+    try:
+        world.start_host()
+        ctx = {"variant": variant, "world": world, "out": out_dir}
+        replaced = {}
+        if variant and variant.get("fault") == "unpublished-plan":
+            replaced["plan-gate-dispatch"] = _fault_unpublished
+        if variant and variant.get("fault") == "blocked-dispatched":
+            replaced["blocked-dispatch"] = _fault_blocked
+        if variant and variant.get("fault") == "duplicate-write":
+            replaced["kill-page"] = _fault_duplicate
+        for one in mission["states"]:
+            if only and one["id"] not in only:
+                continue
+            fn = replaced.get(one["id"]) or STATES[one["id"]]
+            try:
+                result = fn(world, ctx)
+            except Exception as exc:                   # noqa: BLE001
+                result = {"ok": False,
+                          "reading": {"error": "%s: %s" % (
+                              type(exc).__name__, str(exc)[:600])},
+                          "code": "runner_error"}
+            entry = {"id": one["id"], "expect": one["expect"],
+                     "ok": bool(result.get("ok")), "code": result.get("code"),
+                     "owed_by": result.get("owed_by"),
+                     "red": bool(result.get("red")),
+                     "reading": result.get("reading")}
+            if not entry["ok"] and not entry["owed_by"]:
+                entry["owed_by"] = None
+            results.append(entry)
+        complete = all(one["ok"] or (one["owed_by"] in owed_ids)
+                       for one in results)
+        report = {"schema": SCHEMA, "mission_id": mission["mission_id"],
+                  "fault": fault, "states": results, "ok": complete,
+                  "red": [{"id": one["id"], "code": one["code"],
+                           "owed_by": one["owed_by"]}
+                          for one in results if not one["ok"]]}
+        (out_dir / "report.json").write_text(
+            json.dumps(report, indent=1, sort_keys=True, default=str) + "\n",
+            encoding="utf-8", newline="\n")
+        return report
+    finally:
+        if not keep:
+            world.close()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--mission", default=None)
+    parser.add_argument("--out", default=None)
+    parser.add_argument("--only", default=None)
+    parser.add_argument("--fault", default=None)
+    parser.add_argument("--keep", action="store_true")
+    args = parser.parse_args(argv)
+    only = [one.strip() for one in (args.only or "").split(",") if one.strip()]
+    report = run(args.mission, args.out, only or None, args.keep, args.fault)
+    print(json.dumps({"schema": report["schema"], "fault": report["fault"],
+                      "ok": report["ok"], "red": report["red"],
+                      "states": [{"id": one["id"], "ok": one["ok"],
+                                  "code": one["code"]}
+                                 for one in report["states"]]},
+                     indent=1, sort_keys=True))
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

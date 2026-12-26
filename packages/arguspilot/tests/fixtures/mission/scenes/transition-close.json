@@ -1,0 +1,17 @@
+{
+  "note": "SYNTHESIZED scene: an owner's whole-line DONE naming the record hash, one write confirmed.",
+  "key": "PROJ-7",
+  "tracker": {
+    "key": "PROJ-7",
+    "state": "INTEGRATE",
+    "comments": [
+      {"id": "1001", "author": {"accountId": "owner-account-1"},
+       "body": "DONE PROJ-7 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+    ]
+  },
+  "owner_account": "owner-account-1",
+  "state": "DONE",
+  "source": "jira:comment:1001",
+  "intent": "bvh:mission-close-1",
+  "record_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+}
