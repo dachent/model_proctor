@@ -52,6 +52,7 @@ for _path in (os.path.join(_REPO, "core"), _HERE):
 import adapters as adapters_module  # noqa: E402
 import cap_meter  # noqa: E402
 import clock  # noqa: E402
+import closing  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import ledger as ledger_module  # noqa: E402
 import lease_store as leases_module  # noqa: E402
@@ -166,6 +167,7 @@ class TickReport:
     sweep: dict = field(default_factory=dict)
     sessions: list = field(default_factory=list)
     asks: dict = field(default_factory=dict)
+    closing: dict = field(default_factory=dict)
     pages: list = field(default_factory=list)
     incidents: dict = field(default_factory=dict)
     turns: dict = field(default_factory=dict)
@@ -191,8 +193,8 @@ class TickReport:
                  "sweep", "figures", "stops",
                  "sessions", "pages", "incidents", "turns",
                  "closure_drift", "planner", "alarm", "conditions", "drain",
-                 "moved_aside", "named", "heartbeat", "asks", "elapsed_ns",
-                 "refused")}
+                 "moved_aside", "named", "heartbeat", "asks", "closing",
+                 "elapsed_ns", "refused")}
 
 
 def _path(config, name, required):
@@ -511,6 +513,7 @@ class Governor:
         report.sweep = self._sweep()
         report.sessions = self._sessions(report)
         report.asks = self._asks(report)
+        report.closing = closing.stage(self, report, at=report.at)
         # J3: everything that writes has written; then the backup, the log's
         # ceiling, the record that names them, the board, and the two beats
         report.backup = self._backup(report)
