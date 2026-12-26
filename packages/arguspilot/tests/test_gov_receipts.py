@@ -484,3 +484,82 @@ class OneTicket(Base):
         self.assertEqual(self.receipts(), [])
         codes = [one["code"] for one in report.receipts["named"]]
         self.assertEqual(codes.count("branch_shared"), 2, report.receipts)
+
+
+def kill_after_observe(roots_tmp):
+    """The child of `test_a_kill_between_observe_and_write`: observe, then die."""
+    roots_tmp = Path(roots_tmp)
+    body = json.loads((roots_tmp / "kill-config.json").read_text(
+        encoding="utf-8"))
+    state, _number = green_platform()
+    family = adapters.Adapters(
+        "receipts-test",
+        durable_tracker.JsonTracker(str(roots_tmp / "tracker.json")),
+        host_for(state), None)
+    governor = tick_module.Governor(body, adapters=family)
+    receipts_module.stage(governor, after_observe=lambda pending: os._exit(9))
+    os._exit(0)
+
+
+class Asked(Base):
+    """Point 5: a spool request supplies nothing, and a kill leaves nothing."""
+
+    def test_a_request_that_carries_a_receipt_supplies_nothing(self):
+        state, number = green_platform()
+        governor = self.governor(state, number)
+        request = ifc.StateRequest(
+            request_id="receipt-1", sid="ops", verb="receipt",
+            register_revision=0,
+            payload={"receipt": {"tree_hash": "tree-head",
+                                 "terminal_status": "passed",
+                                 "ticket_key": TICKET,
+                                 "origin": "governor"}})
+        state_service.write_request(Path(governor.spool), request)
+        report = self.tick(governor)
+        answer = state_service.read_answer(Path(governor.spool), "ops",
+                                           "receipt-1")
+        self.assertFalse(answer.ok, answer)
+        self.assertEqual(answer.code, ifc.REQUEST_INVALID, answer)
+        # the only receipt is the governor's own, and it is its own observation
+        rows = self.receipts()
+        self.assertEqual(len(rows), 1, rows)
+        self.assertEqual(rows[0]["origin"], "code_host_run")
+        self.assertEqual(rows[0]["artifact_hash"],
+                         (report.receipts["issued"] and
+                          [one for one in rows
+                           if one["id"] in report.receipts["issued"]][0]
+                          ["artifact_hash"]), rows)
+
+    def test_a_kill_between_observe_and_write_leaves_no_receipt(self):
+        state, number = green_platform()
+        governor = self.governor(state, number)
+        config_path = self.roots.tmp / "kill-config.json"
+        config_path.write_text(json.dumps(self.config([dict(
+            gov_kit.TARGET, key="t-7", lane=LANE,
+            repo=platform_double.REPO, tracker_ticket=TICKET, base_ref=BASE,
+            selection={"keys": [TICKET]})])), encoding="utf-8")
+        governor.close()                 # the child takes the mutex
+        child = self.roots.tmp / "kill_between.py"
+        child.write_text(
+            "import sys\n"
+            "sys.path.insert(0, %r)\n"
+            "import test_gov_receipts as probe\n"
+            "probe.kill_after_observe(%r)\n"
+            % (str(_HERE), str(self.roots.tmp)), encoding="utf-8")
+        env = {key: value for key, value in os.environ.items()
+               if not key.upper().startswith("PYTHON")}
+        env.update({"TEMP": str(self.roots.tmp), "TMP": str(self.roots.tmp),
+                    "PYTHONPATH": ""})
+        run = subprocess.run([sys.executable, "-B", str(child),
+                              str(self.roots.tmp)],
+                             env=env, cwd=str(self.roots.tmp),
+                             capture_output=True, text=True, timeout=180)
+        self.assertEqual(run.returncode, 9,
+                         "child said: %s %s" % (run.stdout, run.stderr))
+        self.assertEqual(self.receipts(), [])
+        self.assertEqual(gov_kit.events(self.conn, entity_type="receipt"), [])
+        # the next tick, in this process, writes the same receipt once
+        again = self.governor(state, number)
+        second = self.tick(again)
+        self.assertEqual(len(second.receipts["issued"]), 1, second.receipts)
+        self.assertEqual(len(self.receipts()), 1, self.receipts())
