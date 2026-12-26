@@ -11,10 +11,11 @@ The self-check feeds the walker a synthetic module that imports council, so a
 walker that stopped seeing council imports could not pass.
 """
 import ast
+import tempfile
 import unittest
 from pathlib import Path
 
-from _support import PKG
+from _support import PKG, import_package
 
 COUNCIL = {"council"}
 ENTRY_POINTS = [
@@ -40,12 +41,47 @@ def load(path):
         return None
 
 
-def imports(node):
+def package_of(module):
+    """The importer's package path-keys: `bar/cli` is in package `bar`, a
+    top-level module is in the package root (`[]`)."""
+    return [part for part in str(module or "").split("/") if part][:-1]
+
+
+def import_map(node, module=""):
+    """{local name: the module key it stands for}, a relative import resolved.
+
+    The scan's question is what a module *reaches*, and a relative import names a
+    module of the importer's own package: `from . import council` in
+    `dispatch_gate` is `council` (the module the AT forbids), in `bar/cli` it is
+    `bar/council`. A form the resolver cannot place is not silently dropped.
+    """
+    out = {}
     if isinstance(node, ast.Import):
-        return [a.name.split(".")[0] for a in node.names]
-    if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-        return [node.module.split(".")[0]]
-    return []
+        for alias in node.names:
+            out[alias.asname or alias.name.split(".")[0]] = \
+                alias.name.split(".")[0]
+        return out
+    if not isinstance(node, ast.ImportFrom):
+        return out
+    base = package_of(module)
+    if node.level:
+        base = base[:max(len(base) - (node.level - 1), 0)]
+    if node.module:
+        key = "/".join(base + [part for part in node.module.split(".") if part])
+        for alias in node.names:
+            out[alias.asname or alias.name.split(".")[0]] = key
+        return out
+    for alias in node.names:
+        if alias.name == "*":
+            continue
+        out[alias.asname or alias.name] = "/".join(
+            base + [alias.name.split(".")[0]])
+    return out
+
+
+def imports(node, module=""):
+    """The module keys an import reaches, the importer's own path known."""
+    return sorted(set(import_map(node, module).values()))
 
 
 class Graph:
@@ -80,18 +116,14 @@ class Graph:
             if tree is None or fn not in self.funcs_of(mod):
                 continue
             for node in tree.body:
-                found += [(mod, "<module>", name) for name in imports(node)]
+                found += [(mod, "<module>", name) for name in imports(node, mod)]
             body = self.funcs_of(mod)[fn]
             cls = fn.split(".")[0] if "." in fn else None
             imported = {}
             for node in ast.walk(body):
-                for name in imports(node):
+                for name in imports(node, mod):
                     found.append((mod, fn, name))
-                    imported[name] = name
-                if isinstance(node, (ast.Import, ast.ImportFrom)):
-                    for alias in getattr(node, "names", []):
-                        imported[(alias.asname or alias.name).split(".")[0]] = \
-                            alias.name.split(".")[0]
+                imported.update(import_map(node, mod))
             for node in ast.walk(body):
                 if not isinstance(node, ast.Call):
                     continue
@@ -134,7 +166,7 @@ class Approval(unittest.TestCase):
                                   "<unparseable>"))
                 continue
             for node in ast.walk(tree):
-                for name in imports(node):
+                for name in imports(node, module_name(path)):
                     if name in COUNCIL:
                         offenders.append((path.relative_to(PKG).as_posix(),
                                           name))
@@ -176,6 +208,36 @@ class SelfCheck(unittest.TestCase):
         found = [name for _m, _f, name in
                  graph.closure([("synthetic", "gate")])]
         self.assertIn("council", found)
+
+    def test_the_walker_sees_a_relative_council_import(self):
+        """COU-4: `from . import council` is the same reach as `import council`."""
+        self.assertEqual(imports(ast.parse("from . import council\n").body[0],
+                                 "dispatch_gate"), ["council"])
+        self.assertEqual(imports(ast.parse("from .council import verify\n").body[0],
+                                 "dispatch_gate"), ["council"])
+        tree = ast.parse(
+            "def gate(key):\n"
+            "    from . import council\n"
+            "    return council.check_reply(key)\n")
+        graph = Graph({"dispatch_gate": tree})
+        found = [name for _m, _f, name in
+                 graph.closure([("dispatch_gate", "gate")])]
+        self.assertIn("council", found)
+        # the twin: inside a subpackage the same dots name that package's module
+        self.assertEqual(imports(ast.parse("from . import council\n").body[0],
+                                 "bar/cli"), ["bar/council"])
+
+    def test_the_shipped_scan_agrees_on_the_relative_form(self):
+        """The command the bar ships (`bar/cli.py council`) sees the same file."""
+        import_package()
+        import bar.cli as bar_cli
+        with tempfile.TemporaryDirectory(prefix="bvh-cou4-") as scratch:
+            planted = Path(scratch) / "planted.py"
+            planted.write_text("from . import council\n", encoding="utf-8")
+            self.assertEqual(bar_cli.council_imports(scratch),
+                             ["%s: council" % planted])
+            self.assertEqual(imports(ast.parse(planted.read_text(
+                encoding="utf-8")).body[0], "planted"), ["council"])
 
 
 if __name__ == "__main__":

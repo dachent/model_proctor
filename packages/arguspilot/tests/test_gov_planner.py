@@ -12,6 +12,7 @@ one blind reviewer: the rows are the runner's own, as in a live round.
 """
 import json
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -402,6 +403,9 @@ class Kills(Generated):
         self.tick(first)                          # attempt 1: leaves nothing
         folder = Path(self.roots.state) / "planner" / TICKET
         marker = json.loads((folder / "child.json").read_text(encoding="utf-8"))
+        until = time.monotonic() + 60             # its exit is not the start's instant
+        while planner.alive(first, marker) and time.monotonic() < until:
+            time.sleep(0.1)
         self.assertEqual(planner.alive(first, marker), False)
         first.close()                             # the governor that started it ends
         planner._reaped(first, marker)            # and its dead child is collected

@@ -226,9 +226,16 @@ class K2Provider(GovCase):
             "author_kind, verbatim, created_at) VALUES('r-1', 'directive', "
             "'go', ?, 'src-1', 'owner', 1, ?)",
             (hashlib.sha256(b"go").hexdigest(), stamp))
+        # AUT-3: "Directives become register rows, written back to the ticket
+        # before dispatch" (plan line 163; 5.1 #33 "dispatch refused until
+        # ruling written back"), and "a wake is a start" (GOV-6 R21, line 141)
+        # -- so the owner's directive carries its write-back here, as the row a
+        # governor that may wake the lane would have
         self.conn.execute(
             "INSERT INTO directives(id, ruling_id, ticket_key, text, "
-            "created_at) VALUES('d-1', 'r-1', ?, 'go', ?)", (TICKET, stamp))
+            "created_at, written_back_at, written_back_comment_id) "
+            "VALUES('d-1', 'r-1', ?, 'go', ?, ?, 'jira:comment:1')",
+            (TICKET, stamp, stamp))
         self.conn.commit()
         report = self.tick(governor)
         self.assertFalse([row for row in report.dispatch["no_start"]

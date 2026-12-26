@@ -1373,7 +1373,59 @@ class Governor:
         # reads as ENDED and what W5 refuses to wake.
         conn.execute("UPDATE sessions SET state='closed' WHERE sid=?", (sid,))
         conn.commit()
-        return dict(body, state="closed")
+        # STO-4: the custody copy the close took is the transcript this tick
+        # takes over, and the one entry point STO-4 names is run on it here --
+        # before this it was copied and never read
+        return dict(body, state="closed",
+                    scan=self._scan_copy(closed.get("copy") or {}, sid,
+                                         at=stamp))
+
+    def _scan_copy(self, copy, sid, at=None):
+        """STO-4: scan the custody copy of a closed session; a hit blocks its lane.
+
+        `incidents.scan_transcript` opens the incident for the lane the session
+        belonged to, and `outbound_gate.lane_refusal` (which `dispatch` asks
+        before a start and before a wake) then refuses that lane. The incident's
+        own page is the tick's incident step, one per open incident. A copy that
+        cannot be scanned opens the incident too: custody of something that could
+        not be scanned is not allowed either way.
+        """
+        import incidents
+        path = copy.get("path")
+        conn = self._store().connection()
+        row = conn.execute("SELECT lane FROM sessions WHERE sid=?",
+                           (sid,)).fetchone()
+        lane = row["lane"] if row is not None else None
+        if not isinstance(path, str) or not path:
+            return {"state": "not_scanned", "code": ifc.ADAPTER_UNKNOWN,
+                    "detail": "the close named no custody copy to scan"}
+        if not isinstance(lane, str) or not lane.strip():
+            return {"state": "not_scanned", "code": ifc.ARGUMENT_MISSING,
+                    "detail": "the session names no lane, so an incident on it "
+                              "would block none"}
+        folder = os.path.dirname(os.path.abspath(self.db))
+        try:
+            incident = incidents.scan_transcript(
+                folder, path, lane, session=sid, policy=self.page_policy,
+                at=at)
+        except Exception as exc:               # noqa: BLE001 - a named refusal
+            code = getattr(exc, "code", None) or "scan_refused"
+            detail = "%s: %s" % (type(exc).__name__, str(exc)[:400])
+            try:
+                opened = incidents.open_incident(
+                    folder, lane, path, ("scan_refused",), session=sid, at=at)
+                incident_id = opened.get("id")
+            except Exception as again:         # noqa: BLE001 - the store's own
+                return {"state": "refused", "code": code, "detail": detail,
+                        "incident": None,
+                        "store": getattr(again, "code", type(again).__name__)}
+            return {"state": "refused", "code": code, "detail": detail,
+                    "incident": incident_id}
+        if incident is None:
+            return {"state": "clean"}
+        return {"state": "incident",
+                "incident": incident.get("id"),
+                "rules": list(incident.get("rules") or ())}
 
     # -- the loop ----------------------------------------------------------
     def run(self, once=False, sleep=None):
