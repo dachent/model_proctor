@@ -30,6 +30,7 @@ for _path in (CORE, GOV, PKG, _HERE, CORE_TESTS):
 
 import adapter_doubles  # noqa: E402
 import interfaces as ifc  # noqa: E402
+import plan_home  # noqa: E402
 import quota  # noqa: E402
 import state_schema  # noqa: E402
 import tick  # noqa: E402
@@ -69,9 +70,16 @@ PROJECT = {
     "data_policy": {"scan": "secret-engine/v1", "fail_closed": True},
 }
 #: The plan every kit target starts on: the fake tracker's own row for a ticket
-#: (`StrictTracker.plans`), recorded as an owner plan the ledger approves.
-KIT_PLAN = {"locator": "comment:1", "digest": "d", "version": "v1",
-            "author": "acct-owner"}
+#: (`StrictTracker.plans`), recorded as an owner plan the ledger approves. The
+#: text is the row's body and the digest is that text's own: a start's order
+#: reads the text back and refuses a digest the text does not hash to.
+KIT_PLAN_TEXT = ("## Implementation Plan\n"
+                 "Status: APPROVED\n"
+                 "1. Read the fixture.\n"
+                 "2. Answer with a refusal.\n")
+KIT_PLAN = {"locator": "comment:1",
+            "digest": plan_home.digest_of(KIT_PLAN_TEXT), "version": "v1",
+            "author": "acct-owner", "body": KIT_PLAN_TEXT}
 
 
 def _give_room():
@@ -84,6 +92,46 @@ def _give_room():
 
 
 _give_room()
+
+
+def install_lane_workspace(case):
+    """A lane's folder, branch and base in a fixture with no git repository.
+
+    `gov/lane_order.py` reads `lane_workspace.folder_of(governor, lane) ->
+    {path, branch, base_sha}`. The shipped module makes a real worktree and
+    needs a repository, so a fixture that has none installs this stand-in with
+    the same signature and the same answer shape — one folder per lane under the
+    state root, the lane's branch, the base the target names.
+    """
+    if "lane_workspace" in sys.modules:
+        return
+    try:
+        import lane_workspace  # noqa: F401 - shipped: the real one runs
+        return
+    except ImportError:
+        pass
+    import types
+    module = types.ModuleType("lane_workspace")
+
+    def folder_of(governor, lane):
+        path = Path(governor.state) / "lanes" / str(lane).replace("/", "-")
+        path.mkdir(parents=True, exist_ok=True)
+        base = ""
+        for document in getattr(governor, "targets", ()) or ():
+            if isinstance(document, dict) and str(document.get("lane")) == str(lane):
+                base = str(document.get("base_ref") or "")
+        return {"path": str(path), "branch": "step/%s" % (str(lane).strip("/"),),
+                "base_sha": base}
+
+    module.folder_of = folder_of
+    sys.modules["lane_workspace"] = module
+
+    def remove():
+        saved = sys.modules.pop("lane_workspace", None)
+        if saved is not module:              # a later install put another back
+            sys.modules["lane_workspace"] = saved
+
+    case.addCleanup(remove)
 
 
 def force_remove(path):
@@ -260,6 +308,7 @@ class GovCase(unittest.TestCase):
         # takes it back so a tick can run, and the guard's own test sets it again
         self.saved_prefix = sys.pycache_prefix
         sys.pycache_prefix = None
+        install_lane_workspace(self)
         self.roots = Roots(revision=self.REVISION)
         self.conn = self.roots.migrated_store()
         self.addCleanup(self._tidy)
@@ -347,7 +396,8 @@ class GovCase(unittest.TestCase):
             seen.add(ticket)
             tracker.plans[ticket] = ifc.PlanView(KIT_PLAN["locator"],
                                                  KIT_PLAN["digest"],
-                                                 KIT_PLAN["version"])
+                                                 KIT_PLAN["version"],
+                                                 KIT_PLAN["body"])
             done = list(((config.get("project") or {}).get("tracker") or {})
                         .get("statuses", {}).get("done") or ())
             ticket_row = (getattr(tracker, "tickets", {}) or {}).get(ticket)
