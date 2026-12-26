@@ -685,6 +685,33 @@ class Binding(World):
         self.assertEqual(exc.code, ifc.SCHEMA_REFUSED)
         self.assertIn("no accepted hash", exc.detail)
 
+    def test_a_governor_refuses_to_start_on_a_config_changed_after_the_install(self):
+        """The governor's own door is `adapters.read_project` (gov/wiring.py)."""
+        import hashlib
+        import tick
+        roots = gov_kit.Roots()
+        self.addCleanup(roots.close)
+        conn = roots.migrated_store()
+        self.addCleanup(conn.close)
+        accepted = hashlib.sha256(Path(self.project).read_bytes()).hexdigest()
+        body = json.loads(Path(self.project).read_text(encoding="utf-8"))
+        body["verification"]["trusted_commands"] = [["python", "-m", "json.tool"]]
+        Path(self.project).write_text(json.dumps(body), encoding="utf-8")
+        config = roots.config(project=str(self.project),
+                              project_sha256=accepted)
+        import gov
+        gov.register("seats", lambda target, *, models=None, lock=None,
+                     observed=None: {"ok": True, "model": "fake/one",
+                                     "state": "passed", "reason": "the test's",
+                                     "lock": "checked", "observed": True})
+        try:
+            tick.Governor(config)
+        except tick.GovRefused as exc:
+            self.assertEqual(exc.code, ifc.SCHEMA_REFUSED)
+            self.assertIn("not the one accepted", exc.detail)
+        else:
+            self.fail("a governor started on a config changed after onboarding")
+
     def test_the_store_s_init_record_is_the_other_accepted_hash(self):
         import hashlib
         state = self.tmp / "state"

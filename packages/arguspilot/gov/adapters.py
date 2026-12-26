@@ -370,7 +370,9 @@ def _project(config, options):
 def _accepted(config, options, mine):
     """Compare the file's hash with the one that was accepted, or refuse by name."""
     accepted = options.get("project_sha256")
-    where = "the family block's project_sha256"
+    if not (isinstance(accepted, str) and accepted.strip()):
+        accepted = (config or {}).get("project_sha256")
+    where = "the configuration's project_sha256"
     if not isinstance(accepted, str) or not accepted.strip():
         accepted, where = None, "the store's init record"
         state = config.get("state")
