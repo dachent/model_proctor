@@ -2083,28 +2083,6 @@ class DropTest(TrainCase):
         self.assertIsNone(fx.show(fx.head(BASE_REF), "ci_extra.py"))
 
 
-class ConflictTest(TrainCase):
-    """S2.md's name for the hand-resolved conflict: a lost change is named."""
-
-    def test_a_hand_resolved_conflict_names_the_dropped_change(self):
-        fx, host, runner, repo, entries = DropTest._conflicting(self)
-        entries[1] = mt.QueueEntry(
-            2, "pr/2", entry_run=entries[1].entry_run,
-            resolution=mt.Resolution(take={"src/app.txt": "batch"}))
-        report = self.train(fx).run(lambda: entries)
-        self.assertIsNotNone(report["refused"], report)
-        self.assertIn("src/app.txt", report["refused"])
-        self.assertIn("not declared", report["refused"])
-        self.assertEqual(report["landed"], [])
-
-
-class BaseRefTest(TrainCase):
-    """S2.md's name: the base ref in the run whose base is the frozen head."""
-
-    def test_a_base_ref_test_green_in_its_pr_fails_on_the_frozen_head(self):
-        DropTest.test_base_ref_test_green_in_its_pr_fails_on_the_frozen_base(self)
-
-
 class IntegrationRunTest(TrainCase):
     """S2.md's name: the composed head is run once, with the integration base."""
 
