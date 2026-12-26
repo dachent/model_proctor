@@ -69,11 +69,18 @@ def a_green_run(*, head=HEAD, jobs=("suites:success", "pinned:success")):
                        started_at="2026-12-24T10:00:00Z")
 
 
-class Bed(real.RealInputs):
-    """The real store, receipts and config of `test_gov_bar_real`."""
+def bed():
+    """The real store, receipts and config of `test_gov_bar_real`.
 
-    def runTest(self):
-        pass
+    A local subclass, never a module-level one: a TestCase subclass here would
+    have its inherited tests collected a second time under this module.
+    """
+    class Bed(real.RealInputs):
+        def runTest(self):
+            pass
+    made = Bed()
+    made.setUp()
+    return made
 
 
 def host_for(changed=(), *, head=HEAD, base="integration/s2", state="open",
@@ -89,8 +96,7 @@ def host_for(changed=(), *, head=HEAD, base="integration/s2", state="open",
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self.bed = Bed()
-        self.bed.setUp()
+        self.bed = bed()
         self.addCleanup(self.bed._tidy)
         self.pages = []
 
@@ -219,6 +225,59 @@ class MissingJob(unittest.TestCase):
         code, report = self.prepush(REPO)
         self.assertEqual(code, 0, report)
         self.assertTrue(report["ok"], report)
+
+
+class Receipts(Base):
+    """T7-C: the bar counts the governor's lane receipt, not any receipt at the tree."""
+
+    def store(self):
+        import ledger as ledger_module
+        import receipt_store
+        self.bed.conn.execute(
+            "INSERT OR IGNORE INTO tickets(key, title, state, opened_at, "
+            "updated_at) VALUES(?,?,?,?,?)",
+            ("PROJ-1", "a ticket", "CODING", "2026-12-24T00:00:00",
+             "2026-12-24T00:00:00"))
+        self.bed.conn.commit()
+        return receipt_store.ReceiptStore(ledger_module.Ledger(conn=self.bed.conn))
+
+    def receipt(self, acceptance_item, ticket="PROJ-1", tree="tree-head",
+                assignment="landed:" + "a" * 12, provider="code_host_run"):
+        import interfaces as ifc
+        return self.store().issue(ifc.Receipt(
+            receipt_id="R-T7C-%d" % len(acceptance_item),
+            ticket_key=ticket, acceptance_item=acceptance_item,
+            assignment_id=assignment, provider_kind=provider,
+            provider_id="run-1", origin="code_host_run", input_hash="a" * 40,
+            artifact_hash="0" * 64, tree_hash=tree, observed_tree_hash=tree,
+            terminal_status="passed", verified_tree=tree, issued_by="governor",
+            issued_at="2026-12-24T10:00:00Z", usage_state="unknown",
+            usage_id=None))
+
+    def tick_with(self, changed=("docs/ONBOARDING.md",)):
+        host = host_for(changed)
+        return self.answer(self.tick(host)), host
+
+    def test_an_acceptance_test_receipt_at_the_tree_is_not_the_head_s_checks(self):
+        # at_receipts writes AT receipts at the base's landed tree; a lane head
+        # with the same tree must not be approved on one
+        self.receipt("AT-A")
+        one, host = self.tick_with()
+        self.assertIn("receipt_missing", one["codes"], one)
+        self.assertFalse(one["approved"], one)
+        self.assertEqual(host.writes, [])
+
+    def test_an_item_receipt_at_the_tree_is_not_the_head_s_checks(self):
+        self.receipt("the gate refuses a bad head")
+        one, _host = self.tick_with()
+        self.assertIn("receipt_missing", one["codes"], one)
+
+    def test_the_governor_s_lane_receipt_approves(self):
+        self.bed.receipt("tree-head")
+        one, host = self.tick_with()
+        self.assertTrue(one["approved"], one)
+        self.assertEqual(one["attempt"]["state"], "approved")
+        self.assertEqual(len(host.writes), 1)
 
 
 class Merged(Base):

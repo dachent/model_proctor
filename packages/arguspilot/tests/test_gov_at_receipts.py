@@ -256,6 +256,60 @@ class Green(Base):
         self.assertEqual(self.host.count("read_blob"), 0)
 
 
+class UnreadableNow(Base):
+    """T7-C: a failed read keeps the last complete landed record and the hold."""
+
+    def down(self):
+        inner = self.host
+
+        def refuse(ref):
+            raise ifc.InterfaceRefused("CodeHost", "read_head",
+                                       ifc.ADAPTER_UNKNOWN,
+                                       "the host is down")
+        inner.read_head = refuse
+
+    def up(self):
+        # the Counting proxy forwards to the real adapter again
+        self.host.__dict__.pop("read_head", None)
+
+    def test_a_failed_read_keeps_the_tree_and_the_hold_says_when_it_last_read(self):
+        governor = self.governor(green_landed())
+        first = governor.run_tick()
+        self.assertEqual(first.refused, {}, first.refused)
+        before = at_module.landed(self.conn, REPO, BASE)
+        self.assertTrue(before["complete"], before)
+        self.assertEqual(before["tree"], BASE_TREE)
+        hold = self.hold(governor)
+        self.down()
+        second = governor.run_tick()
+        self.assertEqual(second.refused, {}, second.refused)
+        entry = second.at_receipts["trees"][0]
+        self.assertEqual(entry["state"], "not_observed", second.at_receipts)
+        self.assertEqual(entry["code"], "head_unreadable", second.at_receipts)
+        after = at_module.landed(self.conn, REPO, BASE)
+        # the last complete tree is kept, the record is not complete, and the
+        # time it was read travels with it
+        self.assertEqual(after["tree"], BASE_TREE, after)
+        self.assertFalse(after["complete"], after)
+        self.assertEqual(after["last_read"], before["at"], (before, after))
+        self.assertEqual(after["error"], "head_unreadable", after)
+        # the hold is not released, and its reason says when the tree was read
+        self.assertEqual(second.hold["released"], [], second.hold)
+        reasons = [one.get("why") for one in second.hold["unreadable"]]
+        self.assertTrue(any("landed tree not readable now, last read"
+                            in str(one) for one in reasons), reasons)
+        self.assertTrue(any(str(before["at"]) in str(one) for one in reasons),
+                        reasons)
+        # a host that answers again re-records the tree and releases the hold
+        self.up()
+        third = governor.run_tick()
+        self.assertEqual(third.refused, {}, third.refused)
+        self.assertTrue(at_module.landed(self.conn, REPO, BASE)["complete"])
+        self.assertIn(hold.hold_id,
+                      [one["hold_id"] for one in third.hold["released"]],
+                      third.hold)
+
+
 class Unlinked(Base):
     def test_an_at_whose_parts_are_not_all_proven_gets_nothing_and_is_named(self):
         governor = self.governor(green_landed())

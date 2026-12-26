@@ -179,6 +179,17 @@ def facts(governor, holds, at=None):
                         "why": "no landed tree is recorded for %s@%s"
                                % (target.repo, target.base_ref)})
                     continue
+                if not record.get("complete"):
+                    # the last complete read kept its tree, but it is not this
+                    # tick's answer: the hold stays held and says so
+                    unreadable.append({
+                        "fact": "at_green", "at": at_id, "hold": hold_id,
+                        "code": ifc.ADAPTER_UNKNOWN,
+                        "tree": record.get("tree"),
+                        "unreadable": True,
+                        "why": "landed tree not readable now, last read %s"
+                               % (record.get("last_read") or "never")})
+                    continue
                 try:
                     value = at_green(conn, at_id, record["tree"])
                 except Exception as exc:       # noqa: BLE001 - held, named

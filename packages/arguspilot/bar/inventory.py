@@ -346,6 +346,9 @@ def parse(manifest_body, prepush_body=None, source=PATH,
     problems = list(problems)
     python, steps, found = "", [], []
     listed_jobs = []
+    # a base with no pre-push file (a stated 404) carries no hook facts either;
+    # the name is bound before the block so `parse(manifest, None)` reads
+    hooks = None
     files, file_problems = mapping(prepush_body, prepush_source)
     problems.extend(file_problems)
     bodies = dict(workflow_bodies or {})
