@@ -1,0 +1,40 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "core/reviewed_violation.py",
+  "controls": [
+    {
+      "id": "ctl-1-reviewed-violation",
+      "requirement": "CTL-1",
+      "owner_step": "S4",
+      "module": "core/reviewed_violation.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/reviewed_violation.py",
+        "--check",
+        "--registry",
+        "{tree}/docs/controls/registry",
+        "--reviewed",
+        "{tree}/docs/controls/reviewed",
+        "--json"
+      ],
+      "seed": {
+        "files": {
+          "docs/controls/registry/x__gate.json": "{\"schema\": \"bvh.controls.registry/1\", \"module\": \"core/x_gate.py\", \"controls\": [{\"id\": \"ctl-x-merge\", \"requirement\": \"MRG-1\", \"owner_step\": \"S5\", \"module\": \"core/x_gate.py\", \"state\": \"live\", \"entry_point\": [\"python\", \"core/x_gate.py\"], \"seed\": {\"files\": {\"one.txt\": \"1\"}}, \"twin\": {\"files\": {}}}]}",
+          "docs/controls/reviewed/pending.json": "{\"schema\": \"bvh.controls.reviewed-pending/1\", \"rows\": []}"
+        },
+        "expect_exit": 1,
+        "expect_code": "reviewed_missing"
+      },
+      "twin": {
+        "files": {
+          "docs/controls/registry/x__gate.json": "{\"schema\": \"bvh.controls.registry/1\", \"module\": \"core/x_gate.py\", \"controls\": [{\"id\": \"ctl-x-merge\", \"requirement\": \"MRG-1\", \"owner_step\": \"S5\", \"module\": \"core/x_gate.py\", \"state\": \"live\", \"entry_point\": [\"python\", \"core/x_gate.py\"], \"seed\": {\"files\": {\"one.txt\": \"1\"}}, \"twin\": {\"files\": {}}}]}",
+          "docs/controls/reviewed/ctl-x-merge.json": "{\"schema\": \"bvh.controls.reviewed/1\", \"control\": \"ctl-x-merge\", \"reviewer\": \"the other family's reviewer\", \"violation\": \"a merge approved on a run that never ran the required job, posted from another account\", \"refused\": true, \"code\": \"run_missing\", \"seed_sha256\": \"e33cd97bd3dc0835626edc3ac081641deb327d339e0f112646f89e67ac4d3c50\", \"ran\": \"the bar against the reviewer's scene\", \"at\": \"2026-12-26T00:00:00+00:00\"}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_reviewed_violation.py::Check::test_a_covered_control_with_no_record_and_no_row_is_refused",
+      "note": "CTL-1 R11: a control on merge, Done, publish or custody is recorded with the reviewer's own violation, or named in the pending file with the step that owes it; a record that was not refused, names no reviewer or code, or was made against another seed is refused"
+    }
+  ]
+}

@@ -11,6 +11,7 @@ Run: python -m unittest discover -s packages/arguspilot/tests -v
 import json
 import sys
 import unittest
+from pathlib import Path
 
 from _support import PKG, REPO_ROOT
 
@@ -137,6 +138,67 @@ class Environment(unittest.TestCase):
         self.assertEqual([one["name"] for one in facts["steps"]],
                          ["scope", "freeze", "registry"])
         json.dumps(facts)
+
+
+class Hooks(unittest.TestCase):
+    """CTL-4 before a push: the hook the file names, or a refusal with its code."""
+
+    def repo(self, folder, hooks_path=None, hook=False):
+        import subprocess
+        subprocess.run(["git", "init", "-q", str(folder)], check=True,
+                       capture_output=True, timeout=120)
+        if hooks_path is not None:
+            subprocess.run(["git", "config", "core.hooksPath", hooks_path],
+                           cwd=str(folder), check=True, capture_output=True,
+                           timeout=120)
+        if hook:
+            target = Path(folder) / ".git" / "hooks" / "pre-push"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8",
+                              newline="")
+        return folder
+
+    def asked(self):
+        body = json.loads(prepush())
+        body["hooks"] = {"hook": "pre-push"}
+        one = inventory.parse(MANIFEST, json.dumps(body), source="base",
+                              workflow_bodies=bodies())
+        self.assertEqual(one.hooks, {"hook": "pre-push"})
+        return one
+
+    def test_an_unset_hooks_path_stops_the_push_before_a_step(self):
+        import tempfile
+        from pathlib import Path as P
+        with tempfile.TemporaryDirectory(prefix="prepush-hooks-") as tmp:
+            tree = self.repo(P(tmp) / "tree")
+            runner = Runner()
+            answer = manifest.run(self.asked(), runner=runner, cwd=str(tree))
+            self.assertFalse(answer.ok)
+            self.assertEqual(answer.codes, ["hooks_refused"])
+            self.assertIn("hooks_path_unset", answer.problems[0].detail)
+            self.assertEqual(answer.ran, (), "a step ran before the hook was read")
+            self.assertEqual(runner.order, [])
+
+            # the clean twin: a hooks path with the hook on disk passes
+            tree = self.repo(P(tmp) / "twin", hooks_path=".git/hooks", hook=True)
+            twin = manifest.run(self.asked(), runner=Runner(), cwd=str(tree))
+            self.assertTrue(twin.ok, twin.as_dict())
+
+    def test_a_file_that_does_not_ask_checks_no_hook(self):
+        body = json.loads(prepush())
+        body.pop("hooks", None)
+        one = inventory.parse(MANIFEST, json.dumps(body), source="base",
+                              workflow_bodies=bodies())
+        self.assertIsNone(one.hooks)
+
+    def test_a_hooks_entry_of_the_wrong_shape_is_the_file_s_refusal(self):
+        for wrong in ({"hook": ""}, {"hook": 3}, ["pre-push"], {"other": 1}):
+            body = json.loads(prepush())
+            body["hooks"] = wrong
+            one = inventory.parse(MANIFEST, json.dumps(body), source="base",
+                                  workflow_bodies=bodies())
+            self.assertTrue(one.problems, wrong)
+            self.assertEqual(one.hooks, None, wrong)
 
 
 class Shipped(unittest.TestCase):

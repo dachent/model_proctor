@@ -270,6 +270,27 @@ def check(repo, hook="pre-push"):
                   hooks_dir=hooks_dir, hook_file=hook_file)
 
 
+#: Codes that mean "there is no repository here", so there is no hook to be inert.
+#: A caller decides whether that is a refusal; `check` always answers with the code.
+NO_REPOSITORY = ("repo_not_a_repository",)
+
+
+def require(repo, hook="pre-push", allow=()):
+    """`check`, as a gate: a code outside `allow` raises, the report returns.
+
+    CTL-4 is checked at a start and before a push (plan 5 #31); both callers need
+    the same shape — a broken or missing hook is a refusal that names its code,
+    never a report that reads as a pass. `allow` is how a caller says a code it
+    has its own honest answer for (`NO_REPOSITORY`, for a tree that is not a
+    repository at all) is recorded rather than refused.
+    """
+    report = check(repo, hook=hook)
+    if report.code is not None and report.code not in tuple(allow or ()):
+        raise HookRefused(report.code,
+                          "%s: %s" % (report.repo, report.detail or report.code))
+    return report
+
+
 def _without_git(environ=None):
     """A copy of the environment with every GIT_* variable gone.
 

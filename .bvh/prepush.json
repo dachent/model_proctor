@@ -1,6 +1,9 @@
 {
   "schema": "bvh.prepush/1",
   "python": "3.10",
+  "hooks": {
+    "hook": "pre-push"
+  },
   "workflows": {
     "CI": [
       ".github/workflows/ci.yml"

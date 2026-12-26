@@ -233,6 +233,63 @@ class Config(unittest.TestCase):
             self.assertNotIn("Traceback", str(caught.exception))
 
 
+class Hooks(unittest.TestCase):
+    """CTL-4 at a start: the tree the run happens in, checked before anything."""
+
+    def repo(self, folder, hooks_path=None, hook=None):
+        """A real repository in `folder`; git answers, nothing is stood in for."""
+        import subprocess as sp
+        sp.run(["git", "init", "-q", str(folder)], check=True,
+               capture_output=True, timeout=120)
+        if hooks_path is not None:
+            sp.run(["git", "config", "core.hooksPath", hooks_path],
+                   cwd=str(folder), check=True, capture_output=True, timeout=120)
+        if hook is not None:
+            target = Path(folder) / hooks_path / "pre-push"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8",
+                              newline="")
+        return folder
+
+    def test_an_unset_hooks_path_refuses_the_launch(self):
+        with tempfile.TemporaryDirectory(prefix="launch-hooks-") as tmp:
+            config = write_config(tmp, {})
+            tree = self.repo(Path(tmp) / "tree")
+            with self.assertRaises(launch_gate.LaunchRefused) as caught:
+                launch_gate.require_launch(config, observed=OK, repo=str(tree))
+            self.assertEqual(caught.exception.code, "hooks_refused")
+            self.assertIn("hooks_path_unset", " ".join(caught.exception.problems))
+
+            # the clean twin: a hooks path and a pre-push hook on disk pass,
+            # and the report says what was read
+            tree = self.repo(Path(tmp) / "twin", hooks_path=".git/hooks",
+                             hook=".git/hooks")
+            report = launch_gate.require_launch(config, observed=OK,
+                                                repo=str(tree))
+            self.assertTrue(report["ok"], report)
+            self.assertTrue(report["hooks"]["ok"], report["hooks"])
+            self.assertTrue(same_path(report["hooks"]["repo"], Path(tree)))
+
+    def test_a_tree_that_is_not_a_repository_is_recorded(self):
+        with tempfile.TemporaryDirectory(prefix="launch-norepo-") as tmp:
+            config = write_config(tmp, {})
+            plain = Path(tmp) / "plain"
+            plain.mkdir()
+            report = launch_gate.require_launch(config, observed=OK,
+                                                repo=str(plain))
+            self.assertTrue(report["ok"], report)
+            self.assertEqual(report["hooks"]["code"], "repo_not_a_repository")
+            self.assertFalse(report["hooks"]["ok"])
+
+    def test_no_repository_named_is_recorded_and_not_a_pass(self):
+        with tempfile.TemporaryDirectory(prefix="launch-noname-") as tmp:
+            config = write_config(tmp, {})
+            report = launch_gate.require_launch(config, observed=OK)
+            self.assertTrue(report["ok"])
+            self.assertIsNone(report["hooks"]["ok"])
+            self.assertIn("no repository was named", report["hooks"]["why"])
+
+
 class Shipped(unittest.TestCase):
     def test_the_shipped_config_passes_its_own_gate(self):
         """The repository's own launch.json names only producers that exist here."""

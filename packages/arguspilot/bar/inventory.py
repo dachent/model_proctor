@@ -44,7 +44,7 @@ WORKFLOW_KEY = "workflows"
 NAME_LINE = re.compile(r"^name:\s*(.+?)\s*$")
 JOBS_LINE = re.compile(r"^jobs:\s*$")
 JOB_ID = re.compile(r"^  ([A-Za-z0-9_.-]+):\s*$")
-KNOWN = ("schema", "python", "jobs", "workflows")
+KNOWN = ("schema", "python", "jobs", "workflows", "hooks")
 JOB_KEYS = ("job", "name", "cost_s", "command")
 #: What the plan fixes for the harness repo's own pushes (MRG-2 R24).
 HARNESS_PYTHON = "3.10"
@@ -100,6 +100,9 @@ class Inventory(NamedTuple):
     problems: tuple = ()
     steps: tuple = ()
     workflows: tuple = ()
+    #: CTL-4, when the file asks for it: `{"hook": "pre-push"}`. A push checks
+    #: that hook before it runs a step; absent means the file did not ask.
+    hooks: dict = None
 
     def workflow(self, name):
         for one in self.workflows:
@@ -330,6 +333,26 @@ def parse(manifest_body, prepush_body=None, source=PATH,
         except ValueError as exc:
             problems.append(refusal.make("inventory_unreadable", prepush_source,
                                          str(exc)))
+        hooks = None
+        asked = body.get("hooks")
+        if asked is not None:
+            if not isinstance(asked, dict):
+                problems.append(refusal.make(
+                    "inventory_unreadable", prepush_source,
+                    "hooks is %s, not an object" % type(asked).__name__))
+            else:
+                unknown = sorted(set(asked) - {"hook"})
+                if unknown:
+                    problems.append(refusal.make(
+                        "inventory_unreadable", prepush_source,
+                        "hooks names unknown key(s) %s" % (unknown,)))
+                name = asked.get("hook")
+                if not isinstance(name, str) or not name.strip():
+                    problems.append(refusal.make(
+                        "inventory_unreadable", prepush_source,
+                        "hooks names no hook: %r" % (name,)))
+                else:
+                    hooks = {"hook": name.strip()}
         listed = body.get("jobs", [])
         if not isinstance(listed, list):
             problems.append(refusal.make("inventory_unreadable", prepush_source,
@@ -378,7 +401,7 @@ def parse(manifest_body, prepush_body=None, source=PATH,
             steps.append(Step(job, name, cost, tuple(command)))
     jobs = tuple(listed_jobs)
     return Inventory(jobs, python, source, tuple(problems), tuple(steps),
-                     tuple(found))
+                     tuple(found), hooks)
 
 
 def read(host, base_ref, call="read"):
