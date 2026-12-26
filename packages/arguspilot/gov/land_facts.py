@@ -10,9 +10,13 @@ held predicates ask for**, each from the one place that states it:
   * `pr_merged` — `pr_state` of exactly that pull request through the code host,
     when its repository is the governor's own (a condition naming another
     repository is not read from the wrong host);
-  * `at_green` — the newest receipt for the asked acceptance item **at the tree
-    of that pull request's head** (`tree_of` the head), `passed` being green:
-    the bar's own rule (C5);
+  * `at_green` — the governor's own record of **the landed tree of the hold's
+    target** (`at_receipts.landed`, per repo and base), read through
+    `hold_eval.at_green`: the one record `hold_eval.facts` reads for the same
+    hold, so a passed receipt for the AT at that tree is the fact and no second
+    tree is read (the landed record's tree is itself proved by
+    `receipts.tree_of` with the governor's checkout, where the host states
+    none);
   * `ruling_present` — the register's `rulings` row.
 
 A fact that cannot be read is **not met**, and the reason is returned beside the
@@ -125,37 +129,45 @@ def read(governor, ticket, *, at=None):
                                       % (getattr(view, "state", "") or "")})
     for hold, predicate in asked["at_green"]:
         at_id = str(getattr(predicate, "at_id", "") or "")
-        pair = [one for one in asked["pr_merged"] if one[0] is hold]
-        if not pair:
+        try:
+            import at_receipts
+            import hold_eval
+            target, why = at_receipts.target_for(
+                governor, getattr(hold, "scope", None))
+            if why is not None:
+                unreadable.append({"fact": "at_green", "at": at_id,
+                                   "hold": getattr(hold, "hold_id", None),
+                                   "code": why["code"], "why": why["text"],
+                                   "unreadable": True})
+                continue
+            record = at_receipts.landed(conn, str(target.repo),
+                                        str(target.base_ref))
+        except Exception as exc:                   # noqa: BLE001 - not read
             unreadable.append({"fact": "at_green", "at": at_id,
-                               "code": ifc.ARGUMENT_MISSING,
-                               "why": "the hold names no pull request, so no "
-                                      "head and no tree are named"})
+                               "code": _why(exc), "unreadable": True,
+                               "why": "the landed tree was not read"})
             continue
-        number = int(pair[0][1].pr_number)
-        view = views.get((hold.hold_id, number))
-        if view is None:
+        if not isinstance(record, dict) or not record.get("tree"):
             unreadable.append({"fact": "at_green", "at": at_id,
                                "code": ifc.ADAPTER_UNKNOWN,
-                               "why": "the pull request of this hold was not "
-                                      "read, so its tree is unknown"})
+                               "unreadable": True,
+                               "why": "no landed tree is recorded for %s@%s"
+                                      % (target.repo, target.base_ref)})
             continue
-        head = str(getattr(view, "head_sha", "") or "")
         try:
-            tree = governor.code_host.tree_of(head)
+            green = hold_eval.at_green(conn, at_id, record["tree"])
         except Exception as exc:                   # noqa: BLE001 - not read
-            unreadable.append({"fact": "at_green", "at": at_id, "head": head,
-                               "code": _why(exc),
-                               "why": "the head's tree was not read, so no "
-                                      "receipt can be placed at it"})
+            unreadable.append({"fact": "at_green", "at": at_id,
+                               "tree": record["tree"], "code": _why(exc),
+                               "unreadable": True,
+                               "why": "the recorded receipts could not be read"})
             continue
-        green, why = _newest_receipt(conn, at_id, tree)
-        facts.setdefault("at_green", {})[at_id] = green is True
-        if green is not True:
-            entry = {"fact": "at_green", "at": at_id, "head": head,
-                     "tree": tree, "why": why}
-            entry["unreadable"] = green is None
-            unreadable.append(entry)
+        facts.setdefault("at_green", {})[at_id] = bool(green)
+        if not green:
+            unreadable.append({"fact": "at_green", "at": at_id,
+                               "tree": record["tree"], "unreadable": False,
+                               "why": "no passed receipt names this AT at the "
+                                      "landed tree"})
     if asked["ruling_present"]:
         present = {}
         for ruling in sorted(asked["ruling_present"]):
@@ -169,26 +181,3 @@ def read(governor, ticket, *, at=None):
             present[ruling] = row is not None
         facts["ruling_present"] = present
     return facts, unreadable
-
-
-def _newest_receipt(conn, item, tree):
-    """`(True|False, why)`: the newest receipt of this item at this tree decides.
-
-    The bar's own rule (C5): the newest receipt per acceptance item at the tree,
-    and only `passed` behind it is green. `None` means the store could not be
-    read — unknown, never green.
-    """
-    try:
-        row = conn.execute(
-            "SELECT terminal_status FROM receipts WHERE acceptance_item=? AND "
-            "tree_hash=? ORDER BY issued_at DESC, rowid DESC LIMIT 1",
-            (item, tree)).fetchone()
-    except Exception as exc:                       # noqa: BLE001 - not read
-        return None, "the receipt store could not be read (%s)" % _why(exc)
-    if row is None:
-        return False, "no receipt names %r at this tree" % item
-    status = str(row["terminal_status"] or "")
-    if status != "passed":
-        return False, "the newest receipt of %r at this tree is %r" % (item,
-                                                                       status)
-    return True, ""

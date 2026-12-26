@@ -123,6 +123,7 @@ COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 REASONS = {
     "no_code_host": "no code host is built, so no run can be observed",
     "no_targets": "the configuration names no governed lane",
+    "target_unread": "a configured target could not be read",
     "ticket_missing": "the target's ticket is not in the store",
     "lane_unbound": "the ticket is not bound to the lane's branch: no run "
                     "started on it, so nothing to receipt",
@@ -136,8 +137,8 @@ REASONS = {
     "pr_not_open": "the pull request is not open",
     "head_moved": "the head moved between the observation and the write: the "
                   "next tick observes the new head",
-    "tree_unread": "the host states no tree for the head, and a receipt names "
-                   "the tree it verified",
+    "tree_unread": "the head's tree was not proved: the host states none and "
+                   "the checkout could not",
     "run_unreadable": "a run of the head could not be read",
     "run_missing": "no run of the head exists",
     "run_other_head": "a run of this head's list names another commit",
@@ -611,7 +612,7 @@ def stage(governor, report=None, at=None, after_observe=None):
     pending, lanes, named = [], [], []
     for one in targets:
         if isinstance(one, Exception):
-            named.append(_reason("prs_unread", "config",
+            named.append(_reason("target_unread", "config",
                                  "%s: %s" % (type(one).__name__, one)))
             continue
         try:
