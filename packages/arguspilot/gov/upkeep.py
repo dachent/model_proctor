@@ -89,10 +89,12 @@ def tree(conn, scope):
     return [one for one in rows if one["sid"] in chosen]
 
 
-#: The roles a `lease_processes` row carries when the governor recorded itself:
-#: a start records its own process with no role, and a caller that names it says
-#: so. Nothing else is the governor, whatever its pid is today.
-GOVERNOR_ROLES = ("", "governor")
+#: The roles a `lease_processes` row carries when the governor recorded itself
+#: or the host its lane runs in: a start records its own process with no role,
+#: and the host's with `host`. Neither is handed to the killer: the governor
+#: never kills itself, and never kills the host (GOV-4: a lane's stop is the
+#: host's cancel and a read-back).
+GOVERNOR_ROLES = ("", "governor", "host")
 
 
 def recorded(conn, sessions):

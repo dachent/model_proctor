@@ -1224,6 +1224,32 @@ def _order_check(governor, target, plan=None):
     return lane_order.check(governor, target, plan)
 
 
+def _record_host(governor, lease_id):
+    """The host the lane runs in, written on its lease with its creation time.
+
+    GOV-4/R24: the tree's root is a process id **and** its creation time. The
+    governor starts no process for a host lane (SES-1), so the one process it
+    can name is the host instance the lane's turns run in; `upkeep.started`
+    keeps `host` out of the killer's list, because the governor never kills the
+    host — the lane's stop is its cancel and a read-back.
+    """
+    instance = getattr(getattr(governor, "host", None), "instance", None)
+    pid = getattr(instance, "pid", None)
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return None
+    created = ifc.process_creation_time(pid)
+    if created is None:
+        return None
+    try:
+        governor.leases().add_process(
+            lease_id, ifc.ProcessIdentity(pid, created), role="host")
+    except ifc.InterfaceRefused as exc:
+        return {"state": "refused", "code": exc.code,
+                "detail": (exc.detail or "")[:200]}
+    return {"state": "written", "pid": pid, "created_at": created,
+            "role": "host"}
+
+
 def _close_session(governor, sid):
     """Close a session the start just made (the host's own call), named."""
     if sid is None or governor.host is None \
@@ -1377,6 +1403,9 @@ def _bound(governor, target, binding, lease_id, slot_key, stamp, plan=None,
     _record_intent(governor, target.lane, lease_id,
                    binding.slot_key or slot_key, "bound", stamp,
                    session_id=binding.session_id)
+    # GOV-4: the tree's root is written on the lane's lease — the host the
+    # lane's turns run in, with its creation time (R24); the stop never ends it
+    host_row = _record_host(governor, lease_id)
     ok, bound = _guarded("bind_run %s" % target.key, _bind_run, governor,
                          binding, target, plan=plan, at=stamp)
     if plan:
@@ -1411,7 +1440,7 @@ def _bound(governor, target, binding, lease_id, slot_key, stamp, plan=None,
            "lane": target.lane, "session_id": binding.session_id,
            "slot": binding.slot_id, "renamed": renamed["renamed"],
            "name": binding.read_back, "model": model,
-           "workspace": workspace,
+           "workspace": workspace, "host_process": host_row,
            "assignment": minted if ok else None,
            "assignment_error": None if ok else minted.code,
            "model_read_back": read_back, "prompt": sent}
