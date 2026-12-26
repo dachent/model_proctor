@@ -75,6 +75,13 @@ class DeadRoute(GovCase):
 
     def test_a_dead_route_in_the_installed_table_refuses_the_start(self):
         import gov
+        import preflight
+        # the machine reads as its lock says, on a runner without the Kimi app
+        # too: the dead route is then the only reason left to refuse
+        seen = {name: {"version": one["version"], "sha256": one.get("sha256")}
+                for name, one in preflight.load_lock()["components"].items()}
+        self.addCleanup(setattr, preflight, "observe_all", preflight.observe_all)
+        preflight.observe_all = lambda environ=None: dict(seen)
         self.addCleanup(gov.register, "seats", None)
         governor = self.governor(seats=False, seats_table=self.TABLE)
         self.assertIsNotNone(gov.hook("seats"), "the table was installed")
@@ -84,6 +91,7 @@ class DeadRoute(GovCase):
         self.assertTrue(refused, report.dispatch)
         self.assertEqual(refused[0].get("code"), ifc.CHECK_REFUSED, refused)
         self.assertIn(DEAD, str(refused[0]), refused)
+        self.assertNotIn("does not match its lock", str(refused[0]), refused)
         self.assertEqual(report.dispatch.get("started"), [], report.dispatch)
         self.assertEqual(governor.host.fake.sessions, {},
                          "a dead route started a lane")

@@ -479,7 +479,7 @@ class LongRelease(GovCase):
         deep.mkdir(parents=True, exist_ok=True)
         (deep / "tick.py").write_text("the tick\n", encoding="utf-8")
         folder = root
-        while len(str(folder)) < 235:
+        while len(str(folder)) < 252:      # plus "\deep.py": over 259 for any TEMP
             folder = folder / ("x" * 60)
         deep_file = folder / "deep.py"
         os.makedirs(release.long_path(folder), exist_ok=True)
