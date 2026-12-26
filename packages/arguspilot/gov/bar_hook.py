@@ -903,7 +903,8 @@ def _receipts_reader(body, conn, ledger=None, host=None, trees=None,
         try:
             rows = conn.execute(
                 "SELECT acceptance_item, id, terminal_status FROM receipts "
-                "WHERE tree_hash=? ORDER BY rowid DESC", (tree,)).fetchall()
+                "WHERE tree_hash=? AND acceptance_item=? ORDER BY rowid DESC",
+                (tree, receipts_module.ITEM)).fetchall()
         except Exception as exc:                   # noqa: BLE001 - named
             code = getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN
             raise ifc.InterfaceRefused("ReceiptStore", "read", code,
@@ -914,8 +915,10 @@ def _receipts_reader(body, conn, ledger=None, host=None, trees=None,
             newest.setdefault(item, (receipt_id, status))
         if not newest:
             return (refusal.make("receipt_missing", tree[:12],
-                                 "no acceptance receipt validates for this "
-                                 "tree"),)
+                                 "no receipt of the required runs at the head "
+                                 "validates for this tree: an acceptance-test or "
+                                 "an item receipt at the same tree is not this "
+                                 "head's required checks"),)
         store = receipt_store.ReceiptStore(ledger or conn)
         out = []
         for item, (receipt_id, status) in sorted(newest.items()):

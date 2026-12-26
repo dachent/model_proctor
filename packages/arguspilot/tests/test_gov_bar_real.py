@@ -174,25 +174,36 @@ class RealInputs(GovCase):
             writers=check)
 
     def receipt(self, tree, status="passed"):
-        """One receipt at this tree, issued through the store's own API."""
+        """The governor's **lane** receipt at this tree: its own required runs.
+
+        The bar counts this item and no other (`receipts.ITEM`: "the required
+        runs at the head"); an acceptance-test or an item receipt at the same
+        tree is a different claim. Issued through the store's own API.
+        """
         import ledger
         import receipt_store
         import interfaces as ifc
+        import receipts as receipts_module
         conn = self.conn
+        self._receipts = getattr(self, "_receipts", 0) + 1
+        # one ticket per receipt: the store allows one lane receipt per ticket,
+        # item and tree, and these tests issue several at one tree one after
+        # another
+        ticket = "PROJ-%d" % self._receipts
         try:
             conn.execute(
                 "INSERT INTO tickets(key, title, state, opened_at, updated_at) "
                 "VALUES(?,?,?,?,?)",
-                ("PROJ-1", "a ticket", "CODING", "2026-12-21T00:00:00",
+                (ticket, "a ticket", "CODING", "2026-12-21T00:00:00",
                  "2026-12-21T00:00:00"))
         except Exception:
             pass
-        self._receipts = getattr(self, "_receipts", 0) + 1
         one = ifc.Receipt(
             receipt_id="R-%s-%d" % (tree[:8], self._receipts),
-            ticket_key="PROJ-1", acceptance_item="row 16 (%d)" % self._receipts,
-            assignment_id="A-%d" % self._receipts, provider_kind="session",
-            provider_id="sid", origin="governor", input_hash="in" * 8,
+            ticket_key=ticket, acceptance_item=receipts_module.ITEM,
+            assignment_id="A-%d" % self._receipts,
+            provider_kind="code_host_run", provider_id="run-1",
+            origin="code_host_run", input_hash="in" * 8,
             artifact_hash="art" * 8, tree_hash=tree, observed_tree_hash=tree,
             terminal_status=status, verified_tree=tree, issued_by="governor",
             issued_at="2026-12-24T10:00:00Z")
