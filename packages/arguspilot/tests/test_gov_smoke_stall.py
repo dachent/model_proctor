@@ -54,18 +54,33 @@ class Reading(gov_kit.GovCase):
         report = self.tick(governor)
         self.assertEqual(len(report.dispatch["started"]), 2, report.dispatch)
         second = self.tick(governor)
+        # N1: a lane started inside the meter's window is counted by the meter,
+        # not a second time by the reading; the reading names it instead
         row = self.conn.execute(
-            "SELECT provider_in_flight, incomplete FROM cap_readings "
-            "ORDER BY rowid DESC LIMIT 1").fetchone()
-        self.assertEqual(row["provider_in_flight"], 2,
-                         "three lanes run and the reading names fewer")
+            "SELECT provider_in_flight, provider_source, incomplete "
+            "FROM cap_readings ORDER BY rowid DESC LIMIT 1").fetchone()
+        self.assertEqual(row["provider_in_flight"], 0,
+                         "a young slot was counted by the reading as well")
+        self.assertIn("young slot(s) counted by the meter", row["provider_source"])
         self.assertEqual(row["incomplete"], 0)
         decision = self.conn.execute(
             "SELECT terms FROM cap_decisions ORDER BY rowid DESC LIMIT 1"
         ).fetchone()
         terms = json.loads(decision["terms"])
-        self.assertEqual(terms["slots"]["settle_seconds"], 0,
-                         "the tick's own reading double counts its held slots")
+        self.assertEqual(terms["slots"]["settle_seconds"], 300,
+                         "the tick overrode the meter's ruling window")
+        # past the window the reading counts them, and names them busy
+        from datetime import datetime, timedelta
+        moment = datetime.strptime(governor.now(), "%Y-%m-%dT%H:%M:%SZ") + \
+            timedelta(seconds=301)
+        governor._clock.set(moment.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        self.tick(governor)
+        after = self.conn.execute(
+            "SELECT provider_in_flight, provider_source FROM cap_readings "
+            "ORDER BY rowid DESC LIMIT 1").fetchone()
+        self.assertEqual(after["provider_in_flight"], 2,
+                         "two old busy lanes are not in the reading: %s"
+                         % (after["provider_source"],))
 
     def test_a_freed_slot_is_taken_in_the_same_tick(self):
         targets = [_target("t-%d" % n, "s7b/r%d" % n,

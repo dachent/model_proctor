@@ -343,14 +343,10 @@ class Governor:
     def meter(self):
         if self._meter is None and self.cap_config is not None:
             body = dict(self.cap_config)
-            # GOV-6's rule is "the reading already holds the running agents; a
-            # slot is never compared with all held ones". This tick measures the
-            # reading itself and counts every running session in
-            # `provider_in_flight`, so the settle window — the protection for an
-            # *injected* reading that cannot see the newest starts — would count
-            # the same sessions twice and keep a slot freed since the reading
-            # idle until the window ends. It is 0 unless the config names one.
-            body.setdefault("settle_seconds", 0)
+            # N1: no settle override. The meter's 300 s window is the ruling's,
+            # and it is what keeps a start that has not claimed its RAM yet out
+            # of the next reading's room; the reading itself counts only the
+            # slots older than that window in the provider term.
             body.setdefault("max_reading_age_seconds", 60)
             self._meter = cap_meter.CapMeter(self.db, self.leases(), body,
                                              clock=self.now)
@@ -580,7 +576,9 @@ class Governor:
             return {"state": "not_configured"}
         try:
             reading = reading_now(self.state, self.leases(),
-                                  self.host, self.page_policy)
+                                  self.host, self.page_policy,
+                                  settle_seconds=meter.config["settle_seconds"],
+                                  now=self.now())
             meter.record_reading(reading, at=self.now())
             tick = meter.tick(now=self.now())
         except ifc.InterfaceRefused as exc:
@@ -672,9 +670,11 @@ class Governor:
                                 self.backups_folder, self.backup_interval,
                                 at=report.at)
         except Exception as exc:                  # noqa: BLE001 - one named fault
-            return {"state": backups.REFUSED, "at": report.at,
+            body = {"state": backups.REFUSED, "at": report.at,
                     "code": getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
                     "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
+        # N2: both kinds of refusal — the answer and the raised fault — go
+        # through the same overdue check
         if body.get("state") == backups.REFUSED:
             age = self._evidence_age(report.at)
             body["evidence_age_seconds"] = age
@@ -1274,17 +1274,23 @@ class Governor:
             sleep(TICK_SECONDS)
 
 
-def reading_now(state_root, leases=None, host=None, policy=None):
+def reading_now(state_root, leases=None, host=None, policy=None,
+                settle_seconds=None, now=None):
     """The cap reading the tick takes itself: disk, RAM, the classes, the host.
 
     What the host can answer is measured: a session whose activity is `busy` is
-    one request in flight. What nothing can answer is named as unmeasured in
-    `provider_source` — the token count is not readable from here (GOV-5's
-    preflight owns it), so it is counted as zero **and said so**, rather than
-    stopping every dispatch on a term no lane can feed yet.
+    one request in flight. N1: only a busy session whose slot is **older than
+    the meter's settle window** (`settle_seconds`, the meter's own number) is
+    counted in `provider_in_flight`; a younger one is already counted by the
+    meter's `used`, and counting it here too would take its place away twice.
+    The younger ones are named in `provider_source`. What nothing can answer is
+    named as unmeasured there — the token count is not readable from here
+    (GOV-5's preflight owns it), so it is counted as zero **and said so**,
+    rather than stopping every dispatch on a term no lane can feed yet.
     """
     usage = shutil.disk_usage(state_root)
-    busy, seen, unreadable = 0, 0, 0
+    busy, seen, unreadable, young = 0, 0, 0, 0
+    stamp = clock.now(now)
     rows = []
     if leases is not None:
         try:
@@ -1302,17 +1308,28 @@ def reading_now(state_root, leases=None, host=None, policy=None):
                 unreadable += 1
                 continue
             state = str(view.get("state") or "").strip().lower()
-            if state not in ("idle", "completed", "interrupted", ""):
-                busy += 1
-            elif state == "idle" and view.get("ended") is None:
-                # K4: a session just created or prompted whose turn the host
-                # does not show yet is running; an idle one whose turn ended is
-                # not (its slot is released, not counted)
-                busy += 1
+            running = state not in ("idle", "completed", "interrupted", "")
+            if state == "idle" and view.get("ended") is None:
+                # K4: its turn is not shown yet; N3: that lasts only while the
+                # slot is younger than the window — past it, an idle session
+                # with no turn is idle (a session never prompted is not busy)
+                if settle_seconds and \
+                        not _slot_is_young(slot, stamp, settle_seconds):
+                    continue
+                running = True
+            if not running:
+                continue
+            if settle_seconds and settle_seconds > 0 and \
+                    _slot_is_young(slot, stamp, settle_seconds):
+                young += 1
+                continue
+            busy += 1
     source = "tick: %d busy of %d slots; tokens unmeasured (counted 0, " \
              "GOV-5 owns them)" % (busy, seen)
     if unreadable:
         source += "; %d slot(s) unreadable, counted busy (K3)" % unreadable
+    if young:
+        source += "; %d young slot(s) counted by the meter" % young
     row = {"free_bytes": int(usage.free), "ram_bytes": _free_ram(),
            "wt_bytes": _folder_bytes(_root("wt")),
            "cache_bytes": _folder_bytes(_root("cache")),
@@ -1321,6 +1338,15 @@ def reading_now(state_root, leases=None, host=None, policy=None):
            "provider_credit": None,
            "provider_source": source}
     return row
+
+
+def _slot_is_young(slot, now, window_seconds):
+    """Is this held slot newer than the meter's settle window at `now`?
+
+    The rule lives in `caps.slot_is_young`; this is the reading's door to it.
+    """
+    import caps
+    return caps.slot_is_young(slot, now, window_seconds)
 
 
 def _activity_of(host, session_id):

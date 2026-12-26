@@ -52,6 +52,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from ctypes import wintypes
 from pathlib import Path
@@ -308,7 +309,23 @@ def spawn(config_path, tmp, once=True, clock_offset=None, extra=()):
         tmp, clock_offset, extra), cwd=str(tmp), stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, text=True)
     proc.created_at = creation_time(proc.pid)
+    # The report is one JSON line, and a line larger than the pipe's buffer
+    # blocks the child's write for ever if nobody reads it: the pipes are
+    # drained by their own threads, as `subprocess.run` does.
+    proc.out_lines, proc.err_lines = [], []
+    for stream, sink in ((proc.stdout, proc.out_lines),
+                         (proc.stderr, proc.err_lines)):
+        threading.Thread(target=_drain, args=(stream, sink),
+                         daemon=True).start()
     return proc
+
+
+def _drain(stream, sink):
+    try:
+        for line in stream:
+            sink.append(line)
+    except (OSError, ValueError):
+        pass
 
 
 def _last_json(text):
@@ -343,7 +360,7 @@ def _close(proc):
         if stream is not None:
             try:
                 stream.close()
-            except OSError:
+            except (OSError, ValueError):
                 pass
 
 
