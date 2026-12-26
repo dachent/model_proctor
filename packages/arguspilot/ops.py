@@ -13,6 +13,17 @@ is a thin name over code that exists:
 | `reconcile` | `StateCommands.reconcile` — the board deviations, one per divergent ticket |
 | `pause`, `resume`, `cancel` | `state_service.write_request` into the spool (the governor is the only applier) |
 | `export-evidence` | the snapshot's own meta, the status answer and a sha256 of the bundle |
+| `backup` | `gov/backups.hour` — the tick's own backup, taken now |
+| `restore` | `state_service.init_lock` + `core/backup.restore` (its drill, its verify-after) |
+| `accept-restore` | `core/anchor.accept_restored` over the withheld post the store itself recorded |
+| `settle` | `RemoteWriter.reconcile` over a **recorded** lookup — no live call, ever |
+
+Three of those answer a question the store keeps for the operator. `restore` and
+`backup` refuse while a governor holds the store (`init_lock`: a snapshot younger
+than two ticks, or the lock file). `settle` settles an OUTCOME_UNKNOWN row only
+from a recorded lookup file; with none, it refuses and says the governor's own
+lookup is what settles it. `reconcile` says in its answer how many rows it did
+not settle and why.
 
 `next` returns exactly one legal action, or a named reason with no action; it
 never returns two and never guesses past an unreadable store. A store that is
@@ -31,6 +42,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 import uuid
 from datetime import datetime, timezone
@@ -51,13 +63,23 @@ import state_schema  # noqa: E402
 import state_service  # noqa: E402
 import views  # noqa: E402
 
+import anchor as anchor_module  # noqa: E402
+import backup as backup_module  # noqa: E402
+import outbound_gate  # noqa: E402
+import remote_writes  # noqa: E402
+from gov import backups as backups_module  # noqa: E402
+
 INTERFACE = "Ops"
 CONTROLS = ("ctl-s9-init-config",)
 SCHEMA = "bvh.ops/1"
 VERBS = ("init", "status", "reconcile", "next", "doctor", "pause", "resume",
-         "cancel", "export-evidence")
+         "cancel", "export-evidence", "backup", "restore", "accept-restore",
+         "settle")
 READER_ROLE = "reader"
 DEFAULT_SID = "ops"
+LOOKUP_SCHEMA = "bvh.lookup/1"
+SETTLE_LANE = "ops-settle"
+SETTLE_REPO = "ops/settle"
 
 
 class OpsRefused(RuntimeError):
@@ -208,19 +230,350 @@ def next_action(state_root, *, sid=DEFAULT_SID, tickets=(), db_path=None,
 
 
 def reconcile(state_root, *, sid=DEFAULT_SID, tickets=(), db_path=None,
-              revision=0, **options):
-    """The board deviations, from the governor's own reconcile."""
+              revision=0, lookup=None, **options):
+    """The board deviations, from the governor's own reconcile.
+
+    A remote row is settled only from a lookup, and a lookup is either the
+    governor's own (its tick) or a recorded one (`lookup`, see `settle`). Without
+    one this answer says so: `not_settled` carries the count of open
+    OUTCOME_UNKNOWN rows and the reason no lookup was asked for.
+    """
+    settle_options, settler = {}, None
+    if lookup is not None:
+        try:
+            settler = _Settler(lookup, db_path=db_path, state_root=state_root)
+        except (LookupRefused, state_schema.SchemaRefused) as exc:
+            raise OpsRefused("reconcile", exc.code, exc.detail) from None
+        settle_options = settler.options()
     commands, store, owned, leases = _commands(
-        state_root, db_path=db_path, **options)
+        state_root, db_path=db_path, **dict(options, **settle_options))
     try:
-        return commands.reconcile(_request("reconcile", sid=sid,
-                                           tickets=tickets,
-                                           revision=revision))
+        answer = commands.reconcile(_request("reconcile", sid=sid,
+                                             tickets=tickets,
+                                             revision=revision))
+        open_rows = _open_outcome_unknown(store.connection())
     finally:
         commands.close()
         leases.close()
         if owned:
             store.close()
+        if settler is not None:
+            settler.close()
+    if lookup is None:
+        answer["not_settled"] = {
+            "rows": open_rows,
+            "why": ("reconcile reads the board; it settles no remote row "
+                    "without a lookup. The governor's own lookup settles them "
+                    "each tick; to settle one now, record what the code host "
+                    "answered and run `settle --lookup <file>`")}
+    return answer
+
+
+def _open_outcome_unknown(conn):
+    row = conn.execute("SELECT COUNT(*) FROM remote_write_intents "
+                       "WHERE state='OUTCOME_UNKNOWN'").fetchone()
+    return int(row[0]) if row is not None else 0
+
+
+class LookupRefused(RuntimeError):
+    """A recorded lookup that is not one: the refusal names what is wrong."""
+
+    def __init__(self, code, detail=None):
+        self.code = code
+        self.detail = detail
+        super().__init__("%s: %s" % (code, detail or ""))
+
+
+def read_lookup(path):
+    """A recorded lookup: what the tracker or the code host answered, and when.
+
+    The shape is this module's (`bvh.lookup/1`): `objects` maps an intent key to
+    one answer — `{"found": true, "remote_id", "kind", "body_hash"}`,
+    `{"found": false}`, or `{"code": "<a refusal code>"}`; `comments` maps a
+    ticket to the listing that was read; `tickets` maps a ticket to the state it
+    read back. Every wrong shape is one refusal, never a traceback.
+    """
+    try:
+        raw = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise LookupRefused("lookup_unreadable",
+                            "%s: %s" % (path, type(exc).__name__)) from None
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        raise LookupRefused("lookup_unreadable",
+                            "%s is not JSON" % (path,)) from None
+    if not isinstance(body, dict) or body.get("schema") != LOOKUP_SCHEMA:
+        raise LookupRefused(
+            "lookup_shape",
+            "a lookup is a JSON object with schema %r" % (LOOKUP_SCHEMA,))
+    for name in ("objects", "comments", "tickets"):
+        if not isinstance(body.get(name, {}), dict):
+            raise LookupRefused("lookup_shape", "%s is an object" % (name,))
+    return body
+
+
+class _Recorded:
+    """What one recorded lookup reads; a read-only adapter, and it says so."""
+
+    def __init__(self, body):
+        self._objects = body.get("objects") or {}
+        self._comments = body.get("comments") or {}
+        self._tickets = body.get("tickets") or {}
+
+    def _object(self, key):
+        answer = self._objects.get(key)
+        if answer is None:
+            return None
+        if not isinstance(answer, dict):
+            raise ifc.InterfaceRefused(
+                "recorded", "lookup_by_key", ifc.ADAPTER_UNKNOWN,
+                "the lookup's answer for %s is not an object" % (key,))
+        return answer
+
+    def lookup_by_key(self, intent_key):
+        answer = self._object(intent_key)
+        if answer is None:
+            raise ifc.InterfaceRefused(
+                "recorded", "lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                "the recorded lookup holds no answer for %s" % (intent_key,))
+        if answer.get("found") is False:
+            raise ifc.InterfaceRefused(
+                "recorded", "lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                "the recorded lookup answered that no object carries it")
+        if answer.get("code"):
+            raise ifc.InterfaceRefused(
+                "recorded", "lookup_by_key", answer["code"],
+                "the recorded lookup answered a refusal")
+        return ifc.Found(key=str(answer.get("key") or intent_key),
+                         remote_id=str(answer.get("remote_id") or ""),
+                         kind=str(answer.get("kind") or ""),
+                         body_hash=answer.get("body_hash"))
+
+    def read_comments(self, key):
+        if key not in self._comments:
+            raise ifc.InterfaceRefused(
+                "recorded", "read_comments", ifc.ADAPTER_UNKNOWN,
+                "the recorded lookup holds no listing for %s" % (key,))
+        rows = self._comments[key]
+        if not isinstance(rows, list):
+            raise ifc.InterfaceRefused(
+                "recorded", "read_comments", ifc.ADAPTER_UNKNOWN,
+                "the recorded listing of %s is not a list" % (key,))
+        return [ifc.Comment(comment_id=str(one.get("comment_id") or ""),
+                            author_id=str(one.get("author_id") or ""),
+                            at=str(one.get("at") or ""),
+                            body=one.get("body"),
+                            key=one.get("key"))
+                for one in rows if isinstance(one, dict)]
+
+    def read_ticket(self, key):
+        answer = self._tickets.get(key)
+        if not isinstance(answer, dict):
+            raise ifc.InterfaceRefused(
+                "recorded", "read_ticket", ifc.ADAPTER_UNKNOWN,
+                "the recorded lookup holds no ticket view for %s" % (key,))
+        return ifc.TicketView(key=key, state=str(answer.get("state") or ""),
+                              revision=int(answer.get("revision") or 0))
+
+    def comment(self, *args, **kwargs):
+        raise ifc.InterfaceRefused(
+            "recorded", "comment", ifc.POLICY_REFUSED,
+            "a recorded lookup cannot write: record the write's answer, then "
+            "settle again")
+
+
+class _Settler:
+    """The writer, the gate and the recorded adapter, closed together."""
+
+    def __init__(self, lookup, *, db_path=None, state_root=None):
+        self.body = read_lookup(lookup)
+        root = Path(state_root)
+        self.db = Path(db_path) if db_path else root / "control.db"
+        self.conn = state_schema.open_control(self.db, create=False)
+        self.gate = outbound_gate.OutboundGate(conn=self.conn,
+                                               lane=SETTLE_LANE, policy=None)
+        self.writer = remote_writes.RemoteWriter(
+            self.db, lane=SETTLE_LANE, policy=None, repo=SETTLE_REPO,
+            gate=self.gate)
+        self.adapter = self.gate.gated_tracker(_Recorded(self.body))
+
+    def close(self):
+        self.writer.close()
+        self.conn.close()
+
+    def options(self):
+        return {"writer": self.writer, "adapter": self.adapter}
+
+
+def settle(state_root, *, lookup=None, keys=(), db_path=None, holder="ops-settle"):
+    """Settle OUTCOME_UNKNOWN rows from a recorded lookup; never from a live call.
+
+    The governor settles these rows with its own lookup every tick. This verb is
+    the way out when that lookup cannot be asked for: give it what the code host
+    or the tracker answered (`--lookup`), and the same shipped settle path runs —
+    one intent, one lookup, one row — while no governor holds the store.
+    """
+    root = _state(state_root)
+    db = Path(db_path) if db_path else root / "control.db"
+    if not db.is_file():
+        raise OpsRefused("settle", "store_missing", "%s is not there" % (db,))
+    commands, store, owned, leases = _commands(root, db_path=db)
+    try:
+        open_rows = _open_outcome_unknown(store.connection())
+    finally:
+        commands.close()
+        leases.close()
+        if owned:
+            store.close()
+    if not open_rows:
+        return {"schema": SCHEMA, "verb": "settle", "open": 0,
+                "settled": [], "did": "nothing to settle"}
+    if lookup is None:
+        raise OpsRefused(
+            "settle", "lookup_required",
+            "%d OUTCOME_UNKNOWN row(s) are open; the governor's own lookup "
+            "settles them each tick. To settle one now, record what the code "
+            "host answered and give it as --lookup" % (open_rows,))
+    try:
+        with state_service.init_lock(root, holder):
+            settler = _Settler(lookup, db_path=db, state_root=root)
+            try:
+                outcomes = settler.writer.reconcile(settler.adapter,
+                                                    list(keys) or None)
+            finally:
+                settler.close()
+    except ifc.InterfaceRefused as exc:
+        raise OpsRefused("settle", exc.code, exc.detail) from None
+    except remote_writes.RemoteWriteRefused as exc:
+        raise OpsRefused("settle", exc.code, exc.detail) from None
+    except LookupRefused as exc:
+        raise OpsRefused("settle", exc.code, exc.detail) from None
+    except state_schema.SchemaRefused as exc:
+        raise OpsRefused("settle", exc.code, exc.detail) from None
+    rows = [{"key": one.intent.key, "state": one.intent.state,
+             "why": one.why} for one in outcomes]
+    commands, store, owned, leases = _commands(root, db_path=db)
+    try:
+        still_open = _open_outcome_unknown(store.connection())
+    finally:
+        commands.close()
+        leases.close()
+        if owned:
+            store.close()
+    return {"schema": SCHEMA, "verb": "settle", "open": open_rows,
+            "settled": rows, "still_open": still_open}
+
+
+def _store_time(text):
+    """The store's one spelling (`...Z`) from the ledger's (`...`, no offset)."""
+    if isinstance(text, str) and re.match(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$",
+                                          text.strip()):
+        return text.strip() + "Z"
+    return text
+
+
+def backup_now(state_root, *, db_path=None, backups_dir=None, now=None):
+    """Take the hourly backup now, through the tick's own decision (`hour`)."""
+    root = _state(state_root)
+    db = Path(db_path) if db_path else root / "control.db"
+    if not db.is_file():
+        raise OpsRefused("backup", "store_missing", "%s is not there" % (db,))
+    try:
+        store = ledger_module.Ledger.open(db)
+    except Exception as exc:                        # noqa: BLE001
+        raise OpsRefused("backup", getattr(exc, "code", None)
+                         or "store_unreadable", str(exc)) from None
+    try:
+        conn = store.connection()
+        folder = Path(backups_dir) if backups_dir else db.parent / "backups"
+        # a zero interval means every pass is due: that is what "now" asks for
+        answer = backups_module.hour(store, conn, folder, 0,
+                                     at=_store_time(now))
+    finally:
+        store.close()
+    if answer.get("state") == backups_module.REFUSED:
+        raise OpsRefused("backup", answer.get("code") or "backup_failed",
+                         answer.get("detail"))
+    return {"schema": SCHEMA, "verb": "backup", "backup": answer}
+
+
+def restore(state_root, *, backup, replace=False, drill_id=None, now=None,
+            db_path=None, holder="ops-restore"):
+    """Restore one backup over the store, with the drill and the verify-after.
+
+    Refused while a governor holds the store (`init_lock`), and a damaged backup
+    is refused before the store is touched: `core/backup.restore` checks the
+    record, the hash, the chain, the count and the head, and refuses a non-empty
+    `-wal` beside the backup.
+    """
+    root = _state(state_root)
+    db = Path(db_path) if db_path else root / "control.db"
+    if backup is None:
+        raise OpsRefused("restore", "argument_missing",
+                         "a restore names the backup it writes")
+    try:
+        with state_service.init_lock(root, holder, now=now):
+            record = backup_module.restore(Path(backup), db, at=now,
+                                           replace=replace, drill_id=drill_id)
+    except ifc.InterfaceRefused as exc:
+        raise OpsRefused("restore", exc.code, exc.detail) from None
+    except state_schema.SchemaRefused as exc:
+        raise OpsRefused("restore", exc.code, exc.detail) from None
+    return {"schema": SCHEMA, "verb": "restore", "drill": record._asdict(),
+            "target": str(db)}
+
+
+def _withheld_post(store):
+    """The withheld post this store itself recorded, or a refusal naming why not."""
+    conn = store.connection()
+    row = conn.execute("SELECT id, events_seq, chain_head, note, at FROM anchors "
+                       "WHERE state='withheld' ORDER BY rowid DESC LIMIT 1"
+                       ).fetchone()
+    if row is None:
+        raise OpsRefused(
+            "accept-restore", "anchor_missing",
+            "the store records no withheld post; post the anchor after the "
+            "restore (the governor does it each tick), then accept")
+    page = conn.execute("SELECT payload FROM events WHERE entity_type='anchor' "
+                        "AND entity_id=? AND kind='page' ORDER BY seq DESC "
+                        "LIMIT 1", (row["id"],)).fetchone()
+    try:
+        body = json.loads(page["payload"] or "{}") if page is not None else {}
+    except ValueError:
+        body = {}
+    if not isinstance(body.get("deviations"), list):
+        raise OpsRefused(
+            "accept-restore", "anchor_unreadable",
+            "the withheld post %s carries no deviation list" % (row["id"],))
+    return anchor_module.AnchorPost(
+        state="withheld", anchor_id=row["id"], seq=int(body.get("seq")
+                                                       or row["events_seq"] or 0),
+        head=str(body.get("head") or row["chain_head"] or ""),
+        detail=str(body.get("reason") or row["note"] or ""),
+        deviations=tuple(tuple(one) for one in body["deviations"]))
+
+
+def accept_restore(state_root, *, actor, reason, db_path=None, now=None):
+    """Set a restored history aside: `anchor.accept_restored` over the store."""
+    root = _state(state_root)
+    db = Path(db_path) if db_path else root / "control.db"
+    try:
+        store = ledger_module.Ledger.open(db)
+    except Exception as exc:                        # noqa: BLE001
+        raise OpsRefused("accept-restore", getattr(exc, "code", None)
+                         or "store_unreadable", str(exc)) from None
+    try:
+        withheld = _withheld_post(store)
+        answer = anchor_module.accept_restored(store, withheld, actor, reason,
+                                              at=now)
+    except ifc.InterfaceRefused as exc:
+        raise OpsRefused("accept-restore", exc.code, exc.detail) from None
+    finally:
+        store.close()
+    return {"schema": SCHEMA, "verb": "accept-restore",
+            "acceptance": answer if isinstance(answer, dict)
+            else str(answer)}
 
 
 def submit(state_root, verb, *, sid=DEFAULT_SID, scope=None, ticket=None,
@@ -281,6 +634,14 @@ def main(argv=None):
     parser.add_argument("--revision", type=int, default=0)
     parser.add_argument("--now")
     parser.add_argument("--out")
+    parser.add_argument("--backup")
+    parser.add_argument("--backups")
+    parser.add_argument("--drill-id")
+    parser.add_argument("--replace", action="store_true")
+    parser.add_argument("--lookup")
+    parser.add_argument("--keys", default="")
+    parser.add_argument("--actor")
+    parser.add_argument("--reason")
     args = parser.parse_args(argv)
     try:
         if args.verb == "init":
@@ -299,10 +660,28 @@ def main(argv=None):
         elif args.verb == "reconcile":
             answer = reconcile(args.state, sid=args.sid,
                                tickets=_tickets(args.tickets),
-                               db_path=args.db, revision=args.revision)
+                               db_path=args.db, revision=args.revision,
+                               lookup=args.lookup)
         elif args.verb == "export-evidence":
             answer = export_evidence(args.state, out=args.out, now=args.now,
                                      db_path=args.db, spool_root=args.spool)
+        elif args.verb == "backup":
+            answer = backup_now(args.state, db_path=args.db,
+                                backups_dir=args.backups, now=args.now)
+        elif args.verb == "restore":
+            answer = restore(args.state, backup=args.backup,
+                             replace=args.replace, drill_id=args.drill_id,
+                             now=args.now, db_path=args.db)
+        elif args.verb == "accept-restore":
+            if not args.actor or not args.reason:
+                raise OpsRefused("accept-restore", "argument_missing",
+                                 "an acceptance names its actor and its reason")
+            answer = accept_restore(args.state, actor=args.actor,
+                                    reason=args.reason, db_path=args.db,
+                                    now=args.now)
+        elif args.verb == "settle":
+            answer = settle(args.state, lookup=args.lookup,
+                            keys=_tickets(args.keys), db_path=args.db)
         else:
             answer = submit(args.state, args.verb, sid=args.sid,
                             scope=args.scope, ticket=args.ticket,
