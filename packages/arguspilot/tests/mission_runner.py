@@ -114,13 +114,29 @@ def _json_stdout(text):
         return _last_json(body)
 
 
+#: The room every governor process of the mission is given: GitHub's runner has
+#: less free disk than the governor's floor, and there it pauses before anything.
+LOW_DISK_DIR = _HERE / "smoke" / "low_disk"
+#: The programs the mission's machine has. The seat preflight reads them from
+#: the machine it runs on, and GitHub's runner has neither host, plugin nor
+#: scanner; the mission is about the governor, so it brings its own.
+MACHINE = {"kimi_code": "2.11.0", "superpowers": "7.0.1", "gitleaks": "8.28.0"}
+
+
 def child_env(tmp):
     env = {key: value for key, value in os.environ.items()
            if not key.upper().startswith("PYTHON")}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["TEMP"] = str(tmp)
     env["TMP"] = str(tmp)
+    env["PYTHONPATH"] = str(LOW_DISK_DIR)
     env.pop("PYTHONPYCACHEPREFIX", None)
+    machine = Path(tmp) / "machine"
+    if machine.is_dir():
+        env["BVH_PATH_KIMI_HOME"] = str(machine / "kimi")
+        env["BVH_PATH_SKILLS"] = str(machine / "kimi" / "skills")
+        env["BVH_PATH_TOOLS"] = str(machine / "tools")
+        env["BVH_MISSION_GITLEAKS"] = MACHINE["gitleaks"]
     return env
 
 
@@ -143,7 +159,7 @@ CLOCK_DIR = _HERE / "smoke" / "late_clock"
 
 def clock_env(offset):
     """The environment that moves one governor's clock by `offset` seconds."""
-    return {"PYTHONPATH": str(CLOCK_DIR),
+    return {"PYTHONPATH": os.pathsep.join((str(LOW_DISK_DIR), str(CLOCK_DIR))),
             "BVH_SMOKE_CLOCK_OFFSET_S": "%g" % float(offset)}
 
 
@@ -173,6 +189,7 @@ class World:
         self.mission_dir = Path(root)
         self.targets = []
         self._seed()
+        self._write_machine()
         self._write_lock()
         self.config()
 
@@ -195,9 +212,28 @@ class World:
         self.tracker._save()
         self.roots.migrated_store().close()
 
+    def _write_machine(self):
+        """The files the preflight's own observers read; none without a profile."""
+        if not os.environ.get("USERPROFILE"):
+            return
+        machine = self.tmp / "machine"
+        for path, text in (
+                ("kimi/server/instances/mission.json",
+                 json.dumps({"host_version": MACHINE["kimi_code"],
+                             "heartbeat_at": 1})),
+                ("kimi/plugins/managed/superpowers/package.json",
+                 json.dumps({"version": MACHINE["superpowers"]})),
+                ("tools/gitleaks.exe", "answered by smoke/low_disk")):
+            out = machine / path
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(text, encoding="utf-8")
+
     def _write_lock(self):
         import preflight
-        observed = preflight.observe_all()
+        env = child_env(self.tmp)
+        observed = {name: preflight.observe(name, env)
+                    for name in preflight.REQUIRED if name != "gitleaks"}
+        observed["gitleaks"] = {"version": MACHINE["gitleaks"]}
         licences = {"kimi_code": "proprietary", "superpowers": "MIT",
                     "gitleaks": "MIT", "python": "PSF-2.0"}
         components = {}

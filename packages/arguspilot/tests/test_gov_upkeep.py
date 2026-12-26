@@ -21,6 +21,7 @@ governor's verbs), and the hold's body has no `stop`.
 Run: python -m unittest discover -s packages/arguspilot/tests -p "test_gov_upkeep.py" -v
 """
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -439,6 +440,7 @@ class Figures(Base):
                          "the setting was written on every tick")
         # a changed configuration is a new fact (one governor at a time)
         governor.close()
+        time.sleep(1.1)             # a figure's id is its second: be in the next
         changed = self.governor(anchor_issue=gov_kit.adapter_doubles.TICKET,
                                 anchor_author="author")
         self.tick(changed)
