@@ -373,6 +373,46 @@ class Perf(unittest.TestCase):
             self.assertIn("script commit", claim.get("detail") or "", claim)
 
 
+class PinsWithoutOut(unittest.TestCase):
+    """RUN-4 has no exception for a run without --out."""
+
+    def test_a_run_with_no_out_seeds_its_home_under_the_state_folder(self):
+        with _temp(prefix="lease-pins-stat-") as tmp:
+            work = Harness(tmp)
+            run = work.cli(work.start_args(child=work.child()), cwd=work.root)
+            out, err = run.communicate(timeout=180)
+            self.assertEqual(run.returncode, 0, out + err)
+            payload = json.loads(out)
+            home = payload.get("child_home") or {}
+            self.assertEqual(home.get("state"), "seeded", home)
+            self.assertEqual(home.get("where"), "state", home)
+            path = Path(home.get("path") or "")
+            self.assertEqual(path.parent.parent, work.db.parent,
+                             "the home sits under the run's store folder")
+            self.assertTrue((path / "skills.pins.json").is_file(), path)
+            self.assertTrue(home.get("skills_pinned"), home)
+            marker = work.marker()
+            self.assertEqual(marker.get("kimi_code_home"), str(path), marker)
+
+    def test_a_pin_that_cannot_be_seeded_refuses_the_run(self):
+        import skill_pins
+        import run_lease as launcher
+        with _temp(prefix="lease-pins-ref-") as tmp:
+            work = Harness(tmp)
+            real = skill_pins.seed_from_shipped_lock
+
+            def refuses(home, role, **kwargs):
+                raise skill_pins.PinRefused("the lock names no %s" % (role,))
+
+            skill_pins.seed_from_shipped_lock = refuses
+            try:
+                with self.assertRaises(launcher.RunRefused) as seen:
+                    launcher._child_home(None, "suite", {}, db_path=work.db)
+            finally:
+                skill_pins.seed_from_shipped_lock = real
+            self.assertEqual(seen.exception.code, "skill_pins")
+
+
 class Hooks(unittest.TestCase):
     """CTL-4 at a run's start: the tree's hook is checked before the lease."""
 

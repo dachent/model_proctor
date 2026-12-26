@@ -389,20 +389,24 @@ def _perf_claim(db_path, measurement_id, tree, statement=None):
             "arms": sorted(answer.results)}
 
 
-def _child_home(out_path, kind, report):
-    """RUN-4: the child's isolated home and its pinned skills, or none.
+def _child_home(out_path, kind, report, db_path=None):
+    """RUN-4: the child's isolated home and its pinned skills — every run.
 
-    The delegate's own rule, on the launcher's path: without `--out` there is no
-    home to keep, and the report says so; with one, `core/skill_pins.seed_from_
-    shipped_lock` seeds the role's skills and records their hashes in
-    `home-seed.json`. A pin that drifted refuses the run (`PinRefused`), so a
-    child never starts without its pinned skills.
+    The delegate's own rule, on the launcher's path: `core/skill_pins.seed_from_
+    shipped_lock` seeds the role's skills into the home and records their hashes
+    in `skills.pins.json`. A pin that cannot be seeded refuses the run
+    (`PinRefused`), because a child runs on its pinned skills and there is no
+    exception for a run with no `--out`: that home goes under the run's own
+    state folder (`<store>/homes/<run>`), which the launcher already writes its
+    child log beside.
     """
-    if out_path is None:
-        report["child_home"] = {"state": "none", "why": "no --out folder"}
-        return None, None
+    import uuid
     import skill_pins
-    home = Path(out_path) / "home"
+    if out_path is not None:
+        home = Path(out_path) / "home"
+    else:
+        base = Path(db_path).parent if db_path else Path.cwd()
+        home = base / "homes" / ("run-%s" % (uuid.uuid4().hex[:12],))
     home.mkdir(parents=True, exist_ok=True)
     try:
         record = skill_pins.seed_from_shipped_lock(home, PIN_ROLE)
@@ -412,7 +416,8 @@ def _child_home(out_path, kind, report):
                          % (exc,)) from None
     report["child_home"] = {"state": "seeded", "path": str(home),
                             "skills_pinned": record.get("skills"),
-                            "role": record.get("role")}
+                            "role": record.get("role"),
+                            "where": "out" if out_path is not None else "state"}
     return home, record
 
 
@@ -502,7 +507,8 @@ def _start(argv, *, kind, owner, ttl_seconds, config, db, tree, out, brief_text,
             report["brief"] = written.as_dict()
         # RUN-4: the child's own home, seeded with the role's pinned skills
         # before the child exists — a pin drift refuses the run here
-        child_home, pinned = _child_home(out_path, kind, report)
+        child_home, pinned = _child_home(out_path, kind, report,
+                                         db_path=db_path)
         try:
             child = subprocess.Popen(argv_list, cwd=str(tree_path),
                                      stdout=log_handle, stderr=log_handle,
