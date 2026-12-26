@@ -90,7 +90,8 @@ class Base(GovCase):
                         key=TICKET))
 
     def comments(self, governor):
-        return governor._raw_tracker.read_comments(TICKET)
+        return [one.body for one in
+                governor._raw_tracker.read_comments(TICKET)]
 
     def paused_codes(self, report):
         return [one.get("code") for one in report.dispatch.get("no_start") or ()]
@@ -114,13 +115,13 @@ class Pause(Base):
         self.assertEqual(report.dispatch.get("woken"), [], report.dispatch)
         # one page, carrying the line the resume takes
         line = plan_home.owner_line(TICKET, plan_home.digest_of(EDITED))
-        bodies = [one.body for one in self.comments(governor)]
+        bodies = self.comments(governor)
         paged = [body for body in bodies if line in body]
         self.assertEqual(len(paged), 1, bodies)
         # the same edit on the next tick is already recorded: no second page
         again = self.tick(governor)
         self.assertEqual(again.plan_pause["paused"], [], again.plan_pause)
-        bodies = [one.body for one in self.comments(governor)]
+        bodies = self.comments(governor)
         self.assertEqual(len([body for body in bodies if line in body]), 1,
                          bodies)
 
@@ -188,6 +189,61 @@ class Resume(Base):
         report = self.tick(governor)
         self.assertEqual(self.run_row(governor)["state"], "PAUSED")
         self.assertEqual(report.plan_pause["resumed"], [], report.plan_pause)
+        self.assertIn("plan_paused", self.paused_codes(report), report.dispatch)
+
+
+class PageRetried(Base):
+    """PLN-5: the page is written on every tick the pause is open, not once."""
+
+    def test_a_pause_whose_page_was_refused_is_paged_on_a_later_tick(self):
+        governor = self.governor_with_owner()
+        self.tick(governor)                     # starts the lane
+        self.edit_plan(governor)
+        line = plan_home.owner_line(TICKET, plan_home.digest_of(EDITED))
+        # the governor cannot write for one tick: no page policy, so no writer,
+        # and the page is refused before anything is sent
+        policy = governor.policy
+        governor.policy = {}
+        governor._writer = None
+        report = self.tick(governor)
+        self.assertEqual(self.run_row(governor)["state"], "PAUSED")
+        self.assertEqual([one["run"] for one in report.plan_pause["paused"]],
+                         [self.run_row(governor)["id"]], report.plan_pause)
+        self.assertTrue(report.plan_pause["named"], report.plan_pause)
+        self.assertFalse([body for body in self.comments(governor)
+                          if line in body], self.comments(governor))
+        governor.policy = policy
+        governor._writer = None
+        report = self.tick(governor)            # nothing moved; the page is owed
+        self.assertEqual(self.run_row(governor)["state"], "PAUSED")
+        bodies = [body for body in self.comments(governor) if line in body]
+        self.assertEqual(len(bodies), 1, self.comments(governor))
+        # and the next tick is the same page, not a second one
+        self.tick(governor)
+        bodies = [body for body in self.comments(governor) if line in body]
+        self.assertEqual(len(bodies), 1, self.comments(governor))
+
+
+class HarnessPlan(Base):
+    """PLN-5: the reference is the digest, so the harness's own move pauses too."""
+
+    def test_a_plan_the_harness_published_during_the_run_pauses(self):
+        governor = self.governor_with_owner()
+        self.tick(governor)                     # starts the lane on the kit plan
+        digest = plan_home.digest_of(EDITED)
+        governor._raw_tracker.plans[TICKET] = ifc.PlanView(
+            "comment:2", digest, "v2", EDITED)
+        # the harness's own writer, the call plan_publish makes when a plan is
+        # published: the home's current digest moves with the platform's text
+        store = governor.store()
+        plan_home.record_current(
+            store, store.connection(), TICKET, digest=digest, locator="comment:2",
+            version="v2", author_source="the harness's planner",
+            cause="planner_published")
+        report = self.tick(governor)
+        self.assertEqual(self.run_row(governor)["state"], "PAUSED")
+        self.assertEqual(report.plan_pause["paused"][0]["reasons"],
+                         ["digest_moved"], report.plan_pause)
         self.assertIn("plan_paused", self.paused_codes(report), report.dispatch)
 
 

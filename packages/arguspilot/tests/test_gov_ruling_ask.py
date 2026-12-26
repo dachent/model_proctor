@@ -116,5 +116,87 @@ class Discriminating(Base):
         self.assertIn("two", shown[0])
 
 
+class Counts(Base):
+    """AUT-7: a delivered question costs no process and no row while it stands."""
+
+    def test_three_ticks_measure_and_record_once(self):
+        self.register({"one": {"value": 1}, "two": {"value": 2}})
+        governor = self.governor()
+        for index in range(3):
+            report = self.tick(governor)
+            owner = report.asks["owner"]
+            if index == 0:
+                self.assertEqual([one["id"] for one in owner["asked"]],
+                                 ["ruling:RU-1"], owner)
+            else:
+                self.assertEqual(owner["asked"], [], owner)
+                self.assertEqual(owner["settled"], ["ruling:RU-1"], owner)
+        conn = governor.store().connection()
+        measurements = conn.execute(
+            "SELECT COUNT(*) FROM measurements WHERE definitional_id='RU-1'"
+        ).fetchone()[0]
+        self.assertEqual(measurements, 1, "the question was measured again")
+        asked = conn.execute(
+            "SELECT COUNT(*) FROM events WHERE entity_type='ask' AND "
+            "entity_id='RU-1'").fetchone()[0]
+        self.assertEqual(asked, 1, "the question was recorded again")
+        bodies = self.comments(governor)
+        self.assertEqual(len([body for body in bodies if "which unit" in body]),
+                         1, bodies)
+
+
+OWNER = "000000000000000000000001"
+GOVERNOR = "000000000000000000000009"
+
+
+class Decides(Base):
+    """AUT-7: the owner's own `RULING <id> <candidate>` line decides the ruling."""
+
+    def project(self):
+        body = json.loads(json.dumps(gov_kit.PROJECT))
+        body["tracker"] = dict(body["tracker"], kind="jira", project="PROJ")
+        body["tracker"]["owner"] = OWNER
+        body["code"] = dict(body["code"], owner="acct-code-owner")
+        return body
+
+    def owner_governor(self):
+        governor = self.governor(project=self.project())
+        governor._raw_tracker.author = GOVERNOR
+        return governor
+
+    def hold(self, governor):
+        import grant_register
+        register = grant_register.AuthorityRegister(governor.store())
+        return register.place_hold(
+            "ticket:" + TICKET, "the owner is reading the ruling",
+            "jira:comment:9700", [ifc.HoldPredicate("at_green", at_id="AT-9")])
+
+    def answer(self, governor, body, comment_id="4100"):
+        governor._raw_tracker.comments.setdefault(TICKET, []).append(
+            ifc.Comment(comment_id, OWNER, "2026-12-26T00:00:00", body=body,
+                        key=TICKET))
+
+    def test_the_owners_line_closes_the_ruling_and_the_question_stops(self):
+        self.register({"one": {"value": 1}, "two": {"value": 2}})
+        governor = self.owner_governor()
+        self.hold(governor)
+        report = self.tick(governor)
+        self.assertEqual([one["id"] for one in report.asks["owner"]["asked"]],
+                         ["ruling:RU-1"], report.asks["owner"])
+        self.answer(governor, "RULING RU-1 two")
+        report = self.tick(governor)
+        decided = report.asks["owner"]["decided"]
+        self.assertEqual([one["state"] for one in decided], ["ruling_decided"],
+                         decided)
+        self.assertEqual(decided[0]["source"], "jira:comment:4100", decided)
+        conn = governor.store().connection()
+        row = conn.execute("SELECT condition_state, chosen_candidate FROM "
+                           "definitional_rulings WHERE id='RU-1'").fetchone()
+        self.assertEqual((row[0], row[1]), ("CLOSED", "two"), dict(row))
+        # the question is not asked again: the ruling is decided
+        self.assertEqual([one for one in report.asks["owner"]["asked"]
+                          if one["id"] == "ruling:RU-1"], [], report.asks["owner"])
+
+
 if __name__ == "__main__":
     unittest.main()

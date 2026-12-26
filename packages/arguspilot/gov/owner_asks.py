@@ -24,13 +24,29 @@ fact in it comes from a store the tick already read:
 
 Every kept question goes through `filter_ask` — the module keeps no second
 template, no second filter and no second record — and the message is delivered
-once by the governor's own `pages.page`, under the key of its parts.
+once by the governor's own `pages.page`, under the key of its parts. A question
+whose page is already posted, with the facts it was written from unchanged,
+costs nothing on a later tick: the key is the same, so it is not filtered again
+and nothing is measured or recorded.
+
+**Who reads the answer.** The ruling question is decided by the owner's own
+`RULING <id> <candidate>` line on the ticket, read with
+`owner_channel.owner_comments` and applied by the register's one writer
+(`definitional.Definitional.decide_definitional`, which re-checks the owner's
+source and the ruling's stored measurement) — without it the question would stand
+for ever. The setting and step questions need no reader of their own: the next
+tick reads the setting again and the plan appears on the ticket, and each is
+re-asked only when its own facts move.
 """
-import hashlib
 
 INTERFACE = "OwnerAsks"
 KINDS = ("step", "setting", "ruling")
 MANDATE_PLAN = "publish the plan"
+#: The owner's answer to a ruling question: `RULING <ruling id> <candidate>`,
+#: one whole line, outside quotes and lists (as `owner_lines` reads its acts).
+RULING_LINE = __import__("re").compile(
+    r"(?im)^[ 	*\-]*RULING[ 	]+(?P<id>[A-Za-z0-9][A-Za-z0-9._-]*)[ 	]+"
+    r"(?P<candidate>[^\s]+)[ 	]*$")
 
 
 def _stores(governor, config, repo, integration_ref, at=None):
@@ -153,6 +169,54 @@ def _undecided_rulings(governor):
     return out
 
 
+DECIDED = "ruling_decided"
+
+
+def _decide_rulings(governor, at=None):
+    """The owner's own `RULING <id> <candidate>` line decides the ruling.
+
+    A ruling question with no reader stands for ever, so the answer is read here
+    and applied by the register's own writer
+    (`definitional.Definitional.decide_definitional`, which also re-checks the
+    owner's source and the ruling's stored measurement). The line is read on the
+    ticket the questions are written on, with `owner_channel.owner_comments` —
+    the same guard the plan pause uses — and a candidate the ruling does not
+    name is not an answer. The setting and step questions need no reader: the
+    next tick reads the setting again, and the plan appears on the ticket.
+    """
+    import definitional
+    import owner_channel
+    answer = []
+    ticket = str(governor.config.get("page_ticket") or "")
+    undecided = dict(_undecided_rulings(governor))
+    if not ticket or not undecided:
+        return answer
+    reader = definitional.Definitional(governor.register())
+    for comment in reversed(owner_channel.owner_comments(governor, ticket)):
+        body = getattr(comment, "body", "") or ""
+        for match in RULING_LINE.finditer(body):
+            ruling_id, candidate = match.group(1), match.group(2)
+            if ruling_id not in undecided:
+                continue
+            try:
+                source = owner_channel.source_of(governor, comment.comment_id,
+                                                 "tracker")
+                closed = reader.decide_definitional(ruling_id, candidate,
+                                                    source)
+            except Exception as exc:           # noqa: BLE001 - one named row
+                answer.append({"ruling": ruling_id, "candidate": candidate,
+                               "state": "refused",
+                               "code": getattr(exc, "code", None)
+                               or type(exc).__name__,
+                               "detail": str(exc)[:300]})
+                continue
+            undecided.pop(ruling_id, None)
+            answer.append({"ruling": ruling_id, "candidate": candidate,
+                           "state": DECIDED, "source": source,
+                           "chosen": getattr(closed, "chosen_candidate", None)})
+    return answer
+
+
 def _ruling_asks(governor, at=None):
     """An undecided definitional ruling: the owner picks one of its candidates."""
     import definitional
@@ -171,12 +235,28 @@ def _ruling_asks(governor, at=None):
     return out
 
 
+def _key(question):
+    """The page key of one question: its kind, subject and text, and nothing else."""
+    import pages
+    return pages.key_for("owner_ask", pages.digest_of(
+        [("kind", question.get("kind") or ""),
+         ("subject", str(question.get("subject") or question.get("id") or "")),
+         ("text", question.get("text") or "")]))
+
+
 def ask_now(governor, at=None):
-    """Every question this tick can put to the owner, filtered and delivered."""
+    """Every question this tick can put to the owner, filtered and delivered.
+
+    A question already delivered, with the facts it was written from unchanged,
+    costs nothing: its page key is posted, so it is not filtered again (no
+    measurement process, no ledger row). A tick that ends a ruling by the
+    owner's answer (`_decide_rulings`) runs first, so the question it answered
+    is not produced again.
+    """
     import ask as ask_module
     import pages
     answer = {"state": "read", "asked": [], "refused": [], "nothing": [],
-              "paged": []}
+              "paged": [], "settled": [], "decided": []}
     config, _project_id, checkout = _project(governor)
     base = ""
     for document in getattr(governor, "targets", ()) or ():
@@ -184,6 +264,14 @@ def ask_now(governor, at=None):
             base = str(document.get("base_ref"))
             break
     stores = _stores(governor, config, checkout, base, at=at)
+    try:
+        answer["decided"] = _decide_rulings(governor, at)
+    except Exception as exc:                   # noqa: BLE001 - one named row
+        answer["refused"].append({"family": "decide",
+                                  "code": getattr(exc, "code", None)
+                                  or type(exc).__name__,
+                                  "detail": str(exc)[:300]})
+    conn = governor.store().connection()
     built = []
     for family, produce in (("step", _step_asks), ("setting", _setting_asks),
                             ("ruling", _ruling_asks)):
@@ -195,6 +283,11 @@ def ask_now(governor, at=None):
                                       or type(exc).__name__,
                                       "detail": str(exc)[:300]})
     for ask in built:
+        question = ask["questions"][0]
+        key = _key(question)
+        if pages.posted(conn, key):
+            answer["settled"].append(question["id"])
+            continue
         try:
             filtered = ask_module.filter_ask(ask, stores)
         except Exception as exc:               # noqa: BLE001 - one named row
@@ -208,9 +301,9 @@ def ask_now(governor, at=None):
         if filtered.get("nothing") or not filtered.get("rendered"):
             answer["nothing"].append(ask["questions"][0]["id"])
             continue
-        delivered = _deliver(governor, ask, filtered, at)
-        row = {"id": ask["questions"][0]["id"],
-               "kind": ask["questions"][0].get("kind"),
+        delivered = _deliver(governor, ask, filtered, key, at)
+        row = {"id": question["id"],
+               "kind": question.get("kind"),
                "recorded": list(filtered.get("recorded") or ()),
                "routed": list(filtered.get("routed") or ())}
         row.update(delivered)
@@ -220,24 +313,16 @@ def ask_now(governor, at=None):
     return answer
 
 
-def _deliver(governor, ask, filtered, at=None):
+def _deliver(governor, ask, filtered, key, at=None):
     """One message for the owner, once, by the governor's own page writer."""
     import pages
     question = ask["questions"][0]
-    subject = str(question.get("subject") or question.get("id") or "")
     # the ticket the question is written on is the producer's own answer or the
     # governor's page ticket -- never a subject that merely looks like a key
     ticket = str(ask.get("ticket") or governor.config.get("page_ticket") or "")
     if not ticket:
         return {"state": "not_delivered",
                 "why": "no ticket to write the question on"}
-    try:
-        key = pages.key_for("owner_ask", pages.digest_of(
-            [("kind", question.get("kind") or ""), ("subject", subject),
-             ("text", question.get("text") or "")]))
-    except Exception as exc:                   # noqa: BLE001 - no key, no page
-        return {"state": "refused", "code": getattr(exc, "code", None)
-                or type(exc).__name__}
     try:
         written = pages.page(governor.store(), governor.store().connection(),
                              governor.writer(), governor.tracker, ticket=ticket,
