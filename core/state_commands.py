@@ -1681,7 +1681,8 @@ class StateCommands:
         """A hold on nothing the harness can name gates nothing, and says so."""
         lanes = []
         for row in self._conn.execute(
-                "SELECT sprint, lane FROM sessions WHERE lane IS NOT NULL"):
+                "SELECT sprint, lane FROM sessions WHERE lane IS NOT NULL "
+                "AND parent_sid IS NULL"):
             sprint, name = str(row[0] or ""), str(row[1] or "")
             lanes.append((sprint + "/" + name) if sprint else name)
         known = {self._norm(one) for one in list(tickets) + list(ACTIONS)

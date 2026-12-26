@@ -204,6 +204,22 @@ class Binding:
         return self.state == "unknown"
 
 
+def lane_session(conn, lane):
+    """The lane's own session: the newest one that is a lane, never a child.
+
+    A child session carries its parent's lane, so a stop by lane finds it, and
+    the link is `parent_sid`. "The lane's session" — what a wake, a turn read or
+    a close means — is the one with no parent: this is the one place that says
+    so, and every reader of `sessions` by lane uses it.
+    """
+    if conn is None:
+        return None
+    found = conn.execute(
+        "SELECT * FROM sessions WHERE lane=? AND parent_sid IS NULL "
+        "ORDER BY imported_at DESC, sid LIMIT 1", (lane,)).fetchone()
+    return None if found is None else dict(found)
+
+
 def title_for(lane, parent_title=None):
     """The one title rule: `">> "` plus the full lane name, or plus its parent.
 
@@ -1144,12 +1160,7 @@ class SessionHost:
                 "session_id": row_sid}
 
     def _row_for_lane(self, lane):
-        if self.conn is None:
-            return None
-        found = self.conn.execute(
-            "SELECT * FROM sessions WHERE lane=? ORDER BY imported_at DESC, "
-            "sid LIMIT 1", (lane,)).fetchone()
-        return None if found is None else dict(found)
+        return lane_session(self.conn, lane)
 
     # -- the slot and the row ---------------------------------------------
     def _take(self, lane, slot_key, agent, ttl_seconds, lease_id):

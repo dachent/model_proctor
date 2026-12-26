@@ -430,6 +430,7 @@ def stop_held(governor, report, active, at=None):
     conn = governor.store().connection()
     lanes = sorted({one[0] for one in conn.execute(
         "SELECT DISTINCT lane FROM sessions WHERE lane IS NOT NULL "
+        "AND parent_sid IS NULL "
         "AND state NOT IN ('closed', 'missing')").fetchall() if one[0]})
     results = [stop_lane(governor, lane, at=at,
                          why="hold %s" % getattr(hold, "hold_id", ""),
@@ -712,7 +713,8 @@ def usage(governor, report, at=None):
     if host is None or not hasattr(host, "turns"):
         return {"state": "no_host"}
     conn = governor.store().connection()
-    rows = list(conn.execute("SELECT sid, lane FROM sessions WHERE lane IS NOT "
+    rows = list(conn.execute("SELECT sid, lane FROM sessions WHERE parent_sid "
+                             "IS NULL AND lane IS NOT "
                              "NULL AND state NOT IN ('closed', 'missing')"))
     if not rows:
         return {"state": "no_sessions"}
