@@ -1,0 +1,5 @@
+{
+  "schema": "bvh.controls.exempt/1",
+  "module": "scripts/build_calibration.py",
+  "reason": "the CTL-6 calibration builder: it measures the corpus and writes the record, and its refusals are the corpus's own state. The control is the record it writes, read by core/control_registry.py --check (ctl-6-calibration-input-missing), not the builder"
+}

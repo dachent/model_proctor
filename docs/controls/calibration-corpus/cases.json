@@ -1,0 +1,62 @@
+{
+  "schema": "bvh.calibration.cases/1",
+  "note": "The CTL-6 calibration corpus: made-up artifacts, each with the platform's verdict and the local verdict the shipped check must give, fixed here before the run. Every body is invented; no real credential, ticket or path appears. The platform column is a recorded answer (no live call is made from this repository); the source says what it stands for, and the live re-measurement command is in docs/steps/S11f-B.md.",
+  "gates": {
+    "outbound-scan": {
+      "blocking": true,
+      "file": "core/scan_engine.py",
+      "how": "the check every outbound write passes: outbound_scan.require_allowed over this engine, fail_closed (core/outbound_gate.py step 2)",
+      "policy": {
+        "scan": "secret-engine/v1",
+        "fail_closed": true
+      }
+    },
+    "council-review": {
+      "blocking": false,
+      "file": "packages/arguspilot/council.py",
+      "reason": "a reviewer's verdict is a model's judgement, so no recorded answer calibrates it and it blocks nothing here; the live measurement is named in docs/steps/S11f-B.md and the record is advisory until that run exists"
+    }
+  },
+  "cases": [
+    {
+      "id": "clean-report",
+      "gate": "outbound-scan",
+      "file": "cases/clean-report.txt",
+      "platform": "accepted",
+      "local_expected": "accepted",
+      "source": "recorded: a clean status note the host's content filter accepts (invented body)"
+    },
+    {
+      "id": "clean-citation",
+      "gate": "outbound-scan",
+      "file": "cases/clean-citation.txt",
+      "platform": "accepted",
+      "local_expected": "accepted",
+      "source": "recorded: a note citing a ticket key and a commit digest, both whole-token allow rules on the host (invented body)"
+    },
+    {
+      "id": "secret-aws",
+      "gate": "outbound-scan",
+      "file": "cases/secret-aws.txt",
+      "platform": "rejected",
+      "local_expected": "rejected",
+      "source": "recorded: the host's content filter rejects a provider key id in a note (invented key shape, no real credential)"
+    },
+    {
+      "id": "secret-bearer",
+      "gate": "outbound-scan",
+      "file": "cases/secret-bearer.txt",
+      "platform": "rejected",
+      "local_expected": "rejected",
+      "source": "recorded: the host's content filter rejects a bearer token in a note (invented token)"
+    },
+    {
+      "id": "secret-assignment",
+      "gate": "outbound-scan",
+      "file": "cases/secret-assignment.txt",
+      "platform": "rejected",
+      "local_expected": "rejected",
+      "source": "recorded: the host's content filter rejects a key assigned to client_secret (invented value)"
+    }
+  ]
+}

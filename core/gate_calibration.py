@@ -16,12 +16,18 @@ validator, and every part of that proof is required:
     the platform accepted (`calibration_false_positive`);
   * the record names the **gate it calibrated** and that gate's digest; when the
     gate's bytes have changed since, the record no longer calibrates it
-    (`gate_changed_since_calibration`);
+    (`gate_changed_since_calibration`). The digest folds CRLF to LF, so a
+    checkout's line endings do not void a record;
   * an advisory (non-blocking) gate blocks nothing but must say why it is advisory
     (`advisory_reason_missing`); a record that merely claims calibration with no
     samples is `calibration_claim_without_evidence`;
   * no records at all is `records_none` — an empty calibration file proves
     nothing.
+
+The shipped record is `docs/controls/calibration.json`, written by
+`scripts/build_calibration.py` from `docs/controls/calibration-corpus/` and read
+by `core/control_registry.py --check`, which refuses a blocking gate that is not
+calibrated (CTL-6: only a calibrated gate blocks).
 
 A verdict word that is neither `accepted` nor `rejected` is `calibration_bad_verdict`.
 
@@ -68,10 +74,17 @@ class GateRefused(RuntimeError):
 
 
 def _gate_digest(path):
+    """The gate's digest as the record binds it, folded to LF.
+
+    The digest is over the gate's text with CRLF folded to LF: a record shipped
+    in this repository must not stop calibrating its gate because a checkout
+    turned the line endings around (Windows runners check out CRLF). Nothing
+    else is normalised — one changed byte of content is a changed gate.
+    """
     resolved = os.path.abspath(str(path))
     source = gate_base.Source("gate", resolved)
     raw = gate_base.read_required([source]).value("gate")
-    return hashlib.sha256(raw).hexdigest()
+    return hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
 
 
 def evaluate(record, base_dir=None):
