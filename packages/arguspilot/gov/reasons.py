@@ -268,7 +268,12 @@ def _turn_ended(governor, lane, view, at):
 
 
 def _ended_well(turn):
-    """Did this ended turn finish the work it was given (K2's "ended well")?"""
+    """Did this ended turn finish the work it was given (K2's "ended well")?
+
+    A turn that ends on a question did **not**: GOV-2 calls it a stall, so it
+    neither counts as a good turn for the provider attempts nor releases a hold
+    (the owner's own release does that, GOV-3's limit).
+    """
     if not isinstance(turn, dict):
         return False
     if str(turn.get("status") or "").lower() != "ended":
@@ -279,7 +284,20 @@ def _ended_well(turn):
             return False
     except Exception:                          # noqa: BLE001 - unreadable is not well
         return False
-    return str(turn.get("outcome") or "").lower() == "completed"
+    if str(turn.get("outcome") or "").lower() != "completed":
+        return False
+    return not ends_on_a_question(turn)
+
+
+def ends_on_a_question(turn):
+    """Is the turn's own last line a question? (GOV-2's stall, one rule)"""
+    parts = []
+    for item in (turn.get("items") if isinstance(turn, dict) else None) or ():
+        if isinstance(item, dict) and isinstance(item.get("text"), str):
+            parts.append(item["text"])
+    lines = [one.strip() for one in "\n".join(parts).splitlines()
+             if one.strip()]
+    return bool(lines) and lines[-1].endswith("?")
 
 
 def _last_good_ordinal(governor, view, turn):

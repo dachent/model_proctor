@@ -804,7 +804,8 @@ class J4ConfigReaders(unittest.TestCase):
         readers = set()
         # WIRE-B's planner reads its own key (`planner`); the list names it so
         # an optional key and its reader stay one list
-        for name in ("tick.py", "adapters.py", "dispatch.py", "planner.py"):
+        for name in ("tick.py", "adapters.py", "dispatch.py", "planner.py",
+                     "upkeep.py"):
             readers |= self._names(_GOV / name)
         for name in ("backups.py", "wal.py"):
             readers |= self._names(_GOV / name, loose=True)

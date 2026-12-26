@@ -370,7 +370,11 @@ def page_unreadable(state_root, adapter, *, ticket, key, code, at=None,
                                   scanner=scanner)
     stamp = clock.now(at)
     own = getattr(adapter, "comment_body", None)
-    note = own(ticket, body) if callable(own) else body
+    # a page's key line is what the read-back and the ledger look the page up
+    # by: an adapter with no builder of its own gets it from here, as 
+    # above does
+    note = own(ticket, body) if callable(own) else remote_writes.body_with_key(
+        body, key)
     try:
         delivery = adapter.comment(ticket, note, key)
     except outbound_gate.OutboundGateRefused as exc:

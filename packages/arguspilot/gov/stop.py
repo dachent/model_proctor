@@ -246,7 +246,8 @@ def lives(host, settled, watched, verdicts, table, passes=2, creation_time=None,
 
 
 def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
-         wait_seconds=2.0, deadline_s=30.0, creation_time=None, running=None):
+         wait_seconds=2.0, deadline_s=30.0, creation_time=None, running=None,
+         steps=("abort", "cancel")):
     """Stop the tree by looping to a wanted state, not by a list of verbs.
 
     Each pass asks every session of the tree — children first — to drop its
@@ -256,6 +257,11 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
     verdicts), and a pass that leaves work standing is repeated until the
     deadline. Quiet is `lives()` answering `[]`.
     """
+    steps = tuple(steps or ())
+    unknown = sorted(set(steps) - {"abort", "cancel"})
+    if unknown:
+        raise StopRefused("stop", ifc.REQUEST_INVALID,
+                          f"{unknown} is not a step of a stop")
     settled = order(sessions)
     if not settled:
         raise StopRefused("stop", ifc.ARGUMENT_MISSING,
@@ -284,7 +290,9 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
                 notes.append({"sid": sid, "step": "prompts",
                               "why": f"{type(exc).__name__}: {exc}"})
                 queue = None
-            for prompt_id in list(getattr(queue, "queued", ()) or ()):
+            queued = (list(getattr(queue, "queued", ()) or ())
+                      if "abort" in steps else [])
+            for prompt_id in queued:
                 key = (sid, prompt_id)
                 try:
                     result = host.abort(sid, prompt_id)
@@ -306,15 +314,16 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
                         refused.pop(key, None)
                     else:
                         refused[key] = f"{type(exc).__name__}: {exc}"
-            try:
-                result = host.cancel(sid)
-                if _outcome_state(result) != "done" and not _is_idle_answer(
-                        result):
+            if "cancel" in steps:
+                try:
+                    result = host.cancel(sid)
+                    if _outcome_state(result) != "done" and not _is_idle_answer(
+                            result):
+                        notes.append({"sid": sid, "step": "cancel",
+                                      "why": getattr(result, "detail", "")})
+                except Exception as exc:
                     notes.append({"sid": sid, "step": "cancel",
-                                  "why": getattr(result, "detail", "")})
-            except Exception as exc:
-                notes.append({"sid": sid, "step": "cancel",
-                              "why": f"{type(exc).__name__}: {exc}"})
+                                  "why": f"{type(exc).__name__}: {exc}"})
         if kill_started is not None and verdicts is None:
             try:
                 verdicts = kill_started()
@@ -350,8 +359,12 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
               "notes": notes, "readback": readback, "failures": problems,
               "killed": verdicts, "quiet": not problems}
     if not report["quiet"]:
-        raise StopRefused("readback", ifc.POLICY_REFUSED,
-                          f"the stop is not quiet: {report_kept(report)}")
+        refusal = StopRefused("readback", ifc.POLICY_REFUSED,
+                              f"the stop is not quiet: {report_kept(report)}")
+        # the caller's answer says what was proven stopped and what was not:
+        # a refusal that drops the report leaves only the sentence
+        refusal.report = report
+        raise refusal
     return report
 
 

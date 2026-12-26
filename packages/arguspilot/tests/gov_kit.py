@@ -183,7 +183,9 @@ class Roots:
         ).hexdigest()
         body.update({key: value for key, value in over.items()
                      if key != "targets"})
-        if "project" in over:
+        # a config named by *path* carries its own hash (the caller's, of the
+        # file); one handed over as a document is hashed as the read hashes it
+        if isinstance(over.get("project"), dict):
             body["project_sha256"] = hashlib.sha256(
                 json.dumps(over["project"], sort_keys=True).encode("utf-8")
             ).hexdigest()

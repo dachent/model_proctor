@@ -303,12 +303,19 @@ class GitHub:
             one = s.prs.get(int(tail.split("/")[-1]))
             if one is None:
                 return Answer(404, {"message": "Not Found"})
+            merged = one["state"] == "merged"
             return Answer(200, {
                 "number": one["number"], "state": one["state"].lower(),
+                "merged": merged,
+                "merged_at": "2026-12-24T12:00:00Z" if merged else None,
                 "mergeable": one["mergeable"],
                 "head": {"ref": one["head_ref"], "sha": one["head"]},
                 "base": {"ref": one["base_ref"], "sha": one["base"]},
-                "user": one["author"], "merge_commit_sha": one["merge_sha"]})
+                "user": one["author"],
+                # GitHub states a **test merge** on an open pull request too:
+                # the sha is there, and only `merged` says whether it landed
+                "merge_commit_sha": (one["merge_sha"] if merged
+                                     else "f" * 40)})
         if method == "PUT" and re.fullmatch(r"/pulls/\d+/merge", tail):
             number = int(tail.split("/")[2])
             one = s.prs.get(number)

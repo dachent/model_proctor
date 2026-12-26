@@ -520,143 +520,34 @@ def target_verdict(governor, target, board):
                           "digest": board.get("digest")}}
 
 
-#: S9's turn end: the text the host gives for one turn is read up to this many
-#: characters and never stored — only its digest and length are.
-TURN_TEXT_BOUND = 4000
-TURN_ENTITY = "turn_check"
+def land_facts(governor, ticket, *, pr=None, at=None):
+    """What the machine holds for a land condition, and nothing else.
 
-
-def turn_end(governor, report=None, at=None):
-    """The lane's last turn, scanned where the governor already reads it (S9).
-
-    `docs/steps/S9.md` left the seam open: "S7b must call, after each finished
-    turn: `standing_rules.render_turn(text, turn_id=<turn>)` and
-    `claim_detector.scan(text, claim_detector.reads_from_wire(<wire>))`, and
-    keep the two refusals in the turn record". The text comes from the host,
-    bounded, and the record holds its digest and length — never the text.
+    `core/grant_register.evaluate_hold` reads five names: `ticket_status`,
+    `pr_merged`, `at_green`, `ruling_present` and `now`. Each is filled from the
+    ledger, the register or the read the ask path already made; a fact that is
+    not held stays absent, so its predicate is unmet — never guessed, and the
+    owner's typed ruling in the register is the one other way in.
     """
-    body = {"state": "not_due", "turns": []}
-    lanes = ((report.dispatch or {}).get("lanes") or {}) if report else {}
-    if not lanes or governor.host is None:
-        return body
-    for lane, view in sorted(lanes.items()):
-        if not isinstance(view, dict):
-            continue
-        sid = view.get("session_id")
-        if not sid:
-            continue
-        try:
-            one = _one_turn(governor, lane, sid, at)
-        except Exception as exc:               # noqa: BLE001 - one lane's fault
-            body["turns"].append({"lane": lane, "state": "refused",
-                                  "code": getattr(exc, "code", None)
-                                  or ifc.ADAPTER_UNKNOWN,
-                                  "detail": "%s: %s" % (type(exc).__name__,
-                                                        str(exc)[:200])})
-            body["state"] = "named"
-            continue
-        if one is not None:
-            body["turns"].append(one)
-    if body["turns"]:
-        body["state"] = "checked" if all(
-            one.get("state") == "checked" for one in body["turns"]) else "named"
+    conn = governor.store().connection()
+    body = {"now": settings_clock(governor, at), "ticket_status": {},
+            "pr_merged": {}, "at_green": {}, "ruling_present": {}}
+    try:
+        for row in conn.execute("SELECT key, state FROM tickets"):
+            body["ticket_status"][row[0]] = row[1]
+    except Exception:                          # noqa: BLE001 - no fact, unmet
+        pass
+    if isinstance(pr, dict) and pr.get("repo") and pr.get("number") is not None:
+        body["pr_merged"].setdefault(pr["repo"], {})[int(pr["number"])] =             bool(pr.get("merged"))
+    try:
+        for row in conn.execute("SELECT id FROM rulings"):
+            body["ruling_present"][row[0]] = True
+    except Exception:                          # noqa: BLE001 - no fact, unmet
+        pass
     return body
 
 
-def _one_turn(governor, lane, sid, at):
-    """One session's last finished turn, scanned once (by turn id)."""
-    host = governor.host
-    record = host.session(sid)
-    outcome = getattr(record, "last_turn_outcome", None)
-    if outcome is None:
-        return None
-    turns = list(host.turns(sid) or ())
-    turn = turns[-1] if turns else None
-    if not isinstance(turn, dict):
-        return None
-    turn_id = str(turn.get("turn_id") or turn.get("ordinal") or "")
-    if not turn_id:
-        return None
-    text, cut = _turn_text(turn)
-    if not text.strip():
-        return None
-    if _already_checked(governor, sid, turn_id):
-        return None
-    import claim_detector
-    import standing_rules
-    import hashlib
-    reads, why = _turn_reads(governor, sid)
-    if reads is None:
-        # GOV-2: no reading for this turn is UNKNOWN, not "every sentence is
-        # unbacked"; a claim is only flagged against evidence that was read
-        claims = {"state": "unknown", "why": why, "counts": {}}
-    else:
-        claims = claim_detector.scan(text, reads)
-        claims["state"] = "scanned"
-    rendered = standing_rules.render_turn(text, turn_id=turn_id)
-    halted = rendered != text
-    body = {"lane": lane, "sid": sid, "turn_id": turn_id,
-            "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
-            "text_length": len(text) + cut, "text_cut": cut,
-            "claims": claims.get("counts") or {},
-            "claims_state": claims.get("state"),
-            "language": {"halt": bool(halted),
-                         "notice": (rendered[:200] if halted else None)},
-            "state": "checked"}
-    effect = turn_effect(body, text)
-    if effect is not None:
-        body["effect"] = effect
-    store = governor.store()
-    conn = store.connection()
-    event_id = "turn_check:%s:%s" % (sid, turn_id)
-    store.append(conn, ifc.Event(
-        event_id=event_id, kind="decision", entity_type=TURN_ENTITY,
-        entity_id=sid, at=store_clock(governor, at), actor="governor",
-        actor_role="governor", payload=dict(body, at=store_clock(governor, at))),
-        store.current_revision(conn, TURN_ENTITY, sid))
-    return body
-
-
-def _turn_text(turn):
-    """The turn's own text, joined; the **tail** is kept (a claim and a question
-    stand at the end of a turn) and the number of characters cut is reported."""
-    parts = []
-    for item in turn.get("items") or ():
-        if isinstance(item, dict) and isinstance(item.get("text"), str):
-            parts.append(item["text"])
-    text = "\n".join(parts)
-    cut = max(0, len(text) - TURN_TEXT_BOUND)
-    return text[cut:], cut
-
-
-def _turn_reads(governor, sid):
-    """The turn's reads, from the session's wire; (None, why) when unreadable."""
-    import claim_detector
-    import glob
-    import json
-    import os
-    folder = os.path.join(governor.state, "ended")
-    for path in sorted(glob.glob(os.path.join(folder, "*.json"))):
-        try:
-            marker = json.loads(open(path, encoding="utf-8").read())
-        except (OSError, ValueError):
-            continue
-        if isinstance(marker, dict) and marker.get("sid") == sid                 and isinstance(marker.get("log"), str):
-            try:
-                return claim_detector.reads_from_wire(marker["log"]), None
-            except claim_detector.ClaimRefused as exc:
-                return None, "the wire cannot be read: %s" % (exc.code,)
-    return None, "the session's wire is not known here, so its reads are not read"
-
-
-def _already_checked(governor, sid, turn_id):
-    row = governor.store().connection().execute(
-        "SELECT 1 FROM events WHERE entity_type=? AND entity_id=? AND id=?",
-        (TURN_ENTITY, sid, "turn_check:%s:%s" % (sid, turn_id))).fetchone()
-    return row is not None
-
-
-def closure_complete(governor, ticket, *, at=None):
+def closure_complete(governor, ticket, *, pr=None, at=None):
     """CLO-1/2's land condition, judged where completeness is decided.
 
     The facts are the machine's (`gov/land_facts.py` reads only what the held
@@ -767,39 +658,6 @@ def _ticket_of(governor, key):
     return None
 
 
-#: GOV-2's standing answer for a turn that ends on a question: the lane decides
-#: inside its own order, writes the decision down and goes on; an item that is
-#: the owner's alone goes to the queue. Sent as a wake reason, once per turn.
-STANDING_ANSWER = (
-    "Decide inside your order and write the decision down, then go on. An item "
-    "that is the owner's alone goes to the queue; do not ask it in the turn.")
-
-
-def turn_effect(body, text):
-    """What the plan orders for a turn the scan did not find clean.
-
-    * **AUT-6** (line 166): unbacked completion vocabulary is **counted** — the
-      counts live in the ledger record (and in `status`), and a page per turn is
-      what this harness was built against. No page.
-    * **GOV-2** (line 136): a turn that ends on a question left the work open,
-      so the governor **resumes** the lane in the same session through the queue,
-      with the lane's standing answer, once per turn; only after GOV-3's limit is
-      the lane held and paged once.
-    """
-    claims = body.get("claims") or {}
-    if body.get("claims_state") == "scanned" and int(claims.get("flagged") or 0):
-        return {"kind": "counted",
-                "counts": dict(claims),
-                "reason_id": None}
-    lines = [one.strip() for one in str(text or "").splitlines() if one.strip()]
-    if lines and lines[-1].endswith("?"):
-        return {"kind": "resume",
-                "reason_id": "question:%s:%s" % (body.get("sid"),
-                                                 body.get("turn_id")),
-                "text": STANDING_ANSWER}
-    return None
-
-
 def settle_writes(governor, at=None):
     """Look up the open remote-write intents, oldest first, a bounded number.
 
@@ -834,10 +692,17 @@ def settle_writes(governor, at=None):
     settled = []
     for one in outcomes or ():
         intent = getattr(one, "intent", None)
+        # the writer's own outcome: `intent` (whose `state` is the row's now),
+        # `sent` (did this sweep write anything), `why` (the lookup's answer) and
+        # the result row. Reading names the writer does not have (`ok`, `state`,
+        # `detail` on the outcome) left every entry blank, and with it the reason
+        # a row stayed open — the dead holder's lease, most of the time.
+        result = getattr(one, "result", None)
         settled.append({"key": getattr(intent, "key", None),
-                        "ok": bool(getattr(one, "ok", False)),
-                        "state": getattr(one, "state", None),
-                        "detail": str(getattr(one, "detail", ""))[:200]})
+                        "state": getattr(intent, "state", None),
+                        "sent": bool(getattr(one, "sent", False)),
+                        "outcome": getattr(result, "outcome", None),
+                        "reason": str(getattr(one, "why", "") or "")[:200]})
     return {"state": "swept", "open": len(pending), "tried": len(keys),
             "settled": settled}
 
@@ -847,7 +712,6 @@ def no_ready_work(board):
     if not isinstance(board, dict):
         return False
     return not (board.get("ready") or ())
-#: GOV-3's retry limit, as the governor reads it (one classified retry).
-#: GOV-3 allows one classified retry; the second consecutive question turn
-#: is the hold (two wakes, then the lane is held and paged once).
-GOV3_LIMIT = 2
+#: GOV-3's retry limit, as the governor reads it (one classified retry), now
+#: lives with the turn end in gov/turns.py: two wakes, then the lane is held
+#: and paged once.

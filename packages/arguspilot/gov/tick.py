@@ -76,7 +76,8 @@ CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
                    "heartbeat_ticket", "retry",
                    "host_ttl_seconds", "backups", "backup_interval_seconds",
                    "wal_ceiling_bytes", "wal_read_bound_seconds", "project",
-                   "project_sha256", "planner")
+                   "project_sha256", "anchor_issue", "anchor_author",
+                   "planner")
 ERROR_ALREADY_EXISTS = 183
 MARKER_KEYS = ("sid", "log", "trace")
 #: A marker that cannot be read is paged after this many ticks (Z1).
@@ -157,6 +158,9 @@ class TickReport:
     cap: dict = field(default_factory=dict)
     backup: dict = field(default_factory=dict)
     wal: dict = field(default_factory=dict)
+    anchor: dict = field(default_factory=dict)
+    figures: dict = field(default_factory=dict)
+    stops: dict = field(default_factory=dict)
     dispatch: dict = field(default_factory=dict)
     sweep: dict = field(default_factory=dict)
     sessions: list = field(default_factory=list)
@@ -182,9 +186,10 @@ class TickReport:
     def as_dict(self):
         return {name: getattr(self, name) for name in
                 ("at", "tick", "adapters", "release", "schema", "env", "spool",
-                 "hold", "cap", "backup", "wal", "dispatch", "sweep",
-                 "sessions", "pages", "incidents", "turns", "closure_drift",
-                 "planner", "alarm", "conditions", "drain",
+                 "hold", "cap", "backup", "wal", "anchor", "dispatch",
+                 "sweep", "figures", "stops",
+                 "sessions", "pages", "incidents", "turns",
+                 "closure_drift", "planner", "alarm", "conditions", "drain",
                  "moved_aside", "named", "heartbeat", "asks", "elapsed_ns",
                  "refused")}
 
@@ -477,7 +482,8 @@ class Governor:
             seen.append(self._release_condition(comparison, report))
         else:
             report.conditions.append({"state": "clear", "code": "release_changed"})
-        report.spool = self._spool()
+        report.spool = self._spool(report)
+        report.stops = self._stops(report)
         report.hold = self._holds(report)
         seen.extend(report.hold.pop("_conditions", []))
         report.cap = self._cap()
@@ -500,6 +506,8 @@ class Governor:
         report.wal = self._wal(report)
         if report.wal.get("entity"):
             seen.append(report.wal["entity"])
+        report.anchor = self._anchor(report)
+        report.figures = self._figures(report)
         # K1: the conditions these last stages opened are kept for this tick too
         seen.extend(report.conditions_seen)
         seen.extend(self._conditions_seen)
@@ -566,11 +574,14 @@ class Governor:
                                   "key": entry.get("key")})
         return entry.get("entity", "")
 
-    def _spool(self):
+    def _spool(self, report=None):
+        """The spool's requests; an operator's `cancel` ends in `upkeep.stop_lane`."""
+        import upkeep
         commands = state_commands.StateCommands(
             self.db, self.spool, self.state, ledger=self._store(),
             register=self.register(), leases=self.leases(),
-            writer=self.writer(), adapter=self.tracker, tracker=self.tracker)
+            writer=self.writer(), adapter=self.tracker, tracker=self.tracker,
+            handlers={"cancel": upkeep.cancel(self, report, at=self.now())})
         try:
             answers, named = commands.take()
             held = list(getattr(commands, "held", ()) or ())
@@ -578,9 +589,39 @@ class Governor:
             commands.close()
         return {"answers": len(answers), "named": named, "held": held}
 
+    def _stops(self, report):
+        """GOV-4: every open stop takes its next pass; the tick never waits."""
+        import upkeep
+        try:
+            return upkeep.stops(self, report, at=report.at)
+        except Exception as exc:               # noqa: BLE001 - one named fault
+            return {"state": "refused", "code": getattr(exc, "code", None)
+                    or ifc.ADAPTER_UNKNOWN,
+                    "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
+
     def _holds(self, report):
         import dispatch
         return dispatch.holds(self, report, at=report.at)
+
+    def _figures(self, report):
+        """OPS-1's five figures and GOV-5's usage, written from what the tick saw."""
+        import upkeep
+        try:
+            return upkeep.figures(self, report, at=report.at)
+        except Exception as exc:               # noqa: BLE001 - one named fault
+            return {"state": "refused", "code": getattr(exc, "code", None)
+                    or ifc.ADAPTER_UNKNOWN,
+                    "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
+
+    def _anchor(self, report):
+        """LED-1: the chain head, posted once a day (WIRE-E through upkeep)."""
+        import upkeep
+        try:
+            return upkeep.anchor(self, at=report.at, report=report)
+        except Exception as exc:               # noqa: BLE001 - one named fault
+            return {"state": "refused", "code": getattr(exc, "code", None)
+                    or ifc.ADAPTER_UNKNOWN,
+                    "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
 
     def _cap(self):
         meter = self.meter()
@@ -642,66 +683,20 @@ class Governor:
         return alarm.check(self, report, at=report.at)
 
     def _turns(self, report):
-        """WIRE-A: the lanes' finished turns, scanned for claims and language.
+        """WIRE-A/E: the turn end, one call (gov/turns.py): record, then wake.
 
-        AUT-6: an unbacked claim is **counted**, in the record (and in `status`);
-        no page per turn. GOV-2: a turn that ends on a question is a stall the
-        governor resumes in the same session through the queue, with the lane's
-        standing answer, once per turn; after GOV-3's limit the lane is held and
-        paged once.
+        The record is one `turn_check` event per (session, turn); the wake is
+        swept from those records, so nothing is woken twice and a kill between
+        the two loses nothing (GOV-2, GOV-3).
         """
         import dispatch
-        import reasons
-        import wiring
-        ok, answer = dispatch._guarded("turns", wiring.turn_end, self, report,
+        import turns
+        ok, answer = dispatch._guarded("turns", turns.turn_end, self, report,
                                        at=report.at)
         if not ok:
             report.named.append(answer.as_dict())
             return {"state": "named", "turns": [], "code": answer.code}
-        conn = self._store().connection()
-        for one in answer.get("turns") or ():
-            effect = one.get("effect") if isinstance(one, dict) else None
-            if not isinstance(effect, dict):
-                continue
-            lane = one.get("lane")
-            if effect.get("kind") != "resume":
-                continue
-            streak = self._question_streak(conn, lane)
-            if streak > wiring.GOV3_LIMIT:
-                # GOV-3's limit: the lane is held and paged once, and no
-                # further wake is recorded (a fresh governor reads this from the
-                # ledger, so a restart does not hand it a new count)
-                dispatch.page_condition(
-                    self, report, "turn_question_limit", [("lane", lane)],
-                    "The lane %r has ended %d turns in a row on a question; it "
-                    "is held for the owner (GOV-2, GOV-3)." % (lane, streak),
-                    report.at)
-                continue
-            reasons.record(self._store(), conn, lane, "turn_ended",
-                           effect["reason_id"], effect["text"], at=report.at,
-                           detail="the turn ended on a question")
         return answer
-
-    @staticmethod
-    def _question_streak(conn, lane):
-        """Consecutive turns of one lane that ended on a question, from the ledger."""
-        import json
-        streak = 0
-        for row in conn.execute(
-                "SELECT payload FROM events WHERE entity_type='turn_check' "
-                "ORDER BY seq DESC LIMIT 200"):
-            try:
-                payload = json.loads(row[0] or "{}")
-            except ValueError:
-                break
-            if not isinstance(payload, dict) or payload.get("lane") != lane:
-                continue
-            kind = (payload.get("effect") or {}).get("kind")
-            if kind == "resume":
-                streak += 1
-                continue
-            break
-        return streak
 
     def _asks(self, report):
         """The open Done asks, each made when it can be (W9); a fault is named."""
@@ -937,6 +932,8 @@ class Governor:
                                    "failed", "extra", "counts", "elapsed_ns",
                                    "at", "inside")},
                    "schema_version": state_schema.CONTROL_VERSION,
+                   # OPS-1's restart count: which process ran this tick
+                   "instance": (report.env or {}).get("instance"),
                    "adapters": report.adapters,
                    "spool": {key: report.spool.get(key)
                              for key in ("answers", "held")},

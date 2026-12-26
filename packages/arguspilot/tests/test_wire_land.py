@@ -121,6 +121,23 @@ class Land(Helpers, GovCase):
         self.assertIn("at_green", str(caught.exception))
         self.assertIn("no receipt names", str(caught.exception))
 
+    def test_a_merge_sha_is_not_a_merge(self):
+        """An open pull request may state a test merge; only its state decides."""
+        governor = self.governor()
+        self.hold(governor, [ifc.HoldPredicate("pr_merged", repo=REPO,
+                                               pr_number=5)])
+
+        class TestMerge:
+            repo = REPO
+
+            def pr_state(self, number):
+                return type("V", (), {"state": "open", "head_sha": "a" * 40,
+                                      "merge_sha": "f" * 40})()
+        governor._raw_code_host = TestMerge()
+        facts, why = land_facts.read(governor, TICKET)
+        self.assertIs(facts["pr_merged"][REPO][5], False)
+        self.assertTrue(any(one["fact"] == "pr_merged" for one in why), why)
+
     def test_a_condition_naming_another_repository_is_not_read_here(self):
         governor = self.governor()
         self.hold(governor, [ifc.HoldPredicate("pr_merged",
