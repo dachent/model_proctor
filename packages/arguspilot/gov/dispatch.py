@@ -511,9 +511,13 @@ def roster(timeout=ROSTER_TIMEOUT, catalog=None):
     and no roster means no start.
     """
     path = catalog or CATALOG
+    import py_start
     try:
-        done = subprocess.run([sys.executable, "-X", "utf8", path, "--json"],
-                              capture_output=True, text=True, timeout=timeout)
+        done = subprocess.run(
+            py_start.start(sys.executable, path, ["--json"],
+                           extra_flags=("-X", "utf8"),
+                           root=py_start.tree_root(__file__)),
+            capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise DispatchRefused("roster", ifc.ADAPTER_UNKNOWN,
                               "the catalog did not answer within %ss" % timeout

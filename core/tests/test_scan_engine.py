@@ -10,6 +10,8 @@ the path and the position — never the matched text.
 import importlib.util
 import json
 import os
+import re
+import shutil
 import tempfile
 import unittest
 import uuid
@@ -18,6 +20,57 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULE = ROOT / "core" / "scan_engine.py"
+
+# STO-6[3]: "in-repo fixtures carry no tool output". The roots are closed and
+# named; `docs/steps` is here because the step records embed their cases.
+FIXTURE_ROOTS = (
+    ROOT / "evals" / "fixtures",
+    ROOT / "harnesses" / "kimi-code" / "wirewatch" / "tests" / "fixtures",
+    ROOT / "packages" / "arguspilot" / "replay_corpus" / "fixtures",
+    ROOT / "packages" / "arguspilot" / "tests" / "fixtures",
+    ROOT / "docs" / "steps",
+)
+
+# The block headers of a pasted tool transcript, as another harness or chat
+# record writes them. Closed and named: this repository records a tool call as
+# a `tool.call` / `tool.result` event (dots, its own schema), so none of these
+# shapes belongs in a fixture. A fixture that carried one would hand the
+# outbound gate a tool's raw text on every tick.
+TOOL_OUTPUT_HEADERS = (
+    ("function-calls", r"<function_calls>"),
+    ("function-results", r"<function_results>"),
+    ("tool-use-block", r"<tool_use>"),
+    ("tool-result-block", r"<tool_result>"),
+    ("tool-output-block", r"<tool_output>"),
+    ("chat-tool-role", r'"role"\s*:\s*"tool"'),
+    ("tool-use-record", r'"type"\s*:\s*"tool_use"'),
+    ("tool-result-record", r'"type"\s*:\s*"tool_result"'),
+    ("tool-output-line",
+     r"(?im)^[ \t]*(?:tool output|tool result|function output)[ \t]*:"),
+)
+
+
+def fixture_scan(roots):
+    """(hits, files read): [(path, header)] over every text file under roots.
+
+    A binary file (a NUL in its first block) is not a fixture body and is
+    skipped; `__pycache__` holds compiled copies, not fixtures.
+    """
+    hits, seen = [], 0
+    for root in roots:
+        for path in sorted(Path(root).rglob("*")):
+            if not path.is_file() or "__pycache__" in path.parts:
+                continue
+            data = path.read_bytes()
+            if b"\x00" in data[:8192]:
+                continue
+            seen += 1
+            text = data.decode("utf-8", errors="replace")
+            for name, pattern in TOOL_OUTPUT_HEADERS:
+                if re.search(pattern, text):
+                    hits.append((str(path), name))
+    return hits, seen
+
 
 
 def load_engine():
@@ -219,6 +272,60 @@ class EnvScanTest(unittest.TestCase):
 
     def test_a_clean_env_has_no_hits(self):
         self.assertEqual(self.mod.scan_env({"PATH": "C:\\Windows"}), [])
+
+
+class FixtureOutputTest(unittest.TestCase):
+    """STO-6[3]: in-repo fixtures carry no tool output.
+
+    A fixture is hand-written evidence: a tool's raw output pasted into one
+    hands the outbound gate text nobody reviewed on every tick (an endless
+    refusal). The rule is the closed header list above; this walks the trees.
+    """
+
+    def test_no_fixture_carries_a_tool_output_block(self):
+        hits, seen = fixture_scan(FIXTURE_ROOTS)
+        self.assertGreater(seen, 20, "the walk read almost nothing: %d" % seen)
+        self.assertEqual(hits, [], "a fixture carries a pasted tool transcript")
+
+    def test_a_planted_tool_output_block_is_named(self):
+        """The rule is not vacuous: one planted block is found by its header."""
+        tmp = Path(tempfile.mkdtemp(prefix="fixture-output-"))
+        try:
+            (tmp / "case.md").write_text(
+                "one case, hand-written, no tool text\n", encoding="utf-8")
+            (tmp / "pasted.md").write_text(
+                "a case\n<function_results>\n{\"ok\": true}\n"
+                "</function_results>\n", encoding="utf-8")
+            (tmp / "binary.bin").write_bytes(b"\x00\x01<function_calls>")
+            hits, seen = fixture_scan([tmp])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        self.assertEqual(seen, 2, "the binary file is not a fixture body")
+        self.assertEqual([(Path(path).name, name) for path, name in hits],
+                         [("pasted.md", "function-results")])
+
+    def test_every_header_matches_its_own_shape(self):
+        """A header list emptied to go green, or one that sweeps in this
+        repository's own `tool.result` events, is refused."""
+        samples = {
+            "function-calls": "<function_calls>",
+            "function-results": "<function_results>",
+            "tool-use-block": "<tool_use>",
+            "tool-result-block": "<tool_result>",
+            "tool-output-block": "<tool_output>",
+            "chat-tool-role": '{"role": "tool", "content": "x"}',
+            "tool-use-record": '{"type": "tool_use", "id": "t1"}',
+            "tool-result-record": '{"type": "tool_result", "id": "t1"}',
+            "tool-output-line": "Tool output: nothing",
+        }
+        self.assertEqual(sorted(samples),
+                         sorted(name for name, _pattern in TOOL_OUTPUT_HEADERS))
+        for name, pattern in TOOL_OUTPUT_HEADERS:
+            self.assertTrue(re.search(pattern, samples[name]), name)
+        own = '{"type": "tool.result", "output": "FAILED one test"}'
+        self.assertEqual([name for name, pattern in TOOL_OUTPUT_HEADERS
+                          if re.search(pattern, own)], [],
+                         "the harness's own event shape is not a tool transcript")
 
 
 class PolicyTest(unittest.TestCase):

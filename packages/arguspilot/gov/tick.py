@@ -576,15 +576,30 @@ class Governor:
             host.slots = None
 
     def _environment(self):
+        """STO-1 R22 and [4]: no bytecode is written, and none is read but source.
+
+        The three questions — a prefix with writing on, a prefix that holds
+        files, no prefix at all — are `py_start.check`'s, the same answers the
+        dead-man's start gets; this method only raises them for the tick (its own
+        call, code and text) and reports the state. `-B` stops the interpreter
+        *writing* bytecode; it does not stop it **reading** a `__pycache__` entry
+        beside a module whose header matches the source, so the shipped start
+        names a prefix nothing has written. A start with **no** prefix is a named
+        state in the report — `no_bytecode_prefix` — and never a silence.
+        """
+        import py_start
+        state, code, why = py_start.check(self.manifest)
+        if state == "refused":
+            raise GovRefused("environment", code, why)
+        if state == "unstarted":
+            # in-process there is no start to refuse: the report names the state
+            state, why = py_start.NO_PREFIX_STATE, why
         prefix = getattr(sys, "pycache_prefix", None) or \
             os.environ.get("PYTHONPYCACHEPREFIX")
-        if prefix:
-            raise GovRefused(
-                "environment", ifc.POLICY_REFUSED,
-                "a bytecode cache prefix is in force: the release's only "
-                "bytecode would be written outside the lock (STO-1 R22)")
         sys.dont_write_bytecode = True
-        return {"dont_write": True, "pycache_prefix": None}
+        return {"dont_write": True,
+                "pycache_prefix": str(prefix) if prefix else None,
+                "bytecode": state, "why": why or ""}
 
     def _release(self, report):
         manifest = release_module.read_manifest(self.manifest)
@@ -1725,6 +1740,17 @@ def main(argv=None):                       # pragma: no cover - the shipped CLI
     except (OSError, ValueError) as exc:
         print(json.dumps({"state": "refused", "code": ifc.ARGUMENT_MISSING,
                           "detail": "%s: %s" % (type(exc).__name__, exc)}))
+        return EXIT_REFUSED
+    # STO-1[4]: a release's tick is started by its definition, which names the
+    # bytecode prefix; a hand start of a release is refused by name, and a
+    # development tree says so in the report instead of passing silently.
+    import py_start
+    start_state, start_code, start_why = py_start.check(
+        (config or {}).get("manifest") if isinstance(config, dict) else None)
+    if start_state in ("refused", "unstarted"):
+        print(json.dumps({"state": "refused", "call": "environment",
+                          "code": start_code, "detail": start_why},
+                         sort_keys=True))
         return EXIT_REFUSED
     try:
         governor = Governor(config)

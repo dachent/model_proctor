@@ -1642,14 +1642,24 @@ class LeaseStore:
         return [self._lease(row["id"]) for row in rows
                 if scope is None or self._scope_matches(row, scope)]
 
-    def reclaim(self, lease_id, live):
-        """Reclaim an expired lease whose processes are gone.
+    def reclaim(self, lease_id, live, dead_owner=False):
+        """Reclaim a lease whose processes are gone.
 
         `lease_not_held` (no such held lease, or a worktree folder still on
-        disk), `lease_not_expired`, `lease_child_alive` (a recorded process, a
-        supplied one, or a living descendant of either), `lease_child_unreadable`
-        (an identity without a usable creation time, an unobservable process, a
-        snapshot that cannot be taken), `argument_missing`, `lock_held`.
+        disk), `lease_not_expired` (the lease has not ended — unless
+        `dead_owner` is set, when the recorded processes' death is the evidence
+        and its own end time is not asked), `lease_child_alive` (a recorded
+        process, a supplied one, or a living descendant of either),
+        `lease_child_unreadable` (an identity without a usable creation time, an
+        unobservable process, a snapshot that cannot be taken), a held lease
+        with no process row (unreadable, not dead), `argument_missing`,
+        `lock_held`.
+
+        `dead_owner=True` is the remote-write path's rule (LED-4 R24): a process
+        killed inside a write leaves a lease with a minute left, and a restart's
+        one lookup must not wait that minute. The death is *shown*, never
+        assumed: every recorded process and its descendants must read dead, and
+        an unreadable one refuses exactly as it does for an expired lease.
 
         The slow part — the process rows read and then classified, the
         descendant walk, the folder — happens first. Inside one
@@ -1668,11 +1678,16 @@ class LeaseStore:
                 raise ifc.InterfaceRefused(INTERFACE, "reclaim",
                                            ifc.LEASE_NOT_HELD)
             now = self._now()
-            if not self._expired(row, now, "reclaim"):
+            if not dead_owner and not self._expired(row, now, "reclaim"):
                 raise ifc.InterfaceRefused(INTERFACE, "reclaim",
                                            ifc.LEASE_NOT_EXPIRED,
                                            f"the lease ends at {row['ends_at']}")
             observed = self._recorded(self._conn, lease_id)
+            if dead_owner and not observed:
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "reclaim", ifc.LEASE_CHILD_UNREADABLE,
+                    f"{lease_id} records no process, so its death cannot be "
+                    f"shown")
             recorded = [ifc.ProcessIdentity(pid, created)
                         for pid, created in observed]
             self._refuse_living(recorded, supplied, "reclaim")

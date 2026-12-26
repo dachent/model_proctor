@@ -31,6 +31,35 @@ import interfaces as ifc  # noqa: E402
 class Reading(GovCase):
     """A mandatory setting the host will not answer refuses the dispatch."""
 
+    def answer(self, setting, state, value):
+        """The kit's own words, one view replaced by the platform's answer."""
+        governor = self.governor()
+        tracker = governor._raw_tracker
+        answers = tracker.read_settings
+
+        def read_settings():
+            views = list(answers())
+            return [ifc.SettingView(one.name, state, value)
+                    if one.name == setting else one for one in views]
+
+        tracker.read_settings = read_settings
+        return governor
+
+    def assert_refused(self, report, setting, reason):
+        dispatch = report.dispatch
+        self.assertEqual(dispatch["started"], [], dispatch)
+        self.assertEqual(dispatch["settings"]["state"], "refused",
+                         dispatch["settings"])
+        self.assertEqual(dispatch["settings"]["setting"], setting,
+                         dispatch["settings"])
+        self.assertEqual(dispatch["settings"]["reason"], reason,
+                         dispatch["settings"])
+        refused = [one for one in dispatch["refused"]
+                   if one.get("target") == "t-1"]
+        self.assertEqual(len(refused), 1, dispatch["refused"])
+        self.assertEqual(refused[0]["state"], "refused", refused)
+        self.assertIn(setting, refused[0]["detail"], refused)
+
     def governor_without_main_settings(self):
         governor = self.governor()
         host = governor._raw_code_host
@@ -82,6 +111,25 @@ class Reading(GovCase):
                          dispatch["settings"])
         self.assertEqual(dispatch["settings"]["reason"], "unreadable",
                          dispatch["settings"])
+
+    def test_an_absent_setting_refuses_the_dispatch(self):
+        """CFG-2: absent is a state the platform answers, not a missing ref."""
+        report = self.tick(self.answer("done_statuses", "absent", ""))
+        self.assert_refused(report, "done_statuses", "absent")
+
+    def test_a_setting_whose_outcome_is_not_shown_is_unknown_and_refuses(self):
+        """CFG-2 R22: readable with its outcome not shown is UNKNOWN, and
+        UNKNOWN refuses dispatch."""
+        report = self.tick(self.answer("done_statuses", "unknown", ""))
+        self.assert_refused(report, "done_statuses", "unknown")
+
+    def test_a_drifted_done_set_refuses_the_dispatch(self):
+        """MRG-4/CFG-2: the platform's done words are not the project's."""
+        report = self.tick(self.answer("done_statuses", "present",
+                                       "Done\nWon't Do"))
+        self.assert_refused(report, "done_statuses", "drifted")
+        self.assertIn("not the config's",
+                      report.dispatch["settings"]["detail"], report.dispatch)
 
 
 class Twin(GovCase):

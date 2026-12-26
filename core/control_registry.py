@@ -44,6 +44,11 @@ a refusal:
     deleted from a tree whose base carried it is `records_none`. A tree that
     ships no record, and had none at its base, carries no gate this check could
     calibrate and is silent.
+  * a control may carry a **`delta`** (CTL-1[6], R11): what changes when the
+    module runs — `{"module": ..., "ab": <case> | "reason": <why no A/B
+    applies>, "text": ...}`. The shipped-callers guard refuses a module whose
+    every caller throws its answer away unless a delta names it; the field is
+    read by that guard, and this check requires nothing of it.
 
 The files are read through `core/gate_base.py`, so an empty, missing, unreadable
 or wrongly shaped one fails with the counts.

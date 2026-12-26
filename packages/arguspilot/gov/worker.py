@@ -209,9 +209,12 @@ def launch(brief, *, agent, workspace, run_dir, delegate=None, python=None,
             % (", ".join(missing),))
 
     path, digest, size = write_brief(brief, run_dir)
-    argv = [str(python), str(delegate), "--workspace", workspace,
-            "--agent", str(agent), "--task-file", path,
-            "--timeout", "%g" % float(timeout)]
+    import py_start
+    argv = py_start.start(python, delegate,
+                          ["--workspace", workspace, "--agent", str(agent),
+                           "--task-file", path,
+                           "--timeout", "%g" % float(timeout)],
+                          root=py_start.tree_root(__file__))
     record = {"state": "failed", "agent": agent, "workspace": workspace,
               "argv": list(argv), "env_names": sorted(env),
               "required": list(required or ()),

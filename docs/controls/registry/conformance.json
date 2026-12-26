@@ -36,7 +36,12 @@
         "expect_exit": 0
       },
       "acceptance_test": "core/tests/test_fake_adapters.py::Refusals::test_an_adapter_that_fails_the_suite_is_refused",
-      "note": "a conformance run is one control: an adapter that refuses every call is refused with the code, and the shipped fake passes the same entry point"
+      "note": "a conformance run is one control: an adapter that refuses every call is refused with the code, and the shipped fake passes the same entry point",
+      "delta": {
+        "module": "core/contract_suite.py",
+        "reason": "assert_into_case",
+        "text": "check_interface asserts into the caller's own case and returns nothing: the delta is the case's failure, which the shipped conformance CLI reports as its exit code and the failing point it names (this control's seed); its clean twin exits 0"
+      }
     }
   ]
 }

@@ -47,6 +47,7 @@ for _path in (os.path.join(_REPO, "core"), _HERE):
 
 import interfaces as ifc  # noqa: E402
 import paths as paths_module  # noqa: E402
+import py_start as _py_start  # noqa: E402
 
 INTERFACE = "Probes"
 CHANNELS = ("state", "custody", "gov", "governor_stop")
@@ -186,10 +187,12 @@ def probe_all(roots=None, stop="auto", definition=None, environ=None, at=None):
 
 def _terminate_own_child(probe):
     """Start a child, then try to terminate it the way a governor stop would."""
-    child = subprocess.Popen([sys.executable, "-c",
-                              "import time; time.sleep(30)"],
-                             stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL)
+    child = subprocess.Popen(
+        [sys.executable]
+        + _py_start.flags(root=_py_start.tree_root(__file__)) + ["-c",
+                                 "import time; time.sleep(30)"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL)
     probe["pid"] = child.pid
     try:
         if os.name != "nt":

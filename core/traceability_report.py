@@ -82,6 +82,14 @@ CLASS = re.compile(r"^class (\w+)\b", re.M)
 COVERED, PARTLY, NAMED, PENDING, GAP = ("covered", "partly", "named",
                                         "pending", "gap")
 CHECKED, SHOWN_NAMED, REMAINING = "checked", "named", "remaining"
+#: S11f's second class: a part no test can hold, shown by a live run.
+RECEIPT, VOID = "receipt", "void"
+
+
+try:
+    import traceability_receipt as receipt_module
+except ImportError:                            # pragma: no cover - core on path
+    from . import traceability_receipt as receipt_module  # type: ignore
 
 
 class ReportRefused(RuntimeError):
@@ -371,13 +379,13 @@ def load_dispositions(path) -> Dict[str, Dict[str, Any]]:
         if kind == "receipt":
             # S11f's second class: a test one CI unit cannot hold, with its run,
             # the revision it ran on and the later changes that void it. A
-            # receipt that names none of them is not a receipt.
-            for field_name in ("receipt", "step", "revision", "voided_by"):
-                value = row.get(field_name)
-                if not value or (isinstance(value, list) and not value):
-                    raise ReportRefused(
-                        "dispositions_invalid",
-                        f"{row['ids']}: a receipt needs {field_name!r}")
+            # receipt that names none of them is not a receipt (one rule, in
+            # `core/traceability_receipt.py`, shared with the AT parts).
+            missing = receipt_module.problems(row)
+            if missing:
+                raise ReportRefused(
+                    "dispositions_invalid",
+                    f"{row['ids']}: a receipt needs {missing[0]!r}")
         for key in row["ids"].split(","):
             for one in _expand(key):
                 if one in out:
@@ -387,42 +395,15 @@ def load_dispositions(path) -> Dict[str, Dict[str, Any]]:
 
 
 def receipt_standing(row, changed_since=None):
-    """(True, why) when a receipt is void: a voiding file changed, or unknown."""
-    voided = row.get("voided_by") or []
-    if not isinstance(voided, (list, tuple)):
-        voided = [str(voided)]
-    revision = str(row.get("revision") or "")
-    if changed_since is None:
-        return True, ("%s: the changes since revision %s cannot be read, so the "
-                      "receipt is not shown standing" % (row.get("ids"),
-                                                          revision))
-    try:
-        changed = changed_since(revision)
-    except Exception as exc:                   # noqa: BLE001 - unreadable is void
-        return True, ("%s: the changes since %s cannot be read (%s: %s)"
-                      % (row.get("ids"), revision, type(exc).__name__,
-                         str(exc)[:120]))
-    if changed is None:
-        return True, ("%s: revision %s is not in this repository, so the "
-                      "receipt is not shown standing" % (row.get("ids"),
-                                                          revision))
-    touched = sorted({str(one) for one in voided} & set(changed))
-    if touched:
-        return True, ("%s: a file the receipt names changed since %s: %s"
-                      % (row.get("ids"), revision, touched))
-    return False, ""
+    """(True, why) when a receipt is void: a name it gives changed, or unknown."""
+    return receipt_module.standing(row, changed_since)
 
 
 def _receipt_detail(row):
     """A receipt's one line: what ran, on which revision, and what voids it."""
     if row.get("kind") != "receipt":
         return ""
-    voided = row.get("voided_by") or []
-    if not isinstance(voided, (list, tuple)):
-        voided = [str(voided)]
-    return "%s (%s, revision %s; void if %s changes)" % (
-        row.get("receipt"), row.get("step"), row.get("revision"),
-        ", ".join(str(one) for one in voided))
+    return receipt_module.detail(row)
 
 
 def load_registry(path) -> Dict[str, Any]:
@@ -676,8 +657,10 @@ def _review_file(reviews: Optional[Path], review: str) -> Optional[Path]:
 def _part_state(part, at_id: str, index: int, root: Path,
                 plan_folded: str, steps: Sequence[str], skipped: Sequence[str],
                 notes: List[str], gaps: List[str],
-                row_text: str = "", reviews: Optional[Path] = None) -> Optional[str]:
-    """checked / named / remaining for one part; None when the part is refused."""
+                row_text: str = "", reviews: Optional[Path] = None,
+                receipts: Optional[List[Dict[str, Any]]] = None,
+                changed_since=None) -> Optional[str]:
+    """checked / named / receipt / void / remaining for one part; None refused."""
     if not isinstance(part, dict):
         gaps.append("%s part %d is not an object" % (at_id, index))
         return None
@@ -696,6 +679,31 @@ def _part_state(part, at_id: str, index: int, root: Path,
             gaps.append("%s part %d is not a quote of its own row: %r"
                         % (at_id, index, text[:70]))
             return None
+    if part.get("receipt") is not None:
+        # S11f: a part a test cannot hold, shown by a live run. The receipt is
+        # the same one the per-id table takes (`core/traceability_receipt.py`):
+        # what ran, the step, the revision, and the changes that void it.
+        receipt = part.get("receipt")
+        part_id = "%s#%d" % (at_id, index)
+        if not isinstance(receipt, dict):
+            gaps.append("%s: the receipt is not an object" % part_id)
+            return None
+        missing = receipt_module.problems(receipt)
+        if missing:
+            gaps.append("%s: a receipt needs %s" % (part_id,
+                                                    ", ".join(missing)))
+            return None
+        void, why = receipt_module.standing(receipt, changed_since)
+        if receipts is not None:
+            receipts.append({"part": part_id,
+                             "state": VOID if void else RECEIPT,
+                             "why": why, "receipt": receipt})
+        if void:
+            notes.append("%s: the receipt is VOID now -- %s" % (part_id, why))
+            return VOID
+        notes.append("%s: shown by a receipt, not a test -- %s"
+                     % (part_id, receipt_module.detail(receipt)))
+        return RECEIPT
     step = part.get("remaining")
     refs = part.get("test")
     refs = [refs] if isinstance(refs, str) else list(refs or [])
@@ -777,7 +785,9 @@ def _registry_row(at_id: str, registry: Dict[str, Dict[str, Any]], root: Path,
                   skipped: Sequence[str] = (), notes: Optional[List[str]] = None,
                   resolve=None, seen: Sequence[str] = (),
                   row_texts: Optional[Dict[str, str]] = None,
-                  reviews: Optional[Path] = None) -> Row:
+                  reviews: Optional[Path] = None,
+                  receipts: Optional[List[Dict[str, Any]]] = None,
+                  changed_since=None) -> Row:
     entry = registry.get(at_id)
     row = Row(key=at_id, at_ids=[at_id])
     if entry is None:
@@ -786,6 +796,32 @@ def _registry_row(at_id: str, registry: Dict[str, Dict[str, Any]], root: Path,
         return row
     row.step = str(entry.get("step") or "")
     status = entry.get("status")
+    if entry.get("receipt") is not None and status in (None, "pending"):
+        receipt = entry.get("receipt")
+        if not isinstance(receipt, dict):
+            gaps.append("%s: the receipt is not an object" % at_id)
+            row.state = GAP
+            return row
+        missing = receipt_module.problems(receipt)
+        if missing:
+            gaps.append("%s: a receipt needs %s" % (at_id, ", ".join(missing)))
+            row.state = GAP
+            return row
+        void, why = receipt_module.standing(receipt, changed_since)
+        if receipts is not None:
+            receipts.append({"part": at_id,
+                             "state": VOID if void else RECEIPT,
+                             "why": why, "receipt": receipt})
+        if void:
+            notes = notes if notes is not None else []
+            notes.append("%s: the receipt is VOID now -- %s" % (at_id, why))
+            row.state = VOID
+            return row
+        notes = notes if notes is not None else []
+        notes.append("%s: shown by a receipt, not a test -- %s"
+                     % (at_id, receipt_module.detail(receipt)))
+        row.state = RECEIPT
+        return row
     if status == "pending":
         row.state = PENDING
         names = [part.strip() for part in row.step.split(",") if part.strip()]
@@ -853,7 +889,8 @@ def _registry_row(at_id: str, registry: Dict[str, Dict[str, Any]], root: Path,
     for index, part in enumerate(parts, 1):
         state = _part_state(part, at_id, index, root, plan_folded, steps,
                             skipped, notes if notes is not None else [], gaps,
-                            own, reviews)
+                            own, reviews, receipts=receipts,
+                            changed_since=changed_since)
         if state is None:
             row.state = GAP
             continue
@@ -865,6 +902,10 @@ def _registry_row(at_id: str, registry: Dict[str, Dict[str, Any]], root: Path,
     if states and all(state == CHECKED for state in states):
         row.state = COVERED
     elif any(state == CHECKED for state in states):
+        row.state = PARTLY
+    elif any(state == RECEIPT for state in states):
+        # a live receipt is evidence, never a test: a row shown only by one is
+        # partly covered, and the note names the receipt
         row.state = PARTLY
     elif any(state == SHOWN_NAMED for state in states):
         row.state = NAMED
@@ -942,6 +983,9 @@ def check(*, plan, contract, registry, dispositions, root, id_index=None,
             extra_rows.append(row)
 
     resolved: Dict[str, Row] = {}
+    #: every receipt the registry enters (a part, or a pending AT), with its
+    #: standing: counted in one place, so "receipts" and "voided" are one list
+    part_receipts: List[Dict[str, Any]] = []
     stack: List[str] = []
 
     def resolve(at_id: str) -> Row:
@@ -959,7 +1003,8 @@ def check(*, plan, contract, registry, dispositions, root, id_index=None,
                 report.pending_steps, plan_folded, skipped_ids, report.notes,
                 resolve=lambda one: resolve(one), seen=tuple(stack),
                 row_texts=row_texts,
-                reviews=Path(registry).parent / "reviews")
+                reviews=Path(registry).parent / "reviews",
+                receipts=part_receipts, changed_since=changed_since)
         finally:
             stack.pop()
         return resolved[at_id]
@@ -1055,6 +1100,9 @@ def check(*, plan, contract, registry, dispositions, root, id_index=None,
             if sorted(held) != sorted(ids):
                 report.gaps.append("the id index and the contract disagree on %s: "
                                    "%s" % (key, sorted(set(held) ^ set(ids))))
+    report.receipts += len(part_receipts)
+    report.void_receipts.extend(one["why"] for one in part_receipts
+                                if one["state"] == VOID)
     every_id = contract_ids["req"] + contract_ids["ac"]
     for row_id in every_id:
         disposition = disposition_data.get(row_id)
