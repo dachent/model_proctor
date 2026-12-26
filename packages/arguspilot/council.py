@@ -1325,7 +1325,7 @@ def run(draft, ticket, plan_id, tier, db, round_no, work, config_path, *,
                     % (digest[:12], plan_id, str(plan["digest"])[:12]))
         rows.preflight([digest])
     _scan_round(case, pool, case["rounds"][0], round_no, policy)
-    opener = _RunOpener(opener, specs, routes)
+    opener = _RunOpener(opener, specs + ([chair] if chair else []), routes)
     if extra:
         spec = pool[0]
         packet = build_packet(case, spec["id"], round_no, case["final"])
@@ -1333,15 +1333,18 @@ def run(draft, ticket, plan_id, tier, db, round_no, work, config_path, *,
                             case["final"]["expected_lines"], opener)
         extra_read = {"artifact_sha256": digest, "reviewer_id": spec["id"],
                       "kind": kind, "result": item}
+        earlier = _earlier(folder, round_no)
         chair_record, chair_ok, calls = _chair_for(
-            case, [record for record in _earlier(folder, round_no)], extra_read,
-            opener)
-        out = _finish(case, rounds=[], valid_total=0, calls=calls + 1,
-                      action="NONE", extra=extra_read,
+            case, earlier, extra_read, opener)
+        valid_total = sum(len(record.get("verdicts") or ())
+                          for record in earlier)
+        if extra_read["kind"] == "verdict":
+            valid_total += 1
+        out = _finish(case, rounds=earlier, valid_total=valid_total,
+                      calls=calls + 1, action="NONE", extra=extra_read,
                       chair_record=chair_record, chair_ok=chair_ok, rows=None)
-        out["rounds"] = _earlier(folder, round_no)
         if rows is not None:
-            rows.write(round_no, digest, out["verdict"], 0)
+            rows.write(round_no, digest, out["verdict"], valid_total)
             rows.flush()
     else:
         record, calls = _one_round(case, pool, case["rounds"][0], round_no,
@@ -1378,13 +1381,7 @@ def run(draft, ticket, plan_id, tier, db, round_no, work, config_path, *,
             out = {"schema": "bvh.council.record/1", "case_id": case["case_id"],
                    "synthesized": False, "artifact": dict(case["artifact"]),
                    "rounds": written, "rounds_run": 1, "calls": calls,
-                   "extra_read": None, "chair": None, "open_findings":
-                   [{"id": item["id"], "line": None,
-                     "text": str(item.get("claim"))[:200]}
-                    for record_one in written
-                    for group in ("verdicts",)
-                    for item in record_one.get(group, ())
-                    for _f in item.get("findings") or ()][:0],
+                   "extra_read": None, "chair": None, "open_findings": [],
                    "earlier_findings": [], "action": "CONTINUE",
                    "verdict": "IN PROGRESS", "converged": False,
                    "holds_approval": False, "approval_effect": "none",

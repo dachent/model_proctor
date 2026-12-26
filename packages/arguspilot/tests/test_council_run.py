@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
-"""WIP, not green: the tests for `council.py run` (WIRE-F).
+"""WIRE-F — `council.py run`: one live round per call, over a real ledger.
 
-Kept out of discovery (`council_run_wip.py`, not `test_*.py`) because they fail
-for their own seeding reasons, not for the code's: the draft must be the plan's
-body (so the digests agree), the URL-route case needs `_REVIEWER_FIELDS` to keep
-`endpoint`/`key_env` for `_route` to refuse by name, and the T2 pool case needs
-its message read. Nothing here is proof until it is green.
+The council's replay path is unchanged; this file drives the live one with a
+fake worker (`council_fake_worker.py`) started through `gov.worker.launch`, over
+a control store with a plan written by `plan_home.drafted`. No network, no key,
+no provider host. Ten cases: a PASS, findings then a PASS in round two, a
+REDESIGN, the cap with its extra read, a void reviewer, a worker with no answer,
+a secret in the draft, two families missing, a URL route refused, and replay
+byte for byte.
 """
-import unittest
 import json
 import os
 import shutil
 import sys
 import tempfile
+import unittest
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
@@ -65,6 +67,12 @@ class Bed:
              "chain": chain(("m1", "google")),
              "worker": self.worker()}]
         self.chair = chair
+        for _one in self.reviewers + ([self.chair] if self.chair else []):
+            _worker = _one.setdefault("worker", {})
+            _worker.setdefault("delegate", FAKE)
+            _worker["workspace"] = self.folder
+            _worker["run_dir"] = self.run_dir
+            _worker.setdefault("agent", "council-%s" % _one["id"])
         self.plan_id = self.plan(text)
         self.config_path = os.path.join(self.folder, "config.json")
         with open(self.config_path, "w", encoding="utf-8", newline="\n") as one:
@@ -105,6 +113,9 @@ class Bed:
         with open(os.path.join(self.run_dir, "mode.json"), "w",
                   encoding="utf-8", newline="\n") as one:
             body.setdefault("model", self.reviewers[0]["model"])
+            body.setdefault("models", {one["id"]: one["model"]
+                                       for one in self.reviewers
+                                       + ([self.chair] if self.chair else [])})
             json.dump(body, one)
 
     def redraft(self, text):
@@ -156,7 +167,7 @@ class Live(unittest.TestCase):
                                   "workspace": "", "run_dir": "",
                                   "delegate": FAKE}}],
                   chair={"id": "c1", "model": "m9", "route": "worker",
-                         "chain": chain(("m9", "meta")),
+                         "chain": chain(("m9", "meta"), ("m1", "google")),
                          "worker": {"agent": "council-c1", "workspace": "",
                                     "run_dir": "", "delegate": FAKE}})
         for one in bed.reviewers + [bed.chair]:
@@ -190,7 +201,7 @@ class Live(unittest.TestCase):
                                                           "run_dir": "",
                                                           "delegate": FAKE}}],
             chair={"id": "c1", "model": "m9", "route": "worker",
-                   "chain": chain(("m9", "meta")),
+                   "chain": chain(("m9", "meta"), ("m1", "google")),
                    "worker": {"agent": "c1", "workspace": "", "run_dir": "",
                               "delegate": FAKE}})
         for one in bed.reviewers + [bed.chair]:
@@ -259,6 +270,54 @@ class Live(unittest.TestCase):
 def bed_worker():
     return {"agent": "council-r", "workspace": "", "run_dir": "",
             "delegate": FAKE}
+
+
+
+
+class ReplayIsTheSame(unittest.TestCase):
+    """The recorded path, byte for byte, before and after the split."""
+
+    def test_a_replay_prints_the_same_bytes_twice(self):
+        import contextlib
+        import io
+        folder = tempfile.mkdtemp(prefix="wire-f-replay-")
+        self.addCleanup(shutil.rmtree, folder, True)
+        lines = ["The runner starts one lane.", "It reads the store once."]
+        expected = council._planted(lines, 1, "It is not the case that it "
+                                             "reads.", 1)
+        pair = sorted(expected[1])
+        case = {"schema": "bvh.council.case/1", "case_id": "replay-1",
+                "seed": 1, "artifact": {"kind": "plan", "tier": "T1"},
+                "author": {"id": "a1", "family": "openai"},
+                "reviewers": [{"id": "r1", "model": "m1", "route": "primary",
+                               "chain": [{"model": "m1", "family": "google"}]}],
+                "text_lines": lines,
+                "contradiction": {"id": "c1", "line": 1,
+                                  "statement": "It is not the case that it "
+                                               "reads."},
+                "rounds": [{"text_lines": lines,
+                            "replies": {"r1": {
+                                "type": "review",
+                                "review": {"reviewer_id": "r1",
+                                           "artifact_sha256":
+                                           council.hash_text(lines),
+                                           "verdict": "PASS", "findings": [],
+                                           "contradiction_lines": pair,
+                                           "model": "m1",
+                                           "route": "primary"}}}}],
+                "expected": {"rounds": 1, "calls": 1, "verdict": "PASS",
+                             "action": "NONE", "extra_read": False}}
+        path = os.path.join(folder, "case.json")
+        with open(path, "w", encoding="utf-8", newline="\n") as one:
+            json.dump(case, one)
+        out = []
+        for _ in range(2):
+            stream = io.StringIO()
+            with contextlib.redirect_stdout(stream):
+                council.main(["replay", "--case", path])
+            out.append(stream.getvalue())
+        self.assertEqual(out[0], out[1])
+        self.assertIn('"verdict": "PASS"', out[0])
 
 
 if __name__ == "__main__":
