@@ -1066,7 +1066,7 @@
         },
         {
           "text": "R11: a module reached but with its result unused is refused (no declared delta in the A/B)",
-          "remaining": "S4"
+          "test": "core/tests/test_shipped_callers.py::TheTree.test_a_module_reached_with_its_result_unused_declares_its_delta"
         }
       ]
     },
