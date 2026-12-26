@@ -207,6 +207,18 @@ class Kills(Generated):
         self.assertEqual(self.facts()[-1]["code"], "planner_no_draft")
 
 
+class NoScan(Generated):
+    def test_a_project_with_no_data_policy_is_not_drafted(self):
+        # the config validator refuses such a project outright (CFG-1); the
+        # planner must also refuse when the seam hands it none
+        governor = self.governor(planner=self.scripts())
+        governor.config["project"].pop("data_policy", None)
+        self.run_until(governor, "refused")
+        self.assertEqual(self.facts()[-1]["code"], "planner_no_scan")
+        import plan_home
+        self.assertIsNone(plan_home.current(self.conn, TICKET))
+
+
 class Alarm(GovCase):
     """R4 and R12 on the tick's own counters: one page condition each."""
 

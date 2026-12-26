@@ -371,20 +371,29 @@ def _draft(governor, target, request, command, timeout_s, planner, state, at):
         return {"ticket": ticket, "state": "paged",
                 "code": "planner_draft_too_long"}
     digest = plan_home.digest_of(text)
-    policy = (governor.config.get("project") or {}).get("data_policy") or {}
-    if isinstance(policy, dict) and policy:
-        try:
-            outbound_scan.require_allowed(
-                "write", "plan draft %s" % (ticket,), body=text, policy=policy)
-        except Exception:                      # noqa: BLE001 - the scan's own refusal
-            _page(governor, ticket, digest, "planner_draft_refused",
-                  "the draft is not allowed to leave: %s"
-                  % (getattr(_last_scan(), "reason", "the scan refused"),), at)
-            _fact(governor, ticket, "refused", at, code="planner_draft_refused",
-                  digest=digest)
-            _write(path, dict(state, phase="done", pid=None, created=None))
-            return {"ticket": ticket, "state": "refused",
-                    "code": "planner_draft_refused"}
+    policy = (governor.config.get("project") or {}).get("data_policy")
+    if not isinstance(policy, dict) or not policy:
+        # no policy is no scan, and no scan is no draft: a project that has not
+        # said what may leave it does not get a plan out of this lane
+        _page(governor, ticket, digest, "planner_no_scan",
+              "the project has no data_policy, so the draft cannot be scanned",
+              at)
+        _fact(governor, ticket, "refused", at, code="planner_no_scan",
+              digest=digest)
+        _write(path, dict(state, phase="done", pid=None, created=None))
+        return {"ticket": ticket, "state": "refused", "code": "planner_no_scan"}
+    try:
+        outbound_scan.require_allowed(
+            "write", "plan draft %s" % (ticket,), body=text, policy=policy)
+    except outbound_scan.OutboundRefused as exc:
+        # the scan's own reason, never the text it found
+        _page(governor, ticket, digest, "planner_draft_refused",
+              "the draft is not allowed to leave: %s" % (exc.reason,), at)
+        _fact(governor, ticket, "refused", at, code="planner_draft_refused",
+              digest=digest)
+        _write(path, dict(state, phase="done", pid=None, created=None))
+        return {"ticket": ticket, "state": "refused",
+                "code": "planner_draft_refused"}
     home = ((governor.config.get("project") or {}).get("plan_home")
             or {"kind": "comment"})
     made = plan_home.drafted(governor.store(), governor.store().connection(),
@@ -396,10 +405,6 @@ def _draft(governor, target, request, command, timeout_s, planner, state, at):
                  else None)
     _write(path, state)
     return {"ticket": ticket, "state": "drafted", "digest": digest}
-
-
-def _last_scan():
-    return None
 
 
 def _council(governor, target, state, planner, at):
