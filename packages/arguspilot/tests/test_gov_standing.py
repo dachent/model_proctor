@@ -132,6 +132,24 @@ class Base(GovCase):
             "utf-8")
 
     def governor_on(self, targets, down=(), **over):
+        # the kit's clone, and a real branch (pushed to its remote) per base:
+        # every start cuts its worktree from a commit that exists (STO-1)
+        checkout, _head = self.roots.checkout()
+        over.setdefault("repo_checkout", checkout)
+        for document in targets:
+            base = str(document.get("base_ref") or "")
+            if not base or base not in self.state.branches:
+                # a base the platform does not state stays absent (its read is
+                # the refusal the test is about)
+                continue
+            old = self.state.branches.get(base)
+            tree = (self.state.commits.get(old) or {}).get("tree") \
+                or "tree-base"
+            sha = (_head if base == adapter_doubles.BASE_REF
+                   else self.roots.branch(base))
+            self.state.branches[base] = sha
+            self.state.commits[sha] = {"tree": tree, "message": base,
+                                       "parents": []}
         governor = self.governor(targets=targets, **over)
         bases = sorted({one["base_ref"] for one in targets})
         governor._raw_code_host = _Host(self.state, governor._raw_code_host,
