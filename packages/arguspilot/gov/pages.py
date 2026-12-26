@@ -141,8 +141,14 @@ def _condition_events(conn, entity):
     return out
 
 
-def open_condition(store, conn, code, digest, *, at=None):
-    """The open occurrence of this condition: the last one if it is still open."""
+def open_condition(store, conn, code, digest, *, at=None, parts=None):
+    """The open occurrence of this condition: the last one if it is still open.
+
+    `parts` is the condition's subject as the caller named it (a lane, a ticket,
+    a ceiling): it is recorded with the open event so a reader that could not
+    take this tick's reading can find the conditions its failed read would
+    otherwise have closed (`open_conditions`).
+    """
     _text(code, "open_condition", "code")
     _text(digest, "open_condition", "digest")
     entity = "%s:%s" % (code, digest[:16])
@@ -161,22 +167,60 @@ def open_condition(store, conn, code, digest, *, at=None):
         event_id="condition:%s:%d:open" % (entity, occurrence), kind="state",
         entity_type=CONDITION_ENTITY, entity_id=entity, at=stamp,
         payload={"state": "open", "code": code, "digest": digest,
-                 "occurrence": occurrence, "key": key, "at": stamp}))
+                 "occurrence": occurrence, "key": key, "at": stamp,
+                 "parts": [list(one) for one in (parts or ())]}))
     return {"entity": entity, "code": code, "digest": digest,
             "occurrence": occurrence, "key": key,
             "new": occurrence == 1, "opened": True}
 
 
-def clear_conditions(store, conn, keep, *, at=None):
-    """Close every open condition whose entity is not in `keep` (B3)."""
+def open_conditions(conn, *, code=None, part=None):
+    """Every open condition, optionally of one code naming one (name, value) part.
+
+    This is the reader a stage uses when the tick could **not** read the fact the
+    condition stands for: the condition stays open on a failed reading, so the
+    caller finds it here by the subject it recorded with it.
+    """
+    out = []
+    for row in conn.execute(
+            "SELECT DISTINCT entity_id FROM events WHERE entity_type=?",
+            (CONDITION_ENTITY,)).fetchall():
+        history = _condition_events(conn, row["entity_id"])
+        if not history or history[-1].get("state") != "open":
+            continue
+        last = history[-1]
+        if code is not None and last.get("code") != code:
+            continue
+        parts = [tuple(one) for one in (last.get("parts") or ())
+                 if isinstance(one, (list, tuple)) and len(one) == 2]
+        if part is not None and not any(
+                str(one[0]) == str(part[0]) and str(one[1]) == str(part[1])
+                for one in parts):
+            continue
+        out.append({"entity": row["entity_id"], "code": last.get("code"),
+                    "parts": parts,
+                    "occurrence": int(last.get("occurrence") or 1)})
+    return out
+
+
+def clear_conditions(store, conn, keep, *, blind=(), at=None):
+    """Close a condition only where this tick positively read the opposite (B3).
+
+    `keep` is every condition the tick saw this tick; `blind` is every condition
+    whose **reading failed** — the fact it stands for was not answered, so the
+    tick cannot say it was cured and the condition stays open. Nothing else
+    closes a condition: a kind that stops being reported because its read failed
+    is a condition still standing, not a cure.
+    """
     stamp = clock.now(at)
+    blind = set(blind or ())
     closed = []
     rows = conn.execute(
         "SELECT DISTINCT entity_id FROM events WHERE entity_type=?",
         (CONDITION_ENTITY,)).fetchall()
     for row in rows:
         entity = row["entity_id"]
-        if entity in keep:
+        if entity in keep or entity in blind:
             continue
         history = _condition_events(conn, entity)
         if not history or history[-1].get("state") != "open":

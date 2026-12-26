@@ -181,6 +181,12 @@ class TickReport:
     #: or the next tick re-opens it at the next occurrence and a live condition
     #: pages again (K1). Filled by `dispatch.page_condition`.
     conditions_seen: list = field(default_factory=list)
+    #: Conditions whose reading **failed** this tick: they stay open, because the
+    #: tick did not read the opposite (READ7-B: a blind read is not a cure).
+    conditions_blind: list = field(default_factory=list)
+    #: The owner channel's own answer for this tick (items, acts, refused,
+    #: relayed, waiting, unclear): the stage's return, kept in the record.
+    owner: dict = field(default_factory=dict)
     drain: dict = field(default_factory=dict)
     moved_aside: list = field(default_factory=list)
     named: list = field(default_factory=list)
@@ -500,7 +506,8 @@ class Governor:
         seen.extend(report.hold.pop("_conditions", []))
         report.cap = self._cap()
         report.incidents = self._incidents(report)
-        owner_channel.stage(self, at=report.at)       # AUT-2: the owner's act
+        report.owner = owner_channel.stage(self, report=report,
+                                          at=report.at)   # AUT-2: the owner's act
         import council_gate
         council_gate.reset_cache(self)
         report.standing = standing_rules.read(self, report, at=report.at)
@@ -536,7 +543,12 @@ class Governor:
         seen.extend(self._conditions_seen)
         report.tick = self._tick_number()
         closed = pages.clear_conditions(self._store(), self._store().connection(),
-                                        set(seen), at=report.at)
+                                        set(seen),
+                                        blind=report.conditions_blind,
+                                        at=report.at)
+        if report.conditions_blind:
+            report.conditions.append({"state": "blind",
+                                      "entities": list(report.conditions_blind)})
         if closed:
             report.conditions.append({"state": "closed", "entities": closed})
         self._record(report)
@@ -682,6 +694,21 @@ class Governor:
         import wiring
         ok, answer = dispatch._guarded("closure_drift", wiring.closure_drift,
                                        self, report, at=report.at)
+        if not ok or (isinstance(answer, dict)
+                      and answer.get("state") in ("unknown", "unreadable",
+                                                  "refused")):
+            # READ7-B: the drift read did not answer this tick, so its conditions
+            # are not cured; keep them open
+            conn = self._store().connection()
+            for one in pages.open_conditions(conn):
+                if not str(one.get("code") or "").startswith("closure_drift_"):
+                    continue
+                if one["entity"] not in report.conditions_blind:
+                    report.conditions_blind.append(one["entity"])
+            if not ok:
+                report.named.append(answer.as_dict())
+                return {"state": "refused", "code": answer.code}
+            return answer
         if ok:
             answer = answer or {"state": "not_configured"}
             for kind in answer.get("new_flags") or ():
@@ -763,7 +790,25 @@ class Governor:
         if call is None:
             return {"state": "absent"}
         out = call(self, report, now=report.at)
-        return out if isinstance(out, dict) else {"state": "called"}
+        out = out if isinstance(out, dict) else {"state": "called"}
+        # READ7-B: the drift's own answer says whether every reading it made was
+        # answered. A settings/restriction read that failed is not a cure: the
+        # conditions it would have closed stay open for this tick.
+        drift = out.get("drift") if isinstance(out.get("drift"), dict) else {}
+        codes = [str(one) for one in (drift.get("codes") or ())]
+        unread = [code for code in codes
+                  if code.endswith("_unknown") or code.endswith("_unread")
+                  or code.endswith("unreadable")]
+        if unread:
+            conn = self._store().connection()
+            for one in pages.open_conditions(conn, code=None):
+                prefix = str(one.get("code") or "").split("_")[0]
+                if prefix not in ("setting", "tag", "required"):
+                    continue
+                if one["entity"] not in report.conditions_blind:
+                    report.conditions_blind.append(one["entity"])
+            out["conditions_blind"] = list(unread)
+        return out
 
     def _bar_page(self):
         """The governor's own page path: one comment per condition, read back."""
@@ -897,13 +942,13 @@ class Governor:
         return body
 
     # -- the pages ---------------------------------------------------------
-    def _page(self, code, digest, body, report, *, at=None):
+    def _page(self, code, digest, body, report, *, at=None, parts=None):
         """One page for one condition; the ledger and the spill are looked at first."""
         ticket = self.page_ticket
         if not isinstance(ticket, str) or not ticket.strip():
             return {"state": "not_configured", "code": code}
         opened = pages.open_condition(self._store(), self._store().connection(),
-                                      code, digest, at=at)
+                                      code, digest, at=at, parts=parts)
         # K1: a condition opened in this tick must not be closed by this tick's
         # own clear, whatever report the caller passed (the seat's page uses its
         # own). The list is reset at the start of every tick.
@@ -1132,6 +1177,12 @@ class Governor:
             import incidents_store
             rows = incidents_store.open_incidents(self._store().connection())
         except Exception as exc:               # noqa: BLE001 - unknown, never "none"
+            # READ7-B: an unreadable incident store is not "no incident open": the
+            # open-incident conditions stay open, because nothing was read
+            for one in pages.open_conditions(self._store().connection(),
+                                             code="open_incident"):
+                if one["entity"] not in report.conditions_blind:
+                    report.conditions_blind.append(one["entity"])
             return {"state": "unknown", "why": "%s: %s"
                     % (type(exc).__name__, str(exc)[:200])}
         paged = []

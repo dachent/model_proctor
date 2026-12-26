@@ -35,11 +35,13 @@ import sys
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parents[2]
-for _path in (str(_REPO / "core"), str(Path(__file__).resolve().parent)):
+for _path in (str(_REPO / "core"), str(Path(__file__).resolve().parent),
+              str(Path(__file__).resolve().parent / "gov")):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
 import rule_register  # noqa: E402
+import clock  # noqa: E402
 import interfaces as ifc  # noqa: E402
 
 INTERFACE = "StandingRules"
@@ -375,6 +377,12 @@ def read(governor, report=None, at=None):
         body = _read_base(code_host, base)
         if body["state"] == "refused":
             _page_refusal(governor, report, base, body, at)
+        elif body["state"] == "unknown":
+            # READ7-B finding 3: an unreadable register stops every start by
+            # name and pages once when it lasts more than one tick
+            _page_unread(governor, report, base, body, at)
+        else:
+            _read_again(governor, base, at)
         standing[base] = body
     governor.standing = standing
     states = {body["state"] for body in standing.values()}
@@ -478,6 +486,74 @@ def _page_refusal(governor, report, base, body, at):
         "The standing-rules register at %r cannot be read (%s): %s. No lane "
         "whose target is based at %r starts under it (CTL-7)."
         % (base, body.get("code"), body.get("detail") or "", base), at)
+
+
+UNREAD_ENTITY = "rules_unread"
+
+
+def _unread_ticks(governor, base, at):
+    """How many ticks this base's register has been unread, from the ledger."""
+    conn = governor.store().connection()
+    row = conn.execute("SELECT payload FROM events WHERE entity_type=? AND "
+                       "entity_id=? ORDER BY seq DESC LIMIT 1",
+                       (UNREAD_ENTITY, base)).fetchone()
+    last = {}
+    if row is not None:
+        try:
+            last = json.loads(row[0] or "{}")
+        except ValueError:
+            last = {}
+    if last.get("state") != "unread":
+        count = 1
+    else:
+        count = int(last.get("ticks") or 0) + 1
+    store = governor.store()
+    store.append(conn, ifc.Event(
+        event_id="rules_unread:%s:%d" % (base, count), kind="note",
+        entity_type=UNREAD_ENTITY, entity_id=base, at=clock.now(at),
+        payload={"state": "unread", "ticks": count, "at": at}),
+        store.current_revision(conn, UNREAD_ENTITY, base))
+    return count
+
+
+def _read_again(governor, base, at=""):
+    """A readable register ends the unread episode, once."""
+    conn = governor.store().connection()
+    row = conn.execute("SELECT payload FROM events WHERE entity_type=? AND "
+                       "entity_id=? ORDER BY seq DESC LIMIT 1",
+                       (UNREAD_ENTITY, base)).fetchone()
+    if row is None:
+        return None
+    try:
+        last = json.loads(row[0] or "{}")
+    except ValueError:
+        return None
+    if last.get("state") != "unread":
+        return None
+    store = governor.store()
+    store.append(conn, ifc.Event(
+        event_id="rules_unread:%s:read:%s" % (base, at or clock.now(at)),
+        kind="note", entity_type=UNREAD_ENTITY, entity_id=base,
+        at=clock.now(at), payload={"state": "read", "at": at}),
+        store.current_revision(conn, UNREAD_ENTITY, base))
+    return True
+
+
+def _page_unread(governor, report, base, body, at):
+    """One page per unread episode, after it has lasted more than one tick (CTL-7)."""
+    if report is None:
+        return None
+    import dispatch
+    ticks = _unread_ticks(governor, base, at)
+    if ticks < 2:
+        return None
+    return dispatch.page_condition(
+        governor, report, "rule_register_unread",
+        [("base", base), ("code", body.get("code") or "adapter_unknown")],
+        "The standing-rules register at %r has not been readable for %d tick(s) "
+        "(%s): no lane based at %r starts under it, and nothing checks a turn's "
+        "language for those lanes until the host answers (GOV-5, CTL-7)."
+        % (base, ticks, body.get("detail") or body.get("code"), base), at)
 
 
 def main(argv=None):

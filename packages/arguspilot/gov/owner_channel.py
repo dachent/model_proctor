@@ -271,26 +271,44 @@ def _record(governor, item, at, body):
     return payload
 
 
+FRESH = "fresh"
+
+
 def _figure(governor, at, configured, why, states=None):
     """The accounts, written **when they change** — the doctor reads the newest.
 
     `configured` is the pair of owners when both are named, else None; `states`
     is each channel's answer (`ok`, `owner_account_shared`,
-    `owner_account_unknown`), and the state is `configured` only when both
-    channels are `ok` (AUT-2 under one login).
+    `owner_account_unknown`) for the channels **this tick judged**, and the state
+    is `configured` only when at least one channel was judged and all of them are
+    `ok` (AUT-2 under one login). **No channel judged is `unknown`, never
+    `configured`** (READ7-B): the one exception is a store where nothing has ever
+    been written, whose own word is `fresh` — it is clean in `doctor` because
+    there is nothing yet, not because anything was compared.
     """
     conn = governor.store().connection()
     states = states or {}
     bad = [one for one in states.values() if one != "ok"]
-    state = "configured" if configured and not bad else (
-        bad[0] if bad else "not_configured")
+    if states:
+        state = "configured" if configured and not bad else (
+            bad[0] if bad else "not_configured")
+        why = why
+    else:
+        state = "unknown"
+        why = why or "no channel was judged this tick: nothing was compared"
     body = {"state": state,
             "tracker_owner": configured[0] if configured else "",
             "code_owner": configured[1] if configured else "",
             "channels": dict(states), "why": why}
     row = conn.execute("SELECT payload FROM events WHERE entity_type=? "
                        "ORDER BY seq DESC LIMIT 1", (FIGURE,)).fetchone()
-    if row is not None:
+    if row is None:
+        if not states and configured:
+            # OPS-B: nothing written yet is no fault, and it says so in its own word
+            body.update(state=FRESH,
+                        why="nothing is written yet: no owner item has been "
+                            "paged and no channel compared")
+    else:
         try:
             last = json.loads(row[0] or "{}")
         except ValueError:
@@ -566,6 +584,18 @@ def pr_items(governor):
     return out
 
 
+def _lane_ticket(governor, lane):
+    """The ticket a lane works on, from the governor's own targets."""
+    for document in getattr(governor, "targets", ()) or ():
+        if not isinstance(document, dict):
+            continue
+        if str(document.get("lane")) == str(lane):
+            ticket = document.get("tracker_ticket")
+            if isinstance(ticket, str) and ticket.strip():
+                return ticket.strip()
+    return ""
+
+
 def items_of(governor):
     """The items the governor itself opened, each with its page and its floor."""
     out = []
@@ -588,8 +618,14 @@ def items_of(governor):
         scope = str(getattr(hold, "scope", "") or "")
         if not ticket and scope.startswith("ticket:"):
             ticket = scope.split(":", 1)[1]
+        if not ticket:
+            # READ7-B: the line the page offers must be one `owner_lines` reads --
+            # every act names a ticket -- so a lane's hold is answered by the
+            # lane's own ticket, never by a lane name no act can carry
+            ticket = _lane_ticket(governor, scope)
+        answer = ticket or page or scope
         out.append({"id": "hold:" + str(hold.hold_id), "kind": "hold",
-                    "ticket": ticket or page, "subject": ticket or scope,
+                    "ticket": ticket or page, "subject": answer,
                     "scope": scope, "hold": hold,
                     "floor": _page_comment(governor, "hold",
                                            [("hold", str(hold.hold_id))]),
@@ -597,7 +633,7 @@ def items_of(governor):
                     "page_text": ("The lane waits on a hold. To let it go, "
                                   "answer with exactly one line: GO %s. "
                                   "To keep waiting, write nothing; the "
-                                  "hold stays." % (ticket or scope)),
+                                  "hold stays." % (answer,)),
                     "channel": "tracker", "code": "hold"})
     try:
         open_rows = incidents_store.open_incidents(
@@ -807,7 +843,28 @@ def _write_page(governor, item, at):
     return {"state": "delivered", "comment_id": comment_id}
 
 
-def stage(governor, at=None):
+def _page_answer(governor, item, note, report, at, code):
+    """One page per answer the owner channel would not take: relayed or refused.
+
+    The condition is (item, comment), so one comment earns one page however many
+    ticks read it; the ledger's own key is what stops the second (READ7-B).
+    """
+    if report is None:
+        return None
+    import dispatch
+    comment = str(note.get("comment_id") or "")
+    if not comment:
+        return None
+    return dispatch.page_condition(
+        governor, report, code,
+        [("item", str(item["id"])), ("comment", comment)],
+        "The owner channel read a comment it did not take (%s): %s. Nothing "
+        "follows from it; the owner answers the item's page itself."
+        % (note.get("code") or note.get("why") or "", (note.get("detail") or
+                                                       "")[:300]), at)
+
+
+def stage(governor, at=None, report=None):
     """Read every item's new comments once; the owner's act is the one act."""
     at = at or governor.now()
     tracker_owner, code_owner, _kind, _host = accounts(governor)
@@ -915,6 +972,8 @@ def stage(governor, at=None):
                             "author": author}
                     answer["relayed"].append(note)
                     relayed.append(note)
+                    _page_answer(governor, item, note, report, at,
+                                 "owner_relayed")
                 elif author == owner:
                     lines = _lines_for(item)
                     note = {"item": item["id"], "comment_id": str(comment_id),
@@ -940,6 +999,8 @@ def stage(governor, at=None):
                                          item.get("subject"))}
                     answer["refused"].append(note)
                     refused.append(note)
+                    _page_answer(governor, item, note, report, at,
+                                 "owner_refused")
                     read[str(comment_id)] = digest
                     changed = True
                     continue
@@ -951,12 +1012,15 @@ def stage(governor, at=None):
                             "code": code, "detail": str(exc)[:300]}
                     answer["refused"].append(note)
                     refused.append(note)
+                    _page_answer(governor, item, note, report, at,
+                                 "owner_refused")
                     if code in FINAL:
                         read[str(comment_id)] = digest   # spent for good
                         changed = True
                     continue                # transient: the next tick retries
                 done["comment_id"] = str(comment_id)
                 answer["acts"].append(done)
+                spent.add(str(comment_id))     # one comment acts once
                 said.append(done)
                 acted.append(str(comment_id))
                 read[str(comment_id)] = digest
