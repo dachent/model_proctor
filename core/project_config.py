@@ -66,8 +66,8 @@ TOP_KEYS = ("schema", "project_id", "tracker", "code", "selection", "plan_home",
 #: What the ask filter (S9) reads: the shell the owner types in, what the agent
 #: can do itself, and the steps only the owner can take. All optional.
 OWNER_SHELLS = ("powershell", "cmd")
-TRACKER_KEYS = ("kind", "url", "project", "statuses", "blocks_link",
-                "blocker_wait")
+TRACKER_KEYS = ("kind", "url", "project", "owner", "statuses",
+                "blocks_link", "blocker_wait")
 CODE_KEYS = ("host", "repo", "default_branch", "owner")
 SELECTION_KEYS = ("keys", "epic", "milestone")
 PLAN_HOME_KEYS = ("kind", "allowed_authors")
@@ -418,8 +418,14 @@ def _statuses(config):
 
 
 def _tracker(config):
+    """The tracker block; its owner, when named, is a platform account name."""
     tracker = _section(config, "tracker")
     _keys(tracker, TRACKER_KEYS, "tracker")
+    owner = tracker.get("owner")
+    if owner is not None:
+        _text(owner, "tracker.owner")
+        if not _full(AUTHOR_PATTERN, owner):
+            _shape("tracker.owner", "is not a platform account name")
     if "kind" not in tracker:
         _shape("tracker.kind", "required: exactly one tracker.kind (CFG-1)")
     if isinstance(tracker["kind"], (list, tuple)):
@@ -481,6 +487,17 @@ def _code(config):
         if not _full(AUTHOR_PATTERN, code["owner"]):
             _shape("code.owner", "is not a platform account name")
     return code
+
+
+def tracker_owner(config):
+    """AUT-2: the account whose comment is the owner's on the tracker, or "".
+
+    A validated config's mappings are read-only views, not dicts.
+    """
+    from collections.abc import Mapping
+    tracker = config.get("tracker") if isinstance(config, Mapping) else None
+    owner = tracker.get("owner") if isinstance(tracker, Mapping) else None
+    return owner.strip() if isinstance(owner, str) else ""
 
 
 def _selection(config):

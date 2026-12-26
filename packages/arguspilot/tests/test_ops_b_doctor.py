@@ -55,6 +55,7 @@ WRITERS = {
     "code_host_requests": "remote_write_intents",
     "code_host_429": "\"code_host_429\"",
     "anchor": "\"anchor_state\"",
+    "owner_account": "\"owner_account\"",
 }
 
 
@@ -103,8 +104,12 @@ class CleanStore(GovCase):
     LANE = "s7a/lane-a"
 
     def _governor(self):
+        """A project that names both owners: the doctor reads the accounts."""
+        project = dict(gov_kit.PROJECT)
+        project["code"] = dict(project["code"], owner="acct-code-owner")
+        project["tracker"] = dict(project["tracker"], owner="acct-owner")
         return self.governor(anchor_issue=TICKET, anchor_author="acct-owner",
-                             backup_interval_seconds=1)
+                             backup_interval_seconds=1, project=project)
 
     def _started(self, report):
         for one in report.dispatch.get("started") or ():

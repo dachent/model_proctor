@@ -3,18 +3,22 @@
 
 The gate here is a hold the owner placed: the tick evaluates its predicates and
 leaves it held, and the action it gates waits. Then the owner writes one line on
-the ticket — `GO <KEY>` — and the same tick's owner channel releases exactly that
-hold, with the comment id as the source. A spent comment releases nothing, an
-answer naming another ticket releases nothing, a comment by anyone else is
-recorded RELAYED and approves nothing, and the owner's prose is recorded UNCLEAR
-and approves nothing either.
+the ticket — after the line that placed the hold — and the same tick's owner
+channel releases exactly that hold. The rules the lead's reading put in writing
+are each a case here:
 
-Every case runs through the shipped tick: the hold is placed through the
-register's own `place_hold`, the comment is a comment on the ticket the tracker
-holds, and the release is `release_hold` reading the owner channel's record.
+  * old words: a GO written before the hold counts for nothing;
+  * who: the tracker's author is `tracker.owner`, so a Jira-shaped account id
+    matches and the code host's name does not;
+  * a transient failure does not spend the word — the next tick applies it once;
+  * a comment is marked read only when its act was taken or refused for good;
+  * nothing is written when nothing happened;
+  * the owner is told, once, in one short comment.
 
 Run: python -m unittest discover -s packages/arguspilot/tests -p "test_ops_b_owner_channel.py" -v
 """
+import json
+import sqlite3
 import sys
 import unittest
 from pathlib import Path
@@ -29,57 +33,48 @@ from gov_kit import GovCase  # noqa: E402
 
 import grant_register  # noqa: E402
 
-LANE = "s7a/lane-a"
 TICKET = gov_kit.adapter_doubles.TICKET
 OTHER = "PROJ-2"
-OWNER = "acct-owner"
-STRANGER = "acct-stranger"
+JIRA_OWNER = "5b10ac8d82e05b22cc7d4ef5"      # an account id, not a name
+STRANGER = "5b10ac8d82e05b22cc7d4ef6"
+PLACED = 900
 
 
 class OwnerChannel(GovCase):
     """One governor, kept across ticks; its tracker holds the owner's answers."""
 
-    def _project(self):
-        """The kit's project, as a jira project with an owner.
-
-        A comment's source form is the platform's (`jira:comment:<id>`), so the
-        project names the kind whose ids are numeric; the adapter is still the
-        kit's strict tracker, which is what a platform double is.
-        """
+    def _project(self, owner=JIRA_OWNER):
         body = dict(gov_kit.PROJECT)
-        body["code"] = dict(body["code"], owner=OWNER)
+        body["code"] = dict(body["code"], owner="acct-code-owner")
         body["tracker"] = dict(body["tracker"], kind="jira", project="PROJ")
+        if owner:
+            body["tracker"]["owner"] = owner
         return body
 
-    def _governor(self):
-        return self.governor(project=self._project())
+    def _governor(self, owner=JIRA_OWNER):
+        return self.governor(project=self._project(owner))
 
     def _register(self):
-        """The register on the kit's own store: one governor per root, so no
-        second governor is started just to write a row."""
         import ledger as ledger_module
         return grant_register.AuthorityRegister(
             ledger_module.Ledger(conn=self.conn))
 
     def _hold(self, ticket=TICKET):
-        """A hold the owner placed, on one ticket, waiting on a predicate."""
-        register = self._register()
-        hold = register.place_hold(
+        hold = self._register().place_hold(
             "ticket:" + ticket, "the owner said to wait before this lands",
-            "jira:comment:900",
+            "jira:comment:%d" % PLACED,
             [ifc.HoldPredicate("at_green", at_id="AT-999")])
         self.hold_id = hold.hold_id
         return hold
 
     def _state(self, hold_id=None):
-        register = self._register()
         wanted = hold_id or self.hold_id
-        for one in register.holds() or ():
+        for one in self._register().holds() or ():
             if one.hold_id == wanted:
                 return one
         return None
 
-    def _answer(self, governor, body, author=OWNER, comment_id=None):
+    def _answer(self, governor, body, author=JIRA_OWNER, comment_id=None):
         governor._raw_tracker.comments.setdefault(TICKET, []).append(
             ifc.Comment(str(comment_id or self._next()), author,
                         "2026-12-26T00:00:00", body=body, key=TICKET))
@@ -88,125 +83,7 @@ class OwnerChannel(GovCase):
         self._ids = getattr(self, "_ids", 1000) + 1
         return self._ids
 
-    def test_1_the_hold_waits_through_a_tick(self):
-        governor = self._governor()
-        self._hold()
-        self.tick(governor)
-        held = self._state()
-        self.assertIsNotNone(held)
-        self.assertEqual(held.state, "held")
-
-    def test_2_the_owners_go_releases_exactly_that_hold(self):
-        governor = self._governor()
-        self._hold()
-        self.tick(governor)
-        self._answer(governor, "GO " + TICKET)
-        self.tick(governor)
-        released = self._state()
-        self.assertEqual(released.state, "released", released)
-        acts = [one for body in self._events(governor)
-                for one in body.get("acts") or ()]
-        self.assertEqual([one["done"] for one in acts], ["hold_released"], acts)
-        self.assertTrue(acts[0]["source"].startswith("jira:comment:"), acts)
-
-    def test_3_a_spent_comment_releases_no_second_hold(self):
-        governor = self._governor()
-        self._hold()
-        self.tick(governor)
-        self._answer(governor, "GO " + TICKET)
-        self.tick(governor)
-        self.assertEqual(self._state().state, "released")
-        second = self._hold()
-        # the same comment id, now offering the same ticket again
-        self._answer(governor, "GO " + TICKET, comment_id=1001)
-        self.tick(governor)
-        self.assertEqual(self._state(second.hold_id).state, "held")
-
-    def test_4_an_answer_for_another_ticket_releases_nothing(self):
-        governor = self._governor()
-        self._hold()
-        self.tick(governor)
-        self._answer(governor, "GO " + OTHER)
-        self.tick(governor)
-        self.assertEqual(self._state().state, "held")
-
-    def test_5_a_strangers_go_is_relayed_and_releases_nothing(self):
-        governor = self._governor()
-        self._hold()
-        self.tick(governor)
-        self._answer(governor, "GO " + TICKET, author=STRANGER)
-        self.tick(governor)
-        self.assertEqual(self._state().state, "held")
-        bodies = self._events(governor)
-        relayed = [body for body in bodies if body.get("relayed")]
-        self.assertTrue(relayed, bodies)
-
-    def test_6_the_owners_prose_is_unclear_and_releases_nothing(self):
-        governor = self._governor()
-        self._hold()
-        self.tick(governor)
-        self._answer(governor, "let this one wait until the suites are green")
-        self.tick(governor)
-        self.assertEqual(self._state().state, "held")
-        bodies = self._events(governor)
-        self.assertTrue([body for body in bodies if body.get("unclear")], bodies)
-
-    def test_7_an_edit_before_the_act_is_read_as_new_content(self):
-        governor = self._governor()
-        self._hold()
-        self.tick(governor)
-        self._answer(governor, "GO " + OTHER, comment_id=1002)
-        self.tick(governor)
-        self.assertEqual(self._state().state, "held")
-        # the owner corrects the same comment to name this ticket
-        comments = governor._raw_tracker.comments[TICKET]
-        comments[-1] = ifc.Comment("1002", OWNER, "2026-12-26T00:00:10",
-                                   body="GO " + TICKET, key=TICKET)
-        self.tick(governor)
-        self.assertEqual(self._state().state, "released")
-
-    def _ask(self, subject=TICKET, question="q-1", text="May this land?"):
-        """One ask, through the product's own recorder."""
-        import ask as ask_module
-        import ledger as ledger_module
-        ledger = ledger_module.Ledger(conn=self.conn)
-        ask_module.record_ask({"connection": self.conn, "ledger": ledger},
-                              [{"id": question, "subject": subject,
-                                "kind": "decision", "text": text}],
-                              ask_id=question)
-
-    def test_8_an_ask_is_answered_by_the_act_that_names_it(self):
-        governor = self._governor()
-        self._ask()
-        self.tick(governor)
-        self._answer(governor, "SCOPE " + TICKET + ": tests/")
-        self.tick(governor)
-        acts = [one for body in self._events(governor)
-                for one in body.get("acts") or ()]
-        self.assertEqual([one["done"] for one in acts], ["grant"], acts)
-        self.assertEqual(acts[0]["scope"], TICKET)
-        self.assertTrue(acts[0]["source"].startswith("jira:comment:"), acts)
-        conn = self.conn
-        answers = [row[0] for row in conn.execute(
-            "SELECT entity_id FROM events WHERE entity_type='answer'")]
-        self.assertEqual(answers, [TICKET])
-
-    def test_9_an_act_for_another_ticket_answers_no_ask(self):
-        governor = self._governor()
-        self._ask()
-        self.tick(governor)
-        self._answer(governor, "SCOPE " + OTHER + ": tests/")
-        self.tick(governor)
-        acts = [one for body in self._events(governor)
-                for one in body.get("acts") or ()]
-        self.assertEqual(acts, [])
-        conn = self.conn
-        self.assertEqual([row[0] for row in conn.execute(
-            "SELECT entity_id FROM events WHERE entity_type='answer'")], [])
-
-    @staticmethod
-    def _events(governor):
-        import json
+    def _events(self, governor):
         conn = governor.store().connection()
         out = []
         for row in conn.execute("SELECT payload FROM events WHERE "
@@ -216,6 +93,151 @@ class OwnerChannel(GovCase):
             except ValueError:
                 continue
         return out
+
+    def _acts(self, governor):
+        return [one for body in self._events(governor)
+                for one in body.get("acts") or ()]
+
+    def _founder(self, governor):
+        """The owner's placing line, so the hold's floor is in the thread."""
+        comments = governor._raw_tracker.comments.setdefault(TICKET, [])
+        if not any(getattr(one, "comment_id", "") == str(PLACED)
+                   for one in comments):
+            comments.append(ifc.Comment(str(PLACED), JIRA_OWNER,
+                                        "2026-12-26T00:00:00",
+                                        body="place the hold", key=TICKET))
+
+    # -- 1. old words ---------------------------------------------------
+    def test_1_a_go_written_before_the_hold_releases_nothing(self):
+        governor = self._governor()
+        self._answer(governor, "GO " + TICKET, comment_id=1000)
+        self._founder(governor)
+        self._hold()
+        self.tick(governor)
+        self.assertEqual(self._state().state, "held")
+
+    def test_2_a_go_after_the_placing_line_releases_it(self):
+        governor = self._governor()
+        self._founder(governor)
+        self._hold()
+        self.tick(governor)
+        self._answer(governor, "GO " + TICKET)
+        self.tick(governor)
+        released = self._state()
+        self.assertEqual(released.state, "released", released)
+        acts = self._acts(governor)
+        self.assertEqual([one["done"] for one in acts], ["hold_released"], acts)
+        self.assertTrue(acts[0]["source"].startswith("jira:comment:"), acts)
+
+    def test_3_without_the_placing_line_nothing_answers(self):
+        governor = self._governor()
+        self._hold()
+        self.tick(governor)
+        self._answer(governor, "GO " + TICKET)
+        self.tick(governor)
+        self.assertEqual(self._state().state, "held")
+
+    # -- 2. who ---------------------------------------------------------
+    def test_4_the_code_hosts_name_is_not_the_trackers_owner(self):
+        governor = self._governor()
+        self._founder(governor)
+        self._hold()
+        self.tick(governor)
+        self._answer(governor, "GO " + TICKET, author="acct-code-owner")
+        self.tick(governor)
+        self.assertEqual(self._state().state, "held")
+
+    def test_5_a_strangers_go_is_relayed_and_releases_nothing(self):
+        governor = self._governor()
+        self._founder(governor)
+        self._hold()
+        self.tick(governor)
+        self._answer(governor, "GO " + TICKET, author=STRANGER)
+        self.tick(governor)
+        self.assertEqual(self._state().state, "held")
+        self.assertTrue([b for b in self._events(governor) if b.get("relayed")])
+
+    def test_6_no_tracker_owner_is_not_configured(self):
+        governor = self._governor(owner="")
+        self._founder(governor)
+        self._hold()
+        self.tick(governor)
+        self._answer(governor, "GO " + TICKET)
+        self.tick(governor)
+        self.assertEqual(self._state().state, "held")
+        conn = governor.store().connection()
+        body = json.loads(conn.execute(
+            "SELECT payload FROM events WHERE entity_type='owner_account' "
+            "ORDER BY seq DESC LIMIT 1").fetchone()[0])
+        self.assertEqual(body["state"], "not_configured")
+
+    # -- 3. lost act ----------------------------------------------------
+    def test_7_a_transient_failure_keeps_the_word_for_the_next_tick(self):
+        governor = self._governor()
+        self._founder(governor)
+        self._hold()
+        self.tick(governor)
+        self._answer(governor, "GO " + TICKET)
+        real = grant_register.AuthorityRegister.release_hold
+        calls = {"n": 0}
+
+        def once(self_, *args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise sqlite3.OperationalError("the store is busy")
+            return real(self_, *args, **kwargs)
+
+        grant_register.AuthorityRegister.release_hold = once
+        try:
+            self.tick(governor)
+            self.assertEqual(self._state().state, "held")
+            self.tick(governor)
+        finally:
+            grant_register.AuthorityRegister.release_hold = real
+        self.assertEqual(self._state().state, "released")
+        self.assertEqual(calls["n"], 2)
+
+    # -- 6. growth ------------------------------------------------------
+    def test_8_nothing_is_written_when_nothing_was_read(self):
+        governor = self._governor()
+        self._founder(governor)
+        self._hold()
+        self.tick(governor)
+        before = len(self._events(governor))
+        self.tick(governor)
+        self.tick(governor)
+        self.assertEqual(len(self._events(governor)), before)
+
+    # -- 7. the owner sees it ------------------------------------------
+    def test_9_the_owner_is_told_once_in_one_comment(self):
+        governor = self._governor()
+        self._founder(governor)
+        self._hold()
+        self.tick(governor)
+        self._answer(governor, "GO " + TICKET)
+        self.tick(governor)
+        comments = [one for one in governor._raw_tracker.comments[TICKET]
+                    if "bvh:ownerchan:" in (getattr(one, "body", "") or "")]
+        self.assertEqual(len(comments), 1, comments)
+        self.assertIn("hold_released", comments[0].body)
+        self.tick(governor)
+        again = [one for one in governor._raw_tracker.comments[TICKET]
+                 if "bvh:ownerchan:" in (getattr(one, "body", "") or "")]
+        self.assertEqual(len(again), 1, again)
+
+    def test_10_an_unclear_comment_is_told_the_lines_that_would_work(self):
+        governor = self._governor()
+        self._founder(governor)
+        self._hold()
+        self.tick(governor)
+        self._answer(governor, "let this wait until the suites are green")
+        self.tick(governor)
+        self.assertEqual(self._state().state, "held")
+        told = [one for one in governor._raw_tracker.comments[TICKET]
+                if "bvh:ownerchan:" in (getattr(one, "body", "") or "")]
+        self.assertEqual(len(told), 1, told)
+        self.assertIn("GO", told[0].body)
+        self.assertIn("LAND", told[0].body)
 
 
 if __name__ == "__main__":

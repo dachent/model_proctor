@@ -52,6 +52,11 @@
           "type": "string",
           "minLength": 1
         },
+        "owner": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._@-]*$",
+          "description": "The tracker account the project names as its owner. A tracker comment's author is compared with it (AUT-2); a code host spells its owner `code.owner`. A project that names none cannot be answered on the tracker, and dispatch says so by name."
+        },
         "blocks_link": {
           "enum": [
             "is blocked by",

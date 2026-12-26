@@ -43,8 +43,11 @@ class OwnerAnswer(GovCase):
     """One governor, kept across ticks, so its tracker holds the answers."""
 
     def _project(self):
+        """A jira-shaped project whose tracker names the owner's account id."""
         body = dict(gov_kit.PROJECT)
         body["code"] = dict(body["code"], owner=OWNER)
+        body["tracker"] = dict(body["tracker"], kind="jira", project="PROJ",
+                               owner=OWNER)
         return body
 
     def _governor(self):

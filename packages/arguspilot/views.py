@@ -76,6 +76,8 @@ SOURCES = (
     ("code_host_429", "code-host 429 replies (last hour)", 3600, "S5",
      "gov/upkeep.py"),
     ("anchor", "the chain anchor", None, "WIRE-E", "gov/upkeep.py"),
+    ("owner_account", "the owner's accounts", None, "OPS-B",
+     "gov/owner_channel.py"),
 )
 #: A governor whose configuration leaves a check switched off is not clean: the
 #: anchor (LED-1) posts nothing, and that is a state of the governor, not a
@@ -356,6 +358,39 @@ def _status_rows(root, db, now, spool_root=None, published=None):
                 rows.append(_row("anchor", "the chain anchor", NOT_CONFIGURED,
                                  why=body.get("why") or "the anchor is off",
                                  step="WIRE-E"))
+    try:
+        # the owner's platform accounts (AUT-2): written when they change, by
+        # the owner channel's own stage; the doctor names a missing one.
+        figure_conn = _open(db)
+        try:
+            figure = _one(figure_conn,
+                          "SELECT payload FROM events WHERE "
+                          "entity_type='owner_account' ORDER BY seq DESC "
+                          "LIMIT 1")
+        finally:
+            figure_conn.close()
+    except sqlite3.Error as exc:
+        rows.append(_row("owner_account", "the owner's accounts", UNREADABLE,
+                         why=str(exc)))
+    else:
+        if figure is None:
+            rows.append(_row("owner_account", "the owner's accounts",
+                             NOT_RECORDED,
+                             why="no tick has stated the owner's accounts yet"))
+        else:
+            import json as _json
+            try:
+                body = _json.loads(figure[0] or "{}")
+            except ValueError:
+                body = {}
+            if body.get("state") == "configured":
+                rows.append(_row("owner_account", "the owner's accounts", OK,
+                                 value=body.get("tracker_owner")
+                                 or body.get("code_owner")))
+            else:
+                rows.append(_row("owner_account", "the owner's accounts",
+                                 NOT_CONFIGURED,
+                                 why=body.get("why") or "no owner is named"))
     missing = {"tracker_read": "S5", "restriction_read": "S5"}
     present = {row["name"] for row in rows}
     for name, label, bound, step, module in SOURCES:
