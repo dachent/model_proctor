@@ -21,12 +21,14 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 import gov_kit  # noqa: E402
+import interfaces as ifc  # noqa: E402
 from gov_kit import GovCase  # noqa: E402
 
 import reasons as reasons_module  # noqa: E402
 import turns as turns_module  # noqa: E402
 
 LANE = "s7a/lane-a"
+TICKET = gov_kit.adapter_doubles.TICKET
 QUESTION = "Which setting did you mean?"
 
 
@@ -80,10 +82,92 @@ class Base(GovCase):
                 continue
             body = json.loads(row["payload"])
             reason = str(body.get("reason_id") or "")
-            # the wake is the standing answer's row, not a hold or a release
-            if body.get("kind") == "turn_ended" and reason.startswith("question:")                 and reason not in ids:
+            # one wake per ended turn: the standing answer for a question, the
+            # go-on for any other; a hold and a release are not wakes
+            if body.get("kind") == "turn_ended"                 and (reason.startswith("question:")                         or reason.startswith("turn:"))                 and reason not in ids:
                 ids.append(reason)
         return ids
+
+
+class Quiet(Base):
+    """The wake is only a record: the dispatch's own gates decide the prompt."""
+
+    def _ticket(self, governor, state):
+        """The ticket's state where the dispatch's W6 gate reads it (the tracker)."""
+        governor._raw_tracker.tickets[TICKET] = ifc.TicketView(
+            TICKET, state, 0)
+
+    def _turns_of(self, governor, sid):
+        real = governor.host.turns
+        try:
+            return list(real(sid) or ())
+        finally:
+            pass
+
+    def test_a_done_ticket_is_never_prompted_after_its_last_turn(self):
+        governor, sid = self.started(self.governor())
+        self._ticket(governor, "DONE")
+        for _ in range(3):
+            self.question_turn(governor, sid)
+        for _ in range(2):
+            self.tick(governor)
+        prompts = (governor.host.fake.sessions[sid].get("turns") or ())
+        asked = [one for one in prompts
+                 if any("Decide inside your order" in str(item.get("text"))
+                        for item in one.get("items") or ())]
+        self.assertEqual(asked, [],
+                         "a lane whose ticket is DONE was prompted: %s"
+                         % ([one.get("prompt_id") for one in asked],))
+
+    def test_a_blocked_ticket_is_never_prompted_after_its_last_turn(self):
+        governor, sid = self.started(self.governor())
+        self._ticket(governor, "BLOCKED")
+        for _ in range(3):
+            self.question_turn(governor, sid)
+        for _ in range(2):
+            self.tick(governor)
+        prompts = (governor.host.fake.sessions[sid].get("turns") or ())
+        asked = [one for one in prompts
+                 if any("Decide inside your order" in str(item.get("text"))
+                        for item in one.get("items") or ())]
+        self.assertEqual(asked, [],
+                         "a lane whose ticket is BLOCKED was prompted: %s"
+                         % ([one.get("prompt_id") for one in asked],))
+
+    def test_an_open_incident_does_not_stop_the_wake_in_this_build(self):
+        """A finding, asserted so it cannot be forgotten.
+
+        The dispatch asks no incident: outbound_gate.lane_blocked refuses the
+        governor's own gated writes (a page), and the host prompt is not one of
+        them; _one_target reads no incident either. With an incident open the
+        turned turn's answer is still asked for (the wake is queued), and the
+        close changes nothing about it: one answer for that turn. (The lead's
+        review expected the incident to be asked first; it is not, anywhere in
+        the dispatch. Reported in WIRE-G2.md.)
+        """
+        import incidents_store
+        governor, sid = self.started(self.governor())
+        with governor.store().unit(self.conn):
+            incidents_store.open_incident(self.conn, "I-quiet", LANE,
+                                          "a file", ["a rule"])
+        first = self.question_turn(governor, sid)
+        asked = [one for one in first.dispatch.get("woken") or ()
+                 if str(one.get("reason_id") or "").startswith(
+                     "question:")]
+        self.assertEqual(len(asked), 1,
+                         "the answer was not asked for with an incident open: "
+                         "%s" % (first.dispatch.get("woken"),))
+        with governor.store().unit(self.conn):
+            self.conn.execute(
+                "UPDATE incidents SET status='closed', closed_at=?, "
+                "close_record=?, close_source_id=? WHERE id='I-quiet'",
+                (governor.now(), "closed by the owner", "owner:comment:1"))
+        again = self.tick(governor)
+        twice = [one for one in again.dispatch.get("woken") or ()
+                 if str(one.get("reason_id") or "").startswith("question:")]
+        self.assertEqual(twice, [],
+                         "the same turn was answered a second time: %s"
+                         % (twice,))
 
 
 class TheLimit(Base):
@@ -121,8 +205,14 @@ class TheLimit(Base):
         self.question_turn(governor, sid)
         self.assertEqual(self.streaks(), [1, 2, 1],
                          "a clean turn did not reset the count")
-        self.assertEqual(len(self.wake_ids()), 3,
-                         "the turn after a clean one was not woken")
+        # one wake per ended turn: two questions, the clean turn (go on), the
+        # question after it
+        self.assertEqual(len(self.wake_ids()), 4,
+                         "a turn was woken twice or not at all: %s"
+                         % (self.wake_ids(),))
+        go_on = [one for one in self.wake_ids() if one.startswith("turn:")]
+        self.assertEqual(len(go_on), 1, "the clean turn got no single go-on: %s"
+                         % (self.wake_ids(),))
 
     def test_the_owner_s_release_starts_a_new_count(self):
         governor, sid = self.started(self.governor())
@@ -162,6 +252,38 @@ class TheLimit(Base):
         self.tick(governor)
         self.assertEqual(len(self.wake_ids()), 1,
                          "the recovered wake was sent twice")
+
+    def test_a_turn_with_no_readable_text_is_told_to_go_on_once(self):
+        governor, sid = self.started(self.governor())
+        fake = governor.host.fake
+        one = fake.sessions[sid]
+        fake.finish(sid, "completed")
+        # the host answers a turn whose items carry no text: the scan cannot read
+        # it, so the record says so and the lane is told to go on once
+        real = governor.host.turns
+
+        def no_text(session, *args, **kwargs):
+            turns = list(real(session, *args, **kwargs))
+            return [dict(turns[-1], items=[])] if turns else turns
+
+        governor.host.turns = no_text
+        try:
+            report = self.tick(governor)
+        finally:
+            governor.host.turns = real
+        import json
+        records = [json.loads(row["payload"]) for row in
+                   gov_kit.events(self.conn, "turn_check")]
+        mine = [row for row in records if row.get("turn_id")][-1]
+        self.assertEqual((mine.get("effect") or {}).get("kind"), "unreadable",
+                         mine)
+        go_on = [one for one in self.wake_ids() if one.startswith("turn:")]
+        self.assertEqual(len(go_on), 1,
+                         "an unreadable turn was not told to go on once: %s"
+                         % (self.wake_ids(),))
+        self.assertTrue((report.turns.get("woken") or {}).get("unreadable"),
+                        "the unreadable turn was not named: %s"
+                        % (report.turns,))
 
     def test_ten_lanes_are_counted_apart(self):
         targets = []

@@ -1159,8 +1159,26 @@ def state_turn_question(world, ctx):
                 text = str(item.get("text") or "")
                 if "Decide inside your order" in text:
                     delivered.append(text[:40])
+    # the exact prompts, in order: the start, Q1, its one answer, Q2, its one
+    # answer, Q3 — and nothing after Q3 (the third turn is held, not prompted)
+    order = []
+    for text in prompt_texts:
+        if text.startswith("Question "):
+            order.append(text.split(":")[0].strip().lower()
+                         .replace("question ", "q"))
+        elif "Decide inside your order" in text:
+            order.append("answer")
+        elif "tells it to go on" in text or "turn ended" in text:
+            # the plain answer to a turn that is not a question: one per turn
+            order.append("go_on")
+        else:
+            order.append("start")
+    # the mission finishes the start's turn before the three questions, so the
+    # first go-on is that turn's own (one prompt, once)
+    expected = ["start", "go_on", "q1", "answer", "q2", "answer", "q3"]
     reading = {"start_rc": start["rc"], "sid": sid,
                "turn_effects": effects,
+               "prompt_order": order, "prompt_order_expected": expected,
                "prompt_route_calls": (state.get("routes") or {}).get("prompt"),
                "turn_wakes": turn_wakes,
                "standing_answer_delivered": delivered,
@@ -1170,9 +1188,13 @@ def state_turn_question(world, ctx):
           and len(after_three["wakes"]) == 2 and after_three["held"]
           and after_three["pages"] == 1
           and after_extra["wakes"] == after_three["wakes"]
-          and after_extra["pages"] == 1)
+          and after_extra["pages"] == 1
+          and order == expected)
     return {"ok": ok, "reading": reading,
-            "code": None if ok else "question_streak_not_held_once"}
+            "code": None if ok else ("question_streak_not_held_once"
+                                      if len(after_three["wakes"]) != 2
+                                      or not after_three["held"]
+                                      else "prompt_order_wrong")}
 
 
 STATES = {"onboard": state_onboard, "settings-preflight": state_settings,

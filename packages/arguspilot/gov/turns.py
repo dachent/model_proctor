@@ -81,8 +81,18 @@ def turn_end(governor, report=None, at=None):
 def scan(governor, report=None, at=None):
     """The scan: one `turn_check` event per (session, turn), never a second."""
     body = {"state": "not_due", "turns": []}
-    lanes = ((report.dispatch or {}).get("lanes") or {}) if report else {}
-    if not lanes or governor.host is None:
+    if governor.host is None:
+        return body
+    # the lanes are read here, not from the dispatch's body: the scan runs
+    # **before** the dispatch decides, so a turn's own record decides its answer
+    import lane_view
+    try:
+        seen = lane_view.read(governor)
+    except Exception as exc:                   # noqa: BLE001 - one named fault
+        return {"state": "named", "turns": [], "code": ifc.ADAPTER_UNKNOWN,
+                "why": "%s: %s" % (type(exc).__name__, str(exc)[:200])}
+    lanes = {lane: one.as_dict() for lane, one in seen.items()}
+    if not lanes:
         return body
     for lane, view in sorted(lanes.items()):
         if not isinstance(view, dict):
@@ -124,7 +134,24 @@ def _one_turn(governor, lane, sid, at):
         return None
     text, cut = _turn_text(turn)
     if not text.strip():
-        return None
+        # a turn with no readable text is still an ended turn: its record says
+        # so, and the lane is told to go on once (named, never guessed)
+        body = {"lane": lane, "sid": sid, "turn_id": turn_id,
+                "text_sha256": None, "text_length": 0, "text_cut": 0,
+                "claims": {}, "claims_state": "unknown",
+                "language": {"halt": False, "notice": None},
+                "state": "checked",
+                "effect": {"kind": "unreadable",
+                            "why": "the turn carries no readable text"}}
+        store = governor.store()
+        conn = store.connection()
+        store.append(conn, ifc.Event(
+            event_id="turn_check:%s:%s" % (sid, turn_id), kind="decision",
+            entity_type=TURN_ENTITY, entity_id=sid, at=_clock(governor, at),
+            actor="governor", actor_role="governor",
+            payload=dict(body, at=_clock(governor, at))),
+            store.current_revision(conn, TURN_ENTITY, sid))
+        return body
     if _already_checked(governor, sid, turn_id):
         return None
     import claim_detector
@@ -148,6 +175,16 @@ def _one_turn(governor, lane, sid, at):
             "language": {"halt": bool(halted),
                          "notice": (rendered[:200] if halted else None)},
             "state": "checked"}
+    # a turn the provider failed is answered by  (one retry or a
+    # hold, GOV-3): the record says so, and the turn sweep leaves it alone
+    try:
+        import retry as retry_module
+        failure = retry_module.failure_of(turn)
+    except Exception:                          # noqa: BLE001 - no class, no claim
+        failure = None
+    if failure:
+        body["failure"] = {"class": retry_module.classify(failure),
+                           "status": failure.get("status")}
     effect = turn_effect(body, text)
     if effect is not None:
         body["effect"] = effect
@@ -235,7 +272,7 @@ def _clock(governor, at=None):
 #: One query: every question turn with that lane's streak up to and including it.
 #: The islands are broken by a clean turn and by an owner's release of a hold, so
 #: a release starts a new count and a clean turn does the same.
-QUESTIONS_SQL = """
+RECORDS_SQL = """
 WITH marks AS (
     SELECT seq, id, entity_id AS lane, 0 AS q
       FROM events
@@ -255,41 +292,77 @@ islands AS (
       FROM marks
 ),
 streaks AS (
-    SELECT seq, id, lane,
-           ROW_NUMBER() OVER (PARTITION BY lane, island ORDER BY seq) AS streak
+    SELECT seq, id, lane, q, island,
+           SUM(q) OVER (PARTITION BY lane, island ORDER BY seq
+                        ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+             AS streak
       FROM islands
-     WHERE q = 1
 )
 SELECT s.seq, s.id AS event_id, s.lane, s.streak,
-       json_extract(e.payload, '$.effect.reason_id') AS reason_id
+       json_extract(e.payload, '$.sid') AS sid,
+       json_extract(e.payload, '$.turn_id') AS turn_id,
+       json_extract(e.payload, '$.effect.kind') AS effect,
+       json_extract(e.payload, '$.failure.class') AS failure_class
   FROM streaks s
   JOIN events e ON e.id = s.id
  ORDER BY s.seq
 """
 
 
+def records(conn):
+    """Every ended turn's record with its lane's question streak at that point."""
+    try:
+        rows = conn.execute(RECORDS_SQL).fetchall()
+    except Exception as exc:                   # noqa: BLE001 - one named refusal
+        raise TurnsRefused("records", getattr(exc, "code", None)
+                           or ifc.SCHEMA_REFUSED,
+                           "the turn records cannot be read: %s: %s"
+                           % (type(exc).__name__, str(exc)[:200])) from None
+    out = []
+    for row in rows:
+        effect = row["effect"] if row["effect"] in ("resume", "counted",
+                                                      "unreadable") else "go_on"
+        sid, turn_id = row["sid"], row["turn_id"]
+        if effect == "resume" and sid and turn_id:
+            reason_id = "question:%s:%s" % (sid, turn_id)
+        elif sid and turn_id:
+            reason_id = "turn:%s:%s" % (sid, turn_id)
+        else:
+            reason_id = None
+        out.append({"event_id": row["event_id"], "lane": row["lane"],
+                    "reason_id": reason_id, "sid": sid,
+                    "turn_id": turn_id, "effect": effect,
+                    "failure": row["failure_class"],
+                    "streak": int(row["streak"] or 0)})
+    return out
+
+
 def questions(conn):
     """Every question turn with its lane's streak at that point (one query)."""
-    try:
-        rows = conn.execute(QUESTIONS_SQL).fetchall()
-    except Exception as exc:                   # noqa: BLE001 - one named refusal
-        raise TurnsRefused("questions", getattr(exc, "code", None)
-                           or ifc.SCHEMA_REFUSED,
-                           "the question turns cannot be read: %s: %s"
-                           % (type(exc).__name__, str(exc)[:200])) from None
-    return [{"event_id": row["event_id"], "lane": row["lane"],
-             "reason_id": row["reason_id"],
-             "streak": int(row["streak"] or 0)} for row in rows]
+    return [one for one in records(conn) if one["effect"] == "resume"]
+
+
+#: GOV-2's word for a turn that ended and is not a stall: one prompt, once.
+GO_ON = ("The lane's turn ended; the governor tells it to go on.")
 
 
 def wake(governor, report=None, at=None):
-    """Wake each question turn once, unless a reason or a hold already stands.
+    """One answer per ended turn, decided from that turn's own record.
 
-    The effect is read from the **records**, never from a scan's return value: a
-    turn whose record exists and whose wake does not is woken now, and a turn
-    already woken (a reason with its id, in any state) is not woken again. Past
-    GOV-3's limit the lane is held and paged once, and the owner's release is
-    what starts a new count.
+    A record's effect decides what the lane is told, once:
+
+    * a question turn inside GOV-3's limit — the standing answer, with the
+      turn's own id (`question:<sid>:<turn>`), and nothing else;
+    * a question turn past it — no wake at all: the lane is held and paged once;
+    * a turn whose text could not be read — "go on", once, and named in the
+      record (`effect: unreadable`);
+    * every other ended turn - "go on", once (`turn:<sid>:<turn>`).
+
+    A turn with no record yet is **not** woken here: the scan runs before the
+    dispatch, and a turn the scan has not seen gets nothing this tick. A wake
+    whose record stands is sent once, however many ticks pass (a kill between the
+    record and the wake loses nothing), and a record that already has a wake
+    reason in any state is not woken again.
     """
     import json
     import reasons
@@ -304,16 +377,24 @@ def wake(governor, report=None, at=None):
             continue
         if isinstance(body, dict) and body.get("reason_id"):
             known.add(body["reason_id"])
-    sent, held, paged = [], [], []
-    for one in questions(conn):
-        # the wake's id is the effect's own (), not the
-        # record's: a record is a fact, a wake is the answer to it
-        lane, reason_id = one["lane"], one["reason_id"] or one["event_id"]
+    sent, held, paged, unreadable = [], [], [], []
+    for one in records(conn):
+        lane = one["lane"]
+        reason_id = one["reason_id"] or one["event_id"]
         if reason_id in known:
             continue
-        if reasons.held(conn, lane):
+        if reasons.held(conn, lane) and (
+                one.get("failure") or one.get("effect") == "resume"):
+            # a held lane asks nothing more of a failed or a question turn; a
+            # turn that ended well is the one  releases the hold for,
+            # so its own answer is not withheld
             continue
-        if one["streak"] > GOV3_LIMIT:
+        if one.get("failure"):
+            # the provider's failure is ' answer (retry once, then
+            # hold): this sweep does not add a second wake for that turn
+            continue
+        effect = one.get("effect") or "go_on"
+        if effect == "resume" and one["streak"] > GOV3_LIMIT:
             reasons.hold(store, conn, lane, reason_id,
                          "the lane ended %d turns in a row on a question "
                          "(GOV-3's limit is %d)" % (one["streak"], GOV3_LIMIT),
@@ -322,12 +403,17 @@ def wake(governor, report=None, at=None):
                          "streak": one["streak"]})
             paged.append(_page_limit(governor, report, lane, one["streak"], at))
             continue
-        reasons.record(store, conn, lane, "turn_ended", reason_id,
-                       STANDING_ANSWER, at=at,
-                       detail="the turn ended on a question (GOV-2's resume)")
+        text = STANDING_ANSWER if effect == "resume" else GO_ON
+        if effect == "unreadable":
+            unreadable.append({"lane": lane, "turn": one.get("turn_id")})
+        reasons.record(store, conn, lane, "turn_ended", reason_id, text, at=at,
+                       detail=("the turn ended on a question (GOV-2's resume)"
+                               if effect == "resume" else
+                               "the turn ended; the governor tells it to go on"))
         sent.append({"lane": lane, "reason_id": reason_id,
-                     "streak": one["streak"]})
+                     "streak": one["streak"], "effect": effect})
     return {"state": "swept", "sent": sent, "held": held,
+            "unreadable": unreadable,
             "paged": [one for one in paged if one]}
 
 

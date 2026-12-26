@@ -94,15 +94,11 @@ NAMED = {
 
 #: module -> (lane, the place that lane calls it from); it must be in STEP_DOC
 OWED = {
-<<<<<<< HEAD
+    "core/usage_log.py": ("WIRE-A", "gov/tick.py"),
+    "packages/arguspilot/bar/train.py": ("WIRE-A", "gov/tick.py"),
     "packages/arguspilot/council.py": ("WIRE-A", "the councils runner"),
     "packages/arguspilot/gov/alarm.py": ("WIRE-A", "gov/tick.py"),
     "packages/arguspilot/gov/probes.py": ("WIRE-A", "gov/tick.py"),
-=======
-    "core/usage_log.py": ("WIRE-A", "gov/tick.py"),
-    "packages/arguspilot/council.py": ("WIRE-A", "the councils runner"),
-    "packages/arguspilot/bar/train.py": ("WIRE-A", "gov/tick.py"),
->>>>>>> step/WIRE-G
     "packages/arguspilot/gov/worker.py": ("WIRE-A", "gov/dispatch.py"),
 }
 

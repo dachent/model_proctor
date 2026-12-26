@@ -35,11 +35,7 @@
     "failed": 0
   },
   "packages/arguspilot/tests": {
-<<<<<<< HEAD
-    "ran": 1604,
-=======
-    "ran": 1616,
->>>>>>> step/WIRE-G
+    "ran": 1646,
     "skipped": 0,
     "failed": 0
   },
