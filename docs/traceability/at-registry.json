@@ -15,7 +15,10 @@
       "parts": [
         {
           "text": "A/B without manifest (AR1-46 shape) not reportable",
-          "remaining": "S11-inc"
+          "test": [
+            "core/tests/test_ab_refusals.py::GitHalf.test_manifest_missing_no_manifest_at_either_end"
+          ],
+          "note": "the A/B refuses without a manifest at either end, as AR1-46 does"
         },
         {
           "text": "Done without A/B verdict or waiver refused",
@@ -35,15 +38,20 @@
         },
         {
           "text": "R14 (sprint A/B): a stale A, a changed test file with no declaration, and a re-run after a FAIL give no PASS",
-          "remaining": "S11-inc"
+          "remaining": "S11-inc",
+          "note": "two halves are shown (a stale A; an undeclared change); \"a re-run after a FAIL\" is the same-tree flip, CTL-5's node, and is not cited here"
         },
         {
           "text": "R17: for sprint 1 the pinned-check summary and the host's run list stand beside the script's verdict",
-          "remaining": "S11-inc"
+          "test": [
+            "core/tests/test_sprint_ab.py::Survivors.test_the_pinned_summary_must_name_the_attempt_the_host_has"
+          ],
+          "note": "a pinned summary of another attempt is not believed (pinned_summary_foreign)"
         },
         {
           "text": "a compare that finds the planted difference in one path and misses a second gives NOT_MEASURED",
-          "remaining": "S11-inc"
+          "remaining": "S11-inc",
+          "note": "the two-path shape is missing: the cited node plants one blind path, and the plan's count is not separately shown"
         },
         {
           "text": "no declared output change and B equal to A gives NO OUTPUT CHANGE",
@@ -61,7 +69,10 @@
         },
         {
           "text": "one undeclared change still fails",
-          "remaining": "S11-inc"
+          "test": [
+            "core/tests/test_ab_acceptance2.py::G1CountsPerArm.test_a_suite_dropped_in_silence_is_a_fail"
+          ],
+          "note": "an undeclared dropped suite is a FAIL, not a smaller run"
         },
         {
           "text": "R24: a lost runner gives INCOMPLETE and a repeat, a failed test does not",
@@ -184,7 +195,10 @@
         },
         {
           "text": "hold without release predicate refused",
-          "remaining": "S2"
+          "test": [
+            "core/tests/test_grant_register.py::Hold.test_a_hold_without_a_predicate_is_refused"
+          ],
+          "note": "a hold with no predicate is refused and stores nothing"
         },
         {
           "text": "met predicates release in one tick",
@@ -207,7 +221,10 @@
         },
         {
           "text": "non-gated lead-owned work dispatched during a hold",
-          "remaining": "S7a"
+          "test": [
+            "core/tests/test_resume.py::Hold.test_lead_owned_work_is_dispatched_during_a_hold"
+          ],
+          "note": "the held lane gets no action, the lead-owned lane's action is dispatched"
         }
       ]
     },
@@ -257,11 +274,17 @@
         },
         {
           "text": "and a transcript line or governor prompt creates no approval",
-          "remaining": "S2"
+          "test": [
+            "core/tests/test_grant_register.py::Author.test_a_transcript_line_creates_no_approval"
+          ],
+          "note": "a transcript line and a prompt-cited grant both approve nothing"
         },
         {
           "text": "instruction-shaped ticket text never becomes a directive row",
-          "remaining": "S2"
+          "test": [
+            "core/tests/test_grant_register.py::Author.test_instruction_shaped_ticket_text_stays_data"
+          ],
+          "note": "instruction-shaped ticket text stays data"
         }
       ]
     },
@@ -318,7 +341,10 @@
       "parts": [
         {
           "text": "R3 alarm before 19:49",
-          "remaining": "S6"
+          "test": [
+            "packages/arguspilot/tests/test_r3_replay.py::R3.test_the_alarm_precedes_1949"
+          ],
+          "note": "the R3 alarm is asserted before the 19:49 objection"
         },
         {
           "text": "R11: an item outside the ruled scope is not dispatched (addition)",
@@ -419,7 +445,10 @@
         },
         {
           "text": "statement contradicted by its own read flagged",
-          "remaining": "S9"
+          "test": [
+            "packages/arguspilot/tests/test_claim_detector.py::Shipped.test_the_cli_reports_the_counts_and_flags_contradiction"
+          ],
+          "note": "a statement contradicted by its own read is counted and flagged"
         }
       ]
     },
@@ -478,7 +507,10 @@
         },
         {
           "text": "owner rule offered as an option refused",
-          "remaining": "S2"
+          "test": [
+            "packages/arguspilot/tests/test_ask.py::Filter.test_a_ruled_owner_rule_is_never_an_option"
+          ],
+          "note": "a ruled owner rule offered as an option is ask_owner_rule_option"
         },
         {
           "text": "proxy close against the verbatim rule refused",
@@ -660,11 +692,19 @@
         },
         {
           "text": "an optional setting stated as not wanted is reported with its observed state, not as enforced, and the project runs",
-          "remaining": "S-PLN"
+          "test": [
+            "core/tests/test_settings_preflight.py::Optional.test_a_stated_not_wanted_setting_is_reported_and_the_project_runs"
+          ],
+          "note": "reported with its observed state, not as enforced; the project runs"
         },
         {
           "text": "R22: an outcome that cannot be shown is UNKNOWN and refuses dispatch",
-          "remaining": "S-PLN"
+          "test": [
+            "core/tests/test_settings_preflight.py::Mandatory.test_unreadable_after_retries",
+            "core/tests/test_settings_preflight.py::Mandatory.test_a_configured_ref_no_read_answers_is_refused",
+            "packages/arguspilot/tests/test_gov_settings_gate.py::Reading.test_an_unreadable_mandatory_setting_refuses_the_dispatch"
+          ],
+          "note": "UNKNOWN comes from the preflight; the tick node shows the dispatch refused"
         }
       ]
     },
@@ -679,11 +719,18 @@
       "parts": [
         {
           "text": "close-at-own-merge replays and AR1-17 refused",
-          "remaining": "S-IMP"
+          "test": [
+            "packages/arguspilot/tests/test_close_replays.py::Own.test_a_close_after_the_ticket_s_own_merge_is_refused",
+            "packages/arguspilot/tests/test_close_replays.py::Own.test_ar1_17_is_refused"
+          ],
+          "note": "close-at-own-merge and AR1-17 are refused, each with its clean twin"
         },
         {
           "text": "Done without governor record flagged",
-          "remaining": "S6"
+          "test": [
+            "packages/arguspilot/tests/test_done_ask.py::Record.test_a_done_without_a_record_is_flagged"
+          ],
+          "note": "a Done with no record is flagged done_without_record"
         },
         {
           "text": "R11: a record made stale by an amended acceptance item is cleared and Done refused, the current-record twin closes",
@@ -936,7 +983,11 @@
       "parts": [
         {
           "text": "three bar cases in S5 row",
-          "remaining": "S5"
+          "test": [
+            "packages/arguspilot/tests/test_bar_approval.py::Findings.test_a_finding_is_listed_and_holds_nothing",
+            "packages/arguspilot/tests/test_bar_approval.py::Findings.test_a_council_pass_on_a_red_pr_gives_nothing"
+          ],
+          "note": "two of the three bar cases; the third is the import scan (COU-4#2) and \"in the S5 row\" is a placement, not a testable word"
         },
         {
           "text": "bar cases in S5 row; import scan",
@@ -2430,7 +2481,8 @@
       "parts": [
         {
           "text": "covered boundaries: governor kill during a write, hang, kills at fixed fixture states (R16",
-          "remaining": "S7b"
+          "remaining": "S7b",
+          "note": "the cited node judges replay output shapes; the kill and hang fixtures are its class's setup, and no node asserts the governor killed during a write or hung"
         },
         {
           "text": "owner-chosen states on the first live sprint), stale restore, plan edit race, CI failure (repair), compaction resume, classified retry",
