@@ -274,21 +274,42 @@ def _record(governor, item, at, body):
 FRESH = "fresh"
 
 
+UNKNOWN = "unknown"
+
+
+def _judged_word(states, configured):
+    """The word one judgement gives, from the channels it judged.
+
+    All `ok` with an owner named is `configured`; otherwise the first channel's
+    own word (`owner_account_shared`, `owner_account_unknown`,
+    `not_configured`). A channel that could not state its account is
+    `owner_account_unknown` — the platform's own word for "tried and could not
+    be made", which OPS-B's test names — and it is a judgement like any other:
+    it stays until a judgement says otherwise.
+    """
+    if not configured:
+        return "not_configured"
+    bad = [one for one in states.values() if one != "ok"]
+    return bad[0] if bad else "configured"
+
+
 def _figure(governor, at, configured, why, states=None):
-    """The accounts, written **when they change** — the doctor reads the newest.
+    """The accounts, written **when the judgement changes** — the doctor reads the newest.
 
     `configured` is the pair of owners when both are named, else None; `states`
     is each channel's answer (`ok`, `owner_account_shared`,
-    `owner_account_unknown`) for the channels **this tick judged**, and the state
-    is `configured` only when at least one channel was judged and all of them are
-    `ok` (AUT-2 under one login). **No channel judged is `unknown`, never
-    `configured`** (READ7-B): the one exception is a store where nothing has ever
-    been written, whose own word is `fresh` — it is clean in `doctor` because
-    there is nothing yet, not because anything was compared.
+    `owner_account_unknown`) for the channels **this tick judged**.
+
+    The rule (the lead, 2026-12-26):
+      * a judgement all `ok` is `configured`, and it carries when it was judged;
+      * a judged fault stays a fault until a judgement says otherwise;
+      * a judgement tried and not made is `unknown`;
+      * **a tick that judged nothing is not a new word**: the last judged word
+        stays, with its `judged_at` (so a quiet healthy project stays clean);
+      * a store never judged is `fresh` — OPS-B's "nothing is written yet".
     """
     conn = governor.store().connection()
     states = states or {}
-    bad = [one for one in states.values() if one != "ok"]
     last = {}
     if row := conn.execute("SELECT payload FROM events WHERE entity_type=? "
                            "ORDER BY seq DESC LIMIT 1",
@@ -297,25 +318,39 @@ def _figure(governor, at, configured, why, states=None):
             last = json.loads(row[0] or "{}")
         except ValueError:
             last = {}
+    judged_at = last.get("judged_at")
+    judged_state = last.get("judged_state")
+    if judged_state not in ("configured", "owner_account_shared",
+                            "owner_account_unknown", "not_configured",
+                            UNKNOWN):
+        # a figure written before this rule carries only `state`
+        judged_state = last.get("state") if last.get("state") not in (
+            None, FRESH, UNKNOWN) else None
+    judged_channels = dict(last.get("judged_channels") or {})
     if states:
-        state = "configured" if configured and not bad else (
-            bad[0] if bad else "not_configured")
+        judged_state = _judged_word(states, configured)
+        judged_at = at
+        judged_channels = dict(states)
+        state = judged_state
         why = why
-    elif not last or last.get("state") == FRESH:
-        # OPS-B: nothing written yet is no fault, and its own word says so; it
-        # stays the word until a channel is first judged (READ7-B, T7-E)
+    elif judged_state:
+        state = judged_state
+        why = why or ("no channel was judged this tick; the last judgement "
+                      "(%s) stands" % judged_at)
+    else:
         state = FRESH
         why = why or ("nothing is written yet: no owner item has been paged "
                       "and no channel compared")
-    else:
-        state = "unknown"
-        why = why or "no channel was judged this tick: nothing was compared"
     body = {"state": state,
+            "judged_state": judged_state,
+            "judged_at": judged_at,
+            "judged_channels": judged_channels,
             "tracker_owner": configured[0] if configured else "",
             "code_owner": configured[1] if configured else "",
             "channels": dict(states), "why": why}
     if last and all(last.get(k) == body.get(k) for k in
-                    ("state", "tracker_owner", "code_owner")):
+                    ("state", "judged_state", "judged_at", "tracker_owner",
+                     "code_owner")):
         return {"state": "unchanged"}
     store = governor.store()
     with store.unit(conn):

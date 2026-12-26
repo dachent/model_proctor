@@ -384,7 +384,9 @@ def read(governor, report=None, at=None):
         body = cache.get(key) if (cache is not None and key is not None) else None
         if body is None:
             body = _read_base(code_host, base, head=head)
-            if cache is not None and key is not None:
+            # only a register that was READ is kept: a failed read is asked again
+            if cache is not None and key is not None \
+                    and body.get("state") != "unknown":
                 cache[key] = body
         if body["state"] == "refused":
             _page_refusal(governor, report, base, body, at)
@@ -411,13 +413,17 @@ def read(governor, report=None, at=None):
 
 
 def _register_cache(governor):
-    """This governor process's register reads, by (base, head sha).
+    """This **process's** register reads, by (base, head sha), for what was read.
 
-    A head is a commit: the same head cannot carry another register, so the read
-    is kept under its sha and a tick that finds the head unchanged reads the
-    head and nothing else (test_gov_at_receipts: an unchanged head costs only
-    the head and the runs). A new process reads once more, and a moved head is
-    another key.
+    What it is for, and nothing more: one tick asks the same base several times
+    (one read per target that shares it), and a long-running caller — the alarm,
+    `status`, a governor kept alive across ticks — asks again on later ticks. For
+    them, a head already read is not read again: a head is a commit, so it cannot
+    carry another register, and an unchanged head costs only the head read.
+
+    The **scheduled tick is a process of its own**, so this cache buys it nothing
+    between ticks; and a read that failed (`unknown`) is never kept — the next
+    ask is a real read.
     """
     holder = getattr(governor, "_standing_by_head", None)
     if not isinstance(holder, dict):

@@ -176,31 +176,66 @@ class Owner(Base):
         self.assertEqual([one.get("code") for one in second.pages], [],
                          second.pages)
 
-    def test_the_accounts_figure_is_fresh_then_configured_then_unknown(self):
-        import grant_register
+    def judged_rows(self, governor):
+        return [one for one in
+                views.status(self.roots.state, db_path=self.roots.db)["rows"]
+                if one["name"] == "owner_account"]
+
+    def test_the_accounts_figure_is_fresh_then_configured_and_keeps_its_word(self):
         governor = self.governor(project=self.project())
         self.tick(governor)
         self.assertEqual(owner_channel.figure(governor).get("state"), "fresh")
-        rows = [one for one in views.status(self.roots.state, db_path=self.roots.db)["rows"]
-                if one["name"] == "owner_account"]
+        rows = self.judged_rows(governor)
         self.assertEqual([one["state"] for one in rows], [views.OK], rows)
-        # nothing is judged yet: it is still the fresh store's own word
+        # nothing judged yet: still the fresh store's own word
         self.tick(governor)
         self.assertEqual(owner_channel.figure(governor).get("state"), "fresh")
-        # a page out for a hold is the first judgement: configured
+        # a page out for a hold is the first judgement: configured, with its time
         hold = self.hold(governor)
         self.tick(governor)
         self.tick(governor)
-        self.assertEqual(owner_channel.figure(governor).get("state"),
-                         "configured")
-        # the hold gone: no channel to judge, and a figure already written
+        figure = owner_channel.figure(governor)
+        self.assertEqual(figure.get("state"), "configured")
+        self.assertTrue(figure.get("judged_at"), figure)
+        # the hold gone: no channel judged this tick, and the word stays
         governor.register().release_hold(hold.hold_id, "the test ends the hold",
                                          "jira:comment:9001")
         self.tick(governor)
-        self.assertEqual(owner_channel.figure(governor).get("state"), "unknown")
-        rows = [one for one in views.status(self.roots.state, db_path=self.roots.db)["rows"]
-                if one["name"] == "owner_account"]
-        self.assertNotEqual([one["state"] for one in rows], [views.OK], rows)
+        figure = owner_channel.figure(governor)
+        self.assertEqual(figure.get("state"), "configured",
+                         "a quiet healthy project went red after its first page")
+        rows = self.judged_rows(governor)
+        self.assertEqual([one["state"] for one in rows], [views.OK], rows)
+        self.assertIn("last judged", str(rows[0].get("value")), rows)
+
+    def test_a_judged_fault_stays_a_fault_and_a_tried_judgement_is_unknown(self):
+        governor = self.governor(project=self.project())
+        self.hold(governor)
+        self.tick(governor)
+        real = owner_channel.own_account
+        try:
+            # the governor's own account is the owner's: a judged fault
+            owner_channel.own_account = (lambda gov, channel="tracker":
+                                         OWNER)
+            self.tick(governor)
+            self.assertEqual(owner_channel.figure(governor).get("state"),
+                             "owner_account_shared")
+            # the platform states no account at all: tried, not made (its own word)
+            owner_channel.own_account = (lambda gov, channel="tracker": "")
+            self.tick(governor)
+            self.assertEqual(owner_channel.figure(governor).get("state"),
+                             "owner_account_unknown")
+            rows = self.judged_rows(governor)
+            self.assertNotEqual([one["state"] for one in rows], [views.OK])
+            # the channel is readable again and the item is gone: the last
+            # judged word stays, fault and all
+            owner_channel.own_account = (lambda gov, channel="tracker":
+                                         "svc-agent")
+            self.tick(governor)
+            self.assertEqual(owner_channel.figure(governor).get("state"),
+                             "configured")
+        finally:
+            owner_channel.own_account = real
 
 
 class Register(Base):
@@ -236,6 +271,40 @@ class Register(Base):
         self.tick(governor)
         self.assertEqual(self.page_events(governor, "rule_register_unread"), 1,
                          "the same unread spell page twice")
+
+    def test_a_failed_register_read_is_asked_again_next_tick(self):
+        governor = self.governor()
+        host = governor._raw_code_host
+        real = host.read_blob
+        reads = []
+
+        def failing(rev, path):
+            if str(path) == REGISTER:
+                reads.append(str(rev))
+                raise ifc.InterfaceRefused("CodeHost", "read_blob",
+                                           ifc.ADAPTER_UNKNOWN, "no answer")
+            return real(rev, path)
+
+        host.read_blob = failing
+        self.assertEqual(self.tick(governor).standing.get("state"), "unknown")
+        self.assertEqual(len(reads), 1, reads)
+        # the same head, the register readable again: it is read again, not kept
+        host.read_blob = real
+        again = self.tick(governor)
+        self.assertEqual(again.standing.get("state"), "none",
+                         again.standing)
+        # and now the read is kept: the same head asks for no register at all
+        counted = []
+
+        def counting(rev, path):
+            if str(path) == REGISTER:
+                counted.append(str(rev))
+            return real(rev, path)
+
+        host.read_blob = counting
+        third = self.tick(governor)
+        self.assertEqual(third.standing.get("state"), "none")
+        self.assertEqual(counted, [], counted)
 
 
 if __name__ == "__main__":

@@ -385,17 +385,26 @@ def _status_rows(root, db, now, spool_root=None, published=None):
                 body = {}
             if body.get("state") == "configured":
                 rows.append(_row("owner_account", "the owner's accounts", OK,
-                                 value=body.get("tracker_owner")
-                                 or body.get("code_owner")))
+                                 value="configured, last judged %s"
+                                       % (body.get("judged_at") or "never")))
             elif body.get("state") == "fresh":
                 # OPS-B: nothing is written yet is no fault, and it says so
                 rows.append(_row("owner_account", "the owner's accounts", OK,
                                  value="nothing is written yet",
                                  why=body.get("why")))
+            elif body.get("state") == "unknown":
+                rows.append(_row("owner_account", "the owner's accounts",
+                                 NOT_CONFIGURED,
+                                 why=(body.get("why") or "") + (
+                                     " (last judged %s)"
+                                     % (body.get("judged_at") or "never"))))
             else:
                 rows.append(_row("owner_account", "the owner's accounts",
                                  NOT_CONFIGURED,
-                                 why=body.get("why") or "no owner is named"))
+                                 why=(body.get("why") or "no owner is named")
+                                 + (" (last judged %s)"
+                                    % (body.get("judged_at") or "never")
+                                    if body.get("judged_at") else "")))
     missing = {"tracker_read": "S5", "restriction_read": "S5"}
     present = {row["name"] for row in rows}
     for name, label, bound, step, module in SOURCES:
