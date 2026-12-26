@@ -35,7 +35,7 @@ def main(argv):
         return 0
     if brief.get("call") == "chair":
         with open(brief["answer_path"], "w", encoding="utf-8") as handle:
-            json.dump({"summary": "one round", "dissent": None,
+            json.dump({"summary": "one round", "dissent": [],
                        "model": mode.get("model", "fake-1"),
                        "route": mode.get("route", "worker")}, handle)
         print(json.dumps({"status": "completed", "child_exit_code": 0}))
