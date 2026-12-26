@@ -7,19 +7,48 @@ this repository, because it names that project's tracker, its code host and its
 own data rules. This file, `docs/ONBOARDING.md`, is the whole rulebook; nothing
 in it is done by an agent that you could not check.
 
-Two things this build does not have are named where they matter: the production
-adapter family refuses to start, and no command takes or restores a backup yet.
-Neither is written below as though it existed.
+Everything below is a command, a setting or a file you can check for yourself: a
+command that does not exist is written as absent and names the step that adds it.
+
+## 0. Before the first launch: the hooks
+
+Since train 7 every launch and every pre-push refuses in a clone whose git
+`core.hooksPath` is unset or whose `pre-push` hook is missing or inert (CTL-4): a
+hook that was disabled once stayed inert for fourteen hours. Do this in the clone
+before the first launch.
+
+Set the path and write the hook — your act, there is no shipped command that does
+it (`core/hooks_check.py` checks, and nothing writes the setting):
+
+```powershell
+git -C <repo-root> config core.hooksPath .githooks
+```
+
+then put a `pre-push` file in `.githooks` that runs your gate and exits non-zero
+when it refuses. Prove it with the shipped check; exit 0 is the pass:
+
+```powershell
+python core/hooks_check.py --repo <repo-root> --hook pre-push
+```
+
+`hooks_path_unset`, `hooks_dir_missing`, `hook_missing`, `hook_empty`,
+`hook_did_not_refuse` and `probe_flag_missing` are its refusals, each naming
+what is missing; a hook that exits non-zero passes, and the check prints the
+two answers (`good_hook_passes`, `empty_hook_refused`). CI repeats the
+same check on a scratch repository, so a hook that works only on your machine is
+caught there:
+
+```powershell
+python scripts/ci_hooks_check.py
+```
 
 ## 1. The project config
 
-Every harness command in this file is spelled as the script and its verb, because
-this build installs no `arguspilot` name of its own: the ops verbs are
-`python packages/arguspilot/ops.py <verb>`, and the rest are scripts with their
-own names.
-<!-- WIRE-B: when the one `arguspilot` name is installed, every
-     `python packages/arguspilot/ops.py <verb>` below becomes `arguspilot <verb>`,
-     and this paragraph and the test's command runner are the only other edits. -->
+The one name to type is `arguspilot`. In a working checkout it is
+`python packages/arguspilot/console.py --as arguspilot init` (the same file, any
+verb); once a release is installed the same verbs are
+`<gov-root>/bin/arguspilot.cmd <verb>`. The second name is narrower on purpose:
+`runproctor` offers `doctor` and `status` and refuses every other verb by name.
 
 Validate the file. Exit 0 prints the config as the harness reads it, with the
 defaults filled in; exit 2 prints one refusal — a code, the field's path, and the
@@ -35,7 +64,7 @@ second init on the same state root refuses with `already_initialized` and exit 1
 because it would overwrite the record of the first.
 
 ```powershell
-python packages/arguspilot/ops.py init --state <state-root> --config <config-file>
+arguspilot init --state <state-root> --config <config-file>
 ```
 
 One example that validates. `acme-widgets`, its tracker and its repository are
@@ -60,7 +89,8 @@ invented.
   "code": {
     "host": "bitbucket",
     "repo": "acme/widgets",
-    "default_branch": "main"
+    "default_branch": "main",
+    "owner": "acme-owner"
   },
   "selection": {"keys": ["WIDG-101"]},
   "plan_home": {"kind": "comment", "allowed_authors": ["acme-owner"]},
@@ -90,18 +120,20 @@ invented.
 |---|---|---|
 | `schema` | yes | The version tag, written as `bvh.project-config/v1`. |
 | `project_id` | yes | The one name the ledger, the leases and the config agree on: lower case, no space. |
-| `tracker.kind` | yes | Exactly one provider, from `jira`, `bitbucket`, `github`, `fixture`. It also fixes the shape of a ticket key. |
+| `tracker.kind` | yes | Exactly one provider, from `jira`, `bitbucket`, `github`, `fixture`; it also fixes the shape of a ticket key. This build has an adapter for `jira` only, and the governor refuses any other kind at start by name. |
 | `tracker.url` | no | The tracker's address, as `https`, with no credentials in it. |
-| `tracker.project` | no | The project the tickets live in, in the tracker's own words. |
+| `tracker.project` | no | The project the tickets live in, in the tracker's own words. On a `jira` tracker every selected key must begin with it. |
+| `tracker.owner` | no | The tracker account whose comment is your word (AUT-2): a Jira account id, not a name. Without it a tracker comment cannot be matched to you, so nothing on the tracker answers; `code.owner` is the code host's account beside it. |
 | `tracker.statuses.workable` | yes | The statuses that let work begin or go on, compared exactly. At least one. |
 | `tracker.statuses.done` | yes | The statuses that mean finished, and must be exactly the platform's done-category list. At least one. |
 | `tracker.statuses.held` | yes | The statuses that cannot start work. May be empty, and no text may appear in two lists. |
 | `tracker.blocks_link` | no | Which link means "must be complete first": `is blocked by` (inward) or `blocks` (outward). Default `is blocked by`. |
 | `tracker.blocker_wait` | no | How many off-board blockers one scan reads. Default 50. |
-| `code.host` | yes | The code host's family, lower case, from the adapters this build has (`bitbucket`). |
+| `code.host` | yes | The code host's family, lower case: `bitbucket` or `github`, the two the bar has. |
 | `code.repo` | no | The repository as `owner/name`. |
 | `code.default_branch` | no | The branch a merge lands on, when the host's default is not it. |
-| `selection.keys` | one of three | The ticket keys to work, in the tracker's own key shape, with no duplicates. |
+| `code.owner` | no | The platform account that alone may merge into the repository. The host reads `no_direct_push` and `owner_only_merge` against it; name none and those two read unknown, and dispatch refuses by name. |
+| `selection.keys` | one of three | The ticket keys to work, in the tracker's own key shape, with no duplicates, and each inside `tracker.project` when the kind carries a prefix. |
 | `selection.epic` | one of three | The epic to work, instead of named keys. |
 | `selection.milestone` | one of three | The milestone to work, instead of named keys. Exactly one of the three is set. |
 | `plan_home.kind` | yes | Where the plan lives: `comment`, on the ticket itself, which is the only home. |
@@ -116,6 +148,7 @@ invented.
 | `publish.auto_publish_generated` | no | Whether a generated plan is published without asking. False when absent; true needs `credential_profile` and an open `plan` surface. |
 | `publish.credential_profile` | no | The credential profile that holds the issue-edit scope. |
 | `settings.release_refs` | yes | The release branches the settings preflight reads, as full `refs/heads/...` names with at most one trailing star. May be empty. |
+| `policy` | yes | The floors, restated for a policy block; the section is required and may be `{}`, and a value that weakens a floor is refused. |
 | `policy.verify_timeout_s` | no | The same floor restated; a value that weakens one is refused. |
 | `policy.stagnation_threshold` | no | The same floor restated; a value that weakens one is refused. |
 | `policy.max_dispatches` | no | The same floor restated; a value that weakens one is refused. |
@@ -126,6 +159,7 @@ invented.
 | `data_policy.pattern_sets` | no | The pattern sets to run. `default` is the one set this build has. |
 | `data_policy.publish.surfaces` | no | What may be published: `plan`, `comment`, `status`, `anchor`, `export`. Absent opens nothing. |
 | `data_policy.publish.targets` | no | Where those surfaces may go, in your words. |
+| `path_classes.extend` | no | Tier rows your project appends to the one path table the bar and the planner share: `{"extend": {"<path>": "<tier>"}}`. The table may only grow or stay equal — a `replace`, or a row that shortens or lowers it, is refused. |
 | `owner_shell` | no | The shell your own commands are written for: `powershell` or `cmd`. |
 | `agent_tools` | no | What the agent can do itself. A step one of these covers is never put to you as a question. |
 | `owner_only_steps` | no | Steps only you can take. It adds to your mandate and never narrows it. |
@@ -133,9 +167,94 @@ invented.
 A refusal names the field's path and never the value. The one worth meeting
 early: any text that looks like a credential — user info in a URL, a
 credential-named query or argument, a key-shaped value with no marker — refuses
-the whole file.
+the whole file. The second: a key from another project. On a tracker whose keys
+carry a prefix, `selection.keys` outside `tracker.project` is refused at once
+(`'OTHER-1' is not a key of project 'WIDG' on a 'jira' tracker`), not later as a
+ticket the tracker does not have.
 
-## 2. Live-sprint readiness
+## 2. The governor's own config
+
+The governor is one process the scheduled task starts. Its configuration is one
+JSON file: the installer writes it, and you edit the keys it leaves to you. Every
+path in it is absolute, and the installer creates the folders.
+
+| key | required | what it is |
+|---|---|---|
+| `db` | yes | The store: `<state-root>/control.db`. |
+| `spool` | yes | Where requests wait for the next tick (`pause`, `resume`, `cancel`). |
+| `state` | yes | The state root: the init record, probes and the planner's own folders. |
+| `custody` | yes | Where quarantined artifacts are held. |
+| `gov` | yes | The governor's root: releases, the lock record, `bin\`. |
+| `manifest` | yes | The installed release's manifest. |
+| `authorized` | yes | The revision the governor is authorized to run. |
+| `adapters` | yes | The family, as a name or as the block below. |
+| `project` | no | The project's config file (CFG-1). |
+| `project_sha256` | no | The digest of the project config that was accepted. |
+| `anchor_issue` | no | The ticket the chain head is posted to. |
+| `anchor_author` | no | The account the chain head is posted as. |
+| `planner` | no | The planner block, below. |
+| `repo_checkout` | no | The checkout the governor reads for a tree the code host does not state (git), and for its own item receipts. |
+| `targets` | no | The lanes to dispatch, one `bvh.target/v1` document each: `key`, `lane`, `repo`, `tracker_ticket`, `base_ref`, `data_policy`. |
+| `cap` | no | The concurrency meter's own settings. |
+| `page_ticket` | no | The ticket a page is written to. |
+| `heartbeat_ticket` | no | The ticket the tick's heartbeat is written to. |
+| `seats` | no | The model seat table: each seat's routes, tried in order. |
+| `roster` | no | The delegate roster the worker starts from. |
+| `policy` | no | The project's own hold predicates and dispatch policy. |
+| `retry` | no | The retry settings the tick uses. |
+| `backups` | no | The backup folder, absolute. Default `<db folder>/backups`. |
+| `backup_interval_seconds` | no | The interval, a positive whole number. Default 3600. |
+| `wal_ceiling_bytes` | no | The write-ahead log's ceiling. Default 512 MiB. |
+| `wal_read_bound_seconds` | no | How long one read may hold the log open. Default 5. |
+| `installed` | no | True when this config belongs to an installed release. |
+| `lock` | no | The file that keeps one governor on one state root. |
+| `sessions` | no | Where the host's session records are kept. |
+| `instance_id`, `host_pages`, `host_ttl_seconds` | no | The session host's instance name, its page channel and the lease a start takes. |
+| `fake_host`, `fake_tracker` | no | The test family's stand-ins. Never set on a real project. |
+| `bar` | no | A bar hook registered by name, for tests. |
+
+An unknown key is refused at start by name, never ignored.
+
+### The project it governs
+
+`project` names the project's config file and `project_sha256` the digest that was
+accepted. With neither named, the store's own `<state-root>/init.json` record is
+the accepted digest. A file whose digest differs is refused at start, the two
+digests printed: a config a lane wrote cannot become the rule set, and onboarding
+the file again is the act that accepts it. Onboarding records the digest, so do it
+before the governor starts.
+
+### Where the chain head is posted
+
+`anchor_issue` and `anchor_author` are the ticket the governor posts the chain
+head to and the account it posts as. Without them nothing is posted; once a tick
+has run, the doctor's `anchor` row says which of the two is missing.
+
+### The planner block
+
+A missing or harness-written plan is drafted by one planner child and challenged by
+the council, with a round record bound to the plan's digest. The block has no seat
+of its own: the draft runs on the worker's route, with the worker's environment
+allowlist and read-only tools.
+
+| key | what it is |
+|---|---|
+| `command` | The argv of the drafting child, with the placeholders the planner fills (`{brief}`, `{ticket}`, `{work}`). No `command`, no planning: the block reports `not_configured` and drafts nothing. |
+| `council_command` | The argv of the council run. Absent, the shipped `council.py run` is used. |
+| `author` | `{"id": ..., "family": ...}` — who the generated plan is attributed to. |
+| `reviewers` | The council's reviewers, by seat. An empty list refuses the council step rather than running an empty council. |
+| `chair` | The council's chair. |
+| `declarations` | Per ticket: `{"declared": ..., "declaration": {...}}` — the tier the ticket is admitted at. A ticket with no declared tier and no carried one is not drafted; one page says so. |
+| `timeout_s` | The drafting child's time limit. Default 900. |
+| `council_timeout_s` | The council child's time limit. |
+| `allow_env` | Environment names the child may inherit. |
+| `inject` | A named credential to inject into the child, never a value in the file. |
+
+The planner starts nothing while the lane is held, while the lane has an open
+incident, or while the cap has no room beside the live planner and council
+children; each tick names which of the three stopped it.
+
+## 3. Live-sprint readiness
 
 Before your first live sprint, every line below must give the answer beside it.
 "Agent" is a harness lane running the command and recording the output; "owner"
@@ -145,39 +264,66 @@ brackets.
 | check | command | passes on | who |
 |---|---|---|---|
 | The target's config validates with no code change. | `python core/project_config.py --config <config-file>` | exit 0 | agent |
-| The store exists and records the config it was onboarded with. | `python packages/arguspilot/ops.py init --state <state-root> --config <config-file>` | exit 0, and `<state-root>/init.json` names the config's sha256 | agent |
-| The settings the project relies on are the settings it has. | `python core/settings_preflight.py --input <read-file>` | exit 0 | agent |
-| The doctor has nothing unreadable, stale, unknown or unrecorded. | `python packages/arguspilot/ops.py doctor --state <state-root>` | exit 0 | agent |
-| The project's adapters pass the frozen conformance suite, once, before its first dispatch. | `python core/conformance.py --interface <name> --adapter <path.py:Class>` | exit 0 on the test project; a red suite refuses the first dispatch | agent |
+| The store exists and records the config it was onboarded with. | `arguspilot init --state <state-root> --config <config-file>` | exit 0, and `<state-root>/init.json` names the config's sha256 | agent |
+| The seven settings the project relies on are the settings it has. | `python core/settings_preflight.py --input <read-file>` | exit 0 | agent |
+| The adapters pass the frozen conformance suite, once, before the first dispatch. | `python core/conformance.py --interface <name> --adapter <path.py:Class>` | exit 0 on the project's own adapter; a red suite refuses the first dispatch | agent |
 | The project's A/B settings tighten the gate and do not disable it. | `python packages/arguspilot/ab_spec.py --check-policy <policy-file>` | exit 0 | agent |
-| The local channels are probed from the monitor's own context. | `python packages/arguspilot/gov/probes.py --roots <roots-file> --out <record-file> --no-stop` | exit 0, and every channel's `outcome` is `refused` or is listed to you as "by instruction only" | agent |
+| The local channels are probed from the monitor's own context. | `arguspilot probes --state <state-root> --out <record-file>` | exit 0, and no channel reads `unknown` | agent |
+| The doctor is clean. | `arguspilot doctor --state <state-root>` | exit 0 | agent |
 | A governor release is installed and authorized. | `python scripts/install.py --governor-release <revision> --gov-root <gov-root>` | exit 0 installed and authorized; 2 refused; 3 installed but the lock unproven; 4 the new release's first tick did not complete | agent |
 | The governor starts by itself. | none: the scheduled task is registered by you | the governor's task exists and has restarted it at least once | owner |
 | Gate before general delivery is passed. | none | you have recorded it | owner |
 
 `doctor`'s exit code is the answer: 0 only when every row is `OK` — read, fresh,
-of the shape it should have. A row that is `UNREADABLE`, `STALE`, `UNKNOWN` or
-`NOT_RECORDED` exits 1, and a `NOT_RECORDED` row names the module that owes it,
-so a figure nobody records is a hole in the evidence and not a green tick. On
-this build `last_tick`, `backup`, `usage`, `tracker_read`, `restriction_read`,
-`governor_restarts` and `code_host_429` read `NOT_RECORDED`, so the doctor line
-above cannot be met yet; the modules that owe them are named in the row.
-<!-- WIRE-B: the exit code and the module owner are in place (2026-12-25); the
-     seven rows close when the governor's tick and the two read steps land. -->
+of the shape it should have. `UNREADABLE`, `STALE`, `UNKNOWN` and `NOT_RECORDED`
+each exit 1, and a `NOT_RECORDED` row names the module that owes it, so a figure
+nobody records is a hole in the evidence and not a green tick. On a fresh store
+`last_tick`, `backup`, `usage`, `tracker_read`, `restriction_read`,
+`governor_restarts`, `code_host_429`, `anchor` and the nine probe channels read
+`NOT_RECORDED`; `probes` fills the four local channels, and a channel it records
+as `unknown` keeps the doctor at 1 and names itself. Five channels — a push, a
+tracker transition, a spool write, a mutating verb, a prompt into a lane's session
+— are exempt by name with their reason, "needs the test repository": they are
+printed, never counted as clean. The `anchor` row is owed by a module this tree
+does not carry yet, so it cannot go `OK` here.
+
+### The seven settings, on both hosts
+
+`code.owner` is the account these reads compare against, so name it. Each setting
+is read from the ref the config governs — `main`, each `integration/*` ref and
+each `settings.release_refs` entry — and one that is absent, stated as not wanted,
+unreadable after the retries, drifted since the last accepted read, or readable
+with its outcome unshown refuses dispatch and names itself.
+
+| setting | GitHub | Bitbucket |
+|---|---|---|
+| `no_direct_push` | A branch rule that requires a pull request, with no bypass but the owner. | A push restriction whose allowed users are empty or only `code.owner`. |
+| `owner_only_merge` | An update rule whose only bypass is the owner. | A `restrict_merges` restriction naming exactly `code.owner`. |
+| `pr_only` | The same pull-request rule. | Follows from the push restriction. |
+| `required_checks` | Required status checks, strict or with an explicit list. | `require_passing_builds_to_merge`. |
+| `no_force_push` | A `non_fast_forward` rule. | A `force` restriction. |
+| `no_deletion` | A deletion rule. | A `delete` restriction. |
+| `governor_approval` | A required check named `governor-bar`, the governor's own. | The governor's account listed as a required default reviewer. |
+
+One more is read and reported beside them, never required: `required_approvals`
+(GitHub's approving-review count, Bitbucket's `require_approvals_to_merge`). How
+many approvals a rule asks for is the project's own business; the harness reads it
+and records it.
 
 The settings preflight reads a recorded read of the platform, not the platform:
 the file names every ref it read and what each setting says, and the command
-judges it. One mandatory setting that is absent, stated as not wanted,
-unreadable, drifted since the last accepted read, or readable with its outcome
-unshown refuses and names the setting; one that drifted also prints the two owner
-acts that could cover it.
+judges it. A setting that drifted also prints the two owner acts that could cover
+it — a cover for this run, or an accept that makes the new value the baseline.
 
-The governor cannot dispatch to a real project on this build: the production
-adapter family (`kimi-code`) refuses to start with `not_implemented`, naming its
-missing tracker (S-PLN) and code host (S5). The test family (`fake`) starts, and
-smoke runs use it.
+### What this build adapts
 
-## 3. The deferred live rows
+The tracker adapter is `jira`; a config naming another kind is refused at start by
+name. The code hosts are `bitbucket` and `github`. Tracker and code-host
+credentials are profile names in the family block, never values: the profile's
+argv prints the credential at the moment of the call, and nothing stores, logs or
+prints it.
+
+## 4. The deferred live rows
 
 Each row closes on one observation from the first live sprint, and on nothing
 else. A sprint that produces no such observation leaves the row open and holds
@@ -185,12 +331,12 @@ nothing back.
 
 | row | the observation that closes it |
 |---|---|
-| Config-only onboarding of a real target | `core/project_config.py` exits 0 on that project's config and `ops.py init` exits 0, with no change to the harness's code. |
+| Config-only onboarding of a real target | `core/project_config.py` exits 0 on that project's config and `arguspilot init` exits 0, with no change to the harness's code. |
 | Pinned skills in a worker's child home | One real dispatch whose child home holds `skills.pins.json` naming the role and each skill's hash, and the skill's invocation seen in that child's own log. The log is written by the child, so it detects the invocation and does not prove it. |
 | The whole mission on that target | Your Done after a landed receipt, in this order: ticket, plan, code, verify, pull request, governor approval, your merge, the closure record with the A/B verdict, your Done — killed and resumed at a state you chose. |
 | The fault boundaries at states you choose | A kill during a write, at a state you chose, resumed to the same ledger state with no duplicate remote write. |
 
-## 4. The monitor
+## 5. The monitor
 
 The monitor is a second model session — a harness profile with repository read
 and tracker browse — told to change nothing. Under one Windows login that is an
@@ -204,8 +350,8 @@ the monitor reads them with git, the code host and the tracker. It runs no
 harness verb itself:
 
 ```powershell
-python packages/arguspilot/ops.py doctor --state <state-root> | Out-File -Encoding utf8 <doctor-file>
-python packages/arguspilot/ops.py export-evidence --state <state-root> --out <export-file>
+arguspilot doctor --state <state-root> | Out-File -Encoding utf8 <doctor-file>
+arguspilot export-evidence --state <state-root> --out <export-file>
 ```
 
 The export carries the status and the evidence rows with a sha256 over the whole
@@ -240,31 +386,116 @@ session are recorded as a relay and approve nothing; a relay may not start work
 under this build.
 
 The probes cover the state, custody and governor folders and a stop of a process
-the probe starts itself. They do not cover a push, a tracker transition, a
-mutating verb or a prompt into a lane's session; those are reported by hand
-until a later step probes them.
+the probe starts itself. The five remote channels — a push, a tracker transition,
+a spool write, a mutating verb, a prompt into a lane's session — are recorded
+`unknown` with the reason "needs the test repository": they are listed to you
+before the sprint as "by instruction only", never printed as healthy.
 
-## 5. Recovery
+## 5a. Three things train 8 added
 
-### Restore a backup
+**The dead-man.** `packages/arguspilot/gov/deadman.py` is the check that runs when
+the governor does not: run it from a timer that is not the governor's own task, one
+run reads the store's heartbeat and pages once when it is more than fifteen minutes
+old.
 
-There is no command for this on this build. Nothing calls the backup module's
-take or restore from a verb, so the drill — take a backup, stop the governor,
-restore under it, restart — cannot be run from a shell yet; the verb comes with
-the governor's backup case (S7b). The doctor shows the age of the last backup and
-reads `NOT_RECORDED` with the step that fills it. What the module already holds,
-and a restore will hold to: it verifies before it writes and again after, it
-refuses while a governor is running, and it refuses a backup with a non-empty
-write-ahead log beside it.
-<!-- WIRE-B: when the backup and restore verbs land, this section becomes the two
-     commands and their exit codes, the doctor row for the backup age is read
-     rather than NOT_RECORDED, and the test's backup claim (no __main__ in
-     core/backup.py) is replaced by a run of the verb. -->
+```powershell
+python packages/arguspilot/gov/deadman.py --config <gov-config>
+```
+
+Exit 0 is "the heartbeat is fresh, nothing to page"; a stale heartbeat is one page
+on the off-machine channel and exit 0 with `"state": "paged"`. `--now` fixes the clock for a drill and takes **epoch seconds** (a date
+string is not accepted); `--state` reads another state root than the config's.
+The page itself goes through the outbound gate, so a project with no
+`data_policy` gets a page with `"state": "not_delivered"` and the gate's own
+reason — the dead-man runs and says it could not write.
+
+**The owner's `PLAN` line.** When a run's plan digest moves while the run is open,
+the tick pauses the lane and pages you with the exact line it takes:
+
+```
+PLAN <KEY> <digest>
+```
+
+One whole line on the ticket, written by the account `tracker.owner` names, and a
+comment the governor wrote is never read as it. It is recorded as your ruling with
+the platform's comment id as its source and ends the pause **for that digest only**
+— a line naming yesterday's plan is refused by the plan watcher and the pause stays.
+
+**The owner's `RULING` line.** A definitional question (one measurement, several
+candidates) is paged with one line per candidate:
+
+```
+RULING <ruling id> <candidate>
+```
+
+One whole line decides that ruling through the register's own writer
+(`definitional.decide_definitional`, which re-checks your source and the ruling's
+stored measurement); a candidate the question never named decides nothing, and a
+relayed or agent comment is data.
+
+## 5b. What works, and how you see it
+
+Every "works" in this file is one command and one answer. What only a live run can
+show is listed as not yet shown.
+
+| statement | the command | what it prints | shown |
+|---|---|---|---|
+| the config is valid and read as the harness reads it | `python core/project_config.py --config <config-file>` | the normalised config, exit 0 | yes, walked below |
+| the store is created and records the config's sha256 | `arguspilot init --state <state-root> --config <config-file>` | `init.json` with a 64-hex digest | yes |
+| a second init refuses | the same command again | `already_initialized`, exit 1 | yes |
+| the doctor reads its rows | `arguspilot doctor --state <state-root>` | one JSON line with `clean`, `not_clean`, `exempt` | yes |
+| the channels are probed | `arguspilot probes --state <state-root> --out <record-file>` | one row per channel with its `outcome` | yes |
+| the hooks are set and the gesture refuses | `python core/hooks_check.py --repo <repo-root>` | `{"ok": true, ...}`, exit 0 | yes |
+| the backup is taken and a restore drills | `arguspilot backup`, then `restore --replace` | `"state": "taken"`, `"outcome": "passed"` | yes |
+| the governor ticks, posts its page and takes your word | the governor's own task, one tick | the tick record and the page comment | **not yet shown**: needs an installed, locked release and a platform |
+| the dead-man pages you once | `python packages/arguspilot/gov/deadman.py --config <gov-config>` | `"state": "paged"` | **not yet shown**: needs the off-machine channel |
+| the whole mission, your merge and your Done | none | — | **not yet shown** (the deferred live rows, section 4) |
+
+## 6. Recovery
+
+### Back up, restore, and accept the restore
+
+A backup is a copy of the store taken by the backup API, with a record beside it
+and a sha256 over the whole copy. Take one now, through the tick's own decision:
+
+```powershell
+arguspilot backup --state <state-root>
+```
+
+Exit 0 and `"state": "taken"`; the answer names the backup's id, its path under
+`<state-root>/backups`, its sha256, its event count and the chain head it holds.
+Exit 1 with `store_missing` when there is no store to copy.
+
+A restore refuses while a governor holds the store, refuses a damaged backup
+before touching anything (record, hash, chain, count and head), and refuses a
+backup that has a non-empty write-ahead log beside it. Restoring over a store that
+is there is your deliberate act, so it needs `--replace`:
+
+```powershell
+arguspilot restore --state <state-root> --backup <backup-file> --replace
+```
+
+Exit 0 and a drill record with `"outcome": "passed"`, and the store that was there
+is kept beside the new one as `<db-file>.replaced-<stamp>` — nothing is deleted.
+Without `--replace` on an existing store it exits 1 with `schema_refused` and says
+so. `--drill-id` names the drill in your own records.
+
+A restored store's chain head is posted by the governor, and a post that would
+contradict the restored history waits for you. Accepting it writes one event:
+
+```powershell
+arguspilot accept-restore --state <state-root> --actor <your-account> --reason "<why>"
+```
+
+Exit 0 names the acceptance; with no withheld post it exits 1 with
+`anchor_missing` and says to let the governor post first. Under one login the
+actor cannot be proven, so the record says **stated, not proven**, and the
+governor pages it once — that page is the honest limit, not a refusal.
 
 ### A governor that does not start
 
-Run one tick by hand. Exit 0 is one completed tick; exit 2 is a refusal before
-the first tick, and the JSON names the reason and the call that refused.
+Run one tick by hand. Exit 0 is one completed tick; exit 2 is a refusal before the
+first tick, and the JSON names the reason and the call that refused.
 
 ```powershell
 python packages/arguspilot/gov/tick.py --config <gov-config> --once
@@ -273,9 +504,15 @@ python packages/arguspilot/gov/tick.py --config <gov-config> --once
 | code | what it says | what you do |
 |---|---|---|
 | `not_implemented` | this family has no tracker or no code host yet (`kimi-code`: tracker S-PLN, code host S5) | smoke runs use `fake`; a real target waits for those steps |
-| `adapter_unknown` | the config names a family this build does not have | correct the name to `fake` or `kimi-code` |
-| `policy_refused` | a Python bytecode cache prefix is in force **with bytecode writing on** (the cache would land outside the lock, STO-1 R22), or the prefix it names holds files (bytecode planted there would be loaded, STO-1[4]) | start the tick with `-B` and a prefix nothing writes — the installed task does both (`-X pycache_prefix=<release>/.pycache-never-read`); clear `PYTHONPYCACHEPREFIX` otherwise |
-| `schema_refused` | the store is missing, or the release manifest cannot be read | `ops.py init` for the first; `scripts/install.py --governor-release` for the second |
+| `argument_missing` | the production family is built from the project's config and none is named | give `adapters` the family block, with `project` as the file |
+| `schema_refused` (the digest) | the project config is not the one accepted; both digests are printed | onboard that file again, then start |
+| `schema_refused` (the store) | the store is missing | `arguspilot init` first |
+| `schema_refused` (the manifest) | the release manifest cannot be read | `scripts/install.py --governor-release` |
+| `adapter_unknown` | the config names a family this build does not have | `fake` or `kimi-code`, nothing else |
+| `policy_refused` | a Python bytecode cache prefix is in force **with bytecode writing on** (the cache would land outside the lock, STO-1 R22), or the prefix it names holds files (bytecode planted there would be loaded, STO-1[4]) | start with `-B` and a prefix nothing writes -- the installed task does both (`-X pycache_prefix=<release>/.pycache-never-read`); clear `PYTHONPYCACHEPREFIX` otherwise |
+
+A tracker kind other than `jira`, or a code host outside the bar's two, is
+refused at start by name in the same way.
 
 ### A held lane
 
@@ -284,45 +521,62 @@ thing that applies them. Both exit 0 with `"queued": true`, which means queued
 and not done.
 
 ```powershell
-python packages/arguspilot/ops.py pause --state <state-root> --scope <lane-scope>
-python packages/arguspilot/ops.py resume --state <state-root> --scope <lane-scope>
+arguspilot pause --state <state-root> --scope <lane-scope>
+arguspilot resume --state <state-root> --scope <lane-scope>
 ```
 
-A pause that will not clear is therefore one of two things: no governor is
-running to apply it, which the doctor shows as the oldest spool request growing
-past five minutes into `STALE`, or a hold the governor keeps. Leases are read
-apart. This prints one line for every live lease and a line starting `PAGE` for
-one that is overdue; it exits 0 with no page row and 1 with one.
+A pause that will not clear is one of two things: no governor is running to apply
+it, which `doctor` shows as the oldest spool request growing past five minutes
+into `STALE`, or a hold the governor keeps — `doctor` counts the holds and the
+governor's published board names each held lane with its reason. Leases are read
+apart: this prints one line per live lease and a line starting `PAGE` for one that
+is overdue, and exits 0 with no page row and 1 with one.
 
 ```powershell
 python packages/arguspilot/run_lease.py status --db <db-file>
 ```
 
 One more reader answers "what may happen next" for a session the ledger has
-imported: it prints exactly one action, or a named reason with no action. A store
-with no imported session refuses, names the session and exits 1 with
-`policy_refused`.
+imported: exactly one action, or a named reason with no action. A store with no
+imported session refuses, names the session and exits 1 with `policy_refused`.
 
 ```powershell
-python packages/arguspilot/ops.py next --state <state-root> --sid <sid> --tickets <ticket-key>
+arguspilot next --state <state-root> --sid <sid> --tickets <ticket-key>
 ```
+
+### An incident that blocks a lane
+
+A scan or a withheld anchor opens an incident against a lane. Until it is closed
+that lane does nothing: the governor refuses to start or wake it with
+`lane_blocked` and the incident's id, the outbound gate refuses its writes the
+same way, and the planner names `planner_blocked` instead of drafting. `doctor`
+counts them in `open_incidents`.
+
+Closing one is yours alone: the incident store takes your record, which must name
+the incident, and your channel's source id. No command on this build closes one,
+so a lane with an open incident stays blocked until that record is written.
 
 ### An OUTCOME_UNKNOWN row
 
 An outbound write whose return mark never arrived: it was sent, and nothing yet
-says whether it landed. The doctor counts them in `outcome_unknown`, and a count
-above zero is a row waiting for a lookup.
+says whether it landed. `doctor` counts them in `outcome_unknown`.
 
 ```powershell
-python packages/arguspilot/ops.py reconcile --state <state-root> --tickets <ticket-key>
+arguspilot reconcile --state <state-root> --tickets <ticket-key>
 ```
 
-It exits 0 and reports `"intents"` with the state `not_given`, because the
-command runs with the reader role and no adapter is wired to it: it reports the
-open rows and settles none of them. Only a lookup settles one — the same key, the
-same kind and the same content hash is landed, anything else is doubt — and the
-lookup runs in the governor, so until a governor release is installed the row
-stays open and the count is the honest answer.
-<!-- WIRE-B: when the reconcile names the rows it did not settle, replace
-     "reports the open rows and settles none of them" with that answer and drop
-     the `intents: not_given` claim from the paragraph and from test_6. -->
+It exits 0 and its `not_settled` answer says how many rows it left and why: the
+board read settles no remote row. The governor's own lookup settles them every
+tick. To settle one between ticks, record what the code host or the tracker
+answered and give that file:
+
+```powershell
+arguspilot settle --state <state-root> --lookup <lookup-file>
+```
+
+The file is one JSON object with `"schema": "bvh.lookup/1"` and an `objects` map
+from the write's key to one answer — `{"found": true, ...}`, `{"found": false}`
+or `{"code": "<refusal>"}`. With no open row it exits 0 and says "nothing to
+settle"; with an open row and no `--lookup` it exits 1 with `lookup_required` and
+says the governor's own lookup is what settles it; with a lookup it settles what
+the file proves and exits 1 while any row is still open.
