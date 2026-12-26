@@ -13,10 +13,10 @@ command that does not exist is written as absent and names the step that adds it
 ## 1. The project config
 
 The one name to type is `arguspilot`. In a working checkout it is
-`python packages/arguspilot/console.py --as arguspilot <verb>`; once a release is
-installed the same verbs are `<gov-root>/bin/arguspilot.cmd <verb>`. The second
-name is narrower on purpose: `runproctor` offers `doctor` and `status` and refuses
-every other verb by name.
+`python packages/arguspilot/console.py --as arguspilot init` (the same file, any
+verb); once a release is installed the same verbs are
+`<gov-root>/bin/arguspilot.cmd <verb>`. The second name is narrower on purpose:
+`runproctor` offers `doctor` and `status` and refuses every other verb by name.
 
 Validate the file. Exit 0 prints the config as the harness reads it, with the
 defaults filled in; exit 2 prints one refusal — a code, the field's path, and the
@@ -191,8 +191,8 @@ before the governor starts.
 ### Where the chain head is posted
 
 `anchor_issue` and `anchor_author` are the ticket the governor posts the chain
-head to and the account it posts as. Without them nothing is posted, and
-`doctor`'s `anchor` row says which of the two is missing.
+head to and the account it posts as. Without them nothing is posted; once a tick
+has run, the doctor's `anchor` row says which of the two is missing.
 
 ### The planner block
 
@@ -423,10 +423,10 @@ arguspilot resume --state <state-root> --scope <lane-scope>
 
 A pause that will not clear is one of two things: no governor is running to apply
 it, which `doctor` shows as the oldest spool request growing past five minutes
-into `STALE`, or a hold the governor keeps. `doctor` and `status` name the held
-lanes and why. Leases are read apart: this prints one line per live lease and a
-line starting `PAGE` for one that is overdue, and exits 0 with no page row and 1
-with one.
+into `STALE`, or a hold the governor keeps — `doctor` counts the holds and the
+governor's published board names each held lane with its reason. Leases are read
+apart: this prints one line per live lease and a line starting `PAGE` for one that
+is overdue, and exits 0 with no page row and 1 with one.
 
 ```powershell
 python packages/arguspilot/run_lease.py status --db <db-file>
