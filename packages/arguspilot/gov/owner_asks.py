@@ -29,9 +29,13 @@ whose page is already posted, with the facts it was written from unchanged,
 costs nothing on a later tick: the key is the same, so it is not filtered again
 and nothing is measured or recorded.
 
-**Who reads the answer.** The ruling question is decided by the owner's own
-`RULING <id> <candidate>` line on the ticket, read with
-`owner_channel.owner_comments` and applied by the register's one writer
+**Who reads the answer.** The ruling question's page carries one exact line per
+candidate — `RULING <id> <candidate>`, as the plan pause's page carries its PLAN
+line — so the owner can write the answer back. The line is read on the ticket,
+only from the lines `owner_lines._outside` lets an act stand on (a quoted,
+fenced, listed, struck or escaped line is text) and only when the whole comment
+is that act, with `owner_channel.owner_comments` and applied by the register's
+one writer
 (`definitional.Definitional.decide_definitional`, which re-checks the owner's
 source and the ruling's stored measurement) — without it the question would stand
 for ever. The setting and step questions need no reader of their own: the next
@@ -42,11 +46,13 @@ re-asked only when its own facts move.
 INTERFACE = "OwnerAsks"
 KINDS = ("step", "setting", "ruling")
 MANDATE_PLAN = "publish the plan"
-#: The owner's answer to a ruling question: `RULING <ruling id> <candidate>`,
-#: one whole line, outside quotes and lists (as `owner_lines` reads its acts).
+#: The owner's answer to a ruling question: `RULING <ruling id> <candidate>`, one
+#: whole line. The lines that may carry it are `owner_lines._outside`'s — the same
+#: helper the owner's acts go through, so a quoted, fenced, listed, struck or
+#: escaped line is text and not an act.
 RULING_LINE = __import__("re").compile(
-    r"(?im)^[ 	*\-]*RULING[ 	]+(?P<id>[A-Za-z0-9][A-Za-z0-9._-]*)[ 	]+"
-    r"(?P<candidate>[^\s]+)[ 	]*$")
+    r"^RULING[ \t]+(?P<id>[A-Za-z0-9][A-Za-z0-9._-]*)[ \t]+"
+    r"(?P<candidate>[^\s]+)$")
 
 
 def _stores(governor, config, repo, integration_ref, at=None):
@@ -186,6 +192,7 @@ def _decide_rulings(governor, at=None):
     """
     import definitional
     import owner_channel
+    import owner_lines
     answer = []
     ticket = str(governor.config.get("page_ticket") or "")
     undecided = dict(_undecided_rulings(governor))
@@ -194,7 +201,15 @@ def _decide_rulings(governor, at=None):
     reader = definitional.Definitional(governor.register())
     for comment in reversed(owner_channel.owner_comments(governor, ticket)):
         body = getattr(comment, "body", "") or ""
-        for match in RULING_LINE.finditer(body):
+        # as `owner_lines.acts_in` reads its acts: the lines that may carry an
+        # act are `_outside`'s (a quoted, listed, fenced, struck or escaped line
+        # is text), and a comment holding one line that is not the act carries
+        # none at all
+        lines = [line for line in owner_lines._outside(body) if line.strip()]
+        matches = [RULING_LINE.match(line.strip()) for line in lines]
+        if not matches or any(one is None for one in matches):
+            continue
+        for match in matches:
             ruling_id, candidate = match.group(1), match.group(2)
             if ruling_id not in undecided:
                 continue
@@ -226,11 +241,15 @@ def _ruling_asks(governor, at=None):
     for ruling_id, question in _undecided_rulings(governor):
         ruling = reader._ruling(governor.store().connection(), ruling_id)
         candidates = tuple(getattr(ruling, "candidates", ()) or ())
-        out.append({"kind": "question", "questions": [{
+        options = list(candidates) or ["yes", "no"]
+        lines = ["RULING %s %s" % (ruling_id, candidate)
+                 for candidate in options]
+        out.append({"kind": "question", "lines": lines,
+                    "questions": [{
             "id": "ruling:%s" % ruling_id, "kind": "decision",
             "subject": ruling_id,
             "text": "Which reading settles this: %s?" % (question or ruling_id),
-            "options": list(candidates) or ["yes", "no"],
+            "options": options,
             "ruling": {"id": ruling_id}}]})
     return out
 
@@ -323,11 +342,17 @@ def _deliver(governor, ask, filtered, key, at=None):
     if not ticket:
         return {"state": "not_delivered",
                 "why": "no ticket to write the question on"}
+    text = filtered.get("rendered") or ""
+    lines = [str(one) for one in (ask.get("lines") or ()) if str(one).strip()]
+    if lines:
+        # the page holds the exact line(s) the owner writes back, as the plan
+        # pause's page does: a question nobody can answer is not a question
+        text = "%s\n\nTo answer write one line on this ticket:\n%s" % (
+            text, "\n".join(lines))
     try:
         written = pages.page(governor.store(), governor.store().connection(),
                              governor.writer(), governor.tracker, ticket=ticket,
-                             key=key, code="owner_ask",
-                             text=filtered.get("rendered") or "",
+                             key=key, code="owner_ask", text=text,
                              at=at, state_root=governor.state)
     except Exception as exc:                   # noqa: BLE001 - one named refusal
         return {"state": "refused", "key": key,

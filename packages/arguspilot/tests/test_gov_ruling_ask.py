@@ -114,6 +114,9 @@ class Discriminating(Base):
         self.assertEqual(len(shown), 1, bodies)
         self.assertIn("one", shown[0])
         self.assertIn("two", shown[0])
+        # the page holds the exact line the owner writes back, one per candidate
+        self.assertIn("RULING RU-1 one", shown[0])
+        self.assertIn("RULING RU-1 two", shown[0])
 
 
 class Counts(Base):
@@ -149,7 +152,9 @@ OWNER = "000000000000000000000001"
 GOVERNOR = "000000000000000000000009"
 
 
-class Decides(Base):
+class Owner(Base):
+    """The owner's project and thread, for the answer tests."""
+
     """AUT-7: the owner's own `RULING <id> <candidate>` line decides the ruling."""
 
     def project(self):
@@ -176,6 +181,18 @@ class Decides(Base):
             ifc.Comment(comment_id, OWNER, "2026-12-26T00:00:00", body=body,
                         key=TICKET))
 
+    def line_from_the_page(self, governor, wanted):
+        """The exact line the page offers, as an owner pasting it back would."""
+        bodies = self.comments(governor)
+        page = [body for body in bodies if "which unit" in body]
+        self.assertEqual(len(page), 1, bodies)
+        lines = [line.strip() for line in page[0].splitlines()]
+        self.assertIn(wanted, lines, lines)
+        return wanted
+
+class Decides(Owner):
+    """AUT-7: the owner's own `RULING <id> <candidate>` line decides the ruling."""
+
     def test_the_owners_line_closes_the_ruling_and_the_question_stops(self):
         self.register({"one": {"value": 1}, "two": {"value": 2}})
         governor = self.owner_governor()
@@ -183,7 +200,7 @@ class Decides(Base):
         report = self.tick(governor)
         self.assertEqual([one["id"] for one in report.asks["owner"]["asked"]],
                          ["ruling:RU-1"], report.asks["owner"])
-        self.answer(governor, "RULING RU-1 two")
+        self.answer(governor, self.line_from_the_page(governor, "RULING RU-1 two"))
         report = self.tick(governor)
         decided = report.asks["owner"]["decided"]
         self.assertEqual([one["state"] for one in decided], ["ruling_decided"],
@@ -196,6 +213,33 @@ class Decides(Base):
         # the question is not asked again: the ruling is decided
         self.assertEqual([one for one in report.asks["owner"]["asked"]
                           if one["id"] == "ruling:RU-1"], [], report.asks["owner"])
+
+
+class NotAnAct(Owner):
+    """AUT-7: a quoted, listed or prose line is text, never the answer."""
+
+    def not_decided(self, body, comment_id):
+        self.register({"one": {"value": 1}, "two": {"value": 2}})
+        governor = self.owner_governor()
+        self.hold(governor)
+        self.tick(governor)                     # the question is out
+        self.answer(governor, body, comment_id=comment_id)
+        report = self.tick(governor)
+        self.assertEqual(report.asks["owner"]["decided"], [], report)
+        row = governor.store().connection().execute(
+            "SELECT condition_state FROM definitional_rulings WHERE id='RU-1'"
+        ).fetchone()
+        self.assertEqual(row[0], "OPEN")
+        return report
+
+    def test_a_quoted_line_decides_nothing(self):
+        self.not_decided("> RULING RU-1 two", "4201")
+
+    def test_a_listed_line_decides_nothing(self):
+        self.not_decided("- RULING RU-1 two", "4202")
+
+    def test_a_line_beside_prose_decides_nothing(self):
+        self.not_decided("RULING RU-1 two" + chr(10) + "thanks!", "4203")
 
 
 if __name__ == "__main__":
