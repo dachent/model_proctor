@@ -13,6 +13,8 @@ channel's grant, and the transition is `DoneGate.close`.
 Run: python -m unittest discover -s packages/arguspilot/tests -p "test_gov_closing_way.py" -v
 """
 import json
+import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -586,3 +588,106 @@ class Squash(Base):
         self.assertIn(row["state"], ("named", "record_refused"), first.closing)
         self.assertIn(late, json.dumps(row), row)
         self.assertEqual(self.ticket_state(), "INTEGRATE")
+class WrongRepo(Base):
+    """Point 3: the ticket's own target answers; the first target never does."""
+
+    class Spy:
+        def __init__(self, inner, seen):
+            self._inner = inner
+            self._seen = seen
+            self.repo = getattr(inner, "repo", "")
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def runs_for_commit(self, repo, sha):
+            self._seen.append(("runs", repo))
+            return self._inner.runs_for_commit(repo, sha)
+
+        def compare(self, base_ref, head_ref):
+            self._seen.append(("compare", base_ref, head_ref))
+            return self._inner.compare(base_ref, head_ref)
+
+    def second_target(self, governor):
+        """The ticket's own target is the second of two, on another repository."""
+        other = dict(gov_kit.TARGET, key="t-1", lane="1",
+                     repo=platform_double.REPO, tracker_ticket="DEMO-99",
+                     base_ref=BASE, selection={"keys": ["DEMO-99"]})
+        mine = dict(gov_kit.TARGET, key="t-" + LANE, lane=LANE,
+                    repo="example/other", tracker_ticket=TICKET,
+                    base_ref=BASE, selection={"keys": [TICKET]})
+        governor.targets = [other, mine]
+        return mine
+
+    def test_the_tickets_own_target_supplies_repo_and_base(self):
+        governor = self.prepare(merged=False)
+        self.second_target(governor)
+        seen = []
+        governor._raw_code_host = self.Spy(governor._raw_code_host, seen)
+        self.completion(governor)
+        self.merge()
+        first = self.tick(governor)
+        self.assertEqual(self.row(first)["state"], "asked", first.closing)
+        # every run read for this ticket named its own repository
+        repos = [one[1] for one in seen if one[0] == "runs"]
+        self.assertIn("example/other", repos, seen)
+        self.assertNotIn(platform_double.REPO, repos, seen)
+
+    def test_a_ticket_with_no_target_of_its_own_is_named(self):
+        governor = self.prepare(merged=False)
+        # two targets, neither covering this ticket
+        governor.targets = [dict(gov_kit.TARGET, key="t-1", lane="1",
+                                 repo=platform_double.REPO,
+                                 tracker_ticket="DEMO-98", base_ref=BASE,
+                                 selection={"keys": ["DEMO-98"]}),
+                            dict(gov_kit.TARGET, key="t-2", lane="2",
+                                 repo=platform_double.REPO,
+                                 tracker_ticket="DEMO-99", base_ref=BASE,
+                                 selection={"keys": ["DEMO-99"]})]
+        self.completion(governor)
+        self.merge()
+        first = self.tick(governor)
+        row = self.row(first)
+        self.assertIn(row["state"], ("named", "record_refused"), first.closing)
+        self.assertIn("target", json.dumps(row).lower(), row)
+        self.assertEqual([one for one in self.comments(governor, MINE)
+                          if "May %s be marked done?" % TICKET
+                          in (one.body or "")], [])
+        self.assertEqual(self.ticket_state(), "INTEGRATE")
+class Worktree(Base):
+    """Point 3b: the lane's folder, where it stands, gives the local head and dirt."""
+
+    def folder(self, governor):
+        """A real git folder at the lane's own path (the fixture plays git)."""
+        import lane_workspace
+        root = Path(self.roots.tmp) / "wt"
+        os.environ["BVH_PATH_WT"] = str(root)
+        lane_workspace._root.cache_clear() if hasattr(
+            lane_workspace._root, "cache_clear") else None
+        path = Path(lane_workspace.folder_path(governor, LANE))
+        path.mkdir(parents=True, exist_ok=True)
+        for args in (("init", "-q"), ("config", "user.name", "lane"),
+                     ("config", "user.email", "lane@example.invalid")):
+            subprocess.run(["git", "-C", str(path)] + list(args),
+                           capture_output=True, text=True, timeout=60)
+        (path / "README.md").write_text("the lane\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(path), "add", "-A"],
+                       capture_output=True, text=True, timeout=60)
+        subprocess.run(["git", "-C", str(path), "commit", "-q", "-m", "the lane"],
+                       capture_output=True, text=True, timeout=60)
+        head = subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"],
+                              capture_output=True, text=True, timeout=60
+                              ).stdout.strip()
+        return path, head
+
+    def test_the_folders_head_and_dirt_are_read_from_it(self):
+        governor = self.prepare(merged=False)
+        import closing as closing_module
+        target = closing_module._target_of(governor, TICKET)
+        path, head = self.folder(governor)
+        got, dirty = closing_module._local_state(governor, target)
+        self.assertEqual(got, head, (got, head))
+        self.assertFalse(dirty)
+        (path / "README.md").write_text("changed\n", encoding="utf-8")
+        got, dirty = closing_module._local_state(governor, target)
+        self.assertTrue(dirty, "a changed file is dirt")
