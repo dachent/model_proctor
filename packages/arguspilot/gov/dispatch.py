@@ -655,6 +655,11 @@ def tick(governor, report, comparison, at=None):
         return body
     decision = caps.pause(report.cap.get("reading"), at=stamp)
     body["pause"] = decision.as_dict()
+    # the planner's and the council's children are execution the cap must see:
+    # their markers are read once here, and a full cap starts nothing
+    children = planner_children(governor)
+    body["planner_children"] = children
+    body["room"] = _room_left(report, children)
     if decision.paused:
         body["state"] = "paused"
         return body
@@ -668,7 +673,7 @@ def tick(governor, report, comparison, at=None):
                            governor.store(), conn, governor.code_host,
                            repo=target.repo, base_ref=target.base_ref, at=stamp)
         body["red_main"].append(red if ok else red.as_dict())
-    cache = {}
+    cache = {"children": children}
     board = _board(governor, report, stamp)
     body["readiness"] = board
     cache["readiness"] = board
@@ -889,6 +894,79 @@ def _decide(governor, target, views, active_holds, stamp, models=None,
     return one
 
 
+# -- the planner's children, as lanes ------------------------------------
+#: Where the planner keeps a ticket's child marker (`planner.marker`).
+PLANNER_DIR = "planner"
+#: The phases in which a child is a lane: it is running and holds a slot's worth
+#: of the cap. `done` (or anything else) is not.
+CHILD_PHASES = ("draft", "council")
+
+
+def _room_left(report, children):
+    """The slots a start could still take, beside the live children (None: no cap).
+
+    A cap that is paused or refused has no room by definition; one that names no
+    capacity is not judged (None), so a governor without a cap is never blocked
+    by a term nobody set.
+    """
+    cap = (getattr(report, "cap", None) or {})
+    if cap.get("state") == "refused":
+        return 0
+    decision = cap.get("decision") if isinstance(cap.get("decision"), dict) else cap
+    if decision.get("paused") or cap.get("state") == "paused":
+        return 0
+    terms = decision.get("terms") or {}
+    left = terms.get("capacity_left")
+    if left is None:
+        return None
+    known = children if isinstance(children, list) else []
+    return int(left) - len(known)
+
+
+def planner_children(governor):
+    """The live planner/council children, read from their markers.
+
+    PLN-2's planner and its council run as children of the governor
+    (`planner.marker`), and a child is execution the cap must see: a lane's worth
+    of the machine and of the provider. The marker names the phase and the process
+    (pid plus creation time, 4.3a); a child whose phase is `draft` or `council`
+    and whose process is alive is one lane. The reading is a read: nothing is
+    written, no marker is created, and an unreadable marker is not a lane.
+    """
+    import json
+    import os as os_module
+    root = os_module.path.join(getattr(governor, "state", "") or "",
+                               PLANNER_DIR)
+    if not root or not os_module.path.isdir(root):
+        return []
+    out = []
+    for ticket in sorted(os_module.listdir(root)):
+        path = os_module.path.join(root, ticket, "child.json")
+        try:
+            with open(path, encoding="utf-8") as stream:
+                body = json.load(stream)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(body, dict) or body.get("phase") not in CHILD_PHASES:
+            continue
+        pid = body.get("pid")
+        if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+            continue
+        created = body.get("created")
+        identity = ifc.ProcessIdentity(pid, str(created) if created else None)
+        try:
+            import stop as stop_module
+            alive = stop_module.alive(identity)
+        except Exception:                      # noqa: BLE001 - unreadable is not dead
+            alive = True
+        if not alive:
+            continue
+        out.append({"ticket": ticket, "pid": pid,
+                    "created": None if created is None else str(created),
+                    "phase": body.get("phase")})
+    return out
+
+
 # -- one target's decision -------------------------------------------------
 def _board(governor, report, at):
     """The tick's one readiness answer (TRK-1); None when no project is wired.
@@ -1004,8 +1082,15 @@ def _one_target(governor, target, views, active_holds, stamp, models=None,
                                     (cache or {}).get("readiness"))
     if verdict is not None:
         return verdict
-    # a start is due: now the seat is asked, and the lock and the readings are
-    # read once for this tick (Y1)
+    # a start is due, if the cap has room for one: a live planner or council
+    # child is a lane, and the last slot it holds starts nothing here
+    room = _room_left(report, cache.get("children") if cache else None)
+    if room is not None and room <= 0:
+        return {"target": target.key, "state": "no_start", "lane": target.lane,
+                "code": "cap_full",
+                "detail": "the cap has no room for another lane (%s)"
+                          % (report.cap.get("state"),)}
+    # the seat is asked, and the lock and the readings are read once (Y1)
     inputs = seat_inputs(governor, cache if cache is not None else {})
     if isinstance(inputs, Failure):
         return {"target": target.key, "state": "refused", "code": inputs.code,

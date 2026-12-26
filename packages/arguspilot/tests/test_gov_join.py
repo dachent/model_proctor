@@ -802,7 +802,9 @@ class J4ConfigReaders(unittest.TestCase):
     def test_every_optional_key_has_a_reader_and_every_reader_a_key(self):
         known = set(tick.CONFIG_REQUIRED) | set(tick.CONFIG_OPTIONAL)
         readers = set()
-        for name in ("tick.py", "adapters.py", "dispatch.py"):
+        # WIRE-B's planner reads its own key (`planner`); the list names it so
+        # an optional key and its reader stay one list
+        for name in ("tick.py", "adapters.py", "dispatch.py", "planner.py"):
             readers |= self._names(_GOV / name)
         for name in ("backups.py", "wal.py"):
             readers |= self._names(_GOV / name, loose=True)

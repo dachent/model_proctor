@@ -107,44 +107,175 @@ def decide(window):
 def check(governor, report, at=None):
     """The tick's own counters, judged by this module: one page per verdict.
 
-    The tick already knows what the window would say — how much work was ready,
-    how many lanes ran, which sessions nobody admitted — so the window is built
-    from those counters and the detector judges it. A verdict is paged through the
-    governor's own page path, once per condition; the clause's own words (R4,
-    R12) are the page's code, so a repeated tick does not post twice.
+    R4 is a fault only when a start was possible, so the check asks the cap for
+    room first: a full cap, a paused one, a hold, an open incident, a refused
+    settings check and running work that uses the last slot are all "there was
+    no room", and none of them is paged. The condition's key names the family
+    and nothing else — how many tickets happened to be ready is a count, not a
+    new condition, and a count in the key made every busy minute a new page.
+
+    R12 is judged from what a tick really sees: the sessions the host reports for
+    a lane, against the ledger's own `sessions` rows. A session the ledger holds
+    no row for ran without being admitted. (`report.sessions` is the
+    session-*end* pair — closed, already_closed, failed — and the old check's
+    `state == "admitted"` was a word no tick writes.)
     """
     import dispatch
-    dispatch_body = report.dispatch or {}
+    dispatch_body = (getattr(report, "dispatch", None) or {})
     ready = [one for one in dispatch_body.get("ready") or ()
              if isinstance(one, dict)]
     started = dispatch_body.get("started") or []
-    running = [one for one in dispatch_body.get("running") or ()
-               if isinstance(one, dict)]
-    stamp = str(report.at or "")
-    pages = []
-    # R4: ready work, room, and nothing started in this tick
-    if ready and not started:
-        verdict = VERDICT_OF["R4"]
-        pages.append(_one_page(governor, "R4", verdict, [("ready", str(len(ready)))],
-                               "%d ticket(s) were ready and no lane started"
-                               % (len(ready),), at))
-    # R12: a session the ledger never admitted
-    for one in report.sessions or ():
-        if not isinstance(one, dict) or one.get("state") != "admitted":
+    stamp = str(getattr(report, "at", "") or "")
+    pages, named = [], []
+    # R4: ready work that was idle, nothing started, and room for a start
+    idle_ready = _idle_ready(ready, dispatch_body)
+    if idle_ready and not started:
+        room, why = _room(governor, report)
+        state = str(dispatch_body.get("state") or "")
+        if state not in ("ok", ""):
+            named.append({"family": "R4", "state": "explained",
+                          "why": "the tick names why nothing started (%s)"
+                                 % (state,)})
+        elif room is None:
+            named.append({"family": "R4", "state": "not_judged",
+                          "why": why})
+        elif room > 0:
+            pages.append(_one_page(
+                governor, "R4", VERDICT_OF["R4"], [("family", "R4")],
+                "%d ticket(s) were ready, %d slot(s) were free, and no lane "
+                "started" % (len(idle_ready), room), at, report=report))
+        else:
+            named.append({"family": "R4", "state": "no_room",
+                          "why": why})
+    # R12: a session on the host that the ledger never admitted
+    for one in _unadmitted(governor, report):
+        pages.append(_one_page(
+            governor, "R12", VERDICT_OF["R12"],
+            [("session", str(one["session"]))],
+            "a session ran that the ledger never admitted (%s, on %s: %s)"
+            % (one["session"], one["lane"], one["why"]), at, report=report))
+    return {"at": stamp, "pages": pages, "named": named}
+
+
+def _idle_ready(ready, dispatch_body):
+    """The ready tickets no running lane is working (a lane's own session counts)."""
+    running = {one.get("lane") for one in dispatch_body.get("running") or ()
+               if isinstance(one, dict)}
+    lanes = dispatch_body.get("lanes") or {}
+    out = []
+    for one in ready:
+        lane = one.get("lane")
+        if not lane:
+            # the board names tickets, not lanes: a ticket whose target's lane
+            # runs is not idle work
+            target = one.get("target")
+            for name, view in lanes.items():
+                if isinstance(view, dict) and view.get("state") == "RUNNING"                         and target and view.get("row") == target:
+                    lane = name
+        if lane and lane in running:
             continue
-        if one.get("admitted") is False:
-            verdict = VERDICT_OF["R12"]
-            pages.append(_one_page(governor, "R12", verdict,
-                                   [("session", str(one.get("sid")))],
-                                   "a session ran that the ledger never admitted"
-                                   " (%s)" % (one.get("sid"),), at))
-    return {"at": stamp, "pages": pages}
+        out.append(one)
+    return out
 
 
-def _one_page(governor, family, verdict, parts, text, at=None):
+def _room(governor, report):
+    """(room, why): the slots a start could have taken this tick, 0 for none.
+
+     means there is no cap to judge with (a governor without one), so R4 is
+    not judged rather than guessed.
+    """
+    cap = getattr(report, "cap", None) or {}
+    state = cap.get("state")
+    if state == "not_configured":
+        return None, "no cap is configured, so room is not judged"
+    if state == "refused":
+        return 0, "the cap reading is refused (%s)" % (cap.get("code"),)
+    decision = cap.get("decision") if isinstance(cap.get("decision"), dict)         else cap
+    if decision.get("paused") or state == "paused":
+        return 0, "the cap is paused"
+    terms = decision.get("terms") or {}
+    left = terms.get("capacity_left")
+    if left is None:
+        return None, "the cap names no capacity"
+    slots = terms.get("slots") or {}
+    held = int(slots.get("held_not_pending") or 0)
+    total = int(terms.get("cap") or 0)
+    children = _children(governor)
+    if total and held >= total:
+        return 0, "every slot is taken by work that is running (%d of %d)"             % (held, total)
+    if report is not None:
+        if (getattr(report, "hold", None) or {}).get("active"):
+            return 0, "a hold stands"
+        if ((getattr(report, "incidents", None) or {}).get("open") or 0):
+            return 0, "an incident is open"
+        settings = (getattr(report, "dispatch", None) or {}).get("settings")
+        if isinstance(settings, dict) and settings.get("state") == "refused":
+            return 0, "the settings check is refused"
+    room = int(left) - len(children)
+    if room <= 0:
+        return 0, ("the cap has no room left beside %d planner child(ren) and "
+                   "%d free slot(s)" % (len(children), int(left)))
+    return room, None
+
+
+def _children(governor):
+    """The live planner/council children, read from their markers (no write)."""
+    try:
+        import dispatch
+        return dispatch.planner_children(governor)
+    except Exception:                          # noqa: BLE001 - unreadable is none
+        return []
+
+
+def _unadmitted(governor, report):
+    """Host sessions the ledger holds no row for, one per session.
+
+    Two readings, both the tick's own: the session each lane view names, and the
+    host's listing (the archived ones included, as the adapter's own complete
+    look-up reads them). A session with no row in the ledger ran without being
+    admitted. A listing that cannot be read is not evidence of a spawn, so it
+    names nothing here; the lane views still do.
+    """
+    conn = governor.store().connection()
+
+    def no_row(sid):
+        return conn.execute("SELECT state FROM sessions WHERE sid=?",
+                            (str(sid),)).fetchone() is None
+
+    out, seen = [], set()
+    lanes = (getattr(report, "dispatch", None) or {}).get("lanes") or {}
+    for lane, view in sorted(lanes.items()):
+        sid = view.get("session_id") if isinstance(view, dict) else None
+        if not sid or str(sid) in seen:
+            continue
+        seen.add(str(sid))
+        if no_row(sid):
+            out.append({"session": str(sid), "lane": lane,
+                        "why": "the ledger holds no row for it"})
+    host = getattr(governor, "host", None)
+    records = ()
+    if host is not None and hasattr(host, "list_sessions"):
+        try:
+            records = list(host.list_sessions(archived=False) or ())
+        except Exception:                      # noqa: BLE001 - no listing, no claim
+            records = ()
+    for one in records:
+        sid = getattr(one, "session_id", None) or getattr(one, "id", None)
+        if not isinstance(sid, str) or not sid or sid in seen:
+            continue
+        seen.add(sid)
+        if no_row(sid):
+            out.append({"session": sid, "lane": None,
+                        "why": "the host lists it and the ledger holds no row"})
+    return out
+
+
+def _one_page(governor, family, verdict, parts, text, at=None, report=None):
+    """One page through the tick's own path: the entry lands in the record, so
+    the condition it opened is closed by the first tick that does not open it."""
     import dispatch
     try:
-        entry = dispatch.page_condition(governor, None, verdict, list(parts),
+        entry = dispatch.page_condition(governor, report, verdict, list(parts),
                                         text, at)
     except Exception as exc:                       # noqa: BLE001 - named
         return {"family": family, "verdict": verdict, "state": "refused",
