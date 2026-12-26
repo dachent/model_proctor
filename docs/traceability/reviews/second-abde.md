@@ -2,42 +2,42 @@
 
 One row per judgement: the id, the step, the reader's own words, and the registry part each placed test stands at. Written by the lane's script from the reader's table; anything of the machine it was read on is removed.
 
-## CTL-8 S4, S1a
+## Reading of CTL-8 S4, S1a
 
 - step: S4, S1a
 - verdict: AGREE
 - words: `core/tests/test_agent_files.py::RepoScanTest` — `paths.agent_rule_files` (real file, loaded by path) returns the nested `pkg/CLAUDE.md` and `pkg/venv/CLAUDE.md` and nothing for a root `AGENTS.md`; drop the scan (return `[]`) and three of its six tests go red, and `paths.py --scan-agent-files` exits 1 only because the same function finds the file
 - part: CTL-8#1
 
-## CTL-8 S4, S1a
+## Reading of CTL-8 S4, S1a
 
 - step: S4, S1a
 - verdict: AGREE
 - words: `::AllowlistTest` — `paths.resolve` allows only the repo-root `AGENTS.md` (owner/governor) and refuses the four global files and a target repo's `CLAUDE.md` for all three roles; delete the allowlist branch and all five tests raise nothing
 - part: CTL-8#2
 
-## LED-6 S2, S11-inc
+## Reading of LED-6 S2, S11-inc
 
 - step: S2, S11-inc
 - verdict: AGREE
 - words: `test_owner_coverage.py::Count.test_a_governor_prompt_is_not_owner_input` — a prompt recorded with its id and sha256 is `report.governor == ["msg_g"]` and `total == 1`; count it as owner input (`governor_verdict` returning False) and both assertions fall
 - part: LED-6#2
 
-## LED-6 S2, S11-inc
+## Reading of LED-6 S2, S11-inc
 
 - step: S2, S11-inc
 - verdict: AGREE
 - words: `::Count.test_a_user_message_with_no_id_is_unattributed` — the report carries `"no id"` and `complete` is False; the no-id branch (`owner_coverage.py:239`) is the only producer of that reason, so removing it leaves the report complete and the test red
 - part: LED-6#3
 
-## LED-6 S2, S11-inc
+## Reading of LED-6 S2, S11-inc
 
 - step: S2, S11-inc
 - verdict: AGREE
 - words: `::Count.test_a_copied_prompt_id_with_other_text_is_unattributed` — a recorded id re-used with other text lands in `unattributed` with "a recorded prompt id with other text" (`owner_coverage.py:398-401`); that branch is the only source of the phrase
 - part: LED-6#5
 
-## STO-1 S1a, S1b, S7a
+## Reading of STO-1 S1a, S1b, S7a
 
 - step: S1a, S1b, S7a
 - verdict: AGREE
@@ -45,7 +45,7 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - part: STO-1#1
 - part: STO-1#6
 
-## STO-1 S1a, S1b, S7a
+## Reading of STO-1 S1a, S1b, S7a
 
 - step: S1a, S1b, S7a
 - verdict: AGREE
@@ -54,42 +54,42 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - part: STO-1#3
 - part: STO-1#8
 
-## STO-3 S1a
+## Reading of STO-3 S1a
 
 - step: S1a
 - verdict: AGREE
 - words: the same class: the direct write per root, the global roots access-checked and never written, every probe file removed; the text ("a direct file write is attempted per root and recorded") is exactly `probe_roots`'/`probe_write`'s behaviour, and the cleanup half is `test_every_probe_cleans_its_file`
 - part: STO-3#2
 
-## STO-4 S1b, S2, S9
+## Reading of STO-4 S1b, S2, S9
 
 - step: S1b, S2, S9
 - verdict: AGREE
 - words: `test_incidents.py::IncidentLifecycleTest.test_still_blocked_until_the_owner_record` — `incidents.close` raises `OwnerOnly` for agent and governor and `RecordRequired` for an owner close with no record, and `lane_blocked` is still true after each; `close` (`incidents.py:728-739`) is the only place those two refusals exist
 - part: STO-4#3
 
-## STO-6 S1a, S1b, S2, S-PLN
+## Reading of STO-6 S1a, S1b, S2, S-PLN
 
 - step: S1a, S1b, S2, S-PLN
 - verdict: AGREE
 - words: `test_data_policy.py::PolicyPairTest.test_fail_closed_policy_blocks` — a synthetic key under `fail_closed:true` is `allowed False` with `secret_hit`, and `require_allowed` raises; `require_allowed` is the call `outbound_gate.py:664` makes, and the key is assembled at run time, so no literal is typed
 - part: STO-6#1
 
-## STO-6 S1a, S1b, S2, S-PLN
+## Reading of STO-6 S1a, S1b, S2, S-PLN
 
 - step: S1a, S1b, S2, S-PLN
 - verdict: AGREE
 - words: the same class, `test_permitting_policy_passes_the_clean_twin` — the same key under `fail_closed:false` is `allowed True` with "permits" and the reason never carries the key; the pair is what makes a constant answer fail
 - part: STO-6#2
 
-## LED-1 S2, S9
+## Reading of LED-1 S2, S9
 
 - step: S2, S9
 - verdict: AGREE
 - words: `test_ledger.py::Cas` — appends at stale revisions 0, 1 and 3 are `STALE_REVISION`, a second `EV-1` is `DUPLICATE_EVENT`, and the log is unchanged in both; `Ledger.append` is the one writer the state service and the tick use, so removing the CAS turns both tests red
 - part: LED-1#1
 
-## STO-4 S1b, S2, S9
+## Reading of STO-4 S1b, S2, S9
 
 - step: S1b, S2, S9
 - verdict: AGREE
@@ -97,26 +97,26 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - part: STO-4#1
 - part: STO-4#4
 
-## MRG-3 S2
+## Reading of MRG-3 S2
 
 - step: S2
 - verdict: DISAGREE
 - words: see DISAGREE 1: `ConflictTest`, `BaseRefTest`, `IntegrationRunTest` do not exist; the lost-parent-change rule is `DropTest`, the base-ref test is elsewhere, and no test shows an integration run of the composed tree
 
-## STO-2 S2
+## Reading of STO-2 S2
 
 - step: S2
 - verdict: DISAGREE
 - words: see DISAGREE 2: `Close.test_a_leftover_worktree_fails_close` is `packages/arguspilot/tests/test_gov_dispatch.py::Complete::test_a_leftover_worktree_fails_close`, not `test_lease_store.py`; the other five are real
 
-## GOV-6 S1b
+## Reading of GOV-6 S1b
 
 - step: S1b
 - verdict: AGREE
 - words: `test_quota.py::TickTest` — `decide_tick` pauses at 49 GB with `disk_floor`/`floor == 50 GB`, pauses at exactly 50 GB, recovers at 51 GB, pauses an over-quota `wt` class with `class_quota`/`cap == 30 GB` and ends that class's lease; drop any term from `quota.decide_tick` and its own test fails, and `gov/caps.pause` → `dispatch.py:659` is the consumer
 - part: GOV-6#6
 
-## GOV-6 S2
+## Reading of GOV-6 S2
 
 - step: S2
 - verdict: AGREE
@@ -125,7 +125,7 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - part: GOV-6#2
 - part: GOV-6#3
 
-## AUT-7 S2
+## Reading of AUT-7 S2
 
 - step: S2
 - verdict: AGREE
@@ -134,7 +134,7 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - part: AUT-7#3
 - part: AUT-7#5
 
-## LED-4 S2
+## Reading of LED-4 S2
 
 - step: S2
 - verdict: AGREE
@@ -142,7 +142,7 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - part: LED-4#2
 - part: LED-4#3
 
-## CTL-5 S4
+## Reading of CTL-5 S4
 
 - step: S4
 - verdict: AGREE
@@ -153,7 +153,7 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - part: CTL-5#5
 - part: CTL-5#6
 
-## CTL-1 S4
+## Reading of CTL-1 S4
 
 - step: S4
 - verdict: AGREE
@@ -163,7 +163,7 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - part: CTL-1#3
 - part: CTL-1#4
 
-## AB-1 S11-inc
+## Reading of AB-1 S11-inc
 
 - step: S11-inc
 - verdict: AGREE
@@ -172,34 +172,34 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - part: AB-1#8
 - part: AB-1#9
 
-## CTL-5 S11-inc
+## Reading of CTL-5 S11-inc
 
 - step: S11-inc
 - verdict: DISAGREE
 - words: see DISAGREE 3: the flip method is `Attempts.test_green_beside_red_on_one_head_is_a_flip` (:904), not `NoiseLateAndWaived`'s; the assertion is exactly the claim
 
-## CLO-2 FS
+## Reading of CLO-2 FS
 
 - step: FS
 - verdict: AGREE
 - words: `test_gov_dispatch.py::Complete` — no branch → not complete, branch with no PR → not complete, branch + open PR at the verified sha → complete with the PR number; a worktree lease still held → `complete=False`, `code == LEASE_HELD`, then complete after release; `ask_done` raises `ADAPTER_UNKNOWN` while not complete. Every clause is `dispatch.complete_lane`'s own return
 - part: CLO-2#1
 
-## CLO-2 S7a
+## Reading of CLO-2 S7a
 
 - step: S7a
 - verdict: AGREE
 - words: the same class, named for its first method; it asserts `ADAPTER_UNKNOWN`, the branch-no-PR case and the PR number, all from `complete_lane`; b.md's own note (calls the module; `ask_after_close` is the caller) is accurate
 - part: CLO-2#2
 
-## GOV-3 S7a
+## Reading of GOV-3 S7a
 
 - step: S7a
 - verdict: AGREE
 - words: `test_gov_retry.py::Retry.test_rq5_28_stops_after_one_retry` — `retry.decide` retries at attempt 0 and at 1 answers `retry False`, `reason == "one retry only"`, and `resumed_session` raises `RetryRefused`; the tick half (`test_gov_smoke_stall.py::Provider`) asserts `woken[0]["reason"] == "provider_error"` in the same session and no second prompt across two further ticks; a permanent 401 is held (`policy_refused`)
 - part: GOV-3#1
 
-## GOV-5 S7a
+## Reading of GOV-5 S7a
 
 - step: S7a
 - verdict: AGREE
@@ -208,7 +208,7 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - part: GOV-5#2
 - part: GOV-5#3
 
-## GOV-6 S7a
+## Reading of GOV-6 S7a
 
 - step: S7a
 - verdict: AGREE
@@ -216,14 +216,14 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - part: GOV-6#4
 - part: GOV-6#5
 
-## GOV-7 S7a
+## Reading of GOV-7 S7a
 
 - step: S7a
 - verdict: AGREE
 - words: `test_gov_wiring.py::RedMain` — `_tick` builds `tick.Governor(body)` over the fake host and calls `run_tick()`; one failed required run beside a passed one is `state == "red"`, `failed == ["suites"]`, `opened` true and a ticket row exists; a pending run beside a finished failure stays `red` with `pending == []`; the order of the runs does not change the answer
 - part: GOV-7#1
 
-## LED-2 S7a
+## Reading of LED-2 S7a
 
 - step: S7a
 - verdict: AGREE
@@ -231,40 +231,40 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - part: LED-2#2
 - part: LED-2#3
 
-## PLN-3 S7a
+## Reading of PLN-3 S7a
 
 - step: S7a
 - verdict: AGREE
 - words: `test_wire_plan.py::PlanGate` — no current plan / a home that moved / a lost plan / a harness plan without a pass each start nothing, the refusal code starts `plan_`, and the readiness board is still `READY`; the tick runs the real `plan_publish.dispatchable` through `wiring.plan`
 - part: PLN-3#2
 
-## E2E-1 S-E2Ea
+## Reading of E2E-1 S-E2Ea
 
 - step: S-E2Ea
 - verdict: AGREE
 - words: `test_mission_e2e.py` — all 14 `GREEN_TODAY` states `ok` with `owed_by is None` twice per host variant from empty folders; `test_each_seeded_fault_is_red_for_its_own_reason` maps each fault to its state and code; `test_an_empty_profile_refuses_every_dispatch` requires `code == "check_refused"` on every refused row and no start
 - part: E2E-1#1
 
-## CFG-1 S-E2Ea
+## Reading of CFG-1 S-E2Ea
 
 - step: S-E2Ea
 - verdict: DISAGREE
 - words: see DISAGREE 4: "opens `control.db` at the control version" is recorded in `state_onboard`'s reading and never compared
 
-## PLN-1 S-E2Eb
+## Reading of PLN-1 S-E2Eb
 
 - step: S-E2Eb
 - verdict: AGREE
 - words: `test_plan_home.py::Read.test_an_owner_plan_is_consumed_with_its_own_digest` — `EXISTING` with the plan's **stated** digest (`3f…`), asserted different from `digest_of(body)` and from `exact_sha(body)`, the row `VERIFIED`, the current event carrying digest and `v1`; `test_wire_plan.py::PlanGate.test_an_owner_plan_is_used_as_it_is_and_binds_the_run` starts the lane on that digest, records no plan council round, and the run's start event names it
 
-## COU-3 S8
+## Reading of COU-3 S8
 
 - step: S8
 - verdict: AGREE
 - words: `test_falsifier.py::RootCause.test_a_claim_without_a_falsifier_is_refused` raises `ClaimRefused` with `claim_falsifier_missing`; `Absence`/`Placeholder`/`Batch` exist; `test_council.py::Findings.test_one_bad_finding_keeps_the_good_ones_and_the_verdict` runs `council.run_case` and asserts the verdict stands, the good finding survives and the bad one is in `refused_findings` with that code, which `council._finding` → `falsifier.validate_finding` (:495) produces
 - part: COU-3#1
 
-## AUT-6 S9
+## Reading of AUT-6 S9
 
 - step: S9
 - verdict: AGREE
@@ -272,7 +272,7 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - part: AUT-6#1
 - part: AUT-6#2
 
-## OPS-1 S9
+## Reading of OPS-1 S9
 
 - step: S9
 - verdict: AGREE
@@ -280,7 +280,7 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - part: OPS-1#1
 - part: OPS-1#2
 
-## AB-1 S10
+## Reading of AB-1 S10
 
 - step: S10
 - verdict: AGREE
@@ -288,14 +288,14 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - part: AB-1#12
 - part: AB-1#13
 
-## COU-3 S10
+## Reading of COU-3 S10
 
 - step: S10
 - verdict: AGREE
 - words: `test_publish_gate.py::PositiveControl.test_a_park_claim_without_a_positive_control_is_refused` — a probe-only claim, this run's own permission and a hand-typed receipt each give exit 1 `publish_claim_unproven`, and the clean run publishes (`code == 0`)
 - part: COU-3#2
 
-## RUN-1 S10
+## Reading of RUN-1 S10
 
 - step: S10
 - verdict: AGREE
@@ -303,7 +303,7 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - part: RUN-1#1
 - part: RUN-1#2
 
-## RUN-2 S10
+## Reading of RUN-2 S10
 
 - step: S10
 - verdict: AGREE
@@ -314,14 +314,14 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - part: RUN-2#4
 - part: RUN-2#5
 
-## RUN-3 S10
+## Reading of RUN-3 S10
 
 - step: S10
 - verdict: AGREE
 - words: `test_publish_gate.py::Gate.test_a_seeded_failed_run_publishes_nothing` — exit 1 `publish_gate_failed`, `publish False`, no credential, nothing written; the twin writes `publish.json` with the artifact's sha/bytes and main's config commit; `Credential.test_a_pr_branch_pipeline_gets_no_publish_credential` and `::test_a_doctored_pr_head_config_is_refused` exist
 - part: RUN-3#1
 
-## STO-2 S10
+## Reading of STO-2 S10
 
 - step: S10
 - verdict: AGREE
@@ -333,32 +333,32 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - part: STO-2#6
 - part: STO-2#7
 
-## PLN-1 S-PLN
+## Reading of PLN-1 S-PLN
 
 - step: S-PLN
 - verdict: AGREE
 - words: `test_plan_home.py::Read.test_an_owner_plan_is_consumed_with_its_own_digest` (stated digest, not recomputed; row `VERIFIED`; current event digest + `v1`), `::test_the_ledger_holds_a_locator_and_a_digest_only`, `::test_an_unattributed_plan_is_refused_where_authors_are_named`; `test_gov_planner.py::Installed` and `Passes` drive the real governor seam (`publishing()` project, publish through the tick)
 
-## PLN-2 S-PLN
+## Reading of PLN-2 S-PLN
 
 - step: S-PLN
 - verdict: AGREE
 - words: `test_plan_home.py::Read.test_a_planless_home_is_a_draft_request` — `DRAFT` with the draft request, `round_binds`, the base version, no plan row and one `draft` event; `::test_a_second_tick_on_the_same_empty_home_is_one_event`, `::test_a_refused_read_drafts_nothing`; `test_gov_planner.py::Passes::test_a_ticket_without_a_plan_is_dispatched_after_a_pass` and `::Others::test_a_projects_config_that_forbids_publishing_pages_the_owner`
 
-## PLN-3 S-PLN
+## Reading of PLN-3 S-PLN
 
 - step: S-PLN
 - verdict: AGREE
 - words: `test_plan_publish.py::Publish.test_a_home_that_moved_since_the_plan_was_made_is_conflict` — `CONFLICT`, nothing sent, no plan row, no remote-write intent, the owner's text untouched; `::test_a_base_version_that_is_no_longer_the_home_is_conflict` (the home unchanged), `::test_a_b_a_makes_a_current_again`, `Dispatch` (`not dispatchable` without a current event or a pass), `Readback` (no locator → not published), `Cli::test_a_publish_through_the_shipped_entry_point_exits_zero`
 - part: PLN-3#3
 
-## PLN-4 S-PLN
+## Reading of PLN-4 S-PLN
 
 - step: S-PLN
 - verdict: AGREE
 - words: `test_gov_mint.py::Minted.test_the_governors_assignment_verifies_through_the_runner` — a real tick writes the text and the key, and `runner.py verify-assignment` in a subprocess accepts it (ticket, lane, run id, plan digest) with one `assignment_start` and one `assignment_mint` event; `test_assignment.py` `Mint`/`Verify`/`Use`/`Unmanaged` and `runner/tests/test_verify_assignment.py::Managed` carry the forged/expired/older/replay refusals
 
-## TRK-1 S-PLN
+## Reading of TRK-1 S-PLN
 
 - step: S-PLN
 - verdict: AGREE

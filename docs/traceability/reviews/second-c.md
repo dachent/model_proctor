@@ -2,14 +2,14 @@
 
 One row per judgement: the id, the step, the reader's own words, and the registry part each placed test stands at. Written by the lane's script from the reader's table; anything of the machine it was read on is removed.
 
-## CTL-3 S0, S5
+## Reading of CTL-3 S0, S5
 
 - step: S0, S5
 - verdict: AGREE
 - words: `bar/bar_evaluator.py:400-402` is the only source of `paths_unruled` (`_ruled` over `_owner_ruling`: owner, directive/scope, verbatim, text hash): delete it and `test_bar_evaluator.py::Tier::test_a_t3_path_without_a_ruling_refuses` loses its only code, the four `test_gov_bar_final.py::Rulings` negatives lose theirs, and the two approvals flip; `test_an_unreadable_register_is_named` rides `bar_hook._rulings_reader`'s problem row. The tests insert the `rulings` rows directly (the columns `record_ruling` writes) and the tick reads them through the shipped `bar_hook`/`FakeHost`. Caveat: the evaluator checks the ruling's **text** names the path, not that the PR cites the ruling id; the S5 done-when's "a T3-path diff without a ruling gets no approval" matches, the plan's "owner ruling id" is satisfied by the row's `id`
 - part: CTL-3#1
 
-## LED-3 S2, S5
+## Reading of LED-3 S2, S5
 
 - step: S2, S5
 - verdict: AGREE
@@ -17,7 +17,7 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - part: LED-3#1
 - part: LED-3#4
 
-## AB-1 S11-inc, S10, S6
+## Reading of AB-1 S11-inc, S10, S6
 
 - step: S11-inc, S10, S6
 - verdict: AGREE
@@ -25,7 +25,7 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - part: AB-1#2
 - part: AB-1#11
 
-## AUT-1 S2, S6
+## Reading of AUT-1 S2, S6
 
 - step: S2, S6
 - verdict: AGREE
@@ -33,14 +33,14 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - part: AUT-1#1
 - part: AUT-1#2
 
-## AUT-7 S2, S6, S9
+## Reading of AUT-7 S2, S6, S9
 
 - step: S2, S6, S9
 - verdict: AGREE
 - words: `closure_record.issue` calls `verbatim_rule` (owner/verbatim check) and `acceptance_text(body, rule)`, binds a receipt to `VERBATIM_ITEM`, and hashes the notice's words appended (`"- " + GREEN + "\n" + RULE`): the proxy-receipt case is `ITEM_UNBOUND` naming the owner's rule with nothing written, and the hash mutant is the `Mutants` assertion; removing the rule from `acceptance_text`/the item list turns both red. The plan's measurement half is S9, outside this row's S6 claim
 - part: AUT-7#6
 
-## CLO-1 S6
+## Reading of CLO-1 S6
 
 - step: S6
 - verdict: AGREE
@@ -48,7 +48,7 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - part: CLO-1#3
 - part: CLO-1#4
 
-## CLO-3 S6
+## Reading of CLO-3 S6
 
 - step: S6
 - verdict: AGREE
@@ -56,13 +56,13 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - part: CLO-3#1
 - part: CLO-3#2
 
-## CLO-4 S6, S0
+## Reading of CLO-4 S6, S0
 
 - step: S6, S0
 - verdict: DISAGREE
 - words: see the DISAGREE above: the named tick tests assert `done_not_recorded` and `closed_not_on_tracker`; `done_outside_harness` is asserted only by `test_closure_drift.py::Drift::test_a_done_category_transition_made_outside_the_harness_is_flagged` at module level, not through the tick. The batch half is real: `done_ask._tickets`/`BATCH_REFUSED` makes two/twelve writes nothing, the one-ticket twin closes, and the ask's one-comment-per-key/hash is `Ask::test_one_ask_per_ticket_carries_its_record_hash`
 
-## CLO-5 S6
+## Reading of CLO-5 S6
 
 - step: S6
 - verdict: AGREE
