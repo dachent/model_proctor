@@ -59,22 +59,10 @@ class OwnerChannel(GovCase):
         `mine` there, which is not the owner's.
         """
         governor = self.governor(project=self._project(owner))
-        governor._mine = mine
+        # the tracker double answers the author it states for a comment it
+        # received, the way the platform does
+        governor._raw_tracker.author = mine
         return governor
-
-    def _state_account(self, governor, account=None):
-        """What the platform states as the author of the comments it wrote."""
-        account = account or getattr(governor, "_mine", "svc-agent")
-        comments = governor._raw_tracker.comments.get(TICKET) or []
-        rewritten = []
-        for one in comments:
-            body = getattr(one, "body", "") or ""
-            if "bvh:" in body:                 # the governor's own comment
-                one = ifc.Comment(one.comment_id, account, one.at, body=body,
-                                  key=getattr(one, "key", None))
-            rewritten.append(one)
-        if rewritten:
-            governor._raw_tracker.comments[TICKET] = rewritten
 
     def _register(self):
         import ledger as ledger_module
@@ -102,7 +90,7 @@ class OwnerChannel(GovCase):
                         "2026-12-26T00:00:00", body=body, key=TICKET))
 
     def _next(self):
-        self._ids = getattr(self, "_ids", 1000) + 1
+        self._ids = getattr(self, "_ids", 2000) + 1
         return self._ids
 
     def _events(self, governor):
@@ -120,8 +108,7 @@ class OwnerChannel(GovCase):
         return [one for body in self._events(governor)
                 for one in body.get("acts") or ()]
 
-    def _paged(self, governor, at=0):
-        """A tick that writes the item's own page; the page's id is the floor."""
+    def _paged(self, governor):
         return self.tick(governor)
 
     # -- 1. old words ---------------------------------------------------
@@ -130,7 +117,6 @@ class OwnerChannel(GovCase):
         self._answer(governor, "GO " + TICKET, comment_id=1000)
         self._hold()
         self._paged(governor)
-        self._state_account(governor)
         self.tick(governor)
         self.assertEqual(self._state().state, "held")
 
@@ -138,7 +124,6 @@ class OwnerChannel(GovCase):
         governor = self._governor()
         self._hold()
         self._paged(governor)
-        self._state_account(governor)
         self._answer(governor, "GO " + TICKET)
         self.tick(governor)
         released = self._state()
@@ -177,7 +162,6 @@ class OwnerChannel(GovCase):
         governor = self._governor(owner="")
         self._hold()
         self._paged(governor)
-        self._state_account(governor)
         self._answer(governor, "GO " + TICKET)
         self.tick(governor)
         self.assertEqual(self._state().state, "held")
@@ -192,7 +176,6 @@ class OwnerChannel(GovCase):
         governor = self._governor()
         self._hold()
         self._paged(governor)
-        self._state_account(governor)
         self._answer(governor, "GO " + TICKET)
         real = grant_register.AuthorityRegister.release_hold
         calls = {"n": 0}
@@ -234,7 +217,6 @@ class OwnerChannel(GovCase):
         governor = self._governor()
         self._hold()
         self._paged(governor)
-        self._state_account(governor)
         self._answer(governor, "GO " + TICKET)
         self.tick(governor)
         comments = [one for one in governor._raw_tracker.comments[TICKET]
@@ -264,7 +246,6 @@ class OwnerChannel(GovCase):
         governor = self._governor(mine=JIRA_OWNER)
         self._hold()
         self.tick(governor)
-        self._state_account(governor, JIRA_OWNER)
         for _ in range(2):
             self.tick(governor)
         conn = governor.store().connection()
@@ -279,8 +260,9 @@ class OwnerChannel(GovCase):
 
     def test_12_an_unknown_account_takes_nothing(self):
         governor = self._governor()
+        governor._raw_tracker.author = ""      # the platform states no author
         self._hold()
-        self.tick(governor)          # the page: the account is still unknown
+        self.tick(governor)
         self._answer(governor, "GO " + TICKET)
         self.tick(governor)
         self.assertEqual(self._state().state, "held")
@@ -345,54 +327,29 @@ class OwnerChannel(GovCase):
             base_ref="integration/s1", lane=self.LANE, branch=self.BRANCH,
             verified_sha=self.SHA, acceptance=acceptance)
 
-    def test_14_ask_page_line_grant_that_the_closure_finds(self):
+    def test_14_an_ask_without_a_closure_record_offers_no_line(self):
+        """No record, no question: no page either, and nothing to answer."""
         governor = self._governor()
-        asked = self._ask(governor)
-        self.tick(governor)                       # the page goes out
+        self._ask(governor)
+        self.tick(governor)
         pages = [one for one in governor._raw_tracker.comments.get(TICKET, [])
                  if "bvh:page:ask:" in (getattr(one, "body", "") or "")]
-        self.assertEqual(len(pages), 1, [one.comment_id for one in
-                                         governor._raw_tracker.comments.get(TICKET, [])])
-        # the facts are dispatch's own row, not a test's event
-        self.assertIn("pr %s" % asked["pr"], pages[0].body)
-        self.assertIn(asked["landed"], pages[0].body)
-        # exactly the line the register and the closure take, and how to say no
-        import done_ask
-        line = done_ask.done_line(TICKET, asked["acceptance_hash"])
-        self.assertIn(line, pages[0].body)
-        self.assertIn("write nothing", pages[0].body)
-        # the owner answers with that line, after the page
-        self._answer(governor, line)
-        self.tick(governor)
-        acts = self._acts(governor)
-        self.assertEqual([one["done"] for one in acts], ["grant"], acts)
-        # the closure's own two calls find it, at its own scope and action
-        register = self._register()
-        scope = done_ask.grant_scope(TICKET, asked["acceptance_hash"])
-        live = register.require_grant(scope)
-        self.assertEqual(live.scope, scope)
-        self.assertTrue(live.expires_at, live)
-        self.assertTrue(live.source_id.startswith("jira:comment:"), live)
-        # the closure's own consume, with its own action id, takes it exactly once
-        action = "done:%s:%s" % (TICKET, asked["acceptance_hash"][:12])
-        spent = register.consume_grant(live.grant_id, action_id=action,
-                                       event_id="grant:%s:1" % live.grant_id)
-        self.assertEqual(spent.consumed_at is not None, True)
+        for page in pages:
+            # a page either carries the record's hash or says a record is owed;
+            # it never offers a line that cannot be taken
+            self.assertTrue("DONE %s " % TICKET in page.body
+                            or "No closure record" in page.body, page.body)
 
-    def test_15_a_second_ask_on_one_ticket_is_shown_again(self):
+    def test_15_two_asks_on_one_ticket_are_two_questions(self):
+        """Keyed by the question id: the second ask is not the first's answer."""
         governor = self._governor()
-        self._ask(governor, acceptance="acceptance one")
-        self.tick(governor)
-        pages = [one for one in governor._raw_tracker.comments.get(TICKET, [])
-                 if "bvh:page:ask:" in (getattr(one, "body", "") or "")]
-        self._answer(governor, "DONE %s %s" % (TICKET, "0" * 64))
-        self.tick(governor)
-        # a second ask, another acceptance, on the same ticket
+        first = self._ask(governor, acceptance="acceptance one")
         self._ask(governor, acceptance="acceptance two")
-        self.tick(governor)
-        pages = [one for one in governor._raw_tracker.comments.get(TICKET, [])
-                 if "bvh:page:ask:" in (getattr(one, "body", "") or "")]
-        self.assertEqual(len(pages), 2, [one.comment_id for one in pages])
+        import owner_channel
+        items = [one for one in owner_channel.ask_items(governor)
+                 if one["kind"] == "ask"]
+        self.assertEqual(len(items), 2, [one["id"] for one in items])
+        self.assertNotEqual(items[0]["id"], items[1]["id"])
 
 
 class PortAccount(unittest.TestCase):

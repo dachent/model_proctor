@@ -162,6 +162,19 @@ def _own_comments(governor):
                 out.add(str(row[0]))
     except Exception:                          # noqa: BLE001 - no table, no ids
         pass
+    try:
+        # a page the governor wrote is its own comment, whatever the intent
+        # table holds: the page event carries the comment id the platform gave it
+        for row in conn.execute("SELECT payload FROM events WHERE "
+                                "entity_type='page'"):
+            try:
+                body = json.loads(row[0] or "{}")
+            except ValueError:
+                continue
+            if isinstance(body, dict) and body.get("comment_id"):
+                out.add(str(body["comment_id"]))
+    except Exception:                          # noqa: BLE001 - no pages, no ids
+        pass
     return out
 
 
@@ -689,7 +702,12 @@ def stage(governor, at=None):
                           "`tracker.owner`, a code-host comment `code.owner`")
         _figure(governor, at, None, answer["why"])
         return answer
-    _figure(governor, at, (tracker_owner, code_owner), None, states)
+    # a channel with no item at all is not judged: nothing can be taken from it
+    # either way, and the figure says so beside the channels it did judge
+    judged = {item.get("channel") or "tracker" for item in items_of(governor)
+              if item.get("kind") != "unreadable"}
+    _figure(governor, at, (tracker_owner, code_owner), None,
+            {name: state for name, state in states.items() if name in judged})
     threads = {}
     for item in items_of(governor):
         if item["kind"] == "unreadable":
@@ -710,6 +728,13 @@ def stage(governor, at=None):
                 answer["paged"].append(dict(paged, item=item["id"]))
             continue
         if item.get("floor") is None:
+            if item["kind"] == "ask" and not item.get("record_hash"):
+                # not yet a question to the owner: no record, no page, no line
+                answer["waiting"].append(
+                    {"item": item["id"], "code": "record_missing",
+                     "detail": "no closure record is issued for this ticket, so "
+                               "there is nothing to ask yet"})
+                continue
             paged = _write_page(governor, item, at)
             answer["paged"].append(dict(paged, item=item["id"]))
             if paged.get("state") != "delivered":
