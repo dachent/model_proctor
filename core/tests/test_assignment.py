@@ -623,23 +623,38 @@ class Unmanaged(unittest.TestCase):
 
     GOLDEN_VERBS = ("lane", "init", "dispatch", "verify", "accept", "record",
                     "status")
-    #: WIRE-B's managed mode added nine flags every verb accepts (`--field`,
-    #: `--key-file`, `--lane`, `--now`, `--plan-digest`, `--plan-locator`,
-    #: `--run-id`, `--text-file`, `--ticket`); the verbs and every other pair are
-    #: as they were.
+    #: WIRE-B's managed mode added the `verify-assignment` verb and its own
+    #: flags (`--field`, `--key-file`, `--lane`, `--ledger`, `--now`,
+    #: `--plan-digest`, `--plan-locator`, `--run-id`, `--text-file`,
+    #: `--ticket`). Each is gated by the verb it belongs to — the reader below
+    #: reads one flag per `add_parser` block, so a flag added to another verb's
+    #: block shows up as that verb's, and one added outside every block (accepted
+    #: by every verb) would show as `*`. Every verb and every other pair is as it
+    #: was.
     GOLDEN_PAIRS = (
         ("!= lane", "--state-dir"), ("!= lane", "--workspace"),
-        ("!= status", "--task"), ("*", "--ack"), ("*", "--delegate"),
-        ("*", "--field"), ("*", "--key-file"), ("*", "--lane"), ("*", "--now"),
-        ("*", "--plan-digest"), ("*", "--plan-locator"), ("*", "--run-id"),
-        ("*", "--state-dir"), ("*", "--task"), ("*", "--text-file"),
-        ("*", "--ticket"), ("*", "--workspace"),
+        ("!= status", "--task"),
         ("== accept", "--allow-detached-payload"),
         ("== accept", "--allow-nondiscriminating"),
         ("== accept", "--allow-zero-dispatch"),
         ("== dispatch", "--agent-map"), ("== dispatch", "--delegate"),
         ("== dispatch", "--reset-provider-gate"), ("== init", "--reinit"),
+        ("== journal", "--ack"), ("== journal", "--state-dir"),
+        ("== journal", "--workspace"),
         ("== record", "--pricing"), ("== record", "--wire"),
+        ("== timeouts", "--delegate"), ("== timeouts", "--task"),
+        ("== verify-assignment", "--field"),
+        ("== verify-assignment", "--key-file"),
+        ("== verify-assignment", "--lane"),
+        # the keyless form's own store: `verify-assignment` reads the ledger as
+        # the reader role, and no other verb takes it (WIRE-B, PLN-4)
+        ("== verify-assignment", "--ledger"),
+        ("== verify-assignment", "--now"),
+        ("== verify-assignment", "--plan-digest"),
+        ("== verify-assignment", "--plan-locator"),
+        ("== verify-assignment", "--run-id"),
+        ("== verify-assignment", "--text-file"),
+        ("== verify-assignment", "--ticket"),
     )
 
     def surface(self):
@@ -647,42 +662,61 @@ class Unmanaged(unittest.TestCase):
             warnings.simplefilter("ignore", SyntaxWarning)
             warnings.simplefilter("ignore", DeprecationWarning)
             tree = ast.parse(RUNNER.read_text(encoding="utf-8"))
-        parents = {}
+        verbs, pairs = (), set()
         for node in ast.walk(tree):
-            for child in ast.iter_child_nodes(node):
-                parents[id(child)] = node
-        verbs, pairs = (), []
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.FunctionDef) or node.name != "main":
+            if not (isinstance(node, ast.FunctionDef) and node.name == "main"):
                 continue
-            for inner in ast.walk(node):
-                if isinstance(inner, ast.For) and \
-                        isinstance(inner.target, ast.Name) and \
-                        inner.target.id == "name" and \
-                        isinstance(inner.iter, ast.Tuple):
-                    verbs = tuple(e.value for e in inner.iter.elts
-                                  if isinstance(e, ast.Constant))
-                if not (isinstance(inner, ast.Call) and
-                        isinstance(inner.func, ast.Attribute) and
-                        inner.func.attr == "add_argument" and inner.args and
-                        isinstance(inner.args[0], ast.Constant) and
-                        isinstance(inner.args[0].value, str) and
-                        inner.args[0].value.startswith("--")):
-                    continue
-                gate, here = "*", inner
-                while id(here) in parents:
-                    here = parents[id(here)]
-                    if isinstance(here, ast.If) and \
-                            isinstance(here.test, ast.Compare) and \
-                            isinstance(here.test.left, ast.Name) and \
-                            here.test.left.id == "name":
-                        comp = here.test.comparators[0]
-                        sign = "!=" if isinstance(here.test.ops[0], ast.NotEq) \
-                            else "=="
-                        gate = sign + " " + comp.value
-                        break
-                pairs.append((gate, inner.args[0].value))
+            verbs, pairs = self.walk_parser(node.body, "*", set(), ())
         return verbs, tuple(sorted(pairs))
+
+    def walk_parser(self, statements, gate, pairs, verbs):
+        """The flags of `main`, each with the verb it belongs to.
+
+        A `p = sub.add_parser("<verb>")` assignment sets the gate for the
+        statements after it (this file's own shape: one block per verb), and an
+        `if name == "<verb>":` sets it for its body — so a flag is gated by its
+        own verb, never by `*` ("every verb accepts it") unless it really is
+        added outside every verb's block.
+        """
+        for statement in statements:
+            if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
+                value = statement.value
+                if isinstance(statement.targets[0], ast.Name) and \
+                        isinstance(value, ast.Call) and \
+                        isinstance(value.func, ast.Attribute) and \
+                        value.func.attr == "add_parser" and value.args and \
+                        isinstance(value.args[0], ast.Constant) and \
+                        isinstance(value.args[0].value, str):
+                    gate = "== " + value.args[0].value
+            if isinstance(statement, ast.For) and \
+                    isinstance(statement.target, ast.Name) and \
+                    statement.target.id == "name" and \
+                    isinstance(statement.iter, ast.Tuple):
+                verbs = tuple(e.value for e in statement.iter.elts
+                              if isinstance(e, ast.Constant))
+                _, pairs = self.walk_parser(statement.body, gate, pairs, verbs)
+                continue
+            if isinstance(statement, ast.If):
+                inner = gate
+                test = statement.test
+                if isinstance(test, ast.Compare) and \
+                        isinstance(test.left, ast.Name) and \
+                        test.left.id == "name" and test.comparators:
+                    comp = test.comparators[0]
+                    sign = "!=" if isinstance(test.ops[0], ast.NotEq) else "=="
+                    inner = sign + " " + comp.value
+                _, pairs = self.walk_parser(statement.body, inner, pairs, verbs)
+                _, pairs = self.walk_parser(statement.orelse, gate, pairs, verbs)
+                continue
+            for call in ast.walk(statement):
+                if isinstance(call, ast.Call) and \
+                        isinstance(call.func, ast.Attribute) and \
+                        call.func.attr == "add_argument" and call.args and \
+                        isinstance(call.args[0], ast.Constant) and \
+                        isinstance(call.args[0].value, str) and \
+                        call.args[0].value.startswith("--"):
+                    pairs.add((gate, call.args[0].value))
+        return verbs, pairs
 
     def test_the_runner_verbs_are_unchanged(self):
         verbs, pairs = self.surface()
