@@ -544,10 +544,17 @@ def settle_writes(governor, at=None):
     settled = []
     for one in outcomes or ():
         intent = getattr(one, "intent", None)
+        # the writer's own outcome: `intent` (whose `state` is the row's now),
+        # `sent` (did this sweep write anything), `why` (the lookup's answer) and
+        # the result row. Reading names the writer does not have (`ok`, `state`,
+        # `detail` on the outcome) left every entry blank, and with it the reason
+        # a row stayed open — the dead holder's lease, most of the time.
+        result = getattr(one, "result", None)
         settled.append({"key": getattr(intent, "key", None),
-                        "ok": bool(getattr(one, "ok", False)),
-                        "state": getattr(one, "state", None),
-                        "detail": str(getattr(one, "detail", ""))[:200]})
+                        "state": getattr(intent, "state", None),
+                        "sent": bool(getattr(one, "sent", False)),
+                        "outcome": getattr(result, "outcome", None),
+                        "reason": str(getattr(one, "why", "") or "")[:200]})
     return {"state": "swept", "open": len(pending), "tried": len(keys),
             "settled": settled}
 

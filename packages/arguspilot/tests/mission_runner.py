@@ -123,14 +123,27 @@ def child_env(tmp):
     return env
 
 
-def run_python(args, tmp, timeout=180):
+def run_python(args, tmp, timeout=180, extra_env=None):
+    env = child_env(tmp)
+    if extra_env:
+        env.update({str(key): str(value) for key, value in extra_env.items()})
     started = time.perf_counter()
     proc = subprocess.run([sys.executable, "-B"] + [str(one) for one in args],
-                          env=child_env(tmp), cwd=str(tmp), capture_output=True,
+                          env=env, cwd=str(tmp), capture_output=True,
                           text=True, timeout=timeout)
     return {"rc": proc.returncode, "out": proc.stdout, "err": proc.stderr[-3000:],
             "seconds": round(time.perf_counter() - started, 3),
             "json": _json_stdout(proc.stdout)}
+
+
+#: The smoke's clock step, for one governor process (`smoke/late_clock`).
+CLOCK_DIR = _HERE / "smoke" / "late_clock"
+
+
+def clock_env(offset):
+    """The environment that moves one governor's clock by `offset` seconds."""
+    return {"PYTHONPATH": str(CLOCK_DIR),
+            "BVH_SMOKE_CLOCK_OFFSET_S": "%g" % float(offset)}
 
 
 class World:
@@ -274,9 +287,17 @@ class World:
         self.host_proc = None
 
     # -- the shipped governor, as its own process --------------------------
-    def tick(self, timeout=180):
+    def tick(self, timeout=180, clock_offset=None):
+        """One tick of the shipped governor; `clock_offset` steps its clock.
+
+        The step is the smoke's own sitecustomize (`smoke/late_clock`), put on
+        the one process's path: the mission's own clock is not touched, and no
+        other tick sees it.
+        """
         return run_python([TICK, "--config", self.config_path, "--once"],
-                          self.tmp, timeout=timeout)
+                          self.tmp, timeout=timeout,
+                          extra_env=clock_env(clock_offset)
+                          if clock_offset else None)
 
     def spawn_tick(self):
         return subprocess.Popen(
@@ -627,52 +648,112 @@ def state_kill_page(world, ctx):
 
 
 def state_page_settle(world, ctx):
-    """The page's condition is gone when the governor comes back; the row settles.
+    """A page left open by a kill settles once its lease has ended.
 
-    Killed inside a page's remote write, the release file put back (the
-    condition closed), then a bounded number of honest ticks. The row must not
-    stay open: either the page is confirmed by the look-up or it is abandoned,
-    within the bound. The bound is four ticks (one tick plus the settle window).
+    The condition is gone (the release file is the installed one again), nobody
+    asks for that key again, and the killed writer's remote-write lease (STO-2)
+    is the only thing standing: every tick inside the lease is refused by it and
+    says so in `settled_writes`; once it has ended the next tick looks the key up
+    in the tracker and confirms the row, with no second write. The wait is the
+    governor's clock moved past the lease's `ends_at` — the same tick, at the
+    time it would run — so the state does not sleep a minute for it.
+
+    The page may be the one a state before this left open (the mission's K1);
+    when the world holds none, this state makes one the same way, so it proves
+    the same thing alone as in the order.
     """
+    # the installed text the world wrote (`Roots.files`), written back the same
+    # way its manifest hashed it (the platform's own line ending included)
+    installed = str(world.roots.files["gov/tick.py"])
+    release = Path(world.roots.release) / "gov" / "tick.py"
+    # the precondition: the condition is gone, whatever a state before left here
+    release.write_text(installed, encoding="utf-8")
     blocker = world.mission["tickets"]["blocker"]["key"]
     world.config(targets=[world.target("blocker")])
     world.tracker.finish(blocker, "Done")
-    world.tick()
-    release = Path(world.roots.release) / "gov" / "tick.py"
-    original = release.read_text(encoding="utf-8")
-    release.write_text("changed by the mission's page-settle\n", encoding="utf-8")
-    world.config(delay=3.0)
-    before = len(world.page_rows())
-    proc = world.spawn_tick()
-    landed = False
-    deadline = time.time() + 60
-    while time.time() < deadline:
-        if len(world.page_rows()) > before:
-            landed = True
-            break
-        if proc.poll() is not None:
-            break
-        time.sleep(0.02)
-    if proc.poll() is None:
-        proc.kill()
-    proc.wait(timeout=30)
-    world.close_proc(proc)
-    release.write_text(original, encoding="utf-8")
-    world.config(delay=0.0)
-    ticks = [world.tick() for _ in range(4)]
-    intents = world.rows("SELECT state, COUNT(*) AS n FROM remote_write_intents "
-                         "GROUP BY state")
+    open_states = ("INTENDED", "WRITTEN", "OUTCOME_UNKNOWN")
+    open_pages = [one for one in world.rows(
+        "SELECT intent_id, key, state, kind FROM remote_write_intents")
+        if str(one.get("kind")) == "page" and str(one.get("state")) in open_states]
+    made = None
+    if not open_pages:
+        world.tick()
+        release.write_text(installed + "# changed by the mission's "
+                                      "page-settle\n", encoding="utf-8")
+        world.config(delay=3.0)
+        before = len(world.page_rows())
+        proc = world.spawn_tick()
+        landed = False
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            if len(world.page_rows()) > before:
+                landed = True
+                break
+            if proc.poll() is not None:
+                break
+            time.sleep(0.02)
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=30)
+        world.close_proc(proc)
+        world.config(delay=0.0)
+        made = {"landed": landed, "kill_rc": proc.returncode}
+    release.write_text(installed, encoding="utf-8")
+    comments = world.page_rows()
+    # inside the lease: no settle, and each tick names the lease that holds it
+    inside = [world.tick() for _ in range(4)]
+    held_rows = world.rows("SELECT id, owner_id, state, ends_at FROM leases "
+                           "WHERE kind='remote_write' ORDER BY ends_at DESC")
+    held = [one for one in held_rows if str(one.get("state")) == "held"]
+    named = []
+    for run in inside:
+        body = ((run.get("json") or {}).get("dispatch") or {}).get(
+            "settled_writes") or {}
+        for one in body.get("settled") or ():
+            if "lease_held" in str(one.get("reason")):
+                named.append({"key": one.get("key"),
+                              "state": one.get("state"),
+                              "reason": one.get("reason")})
+    # the lease's own end: the clock is moved past it, never a shorter lease rule
+    offset = 0.0
+    if held:
+        import datetime
+        ends = max(str(one["ends_at"]) for one in held)
+        end = datetime.datetime.strptime(ends, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=datetime.timezone.utc)
+        now = datetime.datetime.now(datetime.timezone.utc)
+        offset = max(0.0, (end - now).total_seconds()) + 2.0
+    after = [world.tick(clock_offset=offset) for _ in range(2)]
+    intents = world.rows("SELECT kind, state, COUNT(*) AS n FROM "
+                         "remote_write_intents GROUP BY kind, state")
     results = world.rows("SELECT outcome, COUNT(*) AS n FROM remote_write_results "
                          "GROUP BY outcome")
-    open_states = ("INTENDED", "WRITTEN", "OUTCOME_UNKNOWN")
+    rows = world.page_rows()
+    keys = [one.get("key") for one in rows]
     left = [one for one in intents if str(one.get("state")) in open_states]
-    reading = {"landed": landed, "kill_rc": proc.returncode, "ticks": len(ticks),
-               "tick_rcs": [one["rc"] for one in ticks], "intents": intents,
-               "results": results, "open": left,
+    reading = {"page_made_here": made, "page_comments": len(rows),
+               "page_comment_keys": keys[0:4],
+               "keys_unique": len(keys) == len(set(keys)),
+               "ticks_inside": len(inside),
+               "tick_rcs": [one["rc"] for one in inside],
+               "lease": held, "named_the_lease": named,
+               "clock_offset_s": round(offset, 1),
+               "ticks_after_the_lease": len(after),
+               "after_rcs": [one["rc"] for one in after],
+               "intents": intents, "results": results, "open": left,
                "condition": "the release file is back to its installed text"}
     if left:
         return {"ok": False, "reading": reading, "owed_by": OWED_BY["page-settle"],
                 "code": "page_intent_not_settled"}
+    if not rows:
+        return {"ok": False, "reading": reading, "owed_by": OWED_BY["page-settle"],
+                "code": "page_never_written"}
+    if len(named) < len(inside):
+        return {"ok": False, "reading": reading, "owed_by": OWED_BY["page-settle"],
+                "code": "page_settle_wait_unnamed"}
+    if not reading["keys_unique"]:
+        return {"ok": False, "reading": reading, "owed_by": OWED_BY["page-settle"],
+                "code": "page_written_twice"}
     return {"ok": True, "reading": reading, "code": None}
 
 
