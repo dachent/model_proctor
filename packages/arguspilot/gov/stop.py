@@ -350,8 +350,12 @@ def stop(host, sessions, *, observed=(), kill_started=None, wait=None,
               "notes": notes, "readback": readback, "failures": problems,
               "killed": verdicts, "quiet": not problems}
     if not report["quiet"]:
-        raise StopRefused("readback", ifc.POLICY_REFUSED,
-                          f"the stop is not quiet: {report_kept(report)}")
+        refusal = StopRefused("readback", ifc.POLICY_REFUSED,
+                              f"the stop is not quiet: {report_kept(report)}")
+        # the caller's answer says what was proven stopped and what was not:
+        # a refusal that drops the report leaves only the sentence
+        refusal.report = report
+        raise refusal
     return report
 
 

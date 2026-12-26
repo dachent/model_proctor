@@ -30,3 +30,94 @@ is not loosened. Two things were wrong around it:
 lease named in the tick; the row settled in one tick once the lease has ended)
 and the mission's state (`page_intent_not_settled`, four ticks, intent
 `WRITTEN`).
+
+## 2. stop — the operator's cancel and a hold that ends a lane
+
+**Finding.** `gov/stop.py` (GOV-4's abort-then-cancel-then-read-back) had no
+caller: the spool answered an operator's `cancel` with `request_invalid`
+("'cancel' is not one of ('init','reconcile','next') or of this governor's
+handlers []"), and a hold on the action `stop` stopped nothing.
+
+**The wiring.** `gov/upkeep.py` (new) holds the calls:
+
+- `upkeep.cancel(governor, …)` is the spool's `cancel` handler: it names the
+  lane or sprint (`scope`) or the ticket's lane, builds the tree from
+  `control.db` (children included), and ends it in `stop.stop` — abort each
+  queued prompt by id, then cancel children first, then read back. The spool's
+  answer says what was proven (`proven.quiet`, the per-session read-back, the
+  aborted ids) and what was not (`failures`).
+- `upkeep.stop_held` is the hold: a hold whose scope is the action `stop`
+  (AUT-1's register gates actions as well as lanes) ends every lane with a live
+  session, in the same call, and the tick's `hold.stop` names the results.
+- A stop that is not quiet pages once (`stop_unproven`), and the page's key
+  carries the scope and the first failure, so the same unproven stop is one
+  page and a different one is a new page.
+- `stop.stop` hands its report to its refusal (`refusal.report`), so a caller
+  keeps the evidence instead of only the sentence.
+
+**What cannot be proven here, and is said so.** A session lease records the
+governor's own process (`dispatch._bind_run`), not the host's turn processes, and
+this build records no per-turn process: the read-back proves the host's own
+answer (activity idle, no queued prompt, no active prompt), and the answer says
+`processes_recorded: []` with the reason. A stop's deadline is two seconds — a
+tick does not block its loop on one.
+
+**Red before.** `test_gov_upkeep.py`: `Cancel` (the proven cancel, and a cancel
+that names nothing refused), `Unproven` (a host that answers the cancel and does
+not honour it: `not_proven`, one page, no second page) and `Held` (a `stop`
+hold) — 4 failures on the base, the spool's own words above.
+
+## 3. the anchor — the chain head, once a day
+
+**Finding.** `core/anchor.py` (LED-1 R21/R22: read the last posted head back,
+recompute the chain, withhold on a mismatch and page) had no caller; `grep
+anchor` over `gov/` found nothing.
+
+**The wiring.** `upkeep.anchor` is the tick's daily step: with `anchor_issue` and
+`anchor_author` in the configuration it calls `anchor.post` when
+`anchor_due` says so (24 hours from the newest anchor row), takes the anchor's
+own one-tick lease through `governor.leases()`, and answers what it did. A
+withheld anchor opens one incident (`anchor:<issue>:<anchor id>`, filed under
+the lane `anchor` so the gate that an incident blocks is not the lane that
+writes the page), and the tick's own incident step pages it once — the page goes
+by the incident's id, so a second tick says nothing more. The two keys are in
+`CONFIG_OPTIONAL` and read by `upkeep`, and the join's J4 test now reads
+`upkeep.py` too.
+
+**Red before.** `test_gov_upkeep.py::Anchor` × 2: the head is posted on the
+first tick and not again the same day, and the next day's tick posts the second;
+a tracker that states a head the store does not compute (a rewritten prefix)
+makes the next post withhold, posts no comment and opens one incident, and the
+next ticks page it exactly once.
+
+## 4. usage and the five figures `doctor` reads
+
+**Finding.** `views.SOURCES` names five figures with no writer —
+`tracker_read` (`core/readiness.py`), `restriction_read`
+(`core/settings_preflight.py`), `governor_restarts` (`gov/tick.py`),
+`code_host_429` (`gov/retry.py`) and `usage` (`core/usage_log.py`) — so `doctor`
+read NOT_RECORDED for each, and `core/usage_log.py` had no caller at all.
+
+**The wiring.** `upkeep.figures` is the tick's one step:
+
+- `tracker_read` and `restriction_read`: one event each, when this tick took
+  that read (the board, and the settings verdict when the interval was due);
+  the state service publishes the newest of each as `tracker_read_at` /
+  `restriction_read_at`, which is where `views` reads them.
+- `governor_restart`: one event per governor process, with `restart` true when a
+  previous tick's instance differs; the instance is the process's own pid and
+  creation time (4.3a), and the tick record now carries it.
+- `code_host_429`: one event per turn this tick saw fail with the provider's
+  `rate_limited` class (the only 429s this build can see; the payload says so).
+- `usage`: one row per lane's finished turn — the host's numbers when it reports
+  them (`usage_log.record`), and an UNKNOWN row that says why when it does not
+  (`record_missing`), never a zero (GOV-5 R18). The host API in this build
+  reports no usage at all, so every row is UNKNOWN and `doctor` says
+  NOT_RECORDED: that is the truth, and the writer exists.
+
+**Red before.** `test_gov_upkeep.py::Figures` × 4: the two reads and the
+restart are written (and an unchanged instance is not a second restart), a turn
+the host reported nothing for is stored UNKNOWN with no numbers, a reported row
+is stored as reported, and a rate-limited turn is counted once (3 errors and 1
+failure on the base; the "reported" case exercises `usage_log` directly and is
+the guard for the branch the fixture host cannot produce).

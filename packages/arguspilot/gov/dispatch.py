@@ -559,6 +559,9 @@ def holds(governor, report, at=None):
     body = hold_eval.evaluate(governor.register(), facts_map)
     body["unreadable"] = unreadable
     body["active"] = [getattr(one, "hold_id", None) for one in active]
+    # GOV-4 through AUT-1: a hold on the action `stop` ends the lanes it covers
+    import upkeep
+    body["stop"] = upkeep.stop_held(governor, report, active, at=at)
     return body
 
 

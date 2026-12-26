@@ -75,7 +75,8 @@ CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
                    "seats", "lock", "fake_host", "fake_tracker",
                    "heartbeat_ticket", "retry", "host_ttl_seconds",
                    "backups", "backup_interval_seconds", "wal_ceiling_bytes",
-                   "wal_read_bound_seconds", "project")
+                   "wal_read_bound_seconds", "project", "anchor_issue",
+                   "anchor_author")
 ERROR_ALREADY_EXISTS = 183
 MARKER_KEYS = ("sid", "log", "trace")
 #: A marker that cannot be read is paged after this many ticks (Z1).
@@ -156,6 +157,8 @@ class TickReport:
     cap: dict = field(default_factory=dict)
     backup: dict = field(default_factory=dict)
     wal: dict = field(default_factory=dict)
+    anchor: dict = field(default_factory=dict)
+    figures: dict = field(default_factory=dict)
     dispatch: dict = field(default_factory=dict)
     sweep: dict = field(default_factory=dict)
     sessions: list = field(default_factory=list)
@@ -177,7 +180,8 @@ class TickReport:
     def as_dict(self):
         return {name: getattr(self, name) for name in
                 ("at", "tick", "adapters", "release", "schema", "env", "spool",
-                 "hold", "cap", "backup", "wal", "dispatch", "sweep",
+                 "hold", "cap", "backup", "wal", "anchor", "dispatch",
+                 "sweep", "figures",
                  "sessions", "pages", "incidents", "conditions", "drain",
                  "moved_aside", "named", "heartbeat", "asks", "elapsed_ns",
                  "refused")}
@@ -471,7 +475,7 @@ class Governor:
             seen.append(self._release_condition(comparison, report))
         else:
             report.conditions.append({"state": "clear", "code": "release_changed"})
-        report.spool = self._spool()
+        report.spool = self._spool(report)
         report.hold = self._holds(report)
         seen.extend(report.hold.pop("_conditions", []))
         report.cap = self._cap()
@@ -488,6 +492,8 @@ class Governor:
         report.wal = self._wal(report)
         if report.wal.get("entity"):
             seen.append(report.wal["entity"])
+        report.anchor = self._anchor(report)
+        report.figures = self._figures(report)
         # K1: the conditions these last stages opened are kept for this tick too
         seen.extend(report.conditions_seen)
         seen.extend(self._conditions_seen)
@@ -554,11 +560,14 @@ class Governor:
                                   "key": entry.get("key")})
         return entry.get("entity", "")
 
-    def _spool(self):
+    def _spool(self, report=None):
+        """The spool's requests; an operator's `cancel` ends in `upkeep.stop_lane`."""
+        import upkeep
         commands = state_commands.StateCommands(
             self.db, self.spool, self.state, ledger=self._store(),
             register=self.register(), leases=self.leases(),
-            writer=self.writer(), adapter=self.tracker, tracker=self.tracker)
+            writer=self.writer(), adapter=self.tracker, tracker=self.tracker,
+            handlers={"cancel": upkeep.cancel(self, report, at=self.now())})
         try:
             answers, named = commands.take()
             held = list(getattr(commands, "held", ()) or ())
@@ -569,6 +578,26 @@ class Governor:
     def _holds(self, report):
         import dispatch
         return dispatch.holds(self, report, at=report.at)
+
+    def _figures(self, report):
+        """OPS-1's five figures and GOV-5's usage, written from what the tick saw."""
+        import upkeep
+        try:
+            return upkeep.figures(self, report, at=report.at)
+        except Exception as exc:               # noqa: BLE001 - one named fault
+            return {"state": "refused", "code": getattr(exc, "code", None)
+                    or ifc.ADAPTER_UNKNOWN,
+                    "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
+
+    def _anchor(self, report):
+        """LED-1: the chain head, posted once a day (WIRE-E through upkeep)."""
+        import upkeep
+        try:
+            return upkeep.anchor(self, at=report.at, report=report)
+        except Exception as exc:               # noqa: BLE001 - one named fault
+            return {"state": "refused", "code": getattr(exc, "code", None)
+                    or ifc.ADAPTER_UNKNOWN,
+                    "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
 
     def _cap(self):
         meter = self.meter()
@@ -826,6 +855,8 @@ class Governor:
                                    "failed", "extra", "counts", "elapsed_ns",
                                    "at", "inside")},
                    "schema_version": state_schema.CONTROL_VERSION,
+                   # OPS-1's restart count: which process ran this tick
+                   "instance": (report.env or {}).get("instance"),
                    "adapters": report.adapters,
                    "spool": {key: report.spool.get(key)
                              for key in ("answers", "held")},
