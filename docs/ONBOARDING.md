@@ -13,6 +13,14 @@ Neither is written below as though it existed.
 
 ## 1. The project config
 
+Every harness command in this file is spelled as the script and its verb, because
+this build installs no `arguspilot` name of its own: the ops verbs are
+`python packages/arguspilot/ops.py <verb>`, and the rest are scripts with their
+own names.
+<!-- WIRE-B: when the one `arguspilot` name is installed, every
+     `python packages/arguspilot/ops.py <verb>` below becomes `arguspilot <verb>`,
+     and this paragraph and the test's command runner are the only other edits. -->
+
 Validate the file. Exit 0 prints the config as the harness reads it, with the
 defaults filled in; exit 2 prints one refusal — a code, the field's path, and the
 rule it broke.
@@ -152,6 +160,9 @@ it names the step that will fill it, and until that step lands the figure is
 honestly missing and cannot be watched. On this build `last_tick`, `backup`,
 `usage`, `tracker_read`, `restriction_read`, `governor_restarts` and
 `code_host_429` read `NOT_RECORDED`, so the doctor line above cannot be met yet.
+<!-- WIRE-B: when doctor records those rows and answers clean or not clean in its
+     exit code, the row above becomes "exit 0" and this paragraph keeps only the
+     five state words. -->
 
 The settings preflight reads a recorded read of the platform, not the platform:
 the file names every ref it read and what each setting says, and the command
@@ -237,6 +248,10 @@ reads `NOT_RECORDED` with the step that fills it. What the module already holds,
 and a restore will hold to: it verifies before it writes and again after, it
 refuses while a governor is running, and it refuses a backup with a non-empty
 write-ahead log beside it.
+<!-- WIRE-B: when the backup and restore verbs land, this section becomes the two
+     commands and their exit codes, the doctor row for the backup age is read
+     rather than NOT_RECORDED, and the test's backup claim (no __main__ in
+     core/backup.py) is replaced by a run of the verb. -->
 
 ### A governor that does not start
 
@@ -300,3 +315,6 @@ open rows and settles none of them. Only a lookup settles one — the same key, 
 same kind and the same content hash is landed, anything else is doubt — and the
 lookup runs in the governor, so until a governor release is installed the row
 stays open and the count is the honest answer.
+<!-- WIRE-B: when the reconcile names the rows it did not settle, replace
+     "reports the open rows and settles none of them" with that answer and drop
+     the `intents: not_given` claim from the paragraph and from test_6. -->

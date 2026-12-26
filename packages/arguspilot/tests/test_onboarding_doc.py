@@ -253,6 +253,18 @@ class OnboardingDocument(unittest.TestCase):
         self.assertNotIn("__main__", source)
         self.assertNotIn("argparse", source)
 
+    def test_the_places_a_later_step_changes_are_marked(self):
+        """One marker per change the lead's next lane makes: small, and findable."""
+        text = document()
+        markers = re.findall(r"<!--\s*WIRE-B:(.*?)-->", text, re.DOTALL)
+        self.assertEqual(len(markers), 4, markers)
+        self.assertNotIn("<!--", re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL),
+                         "every comment in the document is closed")
+        named = [" ".join(one.split()) for one in markers]
+        for keyword in ("arguspilot", "clean", "backup", "settle"):
+            self.assertTrue(any(keyword in one for one in named),
+                            "no marker names %r: %r" % (keyword, named))
+
     def test_the_example_config_validates(self):
         with tempfile.TemporaryDirectory(prefix="bvh-onboard-") as scratch:
             target = Path(scratch) / "config.json"
