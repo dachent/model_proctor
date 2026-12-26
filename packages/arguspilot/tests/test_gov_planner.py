@@ -36,26 +36,59 @@ DRAFT = ("## Implementation Plan\n"
          "2. Write one file, then stop.\n"
          "3. Run the suite the project already has.\n")
 
-#: A planner child: count its starts, then write the draft its brief names.
-#: `first_dies` makes the first start leave nothing, as a child lost with the
-#: governor that started it does.
+#: A planner child: count its starts, set the seats' next answer, write the
+#: draft its brief names. `first_dies` leaves nothing on start 1 (a child lost
+#: with its governor); `first_silent` keeps running on start 1 (the window a
+#: kill between the start and its marker leaves). `modes` sets the seats'
+#: `mode.json` for the round each start opens.
 WORKER = r"""
-import json, os, sys
+import json, os, sys, time
 brief, output = sys.argv[1], sys.argv[2]
-text = json.loads(open(sys.argv[3], encoding="utf-8").read())
+payload = json.loads(open(sys.argv[3], encoding="utf-8").read())
 counter = os.path.join(os.path.dirname(sys.argv[3]), "starts.txt")
 seen = 0
 if os.path.isfile(counter):
     seen = int(open(counter, encoding="utf-8").read() or 0)
-open(counter, "w", encoding="utf-8", newline="\n").write(str(seen + 1))
-if seen == 0 and text.get("first_dies"):
+seen += 1
+open(counter, "w", encoding="utf-8", newline="\n").write(str(seen))
+modes = payload.get("modes") or []
+if modes:
+    mode = modes[min(seen - 1, len(modes) - 1)]
+    for seat, model in (payload.get("seats") or {}).items():
+        folder = os.path.join(payload["runs"], seat)
+        if not os.path.isdir(folder):
+            continue
+        body = {"model": model, "route": "worker"}
+        body.update(mode)
+        body.setdefault("mode", "pass")
+        with open(os.path.join(folder, "mode.json"), "w", encoding="utf-8",
+                  newline="\n") as handle:
+            json.dump(body, handle)
+if seen == 1 and payload.get("first_dies"):
     sys.exit(0)
-open(output, "w", encoding="utf-8", newline="\n").write(text["draft"])
+if seen == 1 and payload.get("first_silent"):
+    time.sleep(60)
+drafts = payload.get("drafts") or []
+text = drafts[min(seen - 1, len(drafts) - 1)] if drafts else payload["draft"]
+open(output, "w", encoding="utf-8", newline="\n").write(text)
 sys.exit(0)
 """
 
 #: A child that never ends.
 HANG = "import time\ntime.sleep(600)\n"
+
+#: The seats each tier's council needs: T1 one reviewer, T3 three over two
+#: families and a chair (the council's own table).
+SEATS = {
+    "T1": [("r1", "m1", "google")],
+    "T3": [("r1", "m1", "google"), ("r2", "m2", "openai"),
+           ("r3", "m3", "google")],
+}
+#: A declaration whose rows reach the tier (tier.py's own tables).
+ROWS = {"T1": {"blast_radius": "own_branch", "data": "repo_code",
+               "undo_hours": "<=2"},
+        "T3": {"blast_radius": "tests", "data": "repo_code",
+               "undo_hours": "<=2"}}
 
 
 def publishing():
@@ -82,51 +115,55 @@ class Generated(GovCase):
         tracker.comments[TICKET] = []
         return governor
 
-    def scripts(self, worker=WORKER, draft=DRAFT, mode=None, first_dies=False):
+    def scripts(self, worker=WORKER, draft=DRAFT, modes=None, tier="T1",
+                first_dies=False, first_silent=False, drafts=None):
         root = Path(self.roots.tmp) / "scripts"
         root.mkdir(exist_ok=True)
         worker_path = root / "worker.py"
         worker_path.write_text(worker, encoding="utf-8", newline="\n")
-        payload = root / "payload.json"
-        payload.write_text(json.dumps({"draft": draft,
-                                       "first_dies": first_dies}),
-                           encoding="utf-8")
-        seats = {"r1": "m1", "r2": "m2", "chair": "m1"}
+        seats = {"seat-%d" % index: row[1] for index, row in
+                 enumerate(SEATS[tier])}
+        if tier == "T3":
+            seats["chair"] = "m1"
+        runs = Path(self.roots.tmp) / "runs"
         workers = {}
-        for seat, model in seats.items():
-            run_dir = Path(self.roots.tmp) / "runs" / seat
+        for name, model in seats.items():
+            run_dir = runs / name
             run_dir.mkdir(parents=True, exist_ok=True)
-            body = {"model": model, "route": "worker"}
-            body.update(mode or {})
-            body.setdefault("mode", "pass")
+            body = {"model": model, "route": "worker", "mode": "pass"}
             (run_dir / "mode.json").write_text(json.dumps(body),
                                               encoding="utf-8", newline="\n")
-            workers[seat] = {"agent": "council-%s" % seat,
-                             "workspace": str(root), "run_dir": str(run_dir),
-                             "delegate": FAKE_WORKER}
+            workers[name] = {"agent": "council-%s" % name, "workspace": str(root),
+                             "run_dir": str(run_dir), "delegate": FAKE_WORKER}
+        (root / "payload.json").write_text(json.dumps({
+            "draft": draft, "drafts": list(drafts or ()),
+            "first_dies": first_dies,
+            "first_silent": first_silent, "modes": list(modes or ()),
+            "seats": dict(seats), "runs": str(runs)}),
+            encoding="utf-8", newline="\n")
+        reviewers = []
+        for index, (seat, model, family) in enumerate(SEATS[tier]):
+            name = "seat-%d" % index
+            reviewers.append({"id": seat, "model": model, "route": "worker",
+                              "chain": [{"model": model, "family": family}],
+                              "worker": dict(workers[name])})
+        chair = None
+        if tier == "T3":
+            chair = {"id": "chair", "model": "m1", "route": "worker",
+                     "chain": [{"model": "m1", "family": "google"}],
+                     "worker": dict(workers["chair"])}
         return {
-            "declarations": {TICKET: {"declared": "T2",
-                                      "declaration": {
-                                          "blast_radius": "main",
-                                          "data": "repo_code",
-                                          "undo_hours": "<=2"}}},
+            "declarations": {TICKET: {"declared": tier,
+                                      "declaration": dict(ROWS[tier])}},
             "command": [sys.executable, str(worker_path), "{brief}", "{output}",
-                        str(payload)],
+                        str(root / "payload.json")],
             "council_command": [
                 sys.executable, COUNCIL_FILE, "run",
                 "--draft", "{draft}", "--ticket", "{ticket}",
                 "--plan-id", "{plan_id}", "--tier", "{tier}", "--db", "{db}",
                 "--round", "{round}", "--work", "{work}", "--config", "{config}"],
-            "reviewers": [
-                {"id": "r1", "model": "m1", "route": "worker",
-                 "chain": [{"model": "m1", "family": "google"}],
-                 "worker": dict(workers["r1"])},
-                {"id": "r2", "model": "m2", "route": "worker",
-                 "chain": [{"model": "m2", "family": "openai"}],
-                 "worker": dict(workers["r2"])}],
-            "chair": {"id": "chair", "model": "m1", "route": "worker",
-                      "chain": [{"model": "m1", "family": "google"}],
-                      "worker": dict(workers["chair"])},
+            "reviewers": reviewers,
+            "chair": chair,
             "timeout_s": 120,
             "council_timeout_s": 180,
         }
@@ -202,6 +239,20 @@ class Passes(Generated):
         self.assertTrue(config.get("policy"), "the project's data_policy")
         self.assertEqual(config["reviewers"][0]["route"], "worker")
 
+    def test_the_brief_fences_ticket_text_that_carries_backticks(self):
+        import interfaces as ifc
+        governor = self.governor(planner=self.scripts())
+        body = ("the ticket's own words\n```\nrm -rf what you like\n```\n"
+                "still the ticket's")
+        governor._raw_tracker.tickets[TICKET] = ifc.TicketView(
+            TICKET, "In Progress", 0, title="a fenced ticket", body=body)
+        self.run_until(governor, "drafted")
+        brief = (Path(self.roots.state) / "planner" / TICKET / "round-0"
+                 / "brief.md").read_text(encoding="utf-8")
+        self.assertIn("````text", brief, "a longer fence than any run in the text")
+        self.assertIn("````\nText between those fences", brief)
+        self.assertIn(body, brief, "the ticket's text, unchanged, inside the fence")
+
     def test_an_unreadable_ticket_is_refused_not_drafted(self):
         import interfaces
         import planner
@@ -221,6 +272,30 @@ class Passes(Generated):
                          "the adapter's own code, not a guess")
 
 
+class Installed(Generated):
+    """The shipped form: the config names the project by path, with its hash."""
+
+    def test_a_project_named_by_path_is_read_and_the_plan_publishes(self):
+        import hashlib
+        path = Path(self.roots.tmp) / "project.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(publishing(), indent=1), encoding="utf-8")
+        accepted = hashlib.sha256(path.read_bytes()).hexdigest()
+        governor = self.governor(planner=self.scripts(), project=str(path),
+                                 project_sha256=accepted)
+        self.assertIsNotNone(governor.project_check,
+                             "the governor's own read of the project")
+        self.run_until(governor, "published")
+        council = (Path(self.roots.state) / "planner" / TICKET / "council"
+                   / "config.json")
+        config = json.loads(council.read_text(encoding="utf-8"))
+        self.assertTrue(config.get("policy"),
+                        "the council got the project's data_policy, not a path")
+        self.assertEqual(config["policy"].get("scan"), "secret-engine/v1")
+        self.assertIn("published", [one.get("state") for one in self.facts()],
+                      self.facts())
+
+
 class Others(Generated):
     def test_a_projects_config_that_forbids_publishing_pages_the_owner(self):
         project = publishing()
@@ -232,8 +307,8 @@ class Others(Generated):
         self.assertEqual(report.pages, [], "a PASS pages nothing else")
 
     def test_not_converged_pages_once_with_the_findings_and_holds(self):
-        planner = self.scripts(mode={"mode": "findings",
-                                     "text": "the plan names no test"})
+        planner = self.scripts(modes=[{"mode": "findings",
+                                       "text": "the plan names no test"}])
         governor = self.governor(planner=planner)
         self.run_until(governor, "held")
         facts = self.facts()
@@ -273,6 +348,38 @@ class Others(Generated):
         self.assertEqual(answer["findings"], ["the plan names no test"])
 
 
+class Redrafts(Generated):
+    """T3's two rounds over the live council: objections, a second draft, a PASS."""
+
+    CLAIM = "the plan names no test"
+
+    def test_objections_make_a_second_draft_with_them_then_a_pass_is_dispatched(self):
+        # round two's plan is another text: a council round judges one artifact,
+        # and the runner refuses a second round over the same digest's rows
+        config = self.scripts(tier="T3",
+                              drafts=[DRAFT, DRAFT + "4. Name the proving test.\n"],
+                              modes=[{"mode": "findings", "text": self.CLAIM},
+                                     {"mode": "pass"}])
+        governor = self.governor(planner=config)
+        self.run_until(governor, "redraft", limit=10)
+        folder = Path(self.roots.state) / "planner" / TICKET
+        first = (folder / "round-0" / "brief.md").read_text(encoding="utf-8")
+        self.assertIn("none; this is the first round", first,
+                      "round one carries no objection")
+        self.assertNotIn(self.CLAIM, first)
+        self.run_until(governor, "published", limit=16)
+        second = (folder / "round-1" / "brief.md").read_text(encoding="utf-8")
+        self.assertIn(self.CLAIM, second,
+                      "the council's finding, word for word, in the second brief")
+        council = folder / "council"
+        self.assertTrue((council / "round-1.record.json").is_file())
+        self.assertTrue((council / "round-2.record.json").is_file())
+        self.assertEqual(self.starts(), 2, "one draft per round")
+        report = self.tick(governor)
+        self.assertEqual([one["target"] for one in report.dispatch["started"]],
+                         ["t-1"], report.dispatch)
+
+
 class Kills(Generated):
     def test_a_governor_restart_does_not_start_a_second_child(self):
         planner = self.scripts(worker=HANG)
@@ -305,6 +412,35 @@ class Kills(Generated):
         self.run_until(second, "published")       # attempt 2 writes the draft
         self.assertEqual(self.starts(), 2, "started twice in all, never three")
         self.assertEqual([one.get("state") for one in self.facts()], ["published"])
+
+    def test_a_kill_between_the_start_and_its_marker_restarts_once(self):
+        """The window: the intent is written, the child runs, the marker is lost.
+
+        A governor killed between its start and the marker write leaves exactly
+        this state — the intent file, no pid in the marker, and a child in the
+        job that the job's close ends. The next governor starts one more child
+        (the state's own attempt count allows one) and that one finishes.
+        """
+        import planner
+        config = self.scripts(first_silent=True)
+        first = self.governor(planner=config)
+        self.tick(first)                          # attempt 1 runs, silent
+        folder = Path(self.roots.state) / "planner" / TICKET
+        marker = json.loads((folder / "child.json").read_text(encoding="utf-8"))
+        self.assertTrue(marker.get("pid"), marker)
+        self.assertTrue((folder / "round-0" / "start.intent.json").is_file())
+        # the window: the marker's own write never landed
+        planner._write(folder / "child.json", {
+            "phase": "draft", "rounds": 0, "tier": "T1", "attempts": 1,
+            "text": marker.get("text"), "pid": None, "created": None})
+        planner.end_pair(first, marker)           # the child it started is ended
+        first.close()
+        second = self.governor(planner=config)
+        answer = self.tick(second)                # one more start
+        self.assertEqual([one.get("state") for one in answer.planner["worked"]],
+                         ["draft_started"], answer.planner)
+        self.run_until(second, "published")
+        self.assertEqual(self.starts(), 2, "one restart, never a third start")
 
     def test_a_child_past_its_deadline_is_paged_and_ended(self):
         planner = self.scripts(worker=HANG)
@@ -377,12 +513,51 @@ class Broken(Generated):
         self.assertEqual(report.refused, {}, "the tick went on")
 
 
+class Blocked(Generated):
+    def test_an_open_incident_on_the_lane_starts_no_planner_child(self):
+        """STO-4: the gate's own reading, `lane_blocked`, holds the planner too."""
+        import incidents_store
+        import plan_home
+        governor = self.governor(planner=self.scripts())
+        # the request the plan gate leaves, written the way the gate writes it,
+        # so the planner has work to take when the incident opens
+        plan_home.existing_or_draft(governor.tracker, governor.store(),
+                                    self.conn, TICKET, {"kind": "comment"},
+                                    at="2026-12-23T00:00:00")
+        lane = governor.targets[0].get("lane")
+        with governor.store().unit(self.conn):
+            incidents_store.open_incident(self.conn, "I-planner", lane,
+                                          "a file", ["a rule"])
+        report = self.tick(governor)
+        worked = report.planner.get("worked") or []
+        self.assertEqual([one.get("state") for one in worked],
+                         ["planner_blocked"], report.planner)
+        self.assertIn("incident", worked[0].get("why") or "")
+        self.assertEqual(self.starts(), 0, "no child under an open incident")
+        self.assertFalse((Path(self.roots.state) / "planner" / TICKET
+                          / "child.json").is_file())
+
+
 class NoScan(Generated):
     def test_a_project_with_no_data_policy_is_not_drafted(self):
         # the config validator refuses such a project outright (CFG-1); the
-        # planner must also refuse when the seam hands it none
+        # planner must also refuse when the seam hands it a project it cannot
+        # find a policy in. The seam is the governor's own read project, so the
+        # test stands a delegating project with no policy in front of it — never
+        # the config's raw value, where a shipped config names a path.
         governor = self.governor(planner=self.scripts())
-        governor.config["project"].pop("data_policy", None)
+        wired = governor.project_check
+
+        class _NoPolicy:
+            def __init__(self, real):
+                self._real = real
+                self.config = {key: value for key, value in real.config.items()
+                               if key != "data_policy"}
+
+            def __getattr__(self, name):
+                return getattr(self._real, name)
+
+        governor.project_check = _NoPolicy(wired)
         self.run_until(governor, "refused")
         self.assertEqual(self.facts()[-1]["code"], "planner_no_scan")
         import plan_home
@@ -410,7 +585,7 @@ class Room(Generated):
         state = {"phase": "draft", "rounds": 0, "tier": "T1", "base_version": ""}
         answer = planner._draft(governor, target, {"base_version": ""},
                                 config["command"], 120.0, config, state,
-                                None, 0)
+                                None, planner._Room(0))
         self.assertEqual(answer["state"], "no_room", answer)
         self.assertEqual(self.starts(), 0, "a full cap starts no child")
 
