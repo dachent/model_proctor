@@ -568,7 +568,7 @@ class N1Settle(JoinCase):
     """N1: the meter's 300 s window, and the provider counted once."""
 
     def test_a_room_for_two_is_not_refilled_by_young_starts(self):
-        ram = tick._free_ram() or 8 * 1024 ** 3
+        ram = gov_kit.ROOM["ram_bytes"]        # the kit's room, not this machine's
         peak = max(1, int(ram * 0.4))          # floor(ram / peak) is 2
         governor = self.governor(
             cap=dict(gov_kit.CAP, lane_peak_bytes=peak,
