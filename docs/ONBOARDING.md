@@ -157,8 +157,8 @@ The settings preflight reads a recorded read of the platform, not the platform:
 the file names every ref it read and what each setting says, and the command
 judges it. One mandatory setting that is absent, stated as not wanted,
 unreadable, drifted since the last accepted read, or readable with its outcome
-unshown refuses, names the setting and prints the two owner acts that could
-cover it.
+unshown refuses and names the setting; one that drifted also prints the two owner
+acts that could cover it.
 
 The governor cannot dispatch to a real project on this build: the production
 adapter family (`kimi-code`) refuses to start with `not_implemented`, naming its
@@ -187,8 +187,9 @@ what any lane can. The readiness probes above are what turns the instruction
 into a refusal on the channels they find refused; the rest you accept as "by
 instruction only" when you decide to start.
 
-Its interval is yours. Each interval an agent captures the two files the monitor
-reads, and the monitor runs no harness verb itself:
+Its interval is yours. Each interval an agent captures the two files below, and
+the monitor reads them with git, the code host and the tracker. It runs no
+harness verb itself:
 
 ```powershell
 python packages/arguspilot/ops.py doctor --state <state-root> | Out-File -Encoding utf8 <doctor-file>
@@ -197,10 +198,12 @@ python packages/arguspilot/ops.py export-evidence --state <state-root> --out <ex
 
 The export carries the status and the evidence rows with a sha256 over the whole
 file, so a reading is bound to what was produced. The status it carries states
-its own `read_at`; each reading is reported with the target and the tree, and per
-lane the session the governor has bound and the age of the last turn it saw. A
-reading older than two intervals, missing, or a session the governor could not
-read is reported to you as UNKNOWN, never as healthy.
+its own `read_at` and the snapshot it was read against. A per-lane line — the
+session the governor has bound and the age of the last turn it saw — is what the
+live sprint's monitor needs and the status does not carry yet, so read a lane's
+liveness from the code host and the tracker, and treat a lane whose last branch
+and last ticket state are both old as UNKNOWN rather than healthy. A reading
+older than two intervals, or missing, is UNKNOWN too, never healthy.
 
 What it watches, because a short smoke run cannot show it: the age of the last
 completed tick, the WAL's size, the open `OUTCOME_UNKNOWN` rows, holds and
@@ -248,7 +251,7 @@ python packages/arguspilot/gov/tick.py --config <gov-config> --once
 |---|---|---|
 | `not_implemented` | this family has no tracker or no code host yet (`kimi-code`: tracker S-PLN, code host S5) | smoke runs use `fake`; a real target waits for those steps |
 | `adapter_unknown` | the config names a family this build does not have | correct the name to `fake` or `kimi-code` |
-| `policy_refused` | a Python bytecode cache prefix is in force, so the release's bytecode would land outside the lock | clear that variable for the task and start the tick again |
+| `policy_refused` | a Python bytecode cache prefix is in force, so the release's bytecode would land outside the lock | clear `PYTHONPYCACHEPREFIX` for the task and start the tick again |
 | `schema_refused` | the store is missing, or the release manifest cannot be read | `ops.py init` for the first; `scripts/install.py --governor-release` for the second |
 
 ### A held lane
