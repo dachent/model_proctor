@@ -361,50 +361,75 @@ def _page_comment(governor, code, parts):
 
 
 def _open_asks(governor):
-    """The governor's own Done asks: dispatch's `done_ask` rows, keyed by question.
+    """The DoneGate's own asks: its row, its record hash and its comment floor.
 
-    `dispatch.ask_done` writes `ENTITY_ASK` ('done_ask') with the ticket, the PR,
-    the landed commit, the branch and the acceptance hash; that row is where the
-    facts are, not the `ask` event `filter_ask` writes. An ask is open until a
-    close for its **question id** exists.
+    `DoneGate.ask` writes one `done_ask` row per asked record, with the comment
+    it posted. That comment is the question, so the answer is read only after
+    it; `dispatch.ask_done`'s row is the lane's completion read-back and is no
+    question to the owner (the lead's OPS-B 12). An ask is open until the
+    owner's answer to **its** question exists (the answer event names the ask's
+    key) or the ticket is DONE.
     """
     conn = governor.store().connection()
-    asked, closed = {}, set()
+    asked, answered = {}, set()
+    closed = set()
     for row in conn.execute("SELECT entity_id, id, payload, at FROM events "
-                            "WHERE entity_type='done_ask' ORDER BY seq"):
+                            "WHERE entity_type='done_ask_gate' ORDER BY seq"):
         try:
             body = json.loads(row["payload"] or "{}")
         except ValueError:
             continue
         body = body if isinstance(body, dict) else {}
+        if not body.get("comment_id"):
+            continue                       # the lane's read-back, not a question
         ticket = str(body.get("ticket") or row["entity_id"] or "")
         if not ticket:
             continue
-        question = str(row["id"] or "")
+        question = str(body.get("question") or row["id"] or "")
         asked[question] = dict(body, ticket=ticket, question=question,
-                              at=row["at"])
+                              floor=str(body.get("comment_id")), at=row["at"])
     for row in conn.execute("SELECT entity_id FROM events WHERE "
                             "entity_type='answer'"):
-        closed.add(str(row["entity_id"]))
+        answered.add(str(row["entity_id"]))
+    for row in conn.execute("SELECT key, state FROM tickets"):
+        if str(row["state"] or "") == "DONE":
+            closed.add(str(row["key"]))
     out = []
     for question in sorted(asked):
-        if question in closed:
-            continue
         body = asked[question]
         ticket = body["ticket"]
+        if question in answered or ticket in closed:
+            continue
         out.append({"id": "ask:" + question, "kind": "ask", "ticket": ticket,
                     "subject": ticket, "scope": ticket,
-                    "floor": _page_comment(governor, "ask",
-                                           [("ask", question)]),
+                    "occurrence": int(body.get("occurrence") or 1),
+                    "floor": body.get("floor"),
                     "page_parts": [("ask", question)],
                     "action": "done", "options": (),
                     "evidence": {one: body.get(one) for one in
-                                 ("pr", "landed", "branch", "repo",
-                                  "acceptance_hash")},
+                                 ("record_hash", "asked_by")},
                     "question": question, "code": "ask",
-                    "record_hash": record_hash_of(governor, ticket),
+                    "record_hash": str(body.get("record_hash") or ""),
                     "channel": "tracker"})
     return out
+
+
+def _open_completions(governor):
+    """`dispatch.ask_done`'s rows: the lane's completion read-back, with its PR."""
+    conn = governor.store().connection()
+    latest = {}
+    for row in conn.execute("SELECT entity_id, payload FROM events WHERE "
+                            "entity_type='done_ask' ORDER BY seq"):
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        if not isinstance(body, dict) or body.get("comment_id"):
+            continue
+        ticket = str(body.get("ticket") or row["entity_id"] or "")
+        if ticket:
+            latest[ticket] = body
+    return latest
 
 
 def record_hash_of(governor, ticket):
@@ -431,8 +456,10 @@ def done_page(governor, ticket, record):
     Silence is stated: the ask stays open and nothing is marked done.
     """
     import closure_record
+    import closure_verdict
     import done_ask
     import item_receipts
+    import owner_rule
     ticket = str(ticket)
     if record is None:
         return ""
@@ -441,13 +468,33 @@ def done_page(governor, ticket, record):
     except Exception:                          # noqa: BLE001 - unreadable
         return ""
     try:
-        rule = closure_record.ClosureRecord(
-            governor.store(), governor.tracker, governor.register()
-        )._definitional.acceptance_text(record.verdict_id)
-    except Exception:                          # noqa: BLE001 - no rule, none
-        rule = None
+        parsed = closure_record.parse_acceptance(body)
+        answer = owner_rule.for_ticket(governor, ticket,
+                                       list(parsed.get("items") or ()))
+    except Exception:                          # noqa: BLE001 - unreadable
+        return ""
+    if answer.get("state") in ("unreadable", "ambiguous"):
+        return ""
+    rule = ""
+    if answer.get("state") == "found":
+        try:
+            rule = closure_record.ClosureRecord(
+                governor.store(), governor.tracker, governor.register()
+            ).verbatim_rule(answer["ruling_id"])[0]
+        except Exception:                      # noqa: BLE001 - no rule
+            return ""
     try:
-        fresh, _why = closure_record.is_current(record, body, None, rule=rule)
+        verdict = closure_verdict.assess(governor.store().connection(),
+                                         record.verdict_id)
+        latest = closure_verdict.latest_verdict(governor.store().connection(),
+                                                verdict.sprint)
+    except Exception:                          # noqa: BLE001 - not read
+        return ""
+    if not verdict.usable or latest is None or latest["id"] != record.verdict_id:
+        return ""
+    try:
+        fresh, _why = closure_record.is_current(record, body, verdict,
+                                                rule=rule)
     except Exception:                          # noqa: BLE001 - unreadable
         return ""
     if not fresh:
@@ -496,22 +543,43 @@ def _ask_pr(governor, ticket):
     return ""
 
 
+def _ask_text(item):
+    """What the page tells the owner: the one line, and what saying no is."""
+    import done_ask
+    ticket = item["subject"]
+    evidence = ", ".join("%s %s" % (one, item["evidence"].get(one))
+                         for one in ("pr", "landed", "branch")
+                         if item["evidence"].get(one)) or "none stated"
+    record = item.get("record_hash") or ""
+    if not record:
+        return ("May %s be marked done? The evidence: %s.\n\n"
+                "No closure record is issued for this ticket yet, so no line "
+                "would be accepted; nothing is offered until one is.\n\n"
+                "To say no, write nothing: the ask stays open."
+                % (ticket, evidence))
+    return ("May %s be marked done? The evidence: %s.\n\n"
+            "To accept, answer with exactly one line:\n%s\n\n"
+            "That line marks the ticket done. To say no, write nothing: the ask "
+            "stays open." % (ticket, evidence,
+                             done_ask.done_line(ticket, record)))
+
+
 def ask_items(governor):
     """The Done asks the governor put to the owner, one per question."""
     return _open_asks(governor)
 
 
 def pr_items(governor):
-    """The pull requests the Done asks name: the PR is its own floor."""
+    """The pull requests the lane's completion read-back names: its own floor."""
     out, seen = [], set()
-    for item in _open_asks(governor):
-        number = str((item.get("evidence") or {}).get("pr") or "")
+    for ticket, body in sorted(_open_completions(governor).items()):
+        number = str(body.get("pr") or "")
         if not number.isdigit() or number in seen:
             continue
         seen.add(number)
         out.append({"id": "pr:" + number, "kind": "pr",
-                    "ticket": item["ticket"], "subject": item["subject"],
-                    "scope": item["subject"], "number": int(number),
+                    "ticket": ticket, "subject": ticket,
+                    "scope": ticket, "number": int(number),
                     "action": "merge", "options": (), "floor": "",
                     "page_text": None, "channel": "code_host"})
     return out
@@ -670,7 +738,8 @@ def _apply(governor, act, item, comment, owner, at):
         # action id its `_spend_grant` consumes
         import done_ask
         record = str(act.value or "")
-        scope = done_ask.grant_scope(str(act.ticket), record)
+        scope = done_ask.grant_scope(str(act.ticket), record,
+                                     int(item.get("occurrence") or 1))
         action = "done:%s:%s" % (act.ticket, record[:12])
     done = {"scope": scope, "source": source, "via": item["kind"],
             "item": item["id"], "action": action}
@@ -958,9 +1027,9 @@ def stage(governor, at=None, report=None):
                 acted.append(str(comment_id))
                 read[str(comment_id)] = digest
                 changed = True
-                told = _tell(governor, item, "Recorded: %s, %s. Nothing else "
-                             "follows from one comment."
-                             % (done.get("done"), done.get("source")),
+                told = _tell(governor, item, "Recorded: %s, comment %s. "
+                             "Nothing else follows from one comment."
+                             % (done.get("done"), str(comment_id)),
                              str(comment_id), at)
                 if told.get("state") == "told":
                     answer["told"].append(told)

@@ -1064,6 +1064,7 @@ class WholeAsk(Base):
             "code block, a list mark or one other word is not an answer, and a "
             "comment of yours after it is the answer instead:",
             "DONE %s %s" % (TICKET, record.record_hash),
+            done_ask.ask_key(TICKET, record.record_hash),
         ])
         self.assertEqual(body, expected)
 

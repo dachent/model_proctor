@@ -29,15 +29,16 @@ import sys
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO = os.path.dirname(os.path.dirname(_HERE))
 _CORE = os.path.join(_REPO, "core")
-if _CORE not in sys.path:
-    sys.path.insert(0, _CORE)
+_BAR = os.path.join(os.path.dirname(_HERE), "bar")
+for _path in (_CORE, _BAR):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
 
 import clock  # noqa: E402
 import interfaces as ifc  # noqa: E402
+import pr_words  # noqa: E402
 
 INTERFACE = "LandFacts"
-#: The states a platform states for a merged pull request.
-MERGED = ("merged", "MERGED")
 
 
 def _why(exc):
@@ -119,7 +120,7 @@ def read(governor, ticket, *, at=None):
         views[(hold.hold_id, int(number))] = view
         # The platform's own state decides: a merge commit is not a merge (an
         # open pull request states a test merge), so `merge_sha` never votes.
-        merged = str(getattr(view, "state", "") or "") in MERGED
+        merged = pr_words.is_merged(getattr(view, "state", ""))
         facts.setdefault("pr_merged", {}).setdefault(repo or mine,
                                                       {})[int(number)] = merged
         if not merged:

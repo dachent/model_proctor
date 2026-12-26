@@ -98,6 +98,7 @@ for _path in (_CORE, _BAR, _PKG):
         sys.path.insert(0, _path)
 
 import interfaces as ifc  # noqa: E402
+import pr_words  # noqa: E402
 
 INTERFACE = "GovernorReceipts"
 #: The registry reads a module's controls from here; this stage is the live
@@ -323,7 +324,7 @@ def _open_pr(host, base_ref, branch):
                              % (exc.code, exc.detail or ""))
     found = [one for one in listed
              if str(getattr(one, "head_ref", "")) == branch
-             and str(getattr(one, "state", "")).lower() in ("open", "opened")]
+             and pr_words.is_open(getattr(one, "state", ""))]
     if len(found) > 1:
         return None, _reason("pr_ambiguous", branch,
                              "%d open pull requests carry it" % len(found))
@@ -477,7 +478,7 @@ def observe_lane(governor, target, at=None):
     except ifc.InterfaceRefused as exc:
         return None, _reason("pr_unreadable", pr.number, "%s: %s"
                              % (exc.code, exc.detail or ""))
-    if str(getattr(view, "state", "")).lower() not in ("open", "opened"):
+    if not pr_words.is_open(getattr(view, "state", "")):
         return None, _reason("pr_not_open", pr.number,
                              "the PR is %r" % (getattr(view, "state", ""),))
     head = str(getattr(view, "head_sha", "") or "")

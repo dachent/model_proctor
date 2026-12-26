@@ -332,13 +332,28 @@ class OwnerChannel(GovCase):
         landed_commit = "a" * 40
         verdict_id = "V-1"
 
+    @staticmethod
+    def _verdict_reads(closure_verdict, owner_rule):
+        """The record's verdict closes, the sprint's latest is it, no rule fits."""
+        class _Verdict:
+            sprint = "s2"
+            usable = True
+            codes = ()
+        closure_verdict.assess = lambda conn, verdict_id: _Verdict()
+        closure_verdict.latest_verdict = lambda conn, sprint: {"id": "V-1"}
+        owner_rule.for_ticket = lambda governor, ticket, items: {"state": "none"}
+
     def test_14_done_page_prints_text_items_and_the_one_line(self):
         import closure_record
+        import closure_verdict
         import item_receipts
+        import owner_rule
         governor = self._governor()
         saved = (closure_record.is_current, closure_record.acceptance_text,
-                 item_receipts.items_for)
+                 item_receipts.items_for, closure_verdict.assess,
+                 closure_verdict.latest_verdict, owner_rule.for_ticket)
         try:
+            self._verdict_reads(closure_verdict, owner_rule)
             closure_record.is_current = lambda *a, **k: (True, "")
             closure_record.acceptance_text = lambda body, rule=None, **k: "The words."
             item_receipts.items_for = lambda g, t, rule=None: (
@@ -350,7 +365,8 @@ class OwnerChannel(GovCase):
             page = owner_channel.done_page(governor, TICKET, self.Rec())
         finally:
             (closure_record.is_current, closure_record.acceptance_text,
-             item_receipts.items_for) = saved
+             item_receipts.items_for, closure_verdict.assess,
+             closure_verdict.latest_verdict, owner_rule.for_ticket) = saved
         self.assertIn("The words.", page)
         self.assertIn("tests/test_alpha.py::test_one", page)
         self.assertIn("receipt: R-1", page)
@@ -359,10 +375,15 @@ class OwnerChannel(GovCase):
 
     def test_16_no_page_when_the_text_moved_or_an_item_is_unproved(self):
         import closure_record
+        import closure_verdict
         import item_receipts
+        import owner_rule
         governor = self._governor()
-        saved = (closure_record.is_current, item_receipts.items_for)
+        saved = (closure_record.is_current, item_receipts.items_for,
+                 closure_verdict.assess, closure_verdict.latest_verdict,
+                 owner_rule.for_ticket)
         try:
+            self._verdict_reads(closure_verdict, owner_rule)
             import owner_channel
             closure_record.is_current = lambda *a, **k: (False, "text")
             self.assertEqual(owner_channel.done_page(governor, TICKET,
@@ -375,7 +396,9 @@ class OwnerChannel(GovCase):
             self.assertEqual(owner_channel.done_page(governor, TICKET,
                                                      self.Rec()), "")
         finally:
-            (closure_record.is_current, item_receipts.items_for) = saved
+            (closure_record.is_current, item_receipts.items_for,
+             closure_verdict.assess, closure_verdict.latest_verdict,
+             owner_rule.for_ticket) = saved
 
 
 class PortAccount(unittest.TestCase):
