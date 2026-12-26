@@ -290,6 +290,14 @@ def _state(governor, ticket, landed, at):
                 residual_options=dict(options,
                                       landed_commit=record.landed_commit))
         except done_ask.DoneRefused as exc:
+            if exc.code == done_ask.OWNER_SPOKE_AGAIN:
+                # the owner's newest word is not the line: the close is named and
+                # the owner is told once (READ7-C F1)
+                _page_owner_spoke(governor, ticket, exc, None, at)
+                return {"ticket": ticket, "state": "record_refused",
+                        "code": exc.code, "record": record.record_hash,
+                        "missing": [str(exc.detail or "")[:300]],
+                        "owed_by": "the owner's newest word"}
             if exc.code in (done_ask.RECORD_STALE, done_ask.VERDICT_NOT_USABLE):
                 # the owner's line was for a record that is no longer the one
                 # this ticket closes on: its ask is withdrawn, never closed
@@ -646,6 +654,24 @@ def _open_occurrence(governor, ticket, record_hash):
         if str(ask.get("record_hash") or "") == str(record_hash):
             return int(ask.get("occurrence") or 1)
     return None
+
+
+def _page_owner_spoke(governor, ticket, exc, report, at):
+    """One page per newest word: the owner sees why the Done did not land."""
+    page = getattr(governor, "_page", None)
+    if not callable(page):
+        return None
+    try:
+        import pages
+        digest = pages.digest_of([("ticket", str(ticket)),
+                                  ("why", str(getattr(exc, "detail", ""))[:120])])
+        return page("owner_spoke_again", digest,
+                    "The Done for %s did not land: %s. The owner's newest word "
+                    "is not the DONE line; write the line again on this ticket "
+                    "to close it." % (ticket, str(getattr(exc, "detail", ""))[:200]),
+                    report, at=at)
+    except Exception:                          # noqa: BLE001 - the page is best
+        return None
 
 
 def _completion(governor, ticket):

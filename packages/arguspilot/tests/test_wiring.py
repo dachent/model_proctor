@@ -110,7 +110,12 @@ class DoneAnswer(Base):
         rows = self.ledger.connection().execute(
             "SELECT id, payload FROM events WHERE entity_type='answer'").fetchall()
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["payload"].count(first["recorded"][0]), 1)
+        # the answer is recorded under DoneGate's own question key, which carries
+        # the ask's occurrence (the withdrawn-ask rule); the filter's own ask
+        # event is the completion read-back, not the question answered here
+        question = done_ask.ask_key("TIKE-1", record_hash)
+        self.assertIn(question, rows[0]["payload"])
+        self.assertIn('"subject":"%s"' % question, rows[0]["payload"])
         gate._answer("TIKE-1", "github:comment:17", record_hash)
         self.assertEqual(self.ledger.connection().execute(
             "SELECT COUNT(*) FROM events WHERE entity_type='answer'").fetchone()[0], 1)

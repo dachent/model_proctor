@@ -18,7 +18,7 @@ import owner_rule  # noqa: E402
 TICKET = kit.TICKET
 
 
-class Base(kit.Base):
+class ClosingBase(kit.Base):
     def row(self, report):
         rows = [one for one in (report.closing or {}).get("tickets", ())
                 if one.get("ticket") == TICKET]
@@ -34,7 +34,7 @@ class Base(kit.Base):
                 measurement_script_commit="c" * 40))
 
 
-class Waiting(Base):
+class Waiting(ClosingBase):
     def test_items_proven_and_no_rule_wait_for_the_verdict(self):
         one, numbers = kit.platform()
         self.ticket(number=numbers["step/" + kit.LANE])
@@ -54,7 +54,7 @@ class Waiting(Base):
                          report.closing)
 
 
-class Rules(Base):
+class Rules(ClosingBase):
     def test_two_owner_rulings_are_ambiguous(self):
         one, numbers = kit.platform()
         self.ticket(number=numbers["step/" + kit.LANE])

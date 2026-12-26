@@ -491,8 +491,11 @@ class Model(unittest.TestCase):
         if tracker_state != "DONE":
             return
         record = world.records.current(ticket)
+        # the grant's scope carries the ask's occurrence (the withdrawn-ask rule):
+        # the ticket's own prefix is `done:<ticket>:`
+        prefix = "%s:%s:" % (done_ask.SCOPE, ticket)
         mine = [one for scope, one in world.grants.items()
-                if scope.startswith(done_ask.grant_scope(ticket, "")[:-1])]
+                if scope.startswith(prefix)]
         self.assertTrue(mine, "the tracker is DONE with no grant of this "
                               "ticket's: %r" % (trace,))
         transitions = [one for one in world.tracker.keys.values()
