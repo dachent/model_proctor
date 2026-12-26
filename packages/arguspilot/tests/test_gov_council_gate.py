@@ -29,8 +29,13 @@ OTHER_DIGEST = "b" * 64
 
 
 class Generated(GovCase):
-    def harness_plan(self, governor, body=kit.PLAN):
-        """A harness-authored plan at the home, endorsed by the owner's own line."""
+    def harness_plan(self, governor, body=kit.PLAN, tier="T2"):
+        """A harness-authored plan at the home, endorsed by the owner's own line.
+
+        The plan was drafted by the planner lane, so the marker the planner
+        leaves (`planner.marker`) names the tier it was drafted at — that is what
+        the gate reads for its reviewer count (`planner.tier_of`, one source).
+        """
         import plan_home
         store = governor.store()
         conn = self.conn
@@ -63,6 +68,12 @@ class Generated(GovCase):
                                  locator="comment:1", version="v1",
                                  author_source="harness", cause="drafted",
                                  at="2026-12-23T00:00:00")
+        if tier:
+            import planner
+            planner._write(planner.marker(governor.config, TICKET),
+                           {"phase": "done", "rounds": 0, "tier": tier,
+                            "digest": digest, "pid": None,
+                            "created": None})
         return digest, "plan-%s" % digest[:8]
 
     def round(self, governor, plan_id, digest, *, verdict="PASS", reviewers=2,
@@ -209,6 +220,44 @@ class Passed(Generated):
         self.assertEqual(
             {row["verdict"] for row in self.conn.execute(
                 "SELECT verdict FROM plan_rounds")}, set())
+
+
+class HowMany(Generated):
+    """The count is the council's own table for the ticket's tier, not a floor."""
+
+    def test_a_tier_one_ticket_is_dispatched_on_its_one_reviewer(self):
+        governor = self.governor(project=kit.project(), page_ticket=TICKET)
+        digest, plan = self.harness_plan(governor, tier="T1")
+        self.round(governor, plan, digest, reviewers=1)
+        report = self.tick(governor)
+        self.assertEqual([one["target"] for one in report.dispatch["started"]],
+                         ["t-1"], report.dispatch)
+
+    def test_a_thin_round_at_a_higher_tier_is_refused_by_name(self):
+        governor = self.governor(project=kit.project(), page_ticket=TICKET)
+        digest, plan = self.harness_plan(governor, tier="T2")
+        self.round(governor, plan, digest, reviewers=1)
+        report = self.tick(governor)
+        self.assertEqual(self.codes(report), [("t-1", "council_too_few")],
+                         report.dispatch)
+        self.assertIn("T2 needs 2", report.dispatch["refused"][0]["detail"])
+
+    def test_an_unknown_tier_needs_the_highest_count(self):
+        governor = self.governor(project=kit.project(), page_ticket=TICKET)
+        digest, plan = self.harness_plan(governor, tier=None)   # no marker
+        self.round(governor, plan, digest, reviewers=2)
+        report = self.tick(governor)
+        self.assertEqual(self.codes(report), [("t-1", "council_too_few")],
+                         report.dispatch)
+        self.assertIn("unknown tier needs 3",
+                      report.dispatch["refused"][0]["detail"])
+        # and the highest count passes it
+        self.conn.execute("DELETE FROM plan_rounds")
+        self.conn.commit()
+        self.round(governor, plan, digest, reviewers=3, round_no=1)
+        report = self.tick(governor)
+        self.assertEqual([one["target"] for one in report.dispatch["started"]],
+                         ["t-1"], report.dispatch)
 
 
 if __name__ == "__main__":

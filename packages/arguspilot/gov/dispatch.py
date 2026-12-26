@@ -662,7 +662,7 @@ def tick(governor, report, comparison, at=None):
     # their markers are read once here, and a full cap starts nothing
     children = planner_children(governor)
     body["planner_children"] = children
-    body["room"] = _room_left(report, children)
+    body["room"] = room_left(report, children)
     if decision.paused:
         body["state"] = "paused"
         return body
@@ -905,12 +905,14 @@ PLANNER_DIR = "planner"
 CHILD_PHASES = ("draft", "council")
 
 
-def _room_left(report, children):
+def room_left(report, children):
     """The slots a start could still take, beside the live children (None: no cap).
 
     A cap that is paused or refused has no room by definition; one that names no
     capacity is not judged (None), so a governor without a cap is never blocked
-    by a term nobody set.
+    by a term nobody set. The lanes this tick already started are spent: the
+    cap's figure is the tick's own reading, taken before the first start, so a
+    second start must not read it as though nothing had started.
     """
     cap = (getattr(report, "cap", None) or {})
     if cap.get("state") == "refused":
@@ -923,7 +925,8 @@ def _room_left(report, children):
     if left is None:
         return None
     known = children if isinstance(children, list) else []
-    return int(left) - len(known)
+    started = (getattr(report, "dispatch", None) or {}).get("started") or []
+    return int(left) - len(known) - len(started)
 
 
 def planner_children(governor):
@@ -1113,7 +1116,7 @@ def _one_target(governor, target, views, active_holds, stamp, models=None,
         return verdict
     # a start is due, if the cap has room for one: a live planner or council
     # child is a lane, and the last slot it holds starts nothing here
-    room = _room_left(report, cache.get("children") if cache else None)
+    room = room_left(report, cache.get("children") if cache else None)
     if room is not None and room <= 0:
         return {"target": target.key, "state": "no_start", "lane": target.lane,
                 "code": "cap_full",

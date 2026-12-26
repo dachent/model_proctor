@@ -28,10 +28,24 @@ import ledger as ledger_module
 
 INTERFACE = "CouncilGate"
 ENTITY = "council_gate"
-MIN_REVIEWERS = 2
 #: The codes this gate answers with; each names the state of the record.
 CODES = ("council_plan_missing", "council_missing", "council_other_digest",
          "council_edited", "council_not_passed", "council_too_few")
+
+
+def _needed(tier):
+    """How many reviewers the round must name: the council's own table.
+
+    The tier is the ticket's admission tier (`planner.tier_of`, one source). A
+    ticket whose tier nobody knows needs the **highest** count: an unknown tier
+    is not a licence for a thin round. T1's one reviewer is the council's rule,
+    so the gate cannot ask for two there.
+    """
+    import council
+    counts = getattr(council, "REVIEWERS", {}) or {}
+    if isinstance(tier, str) and tier in counts:
+        return int(counts[tier])
+    return max([int(one) for one in counts.values()] or [0])
 
 
 #: The chain's answer lives on the governor, for one tick: walking it per target
@@ -169,14 +183,18 @@ def require(governor, target, digest, at=None):
         _refuse(governor, ticket, digest, "council_missing",
                 "no council round for %s at %s" % (ticket, digest[:12]), at)
     latest = max(same, key=lambda row: (int(row["round_no"]), row["id"]))
+    import planner
+    tier, _why = planner.tier_now(governor, ticket)
+    needed = _needed(tier)
     if latest["verdict"] != "PASS":
         _refuse(governor, ticket, digest, "council_not_passed",
                 "the council's latest round for %s is %r"
                 % (digest[:12], latest["verdict"]), at)
-    if int(latest["reviewer_count"]) < MIN_REVIEWERS:
+    if int(latest["reviewer_count"]) < needed:
         _refuse(governor, ticket, digest, "council_too_few",
-                "the PASS for %s names %d reviewer(s), fewer than %d"
-                % (digest[:12], int(latest["reviewer_count"]), MIN_REVIEWERS), at)
+                "the PASS for %s names %d reviewer(s), fewer than %d (%s needs %d)"
+                % (digest[:12], int(latest["reviewer_count"]), needed,
+                   tier or "an unknown tier", needed), at)
     return {"state": "passed", "digest": digest, "round": latest["id"],
             "round_no": int(latest["round_no"]),
             "reviewers": int(latest["reviewer_count"])}
