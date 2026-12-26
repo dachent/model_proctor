@@ -204,6 +204,10 @@ class RestHost:
         self._approved_head = {}
         self._accounts = {}
         self._me = ""
+        # what this host wrote under an intent key, in this process: the
+        # platform's search can lag a write, and an object written with a key
+        # the platform did not index is still the host's own
+        self._written = {}
 
     # -- one call ---------------------------------------------------------
     def _auth(self):
@@ -478,6 +482,13 @@ class GitHubHost(RestHost):
         rev = _text(rev, "create_branch", "rev")
         if not intent_key:
             _refuse("create_branch", ifc.INTENT_KEY_REQUIRED)
+        try:
+            self.read_head(name)
+        except NotThere:
+            pass
+        else:
+            _refuse("create_branch", ifc.BRANCH_EXISTS,
+                    "%r is already a branch" % (name,))
         body = self.json("POST", self._path("/git/refs"),
                          {"ref": "refs/heads/%s" % name, "sha": rev},
                          call="create_branch")
@@ -510,6 +521,9 @@ class GitHubHost(RestHost):
                             "base": _text(base_ref, "open_pr", "base_ref"),
                             "title": title or "", "body": body or ""},
                            call="open_pr")
+        self._written[intent_key] = ifc.Found(key=intent_key,
+                                            remote_id=str(answer.get("number")),
+                                            kind="pr")
         return int(answer.get("number") or 0)
 
     @staticmethod
@@ -640,6 +654,10 @@ class GitHubHost(RestHost):
         if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
             _refuse("approve", ifc.ARGUMENT_MISSING, "number")
         head = _text(expected_head, "approve", "expected_head")
+        state = self.pr_state(int(number))
+        if not (state.head_sha == head or _short_matches(state.head_sha, head)):
+            _refuse("approve", ifc.HEAD_MOVED,
+                    "the head is %s, not %s" % (state.head_sha[:12], head[:12]))
         delivery = self.post_check(head, CHECK_NAME, "success",
                                    "the bar approved %s" % intent_key,
                                    intent_key)
@@ -659,6 +677,9 @@ class GitHubHost(RestHost):
 
     def lookup_by_key(self, intent_key):
         key = _text(intent_key, "lookup_by_key", "intent_key")
+        mine = self._written.get(key)
+        if mine is not None:
+            return mine
         approval = APPROVAL_KEY.match(key)
         if approval:
             return self._approval_found(key, int(approval.group(1)),
@@ -796,15 +817,22 @@ class GitHubHost(RestHost):
         return body
 
     def read_settings(self, ref):
-        """Classic protection and the repository's rulesets, as one answer."""
+        """Classic protection and the repository's rulesets, as one answer.
+
+        A **pattern** (`release/*`) is read as the rules state it, so it is not
+        asked to be a branch; a plain ref that does not exist is
+        `ADAPTER_UNKNOWN` (`no protection at all` and `no such branch` are two
+        answers), and a ref that will not answer at all is not called absent.
+        """
         ref = _text(ref, "read_settings", "ref")
-        try:
-            self.read_head(ref)
-        except NotThere:
-            _refuse("read_settings", ifc.ADAPTER_UNKNOWN,
-                    "%r is not a branch: no settings are read" % (ref,))
-        except Exception:                          # noqa: BLE001 - unreadable
-            pass                       # a ref that will not answer is not absent
+        if "*" not in ref:
+            try:
+                self.read_head(ref)
+            except NotThere:
+                _refuse("read_settings", ifc.ADAPTER_UNKNOWN,
+                        "%r is not a branch: no settings are read" % (ref,))
+            except Exception:                      # noqa: BLE001 - unreadable
+                pass                   # a ref that will not answer is not absent
         body, unreadable = {}, False
         try:
             body = self.json("GET", self._path("/branches/%s/protection"
@@ -1062,8 +1090,16 @@ class BitbucketHost(RestHost):
     def create_branch(self, name, rev, intent_key):
         if not intent_key:
             _refuse("create_branch", ifc.INTENT_KEY_REQUIRED)
+        name = _text(name, "create_branch", "name")
+        try:
+            self.read_head(name)
+        except ifc.InterfaceRefused:
+            pass
+        else:
+            _refuse("create_branch", ifc.BRANCH_EXISTS,
+                    "%r is already a branch" % (name,))
         body = self.json("POST", "%s/refs/branches" % self.api,
-                         {"name": _text(name, "create_branch", "name"),
+                         {"name": name,
                           "target": {"hash": _text(rev, "create_branch", "rev")}},
                          call="create_branch")
         return ifc.RefWrite(name, ((body.get("target") or {}).get("hash")) or rev,
@@ -1098,6 +1134,9 @@ class BitbucketHost(RestHost):
                             "destination": {"branch": {"name": _text(base_ref, "open_pr", "base_ref")}},
                             "close_source_branch": False},
                            call="open_pr")
+        self._written[intent_key] = ifc.Found(key=intent_key,
+                                            remote_id=str(answer.get("id")),
+                                            kind="pr")
         return int(answer.get("id") or 0)
 
     @staticmethod
@@ -1242,6 +1281,9 @@ class BitbucketHost(RestHost):
 
     def lookup_by_key(self, intent_key):
         key = _text(intent_key, "lookup_by_key", "intent_key")
+        mine = self._written.get(key)
+        if mine is not None:
+            return mine
         approval = APPROVAL_KEY.match(key)
         if approval:
             return self._approval_found(key, int(approval.group(1)),
@@ -1365,14 +1407,16 @@ class BitbucketHost(RestHost):
                 if one.name == "required_checks"]
 
     def read_settings(self, ref):
+        """Bitbucket's restrictions for a ref, and for a pattern (`release/*`)."""
         ref = _text(ref, "read_settings", "ref")
-        try:
-            self.read_head(ref)
-        except NotThere:
-            _refuse("read_settings", ifc.ADAPTER_UNKNOWN,
-                    "%r is not a branch: no settings are read" % (ref,))
-        except Exception:                          # noqa: BLE001 - unreadable
-            pass                       # a ref that will not answer is not absent
+        if "*" not in ref:
+            try:
+                self.read_head(ref)
+            except NotThere:
+                _refuse("read_settings", ifc.ADAPTER_UNKNOWN,
+                        "%r is not a branch: no settings are read" % (ref,))
+            except Exception:                      # noqa: BLE001 - unreadable
+                pass                   # a ref that will not answer is not absent
         try:
             out = self._restrictions(ref)
         except ifc.InterfaceRefused as exc:

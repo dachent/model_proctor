@@ -83,10 +83,18 @@ class Github:
             return Answer(200, {"total_count": 0, "check_runs": []})
         if "/issues/%d/comments" % NUMBER in url:
             return Answer(200, [])
-        if "/search/issues" in url:
-            return Answer(200, {"items": []})
         if "/pulls/%d/reviews" % NUMBER in url:
             return Answer(200, [])
+        if url.endswith("/pulls/%d" % NUMBER) and method == "GET":
+            return Answer(200, {"number": NUMBER, "state": "open",
+                                "mergeable": True,
+                                "head": {"ref": "step/1", "sha": HEAD},
+                                "base": {"ref": "integration/s2",
+                                         "sha": OTHER},
+                                "user": {"id": 9, "login": "agent-bot"},
+                                "merge_commit_sha": None})
+        if "/search/issues" in url:
+            return Answer(200, {"items": []})
         return Answer(404)
 
 
