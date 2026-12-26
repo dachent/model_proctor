@@ -37,6 +37,8 @@ CLI:
 from __future__ import annotations
 
 import argparse
+import os
+import uuid
 import hashlib
 import json
 import random
@@ -96,9 +98,21 @@ COUNCIL_POOL_REFUSED = "council_pool_refused"
 COUNCIL_PACKET_REFUSED = "council_packet_refused"
 COUNCIL_AUTHOR_REVIEWER = "council_author_reviewer"
 COUNCIL_REPLAY_MISMATCH = "council_replay_mismatch"
+#: The run's own refusals: a route it cannot use, a provider it will not call,
+#: a key the process was not given, a policy it does not have.
+COUNCIL_ROUTE_REFUSED = "council_route_refused"
+COUNCIL_PROVIDER_REFUSED = "council_provider_refused"
+COUNCIL_KEY_MISSING = "council_key_missing"
+COUNCIL_POLICY_MISSING = "council_policy_missing"
+COUNCIL_DRAFT_REFUSED = "council_draft_refused"
+COUNCIL_TRANSPORT_FAILED = "council_transport_failed"
+
+#: The providers this runner never hard-wires and never calls by name.
+FORBIDDEN_HOSTS = ("api.anthropic.com", "api.openai.com")
 
 _LEG_FIELDS = {"model", "family"}
-_REVIEWER_FIELDS = {"id", "model", "route", "chain"}
+_REVIEWER_FIELDS = {"id", "model", "route", "chain", "endpoint", "key_env",
+                    "worker"}
 _REPLY_FIELDS = {"reviewer_id", "artifact_sha256", "verdict", "findings",
                  "contradiction_lines", "model", "route"}
 _CHAIR_FIELDS = {"summary", "dissent", "model", "route"}
@@ -219,10 +233,20 @@ def _reviewer(spec):
     if not isinstance(spec, dict):
         _refuse(COUNCIL_CASE_REFUSED, "a reviewer is an object")
     _foreign(spec, _REVIEWER_FIELDS, "reviewer", COUNCIL_CASE_REFUSED)
-    return {"id": _check_text(spec.get("id"), "reviewer.id"),
-            "model": _check_text(spec.get("model"), "reviewer.model"),
-            "route": _check_text(spec.get("route"), "reviewer.route"),
-            "chain": _legs(spec.get("chain"))}
+    out = {"id": _check_text(spec.get("id"), "reviewer.id"),
+           "model": _check_text(spec.get("model"), "reviewer.model"),
+           "route": _check_text(spec.get("route"), "reviewer.route"),
+           "chain": _legs(spec.get("chain"))}
+    # the run's own routing (never in a case document's vocabulary): an endpoint
+    # with the key's *name*, or a worker's own settings
+    if spec.get("endpoint") is not None:
+        out["endpoint"] = _check_text(spec.get("endpoint"),
+                                      "reviewer.endpoint")
+    if spec.get("key_env") is not None:
+        out["key_env"] = _check_text(spec.get("key_env"), "reviewer.key_env")
+    if spec.get("worker") is not None:
+        out["worker"] = dict(spec.get("worker"))
+    return out
 
 
 def _leg(spec, model):
@@ -529,12 +553,14 @@ def _review(reply, packet, spec, expected_lines):
             "findings": good, "refused_findings": refused}
 
 
-def _reply(call, round_no, packet, spec, expected_lines, opener):
+def _reply(call, round_no, packet, spec, expected_lines, opener, *,
+           url=None, extra_headers=None):
     body = {"call": call, "reviewer_id": spec["id"], "round_no": round_no,
             "packet": packet}
     headers = {"Content-Type": "application/json"}
+    headers.update(extra_headers or {})
     try:
-        status, raw = http_post_json(DEFAULT_URL, headers, body,
+        status, raw = http_post_json(url or DEFAULT_URL, headers, body,
                                      DEFAULT_TIMEOUT_S, opener)
     except ProviderFailure as exc:
         return "failure", {"reviewer_id": spec["id"], "code": exc.code,
@@ -563,12 +589,13 @@ def _reply(call, round_no, packet, spec, expected_lines, opener):
                         "detail": exc.detail}
 
 
-def _chair_call(packet, spec, opener):
+def _chair_call(packet, spec, opener, *, url=None, extra_headers=None):
     body = {"call": "chair", "reviewer_id": spec["id"], "round_no": 0,
             "packet": packet}
     headers = {"Content-Type": "application/json"}
+    headers.update(extra_headers or {})
     try:
-        status, raw = http_post_json(DEFAULT_URL, headers, body,
+        status, raw = http_post_json(url or DEFAULT_URL, headers, body,
                                      DEFAULT_TIMEOUT_S, opener)
     except ProviderFailure as exc:
         return None, {"code": exc.code, "detail": exc.detail}
@@ -860,89 +887,45 @@ def _expectations(document, record):
                     % (name, expected[name], actual))
 
 
-def run_case(document, opener, rows=None):
-    """One council over a recorded case. Returns the record; writes rows only
-    when `rows` is a writer (the runner's own, in production)."""
-    case = _case(document)
-    tier = case["artifact"]["tier"]
-    cap = ROUND_CAP[tier]
-    need = REVIEWERS[tier]
-    pool = case["reviewers"][:need]
-    _pool_refusal(case)
-    if tier == "T0":
-        return {"schema": "bvh.council.record/1", "case_id": case["case_id"],
-                "synthesized": case["synthesized"],
-                "artifact": dict(case["artifact"]), "rounds": [],
-                "rounds_run": 0, "calls": 0, "extra_read": None, "chair": None,
-                "open_findings": [], "earlier_findings": [], "action": "NONE",
-                "verdict": "PASS", "council": "none", "converged": True,
-                "holds_approval": False, "approval_effect": "none"}
-    if rows is not None:
-        hashes = [record["sha256"] for record in case["rounds"]]
-        hashes.append(case["final"]["sha256"])
-        preflight = getattr(rows, "preflight", None)
-        if preflight is not None:
-            preflight(hashes)
+def _one_round(case, pool, round_doc, round_no, opener):
+    """One round: a packet per reviewer, the replies, and the round's verdict.
+
+    The one copy both `run_case` (a recorded case) and `run` (a live round) use:
+    the packets, the calls and `_evaluate`, nothing of the caps or the chair.
+    """
+    results = []
     calls = 0
-    rounds = []
-    valid_total = 0
-    clean = False
-    action = "NONE"
-    last_classes = None
-    for index in range(min(cap, len(case["rounds"]))):
-        round_doc = case["rounds"][index]
-        round_no = len(rounds) + 1
-        results = []
-        for spec in pool:
-            packet = build_packet(case, spec["id"], round_no, round_doc)
-            kind, item = _reply("review", round_no, packet, spec,
-                                round_doc["expected_lines"], opener)
-            calls += 1
-            results.append((kind, item))
-        record = _evaluate(round_no, round_doc["sha256"], results, tier)
-        rounds.append(record)
-        valid_total += len(record["verdicts"])
-        if record["clean"]:
-            clean = True
-            break
-        classes = _blocker_classes(record)
-        if last_classes is not None and classes & last_classes:
-            action = "REDESIGN" if case["artifact"]["kind"] == "plan" else "ADVICE"
-            break
-        last_classes = classes or None
-    if not clean and len(rounds) < cap:
-        _refuse(COUNCIL_CASE_INCOMPLETE,
-                "the case records %d rounds; %s needs up to %d"
-                % (len(rounds), tier, cap))
+    for spec in pool:
+        packet = build_packet(case, spec["id"], round_no, round_doc)
+        kind, item = _reply("review", round_no, packet, spec,
+                            round_doc["expected_lines"], opener)
+        calls += 1
+        results.append((kind, item))
+    record = _evaluate(round_no, round_doc["sha256"], results,
+                       case["artifact"]["tier"])
+    return record, calls
+
+
+def _finish(case, *, rounds, valid_total, calls, action, extra, chair_record,
+            chair_ok, rows=None):
+    """The decisions after the rounds, and the record: one copy for both callers.
+
+    A clean round whose hash is among those read, with the chair content where
+    the tier has one and no extra read outstanding, is a PASS; any valid verdict,
+    or a clean round without those, is NOT CONVERGED; else VOID. Rows are
+    written here, for a plan artifact only, by the runner's own writer.
+    """
     final_sha = case["final"]["sha256"]
     read_hashes = {record["artifact_sha256"] for record in rounds}
-    extra = None
-    if cap and final_sha not in read_hashes and (clean or len(rounds) == cap):
-        spec = pool[0]
-        packet = build_packet(case, spec["id"], len(rounds), case["final"])
-        kind, item = _reply("extra", len(rounds), packet, spec,
-                            case["final"]["expected_lines"], opener)
-        calls += 1
-        extra = {"artifact_sha256": final_sha, "reviewer_id": spec["id"],
-                 "kind": kind, "result": item}
-    chair_record = None
-    chair_ok = True
-    if CHAIR[tier] and case["chair"] is not None:
-        packet = chair_packet(rounds, extra, final_sha)
-        chair_record, failure = _chair_call(packet, case["chair"], opener)
-        calls += 1
-        if failure is not None:
-            chair_ok = False
-            chair_record = {"reviewer_id": case["chair"]["id"],
-                            "failure": failure}
-    passed = clean and chair_ok and final_sha in read_hashes and extra is None
+    clean_round = next((record for record in rounds if record["clean"]), None)
+    passed = (clean_round is not None and chair_ok
+              and final_sha in read_hashes and extra is None)
     if passed:
         verdict = "PASS"
-    elif valid_total or clean:
+    elif valid_total or clean_round is not None:
         verdict = "NOT CONVERGED"
     else:
         verdict = "VOID"
-    clean_round = next((record for record in rounds if record["clean"]), None)
     open_findings = []
     earlier_findings = []
     seen = set()
@@ -1010,6 +993,357 @@ def run_case(document, opener, rows=None):
     if rows is not None and getattr(rows, "write_failed", None):
         out["write_failed"] = {"code": rows.write_failed}
     return out
+
+
+def run_case(document, opener, rows=None):
+    """One council over a recorded case. Returns the record; writes rows only
+    when `rows` is a writer (the runner's own, in production)."""
+    case = _case(document)
+    tier = case["artifact"]["tier"]
+    cap = ROUND_CAP[tier]
+    need = REVIEWERS[tier]
+    pool = case["reviewers"][:need]
+    _pool_refusal(case)
+    if tier == "T0":
+        return {"schema": "bvh.council.record/1", "case_id": case["case_id"],
+                "synthesized": case["synthesized"],
+                "artifact": dict(case["artifact"]), "rounds": [],
+                "rounds_run": 0, "calls": 0, "extra_read": None, "chair": None,
+                "open_findings": [], "earlier_findings": [], "action": "NONE",
+                "verdict": "PASS", "council": "none", "converged": True,
+                "holds_approval": False, "approval_effect": "none"}
+    if rows is not None:
+        hashes = [record["sha256"] for record in case["rounds"]]
+        hashes.append(case["final"]["sha256"])
+        preflight = getattr(rows, "preflight", None)
+        if preflight is not None:
+            preflight(hashes)
+    calls = 0
+    rounds = []
+    valid_total = 0
+    clean = False
+    action = "NONE"
+    last_classes = None
+    for index in range(min(cap, len(case["rounds"]))):
+        round_doc = case["rounds"][index]
+        round_no = len(rounds) + 1
+        record, one_calls = _one_round(case, pool, round_doc, round_no, opener)
+        calls += one_calls
+        rounds.append(record)
+        valid_total += len(record["verdicts"])
+        if record["clean"]:
+            clean = True
+            break
+        classes = _blocker_classes(record)
+        if last_classes is not None and classes & last_classes:
+            action = "REDESIGN" if case["artifact"]["kind"] == "plan" else "ADVICE"
+            break
+        last_classes = classes or None
+    if not clean and len(rounds) < cap:
+        _refuse(COUNCIL_CASE_INCOMPLETE,
+                "the case records %d rounds; %s needs up to %d"
+                % (len(rounds), tier, cap))
+    final_sha = case["final"]["sha256"]
+    read_hashes = {record["artifact_sha256"] for record in rounds}
+    extra = None
+    if cap and final_sha not in read_hashes and (clean or len(rounds) == cap):
+        spec = pool[0]
+        packet = build_packet(case, spec["id"], len(rounds), case["final"])
+        kind, item = _reply("extra", len(rounds), packet, spec,
+                            case["final"]["expected_lines"], opener)
+        calls += 1
+        extra = {"artifact_sha256": final_sha, "reviewer_id": spec["id"],
+                 "kind": kind, "result": item}
+    chair_record = None
+    chair_ok = True
+    if CHAIR[tier] and case["chair"] is not None:
+        packet = chair_packet(rounds, extra, final_sha)
+        chair_record, failure = _chair_call(packet, case["chair"], opener)
+        calls += 1
+        if failure is not None:
+            chair_ok = False
+            chair_record = {"reviewer_id": case["chair"]["id"],
+                            "failure": failure}
+    return _finish(case, rounds=rounds, valid_total=valid_total, calls=calls,
+                   action=action, extra=extra, chair_record=chair_record,
+                   chair_ok=chair_ok, rows=rows)
+
+
+# -- run: one live round per call, the author redrafting between them ---------
+
+def _route(spec, kind="reviewer"):
+    """The route a run may use for this reviewer: a URL with a key's name, or a
+    worker. No route, a provider this runner never calls, or a key the process
+    was not given are refused **before any call**, by name."""
+    route = spec.get("route")
+    if route not in ("url", "worker"):
+        _refuse(COUNCIL_ROUTE_REFUSED,
+                "%s %r has no route this runner can use (%r)"
+                % (kind, spec.get("id"), route))
+    if route == "url":
+        endpoint = spec.get("endpoint") or ""
+        host = ""
+        try:
+            from urllib.parse import urlparse
+            parsed = urlparse(endpoint)
+            host = (parsed.hostname or "").lower()
+            if parsed.scheme not in ("http", "https") or not host:
+                _refuse(COUNCIL_ROUTE_REFUSED,
+                        "%s %r's endpoint is not an http(s) URL with a host"
+                        % (kind, spec.get("id")))
+        except ValueError:
+            _refuse(COUNCIL_ROUTE_REFUSED,
+                    "%s %r's endpoint cannot be read" % (kind, spec.get("id")))
+        if host in FORBIDDEN_HOSTS:
+            _refuse(COUNCIL_PROVIDER_REFUSED,
+                    "%s %r names %s: this runner calls no provider host by name"
+                    % (kind, spec.get("id"), host))
+        name = spec.get("key_env") or ""
+        if not name:
+            _refuse(COUNCIL_KEY_MISSING,
+                    "%s %r names no key's environment variable" % (kind,
+                                                                   spec.get("id")))
+        if not os.environ.get(name):
+            _refuse(COUNCIL_KEY_MISSING,
+                    "%s %r's key %r is not in this process's environment"
+                    % (kind, spec.get("id"), name))
+        return {"url": endpoint, "key_env": name}
+    worker = spec.get("worker") or {}
+    for key in ("agent", "workspace", "run_dir"):
+        if not isinstance(worker.get(key), str) or not worker.get(key).strip():
+            _refuse(COUNCIL_ROUTE_REFUSED,
+                    "%s %r's worker names no %s" % (kind, spec.get("id"), key))
+    return {"worker": dict(worker)}
+
+
+def _call_route(spec, routes, body, opener=None):
+    """One call's transport: the scan on the exact bytes, then the route.
+
+    A recorded opener is a reply replayed in this process (`http_post_json`'s own
+    rule); the URL and the worker are writes that leave and are scanned first.
+    """
+    route = routes[spec["id"]]
+    policy = routes.get("policy")
+    data = json.dumps(body, sort_keys=True).encode("utf-8")
+    if opener is None:
+        import outbound_scan
+        try:
+            outbound_scan.require_allowed(
+                "write", route.get("url") or "worker:%s" % spec["id"],
+                body=data, policy=policy)
+        except outbound_scan.OutboundRefused as exc:
+            _refuse(COUNCIL_OUTBOUND_REFUSED,
+                    "the %r call is not allowed to leave: %s"
+                    % (spec["id"], exc.reason))
+    if "url" in route:
+        token = os.environ.get(route["key_env"]) or ""
+        return http_post_json(route["url"],
+                              {"Content-Type": "application/json",
+                               "Authorization": "Bearer %s" % token},
+                              body, DEFAULT_TIMEOUT_S, opener)
+    return _worker_call(route["worker"], body)
+
+
+def _worker_call(worker, body):
+    """One review through `gov.worker.launch`; the answer arrives by file.
+
+    The brief carries the packet and the path the answer is written to; the
+    launch record holds names, hashes and status, never the brief's text or a
+    credential. A worker that did not complete, or wrote no answer, is
+    `COUNCIL_TRANSPORT_FAILED`.
+    """
+    import worker as worker_module
+    import tempfile
+    folder = worker["run_dir"]
+    Path(folder).mkdir(parents=True, exist_ok=True)
+    answer = os.path.join(folder, "answer-%s.json" % uuid.uuid4().hex[:12])
+    brief = json.dumps({"call": body.get("call"),
+                        "reviewer_id": body.get("reviewer_id"),
+                        "packet": body.get("packet"),
+                        "answer_path": answer}, sort_keys=True)
+    kwargs = {"agent": worker["agent"], "workspace": worker["workspace"],
+              "run_dir": folder, "injected": {},
+              "timeout": float(worker.get("timeout") or 600.0)}
+    if worker.get("delegate"):
+        kwargs["delegate"] = worker["delegate"]
+    try:
+        record = worker_module.launch(brief, **kwargs)
+    except worker_module.WorkerRefused as exc:
+        _refuse(COUNCIL_TRANSPORT_FAILED,
+                "the worker for %r did not answer: %s"
+                % (body.get("reviewer_id"), exc.detail or exc.code))
+    if record.get("state") != "completed":
+        _refuse(COUNCIL_TRANSPORT_FAILED,
+                "the worker for %r ended %r" % (body.get("reviewer_id"),
+                                                record.get("state")))
+    if not os.path.isfile(answer):
+        _refuse(COUNCIL_TRANSPORT_FAILED,
+                "the worker for %r wrote no answer at %s"
+                % (body.get("reviewer_id"), answer))
+    return 200, Path(answer).read_bytes()
+
+
+def run(draft, ticket, plan_id, tier, db, round_no, work, config_path, *,
+        opener=None):
+    """One live council round over a draft; the author redrafts between calls.
+
+    The case is made here from the draft (hash over its lines, tier, numbered
+    lines, one planted contradiction with its expected line), the author's family
+    is excluded and two or more families are required for the tiers that ask; the
+    round is kept as files under `--work`; and the caps, the extra read, the
+    chair, REDESIGN and NOT CONVERGED are the same code `run_case` uses.
+    """
+    if tier not in REVIEWERS:
+        _refuse(COUNCIL_CASE_REFUSED, "the tier is one of %s" % list(REVIEWERS))
+    if ROUND_CAP[tier] == 0:
+        _refuse(COUNCIL_CASE_REFUSED, "%s runs no council" % tier)
+    if isinstance(round_no, bool) or not isinstance(round_no, int) or round_no < 1:
+        _refuse(COUNCIL_CASE_REFUSED, "the round is a count from 1")
+    if round_no > ROUND_CAP[tier]:
+        _refuse(COUNCIL_CASE_REFUSED,
+                "%s has %d round(s); round %d is past its cap"
+                % (tier, ROUND_CAP[tier], round_no))
+    config = _read(config_path, name="config")
+    author = config.get("author") if isinstance(config, dict) else None
+    if not isinstance(author, dict):
+        _refuse(COUNCIL_CASE_REFUSED, "the config names the author")
+    policy = config.get("policy")
+    if not isinstance(policy, dict) or not policy:
+        _refuse(COUNCIL_POLICY_MISSING,
+                "the config names no data_policy: no council call is made "
+                "without one")
+    reviewers = config.get("reviewers")
+    if not isinstance(reviewers, list) or not reviewers:
+        _refuse(COUNCIL_CASE_REFUSED, "the config names its reviewers")
+    specs = [_reviewer(one) for one in reviewers]
+    chair = _reviewer(config["chair"]) if config.get("chair") else None
+    routes = {}
+    for spec in specs + ([chair] if chair else []):
+        routes[spec["id"]] = _route(spec)
+    routes["policy"] = policy
+    text = _read(draft, kind="text", name="draft")
+    lines = [line for line in str(text).splitlines() if line.strip()]
+    if not lines:
+        _refuse(COUNCIL_DRAFT_REFUSED, "the draft carries no line of text")
+    folder = Path(work)
+    folder.mkdir(parents=True, exist_ok=True)
+    round_file = folder / ("round-%d.txt" % round_no)
+    if round_file.exists() and round_file.read_text(encoding="utf-8") != text:
+        _refuse(COUNCIL_DRAFT_REFUSED,
+                "%s already holds another text for round %d: the author's "
+                "redraft is a new round" % (round_file, round_no))
+    round_file.write_text(text, encoding="utf-8", newline="\n")
+    line = (sum(ord(ch) for ch in lines[0]) % len(lines)) + 1
+    statement = "It is not the case that %s" % lines[line - 1].rstrip(".")
+    document = {
+        "schema": "bvh.council.case/1",
+        "case_id": "%s:%s:%d" % (ticket, plan_id, round_no),
+        "synthesized": False,
+        "seed": round_no,
+        "artifact": {"kind": "plan", "tier": tier,
+                     "sha256": hash_text(lines)},
+        "author": {"id": _check_text(author.get("id"), "author.id"),
+                   "family": _check_text(author.get("family"),
+                                         "author.family")},
+        "reviewers": specs,
+        "chair": chair,
+        "text_lines": lines,
+        "contradiction": {"id": "planted-1", "line": line,
+                          "statement": statement},
+        "rounds": [{"text_lines": lines, "replies": {}}],
+        "final_text_lines": lines,
+    }
+    case = _case(document)
+    _pool_refusal(case)
+    rows = None
+    if db:
+        ledger, conn, rows = _open_rows(db, ticket)
+        plan = conn.execute("SELECT ticket_key, digest FROM plans WHERE id=?",
+                            (plan_id,)).fetchone()
+        if plan is None:
+            _refuse(COUNCIL_PLAN_MISSING, "no plan %r" % (plan_id,))
+        if plan["ticket_key"] != ticket:
+            _refuse(COUNCIL_PLAN_MISSING,
+                    "plan %r belongs to ticket %r, not %r"
+                    % (plan_id, plan["ticket_key"], ticket))
+        if str(plan["digest"]) != case["artifact"]["sha256"]:
+            _refuse(COUNCIL_PLAN_MISSING,
+                    "the draft %s is not plan %r's digest %s"
+                    % (case["artifact"]["sha256"][:12], plan_id,
+                       str(plan["digest"])[:12]))
+        rows.preflight([case["final"]["sha256"]])
+    action = "CONTINUE"
+    classes = _blocker_classes(record)
+    previous = folder / ("round-%d.classes.json" % (round_no - 1))
+    if previous.is_file() and classes:
+        last = set(json.loads(previous.read_text(encoding="utf-8")) or ())
+        if last & classes:
+            action = "REDESIGN"
+    (folder / ("round-%d.classes.json" % round_no)).write_text(
+        json.dumps(sorted(classes)), encoding="utf-8", newline="\n")
+    at_cap = round_no >= ROUND_CAP[tier]
+    chair_record = None
+    chair_ok = True
+    if (record["clean"] or action == "REDESIGN" or at_cap) and \
+            CHAIR[tier] and case["chair"] is not None:
+        packet = chair_packet([record], None, case["final"]["sha256"])
+        chair_record, failure = _chair_call(packet, case["chair"],
+                                            _RunOpener(opener, specs, routes))
+        calls += 1
+        if failure is not None:
+            chair_ok = False
+            chair_record = {"reviewer_id": case["chair"]["id"],
+                            "failure": failure}
+    if record["clean"] or action == "REDESIGN" or at_cap:
+        out = _finish(case, rounds=[record], valid_total=len(record["verdicts"]),
+                      calls=calls, action=action if action != "CONTINUE" else
+                      "NONE", extra=None, chair_record=chair_record,
+                      chair_ok=chair_ok, rows=rows)
+    else:
+        out = {"schema": "bvh.council.record/1", "case_id": case["case_id"],
+               "synthesized": False, "artifact": dict(case["artifact"]),
+               "rounds": [record], "rounds_run": 1, "calls": calls,
+               "extra_read": None, "chair": None, "open_findings":
+               [{"id": one["id"], "line": one.get("line"),
+                 "text": str(one.get("claim"))[:200]}
+                for item in record["verdicts"] for one in item["findings"]],
+               "earlier_findings": [], "action": "CONTINUE",
+               "verdict": "IN PROGRESS", "converged": False,
+               "holds_approval": False, "approval_effect": "none",
+               "final_artifact_sha256": case["final"]["sha256"]}
+    out["round_file"] = str(round_file)
+    out["open_findings"] = [{"id": one["id"],
+                             "line": one.get("line"),
+                             "text": str(one.get("claim"))[:200]}
+                            for one in out["open_findings"]]
+    record_file = folder / ("round-%d.record.json" % round_no)
+    record_file.write_text(json.dumps(out, sort_keys=True), encoding="utf-8",
+                           newline="\n")
+    out["record_file"] = str(record_file)
+    return out
+
+
+class _RunOpener:
+    """The run's transport: one call goes to that reviewer's own route.
+
+    `http_post_json` builds a request; this opener reads the call's reviewer from
+    the body and asks `_call_route` for the answer, so the scan happens on the
+    exact bytes and the key never leaves the process.
+    """
+
+    def __init__(self, opener, specs, routes):
+        self.recorded = opener
+        self.specs = {spec["id"]: spec for spec in specs}
+        self.routes = routes
+
+    def open(self, request, timeout=None):
+        body = json.loads(request.data.decode("utf-8"))
+        spec = self.specs.get(body.get("reviewer_id"))
+        if spec is None:
+            raise urllib.error.URLError("no reviewer %r"
+                                        % (body.get("reviewer_id"),))
+        status, raw = _call_route(spec, self.routes, body, self.recorded)
+        return _RecordedReply(status, raw)
 
 
 def check_reply(case, reply, reviewer_id):
@@ -1263,8 +1597,25 @@ def main(argv=None) -> int:
     fuzz = sub.add_parser("fuzz")
     fuzz.add_argument("--seed", type=int, required=True)
     fuzz.add_argument("--count", type=int, required=True)
+    run_parser = sub.add_parser("run", help="one live council round over a draft")
+    run_parser.add_argument("--draft", required=True)
+    run_parser.add_argument("--ticket", required=True)
+    run_parser.add_argument("--plan-id", required=True)
+    run_parser.add_argument("--tier", required=True)
+    run_parser.add_argument("--db", default=None)
+    run_parser.add_argument("--round", dest="round_no", type=int, required=True)
+    run_parser.add_argument("--work", required=True)
+    run_parser.add_argument("--config", required=True)
     args = parser.parse_args(argv)
     try:
+        if args.command == "run":
+            record = run(args.draft, args.ticket, args.plan_id, args.tier,
+                         args.db, args.round_no, args.work, args.config)
+            _print({"verdict": record.get("verdict"),
+                    "action": record.get("action"),
+                    "open_findings": record.get("open_findings") or [],
+                    "record": record})
+            return 0 if record.get("verdict") in ("PASS",) else 1
         if args.command == "check":
             case = _case(_read(args.case, name="case"))
             reply = _read(args.reply, name="reply")
