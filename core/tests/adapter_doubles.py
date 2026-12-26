@@ -548,8 +548,13 @@ class StrictTracker:
             return ifc.Delivery("read_back", key=intent_key,
                                 remote_id=spent.remote_id, read_back=body)
         self._comment += 1
-        comment = ifc.Comment("c-%d" % self._comment, "author", "2026-12-22T"
-                              "00:00:00", body=body, key=intent_key)
+        # the author the platform states for a comment it received: a test sets
+        # `author` to answer what the real service answers, and nothing in the
+        # product reads a declared name instead
+        comment = ifc.Comment("c-%d" % self._comment,
+                              str(getattr(self, "author", "author")),
+                              "2026-12-22T00:00:00", body=body,
+                              key=intent_key)
         self.comments.setdefault(key, []).append(comment)
         self.keys[intent_key] = ifc.Found(intent_key, comment.comment_id,
                                           "comment")

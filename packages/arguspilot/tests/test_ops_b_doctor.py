@@ -112,8 +112,8 @@ class CleanStore(GovCase):
                                  anchor_author="acct-owner",
                                  backup_interval_seconds=1, project=project)
         # the platform double states the account the governor writes as
-        governor._raw_tracker.principal = "svc-agent"
-        governor._raw_code_host.principal = "svc-agent"
+        # the platform states the author of what the governor writes
+        governor._raw_tracker.author = "svc-agent"
         return governor
 
     def _started(self, report):
@@ -159,6 +159,17 @@ class CleanStore(GovCase):
         sid = self._started(first)
         self.assertIsNotNone(sid, first.dispatch)
         self._one_turn(governor, sid)
+        self.tick(governor)
+        # one hold the governor pages: its own comment states its account, so
+        # the doctor's `owner_account` row is a reading and not `unknown`
+        import grant_register
+        import ledger as ledger_module
+        import interfaces as ifc
+        register = grant_register.AuthorityRegister(
+            ledger_module.Ledger(conn=self.conn))
+        register.place_hold("ticket:" + TICKET, "waits on a test that is not green",
+                            "jira:comment:900",
+                            [ifc.HoldPredicate("at_green", at_id="AT-999")])
         self.tick(governor)
         ops.probes(str(self.roots.state), roots={
             "state": str(self.roots.state), "custody": str(self.roots.custody),
