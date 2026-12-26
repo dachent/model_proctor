@@ -351,16 +351,16 @@ def landed(conn, repo, base_ref):
 
 
 def record_landed(ledger, conn, repo, base_ref, *, head, tree, digest, verdict,
-                  complete, at=None):
+                  complete, run="", at=None):
     """One event when the base's observation changed; the newest row is the state."""
     entity = _entity(repo, base_ref)
     last = landed(conn, repo, base_ref)
     now = {"head": str(head), "tree": str(tree or ""), "runs": str(digest),
            "verdict": str(verdict or ""), "complete": bool(complete),
-           "at": clock.now(at)}
+           "run": str(run or ""), "at": clock.now(at)}
     if last is not None and all(last.get(key) == now[key]
                                 for key in ("head", "tree", "runs", "verdict",
-                                            "complete")):
+                                            "complete", "run")):
         return None
     revision = ledger.current_revision(conn, BASE_ENTITY, entity)
     event = ifc.Event(event_id="%s:%d" % (entity, revision + 1),
@@ -564,7 +564,7 @@ def stage(governor, report=None, at=None):
         entry["state"] = "observed"
         record_landed(ledger, conn, target.repo, target.base_ref, head=head,
                       tree=tree, digest=digest, verdict=status, complete=complete,
-                      at=at)
+                      run=run_id, at=at)
     return body
 
 

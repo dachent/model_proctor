@@ -507,6 +507,9 @@ class Governor:
         report.receipts = receipts_module.stage(self, report, at=report.at)
         import at_receipts as at_receipts_module
         report.at_receipts = at_receipts_module.stage(self, report, at=report.at)
+        import item_receipts as item_receipts_module
+        report.item_receipts = item_receipts_module.stage(self, report,
+                                                          at=report.at)
         report.bar = self._bar(report)
         report.sweep = self._sweep()
         report.sessions = self._sessions(report)
