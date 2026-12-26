@@ -468,25 +468,42 @@ def parse(manifest_body, prepush_body=None, source=PATH,
 
 
 def read(host, base_ref, call="read"):
-    """The inventory at a base ref: read from the base, never from the PR tree."""
+    """The inventory at a base ref: read from the base, never from the PR tree.
+
+    A **stated 404** (`NotThere`, both dialects: `not_found = True`) is the one
+    answer that means "no such file at the base", and a missing manifest is
+    `inventory_missing` at the caller. Every other failure — a 5xx, a transport
+    error, bytes that are not the file — is the inventory being **unreadable**,
+    with its own code and detail: a host that could not answer has not said the
+    manifest is absent, and a bar that read it as absent would hold a head green
+    on a list it never saw. `PREPUSH_PATH` splits the same way: a 404 there is a
+    project with no pre-push facts (an empty map), anything else is refused.
+    """
     if not isinstance(base_ref, str) or not base_ref.strip():
         raise InventoryRefused(call, ifc.ARGUMENT_MISSING,
                                "no base ref: the inventory is read from one")
     try:
         manifest = host.read_blob(base_ref, PATH)
     except ifc.InterfaceRefused as exc:
-        if exc.code in (ifc.ADAPTER_UNKNOWN, ifc.KEY_LOOKUP_MISSING,
-                        ifc.BRANCH_MISSING):
+        if getattr(exc, "not_found", False):
             raise InventoryRefused(call, ifc.ADAPTER_UNKNOWN,
-                                   "no %s at %s: %s"
-                                   % (PATH, base_ref, exc.code)) from exc
-        raise
+                                   "no %s at %s: the platform states 404"
+                                   % (PATH, base_ref)) from exc
+        raise InventoryRefused(call, "inventory_unreadable",
+                               "%s at %s could not be read: %s: %s"
+                               % (PATH, base_ref, exc.code,
+                                  exc.detail or "")) from exc
     if not manifest:
         raise InventoryRefused(call, ifc.ADAPTER_UNKNOWN,
                                "%s at %s is empty" % (PATH, base_ref))
     try:
         prepush = host.read_blob(base_ref, PREPUSH_PATH)
-    except ifc.InterfaceRefused:
+    except ifc.InterfaceRefused as exc:
+        if not getattr(exc, "not_found", False):
+            raise InventoryRefused(
+                call, "inventory_unreadable",
+                "%s at %s could not be read: %s: %s"
+                % (PREPUSH_PATH, base_ref, exc.code, exc.detail or "")) from exc
         prepush = None
     bodies, unread = {}, []
     for workflow, paths in (mapping(prepush)[0] or {}).items():

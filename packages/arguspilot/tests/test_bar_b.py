@@ -547,5 +547,245 @@ class Scope(Base):
         self.assertNotIn("scope", one)
 
 
+class Missing(Base):
+    """n19: a stated 404 is "no manifest at base"; anything else is unreadable."""
+
+    def host(self, *, fails, absent=()):
+        import hosts
+        host = PipelineHost([real.Pr(1, HEAD)], {HEAD: (a_green_run(),)},
+                            settings={"integration/s2": SPRINT_SETTINGS,
+                                      "main": MAIN_SETTINGS})
+        host.trees[HEAD] = "tree-head"
+        host.changed = ("docs/ONBOARDING.md",)
+        inner = host.read_blob
+
+        def read_blob(rev, path):
+            rel = str(path).replace("\\", "/")
+            if rel in absent:
+                raise hosts.NotThere("read_blob", "%s: the platform states 404"
+                                     % rel)
+            if rel == fails:
+                raise ifc.InterfaceRefused("CodeHost", "read_blob",
+                                           ifc.ADAPTER_UNKNOWN,
+                                           "the host answered 503")
+            return inner(rev, path)
+
+        host.read_blob = read_blob
+        return host
+
+    def codes(self, host):
+        self.bed.receipt("tree-head")
+        one = self.answer(self.tick(host))
+        return one["codes"]
+
+    def test_a_stated_404_at_the_manifest_is_inventory_missing(self):
+        self.assertIn("inventory_missing",
+                      self.codes(self.host(fails=None,
+                                           absent=("docs/ab/manifest.json",))))
+
+    def test_a_5xx_at_the_manifest_is_inventory_unreadable(self):
+        codes = self.codes(self.host(fails="docs/ab/manifest.json"))
+        self.assertIn("inventory_unreadable", codes)
+        self.assertNotIn("inventory_missing", codes)
+
+    def test_a_5xx_at_the_prepush_file_is_the_same_split(self):
+        codes = self.codes(self.host(fails=".bvh/prepush.json"))
+        self.assertIn("inventory_unreadable", codes)
+        self.assertNotIn("inventory_missing", codes)
+
+    def test_a_stated_404_at_the_prepush_file_is_absence_not_a_failed_read(self):
+        # the workflow-to-file map lives in that file, so a project without it
+        # has no readable job list either way; the split is the reason carried:
+        # the 5xx names the host's failure, the 404 names the absent map.
+        import inventory
+
+        absent = inventory.read(
+            self.host(fails=None, absent=(".bvh/prepush.json",)),
+            "integration/s2")
+        self.assertTrue(absent.problems)
+        self.assertEqual({one.code for one in absent.problems},
+                         {"inventory_unreadable"})
+        self.assertTrue(any("no file stands for it" in one.detail
+                            for one in absent.problems),
+                        [one.detail for one in absent.problems])
+        with self.assertRaises(inventory.InventoryRefused) as caught:
+            inventory.read(self.host(fails=".bvh/prepush.json"),
+                           "integration/s2")
+        self.assertEqual(caught.exception.code, "inventory_unreadable")
+        self.assertIn("503", str(caught.exception))
+
+
+class Trees(Base):
+    """n19: a host that states no tree (Bitbucket) over a real checkout."""
+
+    def setUp(self):
+        super().setUp()
+        import subprocess
+        self.repo = self.bed.roots.tmp / "checkout"
+        self.repo.mkdir()
+
+        def git(*args):
+            done = subprocess.run(
+                ["git", "-C", str(self.repo), "-c", "user.email=t@example.invalid",
+                 "-c", "user.name=t", "-c", "core.autocrlf=false", *args],
+                capture_output=True, text=True, timeout=120)
+            if done.returncode != 0:
+                raise AssertionError("fixture: git %s: %s" % (args, done.stderr))
+            return done.stdout.strip()
+
+        git("init", "-q")
+        (self.repo / "notes.md").write_text("base\n", encoding="utf-8",
+                                           newline="\n")
+        git("add", "-A")
+        git("commit", "-qm", "base")
+        self.base_sha = git("rev-parse", "HEAD")
+        self.base_tree = git("rev-parse", "HEAD^{tree}")
+        (self.repo / "notes.md").write_text("the change\n", encoding="utf-8",
+                                           newline="\n")
+        git("add", "-A")
+        git("commit", "-qm", "the change")
+        self.head_sha = git("rev-parse", "HEAD")
+        self.head_tree = git("rev-parse", "HEAD^{tree}")
+
+    def state(self):
+        import platform_double
+        state = platform_double.platform()
+        state.branches[platform_double.BASE_BRANCH] = self.base_sha
+        state.branches["step/1"] = self.head_sha
+        state.commits[self.base_sha] = {"tree": "tree-base", "message": "base",
+                                        "parents": []}
+        state.commits[self.head_sha] = {"tree": "tree-head",
+                                        "message": "the change\nTier: T1\n"
+                                                   "Data: repo_code\nUndo: <=2\n",
+                                        "parents": [self.base_sha]}
+        pipeline = {".bvh/prepush.json": "blob-prepush",
+                    "docs/ab/manifest.json": "blob-manifest",
+                    ".github/workflows/ci.yml": "blob-ci",
+                    ".github/workflows/pinned-check.yml": "blob-pinned"}
+        state.trees["tree-base"] = dict({"notes.md": "blob-base"}, **pipeline)
+        state.trees["tree-head"] = dict({"notes.md": "blob-head"}, **pipeline)
+        state.blobs["blob-base"] = b"base\n"
+        state.blobs["blob-head"] = b"the change\n"
+        for blob, rel in (("blob-prepush", ".bvh/prepush.json"),
+                          ("blob-manifest", "docs/ab/manifest.json"),
+                          ("blob-ci", ".github/workflows/ci.yml"),
+                          ("blob-pinned", ".github/workflows/pinned-check.yml")):
+            state.blobs[blob] = repo_bytes(rel)
+        state.add_pr("step/1", platform_double.BASE_BRANCH, "a change", "")
+        state.runs[platform_double.RUN_ONE]["sha"] = self.head_sha
+        state.runs[platform_double.RUN_ONE]["jobs"] = [
+            {"name": "suites", "conclusion": "success"},
+            {"name": "pinned", "conclusion": "success"}]
+        state.runs.pop(platform_double.RUN_TWO, None)
+        return state
+
+    def hook(self, state, *, checkout=True, admission=False):
+        import bar_hook
+        import hosts
+        import platform_double
+        import suite
+        base = "main" if admission else platform_double.BASE_BRANCH
+        host = hosts.build("bitbucket", self.transport(state),
+                           platform_double.REPO,
+                           principal="acc-gov", owner="owner-acct")
+        body = {"bases": [base], "refs": [base], "db": str(self.bed.roots.db),
+                "expected": {base: {"required_checks": "present"}},
+                "accounts": {"agent": ["agent-bot"], "owner": ["owner-acct"],
+                             "governor": ["acc-gov"]},
+                "account": "acc-gov", "settle": 30, "sprint": "s2"}
+        if checkout:
+            body["repo_checkout"] = str(self.repo)
+        return bar_hook.build({"bar": body}, host=host, conn=self.bed.conn,
+                              writer=suite.Writer(), ledger=self.bed.conn,
+                              page=self.page, posted=self.posted,
+                              state_root=str(self.bed.roots.state))
+
+    def transport(self, state):
+        """The Bitbucket double, plus the platform's own 'approvals to merge'.
+
+        The bar's rule count is `required_approvals`, which Bitbucket states as a
+        `require_approvals_to_merge` restriction; the double states the
+        default-reviewer one instead, so the test's platform answers both — the
+        rule's number is the platform's own statement, not a bar default.
+        """
+        import json as json_module
+        import platform_double
+        inner = platform_double.bitbucket(state)
+
+        def answer(method, url, headers, payload=b""):
+            reply = inner(method, url, headers, payload)
+            if method == "GET" and "/branch-restrictions" in url                     and reply.status == 200:
+                rows = list(json_module.loads(reply.body))
+                tail = url.partition("/branch-restrictions/")[2]
+                ref = tail.split("?")[0]
+                rows.append({"kind": "require_approvals_to_merge",
+                             "pattern": ref, "branch_match_kind": "exact",
+                             "value": 1})
+                return platform_double.Answer(200, rows)
+            return reply
+
+        return answer
+
+    def test_a_train_pr_is_approved_over_the_checkout(self):
+        state = self.state()
+        self.bed.receipt(self.head_tree)
+        one = self.answer(self.hook(state).tick())
+        self.assertTrue(one["approved"], one)
+        self.assertEqual(one["attempt"]["state"], "approved")
+
+    def admission(self, state):
+        state.branches["main"] = self.base_sha
+        number = next(iter(state.prs))
+        state.prs[number]["base_ref"] = "main"
+        state.prs[number]["base"] = self.base_sha
+        state.prs[number]["head_ref"] = "integration/s2"
+        self.verdict(state)
+        return number
+
+    def test_an_admission_reads_its_tree_from_the_checkout(self):
+        # the head's tree is git's own object: the read names no unread tree,
+        # and no tree rule refuses. The one refusal left is the platform's own
+        # state — Bitbucket states no merge result for an open pull request, so
+        # the merge-result half of the admission is `merge_pending`, named.
+        state = self.state()
+        self.bed.receipt(self.head_tree)
+        self.admission(state)
+        one = self.answer(self.hook(state, admission=True).tick())
+        self.assertNotIn("tree_unread", one["codes"], one)
+        self.assertNotIn("tree_not_tested", one["codes"], one)
+        self.assertEqual(one["codes"], ["merge_pending"], one)
+        self.assertEqual(one["admission"]["tested_tree"], self.head_tree)
+
+    def verdict(self, state):
+        for run, arm in (("A-1", "A"), ("A-2", "A"), ("B-1", "B")):
+            self.bed.conn.execute(
+                "INSERT INTO ab_runs(id, arm, sprint, attempt_no, tree_sha, "
+                "manifest_hash, status) VALUES(?,?,?,?,?,?,?)",
+                (run, arm, "s2", 1 if run != "A-2" else 2,
+                 self.base_tree if arm == "A" else self.head_tree,
+                 "m" * 64, "complete"))
+        self.bed.conn.execute(
+            "INSERT INTO ab_verdicts(id, sprint, a_run, a_repeat_run, b_run, "
+            "a_tree_sha, b_tree_sha, attempt_no, verdict, planted_checked, "
+            "compared_paths, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("V-1", "s2", "A-1", "A-2", "B-1", self.base_tree, self.head_tree, 1,
+             "PASS", 1, json.dumps([]), "2026-12-24T10:00:00Z"))
+        self.bed.conn.commit()
+
+    def test_without_a_checkout_the_admission_is_refused_by_name(self):
+        state = self.state()
+        self.bed.receipt(self.head_tree)
+        state.branches["main"] = self.base_sha
+        number = next(iter(state.prs))
+        state.prs[number]["base_ref"] = "main"
+        state.prs[number]["base"] = self.base_sha
+        state.prs[number]["head_ref"] = "integration/s2"
+        self.verdict(state)
+        one = self.answer(self.hook(state, checkout=False, admission=True).tick())
+        self.assertFalse(one["approved"], one)
+        self.assertIn("tree_not_tested", one["codes"], one)
+        self.assertIn("repo_checkout", json.dumps(one), one)
+
+
 if __name__ == "__main__":
     unittest.main()

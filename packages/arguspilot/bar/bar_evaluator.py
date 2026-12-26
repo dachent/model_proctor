@@ -225,8 +225,12 @@ def evaluate(read, cfg=None):
 
     # -- the required-job inventory and the run of this head --------------
     stock = cfg.get("inventory")
-    for one in inventory_module.reasons(stock):
+    given_problems = tuple(cfg.get("inventory_problems") or ())
+    for one in given_problems:
         log.add(one.code, one.subject, one.detail)
+    if not given_problems:
+        for one in inventory_module.reasons(stock):
+            log.add(one.code, one.subject, one.detail)
     required = stock.names() if stock is not None else ()
     run = read.run
     ambiguous = any(one.code == "run_ambiguous" for one in log.reasons)

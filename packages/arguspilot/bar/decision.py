@@ -210,19 +210,33 @@ def read_all(host, number, stores=None, *, cfg=None):
     """Read every input once: the read, the bar cfg, what could not be read."""
     stores = stores if isinstance(stores, Stores) else Stores(**(stores or {}))
     cfg = dict(cfg or {})
-    read = evidence.read(host, number, checkout=(cfg or {}).get("checkout"))
+    # MRG-3: a PR into `main` is judged by the tree test, so its trees are read
+    # (the host's, or git's from the checkout); a step PR into a sprint branch is
+    # judged by the compare, and a host that states no tree there is not asked
+    want = ("head", "base", "merge") if stores.expected_contains else ()
+    read = evidence.read(host, number, trees=want,
+                         checkout=(cfg or {}).get("checkout"))
     pr = getattr(read, "pr", None)
     unread = []
 
     stock = None
+    inventory_problems = ()
     if pr is not None:
         try:
             stock = inventory_module.read(host, pr.base_ref)
+        except inventory_module.InventoryRefused as exc:
+            if getattr(exc, "code", None) == "inventory_unreadable":
+                # the host could not answer: unreadable, never "none required"
+                inventory_problems = (refusal.make(
+                    "inventory_unreadable", inventory_module.PATH,
+                    getattr(exc, "detail", "") or str(exc)),)
+            unread.append("inventory: %s" % (getattr(exc, "code", None)
+                                             or type(exc).__name__))
         except Exception as exc:                   # noqa: BLE001
             unread.append("inventory: %s" % (getattr(exc, "code", None)
                                              or type(exc).__name__))
 
-    bar = {"inventory": stock}
+    bar = {"inventory": stock, "inventory_problems": inventory_problems}
     if pr is not None:
         diff, why = _call(stores.diff, pr.base_sha, pr.head_sha)
         if diff is not None:
