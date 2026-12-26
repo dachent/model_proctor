@@ -555,6 +555,11 @@ class JoinCase(GovCase):
             key = "N-%d" % index
             governor._raw_tracker.tickets[key] = ifc.TicketView(
                 key, "In Progress", 0, title=key, body="the acceptance text")
+        # WIRE-A: a queued ticket is dispatched only on a published plan; the
+        # kit's own seeding is what records it (PLN-3), as the plan step would
+        self.seed_plans(governor, self.roots.config(
+            targets=[{"tracker_ticket": "N-%d" % index}
+                     for index in range(1, count + 1)]))
 
     @staticmethod
     def _plus(stamp, seconds):

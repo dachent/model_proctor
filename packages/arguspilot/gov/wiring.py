@@ -86,10 +86,16 @@ class Project(object):
         A read that refuses is a board that could not be read: BLOCKED with
         `read_fault`, which starts nothing — a board nobody read is not a board
         with work to start.
+
+        The board is read over the project's selection **and** the tickets this
+        governor has targets for: a target document is the operator saying
+        "this ticket is mine to work", and a lane whose ticket the board never
+        read would otherwise start on a guess.
         """
         import readiness as readiness_module
         try:
-            read = readiness_module.scan(self.governor.tracker, self.config)
+            config = self.selection_config()
+            read = readiness_module.scan(self.governor.tracker, config)
         except ifc.InterfaceRefused as exc:
             answer = {"schema": readiness_module.SCHEMA, "status": "BLOCKED",
                       "reason": readiness_module.READ_FAULT,
@@ -101,6 +107,23 @@ class Project(object):
             read, ledger_states=self._ledger_states(read)).as_dict()
         self._record(answer, None, at)
         return answer
+
+    def selection_config(self):
+        """The project config, selected for its own keys and its targets' tickets."""
+        base = list(self.config["selection"].get("keys") or ())
+        extra = []
+        for document in self.governor.targets or ():
+            key = document.get("tracker_ticket") if isinstance(
+                document, dict) else None
+            if isinstance(key, str) and key and key not in base \
+                    and key not in extra:
+                extra.append(key)
+        if not extra:
+            return self.config
+        import project_config
+        document = _plain(self.config)
+        document["selection"] = {"keys": base + extra}
+        return project_config.validate(document)
 
     def _ledger_states(self, read):
         """Our ledger's state for the blockers the board names; a failed read refuses."""
@@ -321,6 +344,16 @@ def store_clock(governor, at=None):
     """The one clock `gov/` formats times with (B1)."""
     import clock
     return clock.now(at if at is not None else governor.now())
+
+
+def _plain(value):
+    """A validated config as plain data (the frozen values are read-only)."""
+    from collections.abc import Mapping
+    if isinstance(value, Mapping):
+        return {key: _plain(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
+    return value
 
 
 def settings_clock(governor, at=None):

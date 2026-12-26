@@ -319,16 +319,19 @@ class GovCase(unittest.TestCase):
             return None
         store = ledger_module.Ledger(conn=conn)
         tracker = governor._raw_tracker
+        if not hasattr(tracker, "plans"):
+            return None
+        keys = [one.get("tracker_ticket") for one in
+                (config.get("targets") or ()) if isinstance(one, dict)]
+        planless = (tracker.contract_seed().get("planless_key")
+                    if hasattr(tracker, "contract_seed") else None)
+        keys += [key for key in sorted(getattr(tracker, "tickets", {}) or {})
+                 if key != planless]
         seen = set()
-        for document in config.get("targets") or ():
-            if not isinstance(document, dict):
-                continue
-            ticket = document.get("tracker_ticket")
-            if not isinstance(ticket, str) or ticket in seen:
+        for ticket in keys:
+            if not isinstance(ticket, str) or not ticket or ticket in seen:
                 continue
             seen.add(ticket)
-            if not hasattr(tracker, "plans"):
-                continue
             tracker.plans[ticket] = ifc.PlanView(KIT_PLAN["locator"],
                                                  KIT_PLAN["digest"],
                                                  KIT_PLAN["version"])
