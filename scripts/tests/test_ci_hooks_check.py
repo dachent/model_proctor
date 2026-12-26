@@ -34,6 +34,12 @@ class Repeat(unittest.TestCase):
         self.assertEqual(answer["answers"]["empty"]["code"], "hook_empty",
                          answer["answers"]["empty"])
 
+    def test_a_hook_that_refuses_nothing_makes_the_repeat_fail(self):
+        """The seed: the repeat refuses when its own check does."""
+        answer = ci_hooks_check.run(None, "#!/bin/sh\nexit 0\n")
+        self.assertFalse(answer["ok"], answer)
+        self.assertEqual(answer["code"], "hook_did_not_refuse", answer)
+
     def test_the_ci_workflow_runs_it(self):
         workflow = (_REPO / ".github" / "workflows" / "ci.yml").read_text(
             encoding="utf-8")

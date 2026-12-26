@@ -23,6 +23,8 @@ from pathlib import Path
 _HERE = Path(__file__).resolve().parent
 _REPO = _HERE.parent
 HOOKS_CHECK = _REPO / "core" / "hooks_check.py"
+#: The control this module carries (docs/controls/registry names it).
+CONTROLS = ("ctl-4-ci-repeat-of-the-hooks-check",)
 
 #: The hook a scratch repository gets: refuse a file carrying the seeded token.
 GOOD_HOOK = """#!/bin/sh
@@ -65,8 +67,13 @@ def _scratch(folder, hook_text):
     return repo
 
 
-def run(folder=None):
-    """The two answers one CI run needs: a good hook passes, an empty one is refused."""
+def run(folder=None, good_hook=None):
+    """The two answers one CI run needs: a good hook passes, an empty one is refused.
+
+    `good_hook` is the hook the scratch repository gets first (the built-in one
+    by default): a seed hands one that accepts the seeded file, and the answer is
+    `hook_did_not_refuse` — the repeat refuses when its own check does.
+    """
     module = _module()
     here = Path(tempfile.mkdtemp(prefix="ctl4-ci-", dir=folder))
     try:
@@ -74,7 +81,7 @@ def run(folder=None):
         seeded.write_text("SEEDED token here\n", encoding="utf-8", newline="")
         clean = here / "clean.txt"
         clean.write_text("nothing to see\n", encoding="utf-8", newline="")
-        good_repo = _scratch(here / "good", GOOD_HOOK)
+        good_repo = _scratch(here / "good", good_hook or GOOD_HOOK)
         empty_repo = _scratch(here / "empty", EMPTY_HOOK)
         answers = {}
         try:
@@ -93,7 +100,13 @@ def run(folder=None):
                                 "detail": exc.detail}
         good_ok = answers["good"]["ok"] is True
         empty_refused = answers["empty"]["ok"] is False
-        return {"schema": "bvh.ci.hooks/1", "ok": good_ok and empty_refused,
+        code = None
+        if not good_ok:
+            code = answers["good"]["code"] or "hook_did_not_refuse"
+        elif not empty_refused:
+            code = "empty_hook_accepted"
+        return {"schema": "bvh.ci.hooks/1",
+                "ok": good_ok and empty_refused, "code": code,
                 "good_hook_passes": good_ok,
                 "empty_hook_refused": empty_refused, "answers": answers}
     finally:
@@ -102,12 +115,24 @@ def run(folder=None):
 
 def main(argv=None):
     folder = None
+    hook_file = None
     args = list(sys.argv[1:] if argv is None else argv)
     for index, one in enumerate(args):
         if one == "--in" and index + 1 < len(args):
             folder = args[index + 1]
+        if one == "--hook-file" and index + 1 < len(args):
+            hook_file = args[index + 1]
+    hook_text = None
+    if hook_file:
+        try:
+            hook_text = Path(hook_file).read_text(encoding="utf-8")
+        except OSError as exc:
+            print(json.dumps({"ok": False, "code": "hook_unreadable",
+                              "detail": "%s: %s" % (type(exc).__name__, exc)},
+                             indent=2, sort_keys=True))
+            return 1
     try:
-        answer = run(folder)
+        answer = run(folder, hook_text)
     except Exception as exc:                     # noqa: BLE001 - one named refusal
         print(json.dumps({"ok": False, "code": getattr(exc, "code", None)
                           or type(exc).__name__, "detail": str(exc)[:400]},
