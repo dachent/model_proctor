@@ -39,7 +39,9 @@ per-lane session age (4.10). Readings used: `lanes/s1/judge/a.md` (AUT-2),
 ## What is not built, named
 
 - A **relay** may start reversible work inside an already ruled scope (AUT-2 R23);
-  relays are recorded and approve nothing, and the start half is not built.
+  relays are recorded and approve nothing. The start half is **not built and
+  waits**: it is a decision in `gov/dispatch.py`, and `record_relay` refuses a
+  relay as an approval by design.
 - The channel reads **PR comments** only where the host opened a `pr_open` intent
   the governor can see; no test drives that leg through the tick.
 - An ask's answer is bound to the **ask's ticket**, not to one of its listed

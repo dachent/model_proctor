@@ -287,5 +287,43 @@ class OwnerChannel(GovCase):
         self.assertEqual(self._state().state, "released")
 
 
+    def _ask(self, subject=TICKET, question="q-1"):
+        """One ask through the product's own recorder (what `ask_done` calls)."""
+        import ask as ask_module
+        import ledger as ledger_module
+        ask_module.record_ask({"connection": self.conn,
+                               "ledger": ledger_module.Ledger(conn=self.conn)},
+                              [{"id": question, "subject": subject,
+                                "kind": "authority", "action": "done",
+                                "options": ["approve", "leave"],
+                                "text": "May %s be marked done?" % subject}],
+                              ask_id=question)
+
+    def test_14_ask_page_line_grant_through_real_ticks(self):
+        governor = self._governor()
+        self._ask()
+        self.tick(governor)                       # the page goes out
+        pages = [one for one in governor._raw_tracker.comments.get(TICKET, [])
+                 if "bvh:page:ask:" in (getattr(one, "body", "") or "")]
+        self.assertEqual(len(pages), 1, [one.comment_id for one in
+                                         governor._raw_tracker.comments.get(TICKET, [])])
+        self.assertIn("DONE " + TICKET, pages[0].body)
+        self._answer(governor, "SCOPE " + TICKET + ": tests/")
+        self.tick(governor)                       # the owner's line is read
+        acts = self._acts(governor)
+        self.assertEqual([one["done"] for one in acts], ["grant"], acts)
+        self.assertEqual(acts[0]["scope"], TICKET)
+        self.assertEqual(acts[0]["action"], "done")
+        register = self._register()
+        live = register.require_grant(TICKET)
+        self.assertIsNotNone(live)
+        self.assertTrue(live.expires_at, live)
+        self.assertTrue(acts[0]["source"].startswith("jira:comment:"), acts)
+        # and the ask is answered once
+        answers = [row[0] for row in self.conn.execute(
+            "SELECT entity_id FROM events WHERE entity_type='answer'")]
+        self.assertEqual(answers, [TICKET])
+
+
 if __name__ == "__main__":
     unittest.main()
