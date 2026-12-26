@@ -1059,6 +1059,26 @@ def _one_target(governor, target, views, active_holds, stamp, models=None,
         return {"target": target.key, "state": "no_start", "lane": target.lane,
                 "detail": "the ticket is %s, so nothing starts and nothing "
                           "wakes (W6)" % state}
+    # STO-4/R11: an open incident keeps its lane blocked until the owner closes
+    # it — before a start and before a wake, with the gate's own word. The page
+    # is the incident's own (one, from the tick's incident step), never a second.
+    try:
+        import outbound_gate
+        blocked = outbound_gate.lane_refusal(conn, target.lane,
+                                             op="decide", target=target.key)
+    except Exception as exc:                   # noqa: BLE001 - unreadable is blocked
+        blocked = {"code": outbound_gate.LANE_BLOCKED,
+                   "detail": "the incident reading failed: %s: %s"
+                             % (type(exc).__name__, str(exc)[:200])}
+    if isinstance(blocked, dict):
+        return {"target": target.key, "state": "refused",
+                "lane": target.lane, "code": blocked["code"],
+                "detail": blocked["detail"]}
+    if blocked is not None:
+        return {"target": target.key, "state": "refused",
+                "lane": target.lane, "code": blocked.code,
+                "incident_ids": list(getattr(blocked, "incident_ids", ()) or ()),
+                "detail": str(blocked)}
     verdict = preflight_verdict(conn, target.key)
     if verdict is not None and verdict.get("verdict") not in (None, "passed"):
         return {"target": target.key, "state": "refused",

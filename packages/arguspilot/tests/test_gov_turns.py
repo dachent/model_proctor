@@ -134,40 +134,104 @@ class Quiet(Base):
                          "a lane whose ticket is BLOCKED was prompted: %s"
                          % ([one.get("prompt_id") for one in asked],))
 
-    def test_an_open_incident_does_not_stop_the_wake_in_this_build(self):
-        """A finding, asserted so it cannot be forgotten.
-
-        The dispatch asks no incident: outbound_gate.lane_blocked refuses the
-        governor's own gated writes (a page), and the host prompt is not one of
-        them; _one_target reads no incident either. With an incident open the
-        turned turn's answer is still asked for (the wake is queued), and the
-        close changes nothing about it: one answer for that turn. (The lead's
-        review expected the incident to be asked first; it is not, anywhere in
-        the dispatch. Reported in WIRE-G2.md.)
-        """
+    def test_an_incident_blocks_the_wake_and_its_close_lets_it_through_once(self):
+        """STO-4/R11: the lane stays blocked while the incident is open."""
         import incidents_store
         governor, sid = self.started(self.governor())
         with governor.store().unit(self.conn):
             incidents_store.open_incident(self.conn, "I-quiet", LANE,
                                           "a file", ["a rule"])
         first = self.question_turn(governor, sid)
-        asked = [one for one in first.dispatch.get("woken") or ()
-                 if str(one.get("reason_id") or "").startswith(
-                     "question:")]
-        self.assertEqual(len(asked), 1,
-                         "the answer was not asked for with an incident open: "
-                         "%s" % (first.dispatch.get("woken"),))
+        refused = [one for one in first.dispatch.get("refused") or ()
+                   if one.get("code") == "lane_blocked"]
+        self.assertTrue(refused, "the wake was not refused: %s"
+                        % (first.dispatch.get("refused"),))
+        self.assertFalse([one for one in first.dispatch.get("woken") or ()
+                          if str(one.get("reason_id") or "")
+                          .startswith("question:")],
+                         "the answer went out behind an open incident")
         with governor.store().unit(self.conn):
             self.conn.execute(
                 "UPDATE incidents SET status='closed', closed_at=?, "
                 "close_record=?, close_source_id=? WHERE id='I-quiet'",
                 (governor.now(), "closed by the owner", "owner:comment:1"))
-        again = self.tick(governor)
-        twice = [one for one in again.dispatch.get("woken") or ()
+        after = self.tick(governor)
+        woken = [one for one in after.dispatch.get("woken") or ()
                  if str(one.get("reason_id") or "").startswith("question:")]
-        self.assertEqual(twice, [],
-                         "the same turn was answered a second time: %s"
-                         % (twice,))
+        self.assertEqual(len(woken), 1,
+                         "the queued answer did not go out once after the "
+                         "close: %s" % (after.dispatch.get("woken"),))
+        third = self.tick(governor)
+        again = [one for one in third.dispatch.get("woken") or ()
+                 if str(one.get("reason_id") or "").startswith("question:")]
+        self.assertEqual(again, [],
+                         "the same answer went out twice: %s" % (again,))
+
+    def test_an_incident_blocks_a_start_and_its_close_lets_it_through(self):
+        import incidents_store
+        governor = self.governor()
+        with governor.store().unit(self.conn):
+            incidents_store.open_incident(self.conn, "I-start", LANE,
+                                          "a file", ["a rule"])
+        report = self.tick(governor)
+        self.assertEqual(report.dispatch.get("started"), [],
+                         "a lane started behind an open incident: %s"
+                         % (report.dispatch,))
+        self.assertTrue([one for one in report.dispatch.get("refused") or ()
+                         if one.get("code") == "lane_blocked"],
+                        report.dispatch.get("refused"))
+        with governor.store().unit(self.conn):
+            self.conn.execute(
+                "UPDATE incidents SET status='closed', closed_at=?, "
+                "close_record=?, close_source_id=? WHERE id='I-start'",
+                (governor.now(), "closed by the owner", "owner:comment:1"))
+        after = self.tick(governor)
+        self.assertTrue(after.dispatch.get("started"),
+                        "the lane did not start once the incident closed: %s"
+                        % (after.dispatch,))
+
+    def test_another_lane_is_not_blocked_by_the_incident(self):
+        import incidents_store
+        governor = self.governor()
+        other = dict(gov_kit.TARGET)
+        other.update(key="t-2", lane="s7a/lane-b", tracker_ticket="PROJ-2",
+                     selection={"keys": ["PROJ-2"]})
+        governor._raw_tracker.tickets["PROJ-2"] = ifc.TicketView(
+            "PROJ-2", "In Progress", 0)
+        body = self.roots.config(targets=list(governor.targets) + [other])
+        import tick as tick_module
+        governor.close()
+        governor = tick_module.Governor(body)
+        self.addCleanup(governor.close)
+        with governor.store().unit(self.conn):
+            incidents_store.open_incident(self.conn, "I-one", LANE,
+                                          "a file", ["a rule"])
+        report = self.tick(governor)
+        mine = [one for one in report.dispatch.get("refused") or ()
+                if one.get("code") == "lane_blocked"]
+        self.assertEqual([one.get("lane") for one in mine], [LANE],
+                         "the incident blocked more than its lane: %s"
+                         % (report.dispatch.get("refused"),))
+
+    def test_an_unreadable_incident_store_blocks_and_names_it(self):
+        import outbound_gate
+        governor, sid = self.started(self.governor())
+        real = outbound_gate.store.open_incidents
+
+        def cannot_read(conn, lane=None):
+            raise ifc.InterfaceRefused("Incidents", "open_incidents",
+                                       ifc.SCHEMA_REFUSED, "the store is not there")
+
+        outbound_gate.store.open_incidents = cannot_read
+        try:
+            report = self.tick(governor)
+        finally:
+            outbound_gate.store.open_incidents = real
+        refused = [one for one in report.dispatch.get("refused") or ()
+                   if one.get("code") == "lane_blocked"]
+        self.assertTrue(refused, "an unreadable store did not block: %s"
+                        % (report.dispatch,))
+        self.assertIn("not there", json.dumps(refused), refused)
 
 
 class TheLimit(Base):
