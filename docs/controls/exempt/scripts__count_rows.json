@@ -1,0 +1,5 @@
+{
+  "schema": "bvh.controls.exempt/1",
+  "module": "scripts/count_rows.py",
+  "reason": "the reference count script PUB-1a registers (the corpus's own answer); it is a project's script, not a control of this repository, and the control is packages/arguspilot/counts.py judging a corpus through its CLI (s10-count-corpus-unfit, pub-1a-count-corpus-missing)"
+}

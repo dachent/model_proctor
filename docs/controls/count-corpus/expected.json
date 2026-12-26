@@ -1,0 +1,11 @@
+{
+  "schema": "bvh.counts.expected/1",
+  "classes": ["unit", "integration"],
+  "rows": 8,
+  "per_class": {"unit": 2, "integration": 1},
+  "total": 3,
+  "duplicate": 2,
+  "contrary": 1,
+  "unclassifiable": 2,
+  "note": "the known answer for rows.jsonl: one duplicate id (c2), one contrary id (c4: pass and fail), one row of an undeclared class (c5) and one row that is not a row. Every row is accounted once, and rows == duplicate + contrary + unclassifiable + total. The rows carry the same marks: two marked duplicate, one contrary, two unclassifiable."
+}
