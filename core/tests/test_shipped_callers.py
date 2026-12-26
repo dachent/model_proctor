@@ -74,7 +74,7 @@ PATH_CALLERS = (
      'pin_record = _core_module("skill_pins").seed('),
     # PLN-2's planner starts the council against the shipped file itself
     ("packages/arguspilot/gov/planner.py", "packages/arguspilot/council.py",
-     'str(Path(council.__file__)), "run",'),
+     'council = Path(__file__).resolve().parents[1] / "council.py"'),
 )
 NAMED = {
     "packages/arguspilot/run_lease.py": (

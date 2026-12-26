@@ -45,7 +45,8 @@ for _path in (_CORE, _PKG):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
-import interfaces as ifc  # noqa: E402
+import interfaces as ifc
+import pr_words  # noqa: E402
 
 INTERFACE = "CodeHost"
 #: The controls this module is the live implementation of (CTL-1).
@@ -107,6 +108,10 @@ class NotThere(ifc.InterfaceRefused):
 
     def __init__(self, call, detail=""):
         super().__init__(INTERFACE, call, ifc.ADAPTER_UNKNOWN, detail)
+        #: The platform stated the absence (a 404), not a failed read. The code
+        #: is the contract's ADAPTER_UNKNOWN; this is the fact a reader needs to
+        #: tell "no such file" from "the host could not answer".
+        self.not_found = True
 
 
 class NotImplementedRefusal(ifc.InterfaceRefused):
@@ -133,6 +138,19 @@ class Account(NamedTuple):
 
     id: str
     login: str = ""
+
+
+class MergedPr(NamedTuple):
+    """A merged pull request the host states, with the times a ticket needs.
+
+    `view` is the host's own `pr_state`; `merged_at` is what the listing states
+    (a host that states none leaves it empty), so a caller can refuse a merge
+    older than the ticket it would close.
+    """
+
+    number: int
+    view: object
+    merged_at: str = ""
 
     def as_dict(self):
         return {"id": self.id, "login": self.login}
@@ -226,6 +244,11 @@ def _classic_owner_only(body, owner):
     if not users:
         return "none"
     return "owner" if owner and set(users) == {owner} else "others"
+
+
+def _merged(number, view, merged_at):
+    return MergedPr(number=int(number), view=view,
+                    merged_at=str(merged_at or ""))
 
 
 def _branch(ref):
@@ -896,6 +919,46 @@ class GitHubHost(RestHost):
         return [self.pr_state(int(one["number"])) for one in listed
                 if isinstance(one, dict) and one.get("number")]
 
+    def list_merged_prs(self, base_ref, head_ref):
+        """Every merged pull request **from this head branch into this base**.
+
+        `list_prs` answers the open ones only, so a PR merged before a tick saw
+        it is invisible there. GitHub's own filter is
+        `state=closed&head=<owner>:<branch>&base=<base>`; every page is read, and
+        each candidate is read back through `pr_state` so its merge commit and
+        its times are the host's, not the list's.
+        """
+        base_ref = _text(base_ref, "list_merged_prs", "base_ref")
+        head_ref = _text(head_ref, "list_merged_prs", "head_ref")
+        owner = self.repo.split("/")[0] if "/" in self.repo else ""
+        query = ("head=%s&base=%s" % (quote("%s:%s" % (owner, head_ref)),
+                                       _branch(base_ref))
+                 if owner else
+                 "head=%s&base=%s" % (quote(head_ref), _branch(base_ref)))
+        listed = self.pages(self._path("/pulls?state=closed&%s&per_page=100"
+                                       % query), call="list_merged_prs")
+        out = []
+        for one in listed:
+            number = one.get("number") if isinstance(one, dict) else None
+            if isinstance(number, bool) or not isinstance(number, int):
+                continue
+            view = self.pr_state(number)
+            if (pr_words.is_merged(view.state) and view.head_ref == head_ref
+                    and view.base_ref == base_ref):
+                out.append(_merged(number, view, one.get("merged_at")))
+        return tuple(out)
+
+    def commit_of(self, rev):
+        """The **full** commit a short sha names, as the host states it."""
+        rev = _text(rev, "commit_of", "rev")
+        body = self.json("GET", self._path("/git/commits/%s" % quote(rev)),
+                         call="commit_of")
+        sha = str(body.get("sha") or "")
+        if not re.fullmatch(r"[0-9a-f]{40}", sha):
+            _refuse("commit_of", ifc.ADAPTER_UNKNOWN,
+                    "the host states no full commit for %r" % (rev,))
+        return sha
+
     def read_pr_comments(self, number):
         if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
             _refuse("read_pr_comments", ifc.ARGUMENT_MISSING, "number")
@@ -1282,6 +1345,62 @@ class BitbucketHost(RestHost):
                          call="pr_text")
         return (str(body.get("title") or ""),
                 str((body.get("description") or "")))
+
+    def list_merged_prs(self, base_ref, head_ref):
+        """Every merged pull request from this head branch into this base (Bitbucket).
+
+        Bitbucket's own filter is a `q` on the source branch, the destination
+        branch and `state="MERGED"`; every page is read, and each candidate is
+        read back through `pr_state`. Bitbucket states no merge time, so the
+        listing's `updated_on` (which is at or after the merge) is what travels:
+        it can only prove a merge is **older** than a ticket, never younger.
+        """
+        base_ref = _text(base_ref, "list_merged_prs", "base_ref")
+        head_ref = _text(head_ref, "list_merged_prs", "head_ref")
+        query = ('source.branch.name="%s" AND destination.branch.name="%s" '
+                 'AND state="MERGED"' % (head_ref, base_ref))
+        listed = self.pages("%s/pullrequests?q=%s&pagelen=50"
+                            % (self.api, quote(query)), call="list_merged_prs")
+        out = []
+        for one in listed:
+            number = one.get("id") if isinstance(one, dict) else None
+            if isinstance(number, bool) or not isinstance(number, int):
+                continue
+            view = self.pr_state(number)
+            if (pr_words.is_merged(view.state) and view.head_ref == head_ref
+                    and view.base_ref == base_ref):
+                out.append(_merged(number, view,
+                                   self._merge_time(view)))
+        return tuple(out)
+
+    def _merge_time(self, view):
+        """The landed commit's own date, which is the merge's exact time.
+
+        Bitbucket states no merge time on the pull request; its `updated_on` is
+        the last comment's and makes an old PR look young. The commit resource
+        states `date`, and the merge commit is the one that landed — or, for a
+        fast-forward that states no merge commit, the pull request's own head,
+        which is the commit the base took. A squash names neither, and the
+        answer is no time at all rather than another PR's `updated_on`.
+        """
+        rev = (str(getattr(view, "merge_sha", "") or "")
+               or str(getattr(view, "head_sha", "") or ""))
+        if not rev:
+            return ""
+        body = self.json("GET", "%s/commit/%s" % (self.api, quote(rev)),
+                         call="_merge_time")
+        return str(body.get("date") or "")
+
+    def commit_of(self, rev):
+        """The **full** commit a short hash names, as Bitbucket states it."""
+        rev = _text(rev, "commit_of", "rev")
+        body = self.json("GET", "%s/commit/%s" % (self.api, quote(rev)),
+                         call="commit_of")
+        sha = str(body.get("hash") or "")
+        if not re.fullmatch(r"[0-9a-f]{40}", sha):
+            _refuse("commit_of", ifc.ADAPTER_UNKNOWN,
+                    "the host states no full commit for %r" % (rev,))
+        return sha
 
     def create_branch(self, name, rev, intent_key):
         if not intent_key:

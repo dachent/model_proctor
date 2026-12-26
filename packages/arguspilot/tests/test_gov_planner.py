@@ -12,6 +12,7 @@ one blind reviewer: the rows are the runner's own, as in a live round.
 """
 import json
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -169,8 +170,14 @@ class Generated(GovCase):
         }
 
     def run_until(self, governor, state, limit=8):
-        """The tick whose work reached `state` (a page is read on that tick, not after)."""
-        for _index in range(limit):
+        """The tick whose work reached `state` (a page is read on that tick, not after).
+
+        `limit` ticks at least; on a slow machine more of them pass while a child
+        is still running, so the wait ends by time, not by the count alone.
+        """
+        end, ticks = time.monotonic() + 120, 0
+        while ticks < limit or time.monotonic() < end:
+            ticks += 1
             report = self.tick(governor)
             if any(one.get("state") == state
                    for one in report.planner.get("worked") or ()):
@@ -402,6 +409,9 @@ class Kills(Generated):
         self.tick(first)                          # attempt 1: leaves nothing
         folder = Path(self.roots.state) / "planner" / TICKET
         marker = json.loads((folder / "child.json").read_text(encoding="utf-8"))
+        until = time.monotonic() + 60             # its exit is not the start's instant
+        while planner.alive(first, marker) and time.monotonic() < until:
+            time.sleep(0.1)
         self.assertEqual(planner.alive(first, marker), False)
         first.close()                             # the governor that started it ends
         planner._reaped(first, marker)            # and its dead child is collected

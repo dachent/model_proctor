@@ -32,6 +32,8 @@ Python 3.10, stdlib only.
 """
 import ctypes
 import sys
+import os
+import subprocess
 import time
 from pathlib import Path
 
@@ -91,6 +93,31 @@ def alive(identity, creation_time=None, running=None):
     if seen is None or seen != identity.created_at:
         return False
     return running(identity.pid) is not False
+
+
+def end(identity, *, creation_time=None, running=None):
+    """End one recorded process and its children; True when it is gone.
+
+    Only a process whose pid **and** creation time are the recorded ones is
+    killed: a reused number is another process, and `target()` refuses a bare
+    pid for the same reason. The answer is read back with `alive`, so a kill that
+    did not land is never reported as one; a process already gone is `True`.
+    """
+    if not isinstance(identity, ifc.ProcessIdentity):
+        return None
+    if not identity.readable:
+        return None
+    if not alive(identity, creation_time, running):
+        return True
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(identity.pid)],
+                           capture_output=True, text=True, timeout=60)
+        else:
+            os.kill(identity.pid, 9)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return not alive(identity, creation_time, running)
 
 
 def order(sessions):

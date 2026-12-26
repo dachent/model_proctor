@@ -645,8 +645,9 @@ def council_command(planner):
     configured = planner.get("council_command")
     if configured:
         return list(configured)
-    import council
-    return [sys.executable, str(Path(council.__file__)), "run",
+    # by path, never by import: COU-4 keeps the council out of this process
+    council = Path(__file__).resolve().parents[1] / "council.py"
+    return [sys.executable, str(council), "run",
             "--draft", "{draft}", "--ticket", "{ticket}",
             "--plan-id", "{plan_id}", "--tier", "{tier}", "--db", "{db}",
             "--round", "{round}", "--work", "{work}", "--config", "{config}"]
@@ -666,9 +667,9 @@ def record_of(config, ticket, round_no):
 
 
 def _round_cap(tier):
-    """The tier's round cap, from the council's own table (one source)."""
-    import council
-    return int((getattr(council, "ROUND_CAP", {}) or {}).get(tier or "", 0))
+    """The tier's round cap, from the tier's own table (one source)."""
+    from tier import ROUND_CAP
+    return ROUND_CAP.get(tier or "", 0)
 
 
 # -- phase 1: the draft ------------------------------------------------------

@@ -553,6 +553,11 @@ class ClosureStore:
                 "issue_record", "record_incomplete",
                 "a record without acceptance items binds nothing (CLO-1)")
         at = at if isinstance(at, str) and at.strip() else _now()
+        # the reader normalises a blank optional field to None (`_text_field`);
+        # the hash must cover the normal form, or a record with no owner rule
+        # hashes one source and decodes another and is refused as altered
+        source_id = _text_field("issue_record", {"source_id": source_id},
+                                "source_id", False)
         serial = self.serial(conn, ticket_key)
         values = {
             "ticket_key": ticket_key,

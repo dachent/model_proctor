@@ -46,9 +46,19 @@ class Status(Base):
         answer = views.status(self.root, now="2026-12-25T10:00:30")
         tick = self.row(answer, "last_tick")
         self.assertEqual(tick["state"], "OK")
-        for name in ("tracker_read", "restriction_read", "governor_restarts"):
+        for name in ("tracker_read", "restriction_read"):
             self.assertEqual(self.row(answer, name)["state"], "NOT_RECORDED")
             self.assertTrue(self.row(answer, name)["step"])
+        # a count is a reading only when the store says it was read: this
+        # fixture writes one hand-made tick event, no `governor_start` /
+        # `governor_restart` row and no `code_host_429_read`, so nothing
+        # recorded either count and neither reads as a zero nobody wrote. A real
+        # governor's tick records both (`gov/upkeep.figures`: its own process
+        # row, and the rate-limit reading zero included), and there the count is
+        # OK 0 — test_ops_b_doctor's real store holds that case.
+        for name in ("governor_restarts", "code_host_429"):
+            self.assertEqual(self.row(answer, name)["state"], "NOT_RECORDED")
+            self.assertTrue(self.row(answer, name)["module"], name)
         self.assertEqual(self.row(answer, "backup")["state"], "NOT_RECORDED")
         self.assertEqual(self.row(answer, "usage")["state"], "NOT_RECORDED")
         self.assertEqual(self.row(answer, "wal_bytes")["state"], "OK")

@@ -42,6 +42,10 @@ CONTROLS = (
 
 TIERS = ("T0", "T1", "T2", "T3")
 TIER_RANK = {tier: rank for rank, tier in enumerate(TIERS)}
+#: What a tier asks of a council. Here, not in council.py: the approval path
+#: needs these numbers and must not import the council (COU-4).
+REVIEWERS = {"T0": 0, "T1": 1, "T2": 2, "T3": 3}
+ROUND_CAP = {"T0": 0, "T1": 1, "T2": 1, "T3": 2}
 
 TIER_INPUT_EMPTY = "tier_input_empty"
 TIER_INPUT_MISSING = "tier_input_missing"

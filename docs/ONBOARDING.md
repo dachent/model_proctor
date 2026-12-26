@@ -232,6 +232,13 @@ a reading.
 What pages you does not depend on the monitor: the off-machine dead-man, a
 restriction that drifted, progress that stopped, and an open scan incident.
 
+The harness tells its own words from yours: it never reads a comment it wrote,
+and when its account is the same as yours, or cannot be read from the adapter, it
+takes no grant, ruling, release or close from that channel and says so
+(`owner_account_shared`, `owner_account_unknown`). Your words passed on by another
+session are recorded as a relay and approve nothing; a relay may not start work
+under this build.
+
 The probes cover the state, custody and governor folders and a stop of a process
 the probe starts itself. They do not cover a push, a tracker transition, a
 mutating verb or a prompt into a lane's session; those are reported by hand

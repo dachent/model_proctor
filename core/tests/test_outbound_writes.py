@@ -32,7 +32,7 @@ GATED = {
     "core/merge_train.py:1328":
         "ACCEPTED by plan row MRG-3: the merge train runs the S2 script on its "
         "own clone; the push is the train's own act, not a caller's",
-    "packages/arguspilot/council.py:163":
+    "packages/arguspilot/council.py:178":
         "gated by core/outbound_scan.require_allowed on the exact bytes before the "
         "request is built (WIRE-A's P5b): no policy, no write leaves; a recorded "
         "in-process opener is not a write that leaves",

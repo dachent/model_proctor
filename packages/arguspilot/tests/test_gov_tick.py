@@ -97,8 +97,7 @@ class Lock(GovCase):
         self.governor()
         script = self.roots.tmp / "second.py"
         script.write_text(self.CHILD, encoding="utf-8")
-        env = dict(os.environ)
-        env.pop("PYTHONPYCACHEPREFIX", None)
+        env = gov_kit.child_env()
         child = subprocess.run(
             [sys.executable, "-X", "utf8", str(script), str(gov_kit.PKG),
              str(gov_kit.GOV), json.dumps(self.roots.config())],

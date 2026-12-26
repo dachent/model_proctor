@@ -24,6 +24,7 @@ for _path in (_CORE, _PKG):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
+import hooks_check  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import inventory as inventory_module  # noqa: E402
 import refusal  # noqa: E402
@@ -33,7 +34,8 @@ INTERFACE = "Manifest"
 DENYLIST_NAME = "commit-denylist.json"
 
 #: The controls this module is the live implementation of (CTL-1).
-CONTROLS = ("ctl-mrg-2-prepush-version", "ctl-plan-1-3-commit-denylist")
+CONTROLS = ("ctl-mrg-2-prepush-version", "ctl-plan-1-3-commit-denylist",
+            "ctl-4-hooks-before-push")
 #: What a push may spend on one step before it is called hung, not slow.
 STEP_TIMEOUT_S = 300
 LOG_TAIL = 1200
@@ -122,6 +124,20 @@ def run(one, *, runner=None, held=None, cwd=None, timeout_s=STEP_TIMEOUT_S,
     if stop is not None:
         return Prepush(False, problems=(stop,),
                        environment="%s (%s)" % (stop.subject, stop.detail))
+    wanted = getattr(one, "hooks", None) or None
+    if wanted is not None:
+        try:
+            hook = hooks_check.check(cwd or os.getcwd(),
+                                     hook=wanted.get("hook") or "pre-push")
+            code, detail = hook.code, hook.detail
+        except hooks_check.HookRefused as exc:
+            code, detail = exc.code, exc.detail
+        if code is not None and code not in hooks_check.NO_REPOSITORY:
+            return Prepush(False, problems=(refusal.make(
+                "hooks_refused", code,
+                "the pre-push hook is not in force: %s: %s"
+                % (code, detail or code)),),
+                environment="hooks (%s)" % code)
     runner = runner or _subprocess
     lease_held = bool(held() if callable(held) else False)
     ran = []

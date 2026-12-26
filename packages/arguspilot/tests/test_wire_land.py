@@ -4,8 +4,9 @@
 CLO-1/CLO-2 (5.1 rows 2, 5): completeness is decided where the Done ask is made.
 The facts are `gov/land_facts.py`'s: for the condition the register's hold names,
 the pull request's own `pr_state` through the code host, the newest receipt for
-the acceptance item at that head's tree, the ticket's state in the ledger and the
-ruling in the register. Only what the hold asks for is read; a fact that cannot
+the acceptance item at **the landed tree the base's record keeps** (the record
+`gov/at_receipts.py` writes and `hold_eval.facts` reads for the same hold), the
+ticket's state in the ledger and the ruling in the register. Only what the hold asks for is read; a fact that cannot
 be read is unmet, with its reason.
 
 Through the tick: the ask is sent when the facts hold; an open landing pull
@@ -60,6 +61,18 @@ class Helpers:
                        "bvh:land-merge-" + name)
         return number
 
+    def landed(self, governor, rev, verdict="passed"):
+        """The record `gov/at_receipts.py` keeps: the tree that is landed now."""
+        import at_receipts
+        import ledger as ledger_module
+        tree = governor.code_host.tree_of(rev)
+        ledger = ledger_module.Ledger(conn=self.conn)
+        at_receipts.record_landed(
+            ledger, self.conn, REPO, adapter_doubles.BASE_REF, head=rev,
+            tree=tree, digest="d-" + rev[:8], verdict=verdict, complete=True,
+            at="2026-12-24T10:00:00Z")
+        return tree
+
     def receipt(self, governor, rev):
         """A passed receipt for AT-1 at the tree that revision stands at."""
         import ledger as ledger_module
@@ -88,7 +101,9 @@ class Land(Helpers, GovCase):
     def test_a_merged_pr_at_green_sends_the_ask(self):
         governor = self.governor()
         number = self.pr(governor, merged=True)
-        self.receipt(governor, governor.code_host.pr_state(number).head_sha)
+        head = governor.code_host.pr_state(number).head_sha
+        self.landed(governor, head)
+        self.receipt(governor, head)
         self.hold(governor, [
             ifc.HoldPredicate("pr_merged", repo=REPO, pr_number=number),
             ifc.HoldPredicate("at_green", at_id="AT-1")])
@@ -111,7 +126,9 @@ class Land(Helpers, GovCase):
     def test_a_green_verdict_at_another_head_refuses(self):
         governor = self.governor()
         number = self.pr(governor, merged=True)
-        # the receipt is at the base's tree, not the merged head's
+        # the record says the merged head is landed; the receipt is at the
+        # base's tree, which is no tree the AT is green on
+        self.landed(governor, governor.code_host.pr_state(number).head_sha)
         self.receipt(governor, adapter_doubles.BASE_SHA)
         self.hold(governor, [
             ifc.HoldPredicate("pr_merged", repo=REPO, pr_number=number),
@@ -119,7 +136,7 @@ class Land(Helpers, GovCase):
         with self.assertRaises(Exception) as caught:
             wiring.closure_complete(governor, TICKET)
         self.assertIn("at_green", str(caught.exception))
-        self.assertIn("no receipt names", str(caught.exception))
+        self.assertIn("no passed receipt names", str(caught.exception))
 
     def test_a_merge_sha_is_not_a_merge(self):
         """An open pull request may state a test merge; only its state decides."""
@@ -190,7 +207,9 @@ class Ask(Helpers, GovCase):
     def test_a_merged_landing_pr_sends_the_ask(self):
         governor = self.governor()
         landing = self.pr(governor, merged=True)
-        self.receipt(governor, governor.code_host.pr_state(landing).head_sha)
+        head = governor.code_host.pr_state(landing).head_sha
+        self.landed(governor, head)
+        self.receipt(governor, head)
         self.session(governor, "s7a/ask-lane")
         self.open_pr_at(governor, "s7a/ask-lane")
         self.hold(governor, [

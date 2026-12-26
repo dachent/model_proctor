@@ -74,8 +74,7 @@ class Faults(GovCase):
         config = self.roots.config(unknown_key=1)
         path = self.roots.tmp / "governor.json"
         path.write_text(json.dumps(config), encoding="utf-8")
-        env = dict(os.environ)
-        env.pop("PYTHONPYCACHEPREFIX", None)
+        env = gov_kit.child_env()
         done = subprocess.run(
             [sys.executable, "-X", "utf8", str(gov_kit.GOV / "tick.py"),
              "--config", str(path), "--once"], capture_output=True, text=True,

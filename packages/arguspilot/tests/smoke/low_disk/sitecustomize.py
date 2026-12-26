@@ -16,6 +16,7 @@ Stdlib only, Python 3.10.
 """
 import os
 import shutil
+import subprocess
 import sys
 from collections import namedtuple
 
@@ -52,3 +53,17 @@ _chain()
 #: machine with far more than the 50 GB floor, so the cap pauses nothing.
 _USAGE = namedtuple("usage", "total used free")
 shutil.disk_usage = lambda path: _USAGE(250 * 2 ** 30, 50 * 2 ** 30, 200 * 2 ** 30)
+
+#: The mission's machine has a gitleaks file and no program in it: its one
+#: question (`gitleaks version`, core/preflight.py) is answered here.
+_GITLEAKS = os.environ.get("BVH_MISSION_GITLEAKS")
+if _GITLEAKS:
+    _run = subprocess.run
+
+    def _answer(args, *rest, **kwargs):
+        if isinstance(args, list) and len(args) == 2 and args[1] == "version" \
+                and os.path.basename(str(args[0])) == "gitleaks.exe":
+            return subprocess.CompletedProcess(args, 0, _GITLEAKS, "")
+        return _run(args, *rest, **kwargs)
+
+    subprocess.run = _answer

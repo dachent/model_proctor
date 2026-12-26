@@ -8,6 +8,7 @@ else is an act:
     GO <KEY>
     WAIVE <KEY> <member>
     LAND <KEY>: <condition>
+    CLOSE <incident id>
 
 A line is read only when it is a whole line of the closed form, outside quotes,
 fenced code and list items: `> SCOPE: ...`, `- [x] GO ...` and a line inside a
@@ -28,7 +29,8 @@ import re
 
 import tracker_text
 
-ACT_KINDS = ("DONE", "SCOPE", "GO", "WAIVE", "LAND", "WITHDRAW")
+ACT_KINDS = ("DONE", "SCOPE", "GO", "WAIVE", "LAND", "WITHDRAW",
+             "CLOSE")
 #: A ticket key as the tracker writes it; the ledger's row is the authority for
 #: whether the key exists, and this is the shape a line may name.
 KEY_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9_]*-\d+")
@@ -51,6 +53,10 @@ _ACT = {
                        r"[ \t]*:[ \t]*(?P<value>\S.*)$"),
     "WITHDRAW": re.compile(r"^WITHDRAW[ \t]+SCOPE[ \t]+"
                            r"(?<![A-Za-z0-9_-])(?P<key>[A-Za-z][A-Za-z0-9_]*-\d+)(?![A-Za-z0-9_-])$"),
+    # STO-4/AUT-8: the owner's answer to one incident's page. The id is the
+    # store's own (`INC-<stamp>-<hex>`), and nothing else here is an incident.
+    "CLOSE": re.compile(r"^CLOSE[ \t]+(?P<key>INC-[0-9A-Za-z]+"
+                        r"(?:-[0-9A-Za-z]+)*)$"),
 }
 
 

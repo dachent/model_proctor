@@ -34,18 +34,17 @@ CODES = ("council_plan_missing", "council_missing", "council_other_digest",
 
 
 def _needed(tier):
-    """How many reviewers the round must name: the council's own table.
+    """How many reviewers the round must name: the tier's own table.
 
     The tier is the ticket's admission tier (`planner.tier_of`, one source). A
     ticket whose tier nobody knows needs the **highest** count: an unknown tier
     is not a licence for a thin round. T1's one reviewer is the council's rule,
     so the gate cannot ask for two there.
     """
-    import council
-    counts = getattr(council, "REVIEWERS", {}) or {}
-    if isinstance(tier, str) and tier in counts:
-        return int(counts[tier])
-    return max([int(one) for one in counts.values()] or [0])
+    from tier import REVIEWERS
+    if isinstance(tier, str) and tier in REVIEWERS:
+        return REVIEWERS[tier]
+    return max(REVIEWERS.values())
 
 
 #: The chain's answer lives on the governor, for one tick: walking it per target

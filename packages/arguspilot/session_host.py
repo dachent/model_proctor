@@ -119,6 +119,11 @@ class SessionRecord:
     #: The host's own last-change time for the session, epoch milliseconds: the
     #: one progress counter a running turn moves (GOV-2's missed-progress fact).
     updated_at: float = None
+    #: The workspace the host placed the session in, and the folder it reports
+    #: (a start confirms its own folder through these; absent = the host names
+    #: none, which is not the same as a different one).
+    workspace_id: str = None
+    cwd: str = None
 
     @property
     def lease_id(self):
@@ -197,6 +202,22 @@ class Binding:
     @property
     def unknown(self):
         return self.state == "unknown"
+
+
+def lane_session(conn, lane):
+    """The lane's own session: the newest one that is a lane, never a child.
+
+    A child session carries its parent's lane, so a stop by lane finds it, and
+    the link is `parent_sid`. "The lane's session" — what a wake, a turn read or
+    a close means — is the one with no parent: this is the one place that says
+    so, and every reader of `sessions` by lane uses it.
+    """
+    if conn is None:
+        return None
+    found = conn.execute(
+        "SELECT * FROM sessions WHERE lane=? AND parent_sid IS NULL "
+        "ORDER BY imported_at DESC, sid LIMIT 1", (lane,)).fetchone()
+    return None if found is None else dict(found)
 
 
 def title_for(lane, parent_title=None):
@@ -743,13 +764,18 @@ class SessionHost:
                           "the answer names another session")
         metadata = body.get("metadata")
         updated = body.get("updated_at")
+        workspace = body.get("workspace_id")
         return SessionRecord(
             session_id=got, title=body.get("title") or "",
             activity=body.get("activity") or "",
             metadata=metadata if isinstance(metadata, dict) else {},
             last_turn_outcome=body.get("last_turn_outcome"),
             updated_at=updated if isinstance(updated, (int, float))
-            and not isinstance(updated, bool) else None)
+            and not isinstance(updated, bool) else None,
+            workspace_id=workspace if isinstance(workspace, str)
+            and workspace else None,
+            cwd=body.get("cwd") if isinstance(body.get("cwd"), str)
+            and body.get("cwd") else None)
 
     def list_sessions(self, *, instance=None, has_prompt=None, archived=None,
                       page_size=100, all_pages=True, limit_pages=200):
@@ -1032,8 +1058,33 @@ class SessionHost:
         return _outcome("cancel", "done" if data.get("cancelled") else "not_done",
                         session_id=sid, data=data)
 
+    def close(self, sid, *, instance=None):
+        """End a session the governor has just made, through the host's own call.
+
+        The host's table has no close or archive route; its `cancel` is the one
+        call that ends a session's work. An idle session has nothing to stop and
+        the host says so (`cancelled` false): that is this session's end too,
+        because the governor never prompts it again and its start intent is
+        `not_landed`. A host that cannot answer is `not_closed`, by name, never
+        swallowed.
+        """
+        result = self.cancel(sid, instance=instance)
+        data = dict(result.data or {})
+        data["cancel"] = result.state
+        data["closed"] = result.state in ("done", "not_done") and not result.code
+        if data["closed"]:
+            return _outcome("close", "done", session_id=sid, data=data)
+        if result.state == "unknown":
+            return _outcome("close", "unknown", code=result.code,
+                            detail=result.detail,
+                            host_code=result.host_code, session_id=sid,
+                            data=data)
+        return _outcome("close", "not_done", code=result.code,
+                        detail=result.detail,
+                        host_code=result.host_code, session_id=sid, data=data)
+
     def create(self, lane, title, *, instance=None, model=None, metadata=None,
-               workspace_id=None):
+               workspace_id=None, workspace_root=None):
         inst = self._instance(instance)
         body = {"title": title,
                 "metadata": dict(metadata or {}, bvh_lane=lane)}
@@ -1041,6 +1092,11 @@ class SessionHost:
             body["agent_config"] = {"model": _text(model, "create", "a model")}
         if workspace_id is not None:
             body["workspace_id"] = workspace_id
+        if workspace_root is not None:
+            # the host's own call for "create the session in this folder": it
+            # names the workspace back, and the folder as the session's cwd
+            body["workspace_root"] = _text(workspace_root, "create",
+                                           "a workspace root")
         data = self._call("create", inst, body=body)
         return self._record(data)
 
@@ -1104,12 +1160,7 @@ class SessionHost:
                 "session_id": row_sid}
 
     def _row_for_lane(self, lane):
-        if self.conn is None:
-            return None
-        found = self.conn.execute(
-            "SELECT * FROM sessions WHERE lane=? ORDER BY imported_at DESC, "
-            "sid LIMIT 1", (lane,)).fetchone()
-        return None if found is None else dict(found)
+        return lane_session(self.conn, lane)
 
     # -- the slot and the row ---------------------------------------------
     def _take(self, lane, slot_key, agent, ttl_seconds, lease_id):
@@ -1247,7 +1298,8 @@ class SessionHost:
     # -- create-and-bind --------------------------------------------------
     def bind(self, lane, lease_id, slot_key, *, parent_sid=None,
              parent_title=None, model=None, agent_id=None, instance=None,
-             ttl_seconds=None, previous_sid=None, workspace_id=None):
+             ttl_seconds=None, previous_sid=None, workspace_id=None,
+             workspace_root=None):
         """Take the slot, create once, read the name back, write the row.
 
         Every step of this path is a row of `SLOT_TABLE`, applied by `_SlotStep`:
@@ -1309,7 +1361,8 @@ class SessionHost:
                                   metadata={"lease_id": lease_id,
                                             "lane": lane,
                                             "session_key": slot_key},
-                                  workspace_id=workspace_id)
+                                  workspace_id=workspace_id,
+                                  workspace_root=workspace_root)
         except SessionHostRefused as exc:
             if exc.code == ifc.ADAPTER_UNKNOWN or exc.status == 0:
                 state, slot_id = step("slot_taken", "create_unknown",

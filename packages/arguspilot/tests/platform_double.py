@@ -28,6 +28,10 @@ RUN_ONE = "run-1"
 RUN_TWO = "run-2"
 APP = "svc-bvh-gov"
 PATTERN = "release/*"
+#: When the double's clock says a PR was created and merged (after a ticket
+#: opened on the fixtures' NOW), so a merge is never older than its ticket.
+CREATED_AT = "2026-12-25T00:00:00Z"
+MERGED_AT = "2026-12-28T00:00:00Z"
 
 
 class Unrecorded(AssertionError):
@@ -166,6 +170,8 @@ class Platform:
             add("restrict_merges", users=[{"nickname": self.owner}])
         if "required_checks" in here:
             add("require_passing_builds_to_merge", value=1)
+        if "required_approvals" in here:
+            add("require_approvals_to_merge", value=1)
         if "governor_approval" in here:
             # the restriction that requires default reviewers; who they are is
             # the repository's list (`default_reviewers`), read separately
@@ -202,9 +208,14 @@ class Platform:
         return (pr["state"] == "open" and pr["mergeable"]
                 and pr["head"] in self.commits and pr["base"] in self.commits)
 
-    def merge_now(self, number):
+    def merge_now(self, number, merged_at=MERGED_AT):
         pr = self.prs[int(number)]
-        self.prs[int(number)] = dict(pr, state="merged", merge_sha=pr["head"])
+        self.prs[int(number)] = dict(pr, state="merged", merge_sha=pr["head"],
+                                     merged_at=merged_at)
+        # the merge commit is the head (a fast-forward): its **own** date is the
+        # merge's exact time, which Bitbucket states on the commit resource
+        if pr["head"] in self.commits:
+            self.commits[pr["head"]]["date"] = merged_at
         self.branches[pr["base_ref"]] = pr["head"]
         return pr["head"]
 
@@ -215,8 +226,9 @@ class Platform:
                             "base_ref": base_ref, "head": self.branches[head_ref],
                             "base": self.branches[base_ref], "title": title,
                             "body": body, "state": "open", "mergeable": True,
-                            "merge_sha": None, "author": {"id": 11,
-                                                          "login": "agent-bot"}}
+                            "merge_sha": None, "merged_at": None,
+                            "created_on": CREATED_AT, "author": {"id": 11,
+                                                                  "login": "agent-bot"}}
         self.reviews[number] = []
         self.comments[number] = []
         return number
@@ -258,7 +270,7 @@ class GitHub:
                 return Answer(404, {"message": "Not Found"})
             return Answer(200, {"object": {"sha": s.branches[name]}})
         if method == "GET" and tail.startswith("/git/commits/"):
-            sha = tail[len("/git/commits/"):]
+            sha = resolve(s, tail[len("/git/commits/"):])
             one = s.commits.get(sha)
             if one is None:
                 return Answer(404, {"message": "Not Found"})
@@ -286,8 +298,26 @@ class GitHub:
         if method == "GET" and tail == "/pulls":
             base = re.search(r"base=([^&]+)", query)
             base = unquote(base.group(1)) if base else None
-            rows = [{"number": one["number"]} for one in s.prs.values()
-                    if one["state"] == "open" and one["base_ref"] == base]
+            head = re.search(r"head=([^&]+)", query)
+            head = unquote(head.group(1)) if head else None
+            if head and ":" in head:
+                head = head.split(":", 1)[1]
+            state = re.search(r"state=([^&]+)", query)
+            state = unquote(state.group(1)) if state else "open"
+            rows = []
+            for one in s.prs.values():
+                if one["base_ref"] != base:
+                    continue
+                if head and one["head_ref"] != head:
+                    continue
+                if state == "open" and one["state"] != "open":
+                    continue
+                if state == "closed" and one["state"] == "open":
+                    continue
+                row = {"number": one["number"], "state": one["state"],
+                       "merged": one["state"] == "merged",
+                       "merged_at": one.get("merged_at")}
+                rows.append(row)
             return Answer(200, rows)
         if method == "POST" and tail == "/pulls":
             head_ref = str(body.get("head") or "")
@@ -306,6 +336,7 @@ class GitHub:
             merged = one["state"] == "merged"
             return Answer(200, {
                 "number": one["number"], "state": one["state"].lower(),
+                "title": one["title"], "body": one["body"],
                 "merged": merged,
                 "merged_at": "2026-12-24T12:00:00Z" if merged else None,
                 "mergeable": one["mergeable"],
@@ -407,8 +438,8 @@ class GitHub:
             rel = tail[len("/contents/"):]
             rev = re.search(r"ref=([^&]+)", query)
             rev = unquote(rev.group(1)) if rev else ""
-            sha = s.branches.get(rev, rev)
-            tree = s.commits.get(sha, {}).get("tree")
+            sha = s.branches.get(rev) or resolve(s, rev)
+            tree = s.commits.get(sha or "", {}).get("tree")
             blob = s.trees.get(tree, {}).get(rel)
             if blob is None:
                 return Answer(404, {"message": "Not Found"})
@@ -418,9 +449,10 @@ class GitHub:
             left_sha = s.branches.get(left, left)
             right_sha = s.branches.get(right, right)
             ahead, behind = _distance(s.commits, left_sha, right_sha)
+            files = _changed(s.commits, s.trees, left_sha, right_sha)
             return Answer(200, {"status": "ahead" if ahead else "identical",
                                 "ahead_by": ahead, "behind_by": behind,
-                                "files": [], "files_count": 0,
+                                "files": files, "files_count": len(files),
                                 "commits": []})
         raise Unrecorded("%s %s" % (method, url))
 
@@ -472,11 +504,12 @@ class Bitbucket:
             return Answer(200, {"name": name, "target": {"hash": sha}})
         if method == "GET" and tail.startswith("/commit/") and \
                 tail.count("/") == 2:
-            sha = tail[len("/commit/"):]
+            sha = resolve(s, tail[len("/commit/"):])
             one = s.commits.get(sha)
             if one is None:
                 return Answer(404, {"type": "error", "error": {}})
-            return Answer(200, {"hash": sha, "message": one["message"]})
+            return Answer(200, {"hash": sha, "message": one["message"],
+                                "date": one.get("date") or CREATED_AT})
         if method == "GET" and tail.startswith("/src/"):
             rest = tail[len("/src/"):]
             rel, sha = "", ""
@@ -486,7 +519,7 @@ class Bitbucket:
                     break
             else:
                 rev, _, rel = rest.partition("/")
-                sha = s.branches.get(rev, rev)
+                sha = s.branches.get(rev) or resolve(s, rev)
             tree = s.commits.get(sha, {}).get("tree")
             blob = s.trees.get(tree, {}).get(rel)
             if blob is None:
@@ -518,6 +551,39 @@ class Bitbucket:
                          "destination": {"branch": {"name": one["base_ref"]}}}
                         for one in s.prs.values() if one["state"] == "open"]
                 return Answer(200, {"values": rows})
+            asked = re.search(r"q=([^&]+)", parsed.query)
+            if asked:
+                query_text = unquote(unquote(asked.group(1)))
+                source = re.search(r'source\.branch\.name="([^"]+)"', query_text)
+                dest = re.search(r'destination\.branch\.name="([^"]+)"', query_text)
+                want = re.search(r'state="([^"]+)"', query_text)
+                if not (source or dest or want):
+                    # a **word** search, which is all Bitbucket Cloud offers for
+                    # `lookup_by_key`: `description ~ "bvh:90"` asks for every
+                    # pull request whose words carry the key
+                    quoted = re.search(r'"([^"]+)"', query_text)
+                    key = quoted.group(1) if quoted else ""
+                    rows = [{"id": one["number"], "title": one["title"],
+                             "description": one["body"]}
+                            for one in s.prs.values()
+                            if key and key in ("%s\n%s" % (one["title"],
+                                                           one["body"]))]
+                    return Answer(200, {"values": rows})
+                rows = []
+                for one in s.prs.values():
+                    if source and one["head_ref"] != source.group(1):
+                        continue
+                    if dest and one["base_ref"] != dest.group(1):
+                        continue
+                    if want and one["state"].upper() != want.group(1).upper():
+                        continue
+                    rows.append({"id": one["number"],
+                                 "updated_on": one.get("touched_on")
+                                 or one.get("merged_at")
+                                 or one.get("created_on"),
+                                 "destination": {"branch": {"name": one["base_ref"]}},
+                                 "source": {"branch": {"name": one["head_ref"]}}})
+                return Answer(200, {"values": rows})
             wanted = re.search(r"%22([^&]+?)%22", parsed.query)
             key = unquote(wanted.group(1)) if wanted else ""
             rows = [{"id": one["number"], "title": one["title"],
@@ -548,15 +614,22 @@ class Bitbucket:
                                      "state": "approved"
                                      if review["state"] == "APPROVED" else
                                      "changes_requested"})
+            words = {"open": "OPEN", "merged": "MERGED",
+                     "closed": "DECLINED", "superseded": "SUPERSEDED"}
             return Answer(200, {
-                "id": one["number"], "state": one["state"].upper(),
+                "id": one["number"],
+                "state": words.get(one["state"], one["state"].upper()),
                 "author": {"account_id": "acc-agent"},
                 "source": {"branch": {"name": one["head_ref"]},
                            "commit": {"hash": one["head"]}},
                 "destination": {"branch": {"name": one["base_ref"]},
                                 "commit": {"hash": one["base"]}},
                 "participants": participants,
-                "merge_commit": ({"hash": one["merge_sha"]}
+                "created_on": one.get("created_on"),
+                "updated_on": (one.get("touched_on")
+                               or one.get("merged_at")
+                               or one.get("created_on")),
+                "merge_commit": ({"hash": one["merge_sha"][:12]}
                                  if one["merge_sha"] else None)})
         if method == "GET" and re.fullmatch(r"/pullrequests/\d+/merge", tail):
             one = s.prs.get(int(tail.split("/")[2]))
@@ -647,6 +720,31 @@ _BB_KINDS = {"push": "no_direct_push", "delete": "no_deletion",
              "force": "no_force_push",
              "require_approvals_to_merge": "required_approvals",
              "require_passing_builds_to_merge": "required_checks"}
+
+
+def _changed(commits, trees, left, right):
+    """The paths whose blob differs between two commits, as GitHub lists them."""
+    left_tree = trees.get(commits.get(left, {}).get("tree"), {})
+    right_tree = trees.get(commits.get(right, {}).get("tree"), {})
+    out = []
+    for rel in sorted(set(left_tree) | set(right_tree)):
+        if left_tree.get(rel) == right_tree.get(rel):
+            continue
+        out.append({"filename": rel,
+                    "status": "modified" if rel in left_tree else "added",
+                    "additions": 1, "deletions": 0})
+    return out
+
+
+def resolve(state, rev):
+    """The full commit a (possibly shortened) revision names, or None."""
+    rev = str(rev or "")
+    if rev in state.commits:
+        return rev
+    if len(rev) < 7:
+        return None
+    hits = [sha for sha in state.commits if sha.startswith(rev)]
+    return hits[0] if len(hits) == 1 else None
 
 
 def _distance(commits, left, right):
