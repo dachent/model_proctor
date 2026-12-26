@@ -198,6 +198,17 @@ class Kills(Generated):
         self.assertEqual(json.loads((folder / "child.json").read_text(
             encoding="utf-8")).get("pid"), marker.get("pid"))
 
+    def test_a_child_past_its_deadline_is_paged_and_not_running_for_ever(self):
+        planner = self.scripts(worker=HANG)
+        planner["timeout_s"] = 1
+        governor = self.governor(planner=planner)
+        self.tick(governor)                      # the child starts
+        import time as clock_module
+        clock_module.sleep(1.5)
+        report = self.run_until(governor, "paged", limit=4)
+        self.assertEqual(self.facts()[-1]["code"], "planner_child_overdue")
+        self.assertTrue(self.facts()[-1].get("created"))
+
     def test_a_child_that_died_without_a_draft_pages_once(self):
         planner = self.scripts(worker="import sys\nsys.exit(0)\n")
         governor = self.governor(planner=planner)

@@ -124,6 +124,14 @@ def alive(state):
         abs(float(created) - float(state["created"])) < 2.0
 
 
+def overdue(state, at=None):
+    """The child is past the deadline its marker holds, by the store's clock."""
+    deadline = state.get("deadline") if isinstance(state, dict) else None
+    if not isinstance(deadline, (int, float)) or isinstance(deadline, bool):
+        return False
+    return _epoch(at) > float(deadline)
+
+
 def _brief(ticket, request, config, objections, output):
     """One template: the ticket's text, the limits, the output, what not to run."""
     planner = (config or {}).get("planner") or {}
@@ -380,7 +388,17 @@ def _draft(governor, target, request, command, timeout_s, planner, state, at):
         _write(path, state)
         return {"ticket": ticket, "state": "draft_started", "pid": started["pid"]}
     if alive(state):
-        return {"ticket": ticket, "state": "draft_running", "pid": state["pid"]}
+        if not overdue(state, at):
+            return {"ticket": ticket, "state": "draft_running",
+                    "pid": state["pid"]}
+        _page(governor, ticket, "", "planner_child_overdue",
+              "the planner child pid %s (created %s) passed its deadline"
+              % (state["pid"], state.get("created")), at)
+        _fact(governor, ticket, "paged", at, code="planner_child_overdue",
+              pid=state["pid"], created=state.get("created"))
+        _write(path, dict(state, phase="done", pid=None, created=None))
+        return {"ticket": ticket, "state": "paged",
+                "code": "planner_child_overdue"}
     if state.get("created") is None:
         # an unreadable identity is not a live child and not a finished one
         _write(path, dict(state, pid=None, created=None))
@@ -475,7 +493,18 @@ def _council(governor, target, state, planner, at):
         return {"ticket": ticket, "state": "council_started",
                 "pid": started["pid"]}
     if alive(state):
-        return {"ticket": ticket, "state": "council_running", "pid": state["pid"]}
+        if not overdue(state, at):
+            return {"ticket": ticket, "state": "council_running",
+                    "pid": state["pid"]}
+        _page(governor, ticket, state.get("digest") or "",
+              "planner_council_overdue",
+              "the council child pid %s (created %s) passed its deadline"
+              % (state["pid"], state.get("created")), at)
+        _fact(governor, ticket, "paged", at, code="planner_council_overdue",
+              pid=state["pid"], created=state.get("created"))
+        _write(path, dict(state, phase="done", pid=None, created=None))
+        return {"ticket": ticket, "state": "paged",
+                "code": "planner_council_overdue"}
     state.update(phase="outcome", pid=None, created=None)
     _write(path, state)
     return {"ticket": ticket, "state": "council_done"}
