@@ -145,7 +145,13 @@ def _mine_to_ask(conn, request, parent):
 
 
 def open_pending(governor, report=None, at=None):
-    """Every queued child is opened; every open one whose notice failed is told."""
+    """Every step of every child, once per tick.
+
+    A queued intent is opened; a child created whose order did not land is told
+    again (its own step, its own prompt id); an open child whose word to the
+    parent did not land is told; a child whose turn has ended is finished (its
+    last message read, the parent told, the row closed, the slot given back).
+    """
     conn = governor.store().connection()
     rows = conn.execute(
         "SELECT entity_id, payload FROM events WHERE entity_type=? "
@@ -161,11 +167,17 @@ def open_pending(governor, report=None, at=None):
         state = body.get("state")
         if state in ("queued", "intent"):
             out.append(_attempt(governor, key, body, at, report, open_one))
-        elif state == "opened" and \
-                (body.get("notice") or {}).get("state") != "delivered":
-            # the child stays open; the word to its parent is retried on its own
+        elif state == "created":
             out.append(_attempt(governor, key, body, at, report,
-                                _notify_one))
+                                _order_step))
+        elif state == "opened":
+            if (body.get("notice") or {}).get("state") not in (
+                    "delivered", "done"):
+                out.append(_attempt(governor, key, body, at, report,
+                                    _notify_one))
+            else:
+                out.append(_attempt(governor, key, body, at, report,
+                                    _finish_step))
     return out
 
 
@@ -205,8 +217,28 @@ def _notify_one(governor, key, body, at=None, report=None):
     return dict(body, notice=result)
 
 
+def child_key(lane, key):
+    """One child's own lane key: its lane, and this intent's digest.
+
+    Two children of one lane are two keys: a slot, a lease owner or a metadata
+    lane that only said "<lane>/child" would mix them, and one child ending
+    would free the other's slot.
+    """
+    return "%s/child/%s" % (str(lane).strip("/"), str(key).rsplit(":", 1)[-1][:8])
+
+
+def _acquire(governor, owner_key):
+    """The child's own lease, under its own key and its own owner string."""
+    import uuid
+    key = "%s/%s" % (owner_key, uuid.uuid4().hex[:8])
+    return key, governor.leases().acquire(
+        "session", key, "governor/%s" % (owner_key,),
+        (ifc.ProcessIdentity.current(),),
+        governor.host.ttl_seconds if governor.host is not None else 14400)
+
+
 def open_one(governor, key, body, at=None, report=None):
-    """One queued intent: the lease, the create, the child's order, the row."""
+    """One queued intent: the lease, the create, the row — its order is its own step."""
     conn = governor.store().connection()
     parent = conn.execute("SELECT * FROM sessions WHERE sid=?",
                           (body["parent_sid"],)).fetchone()
@@ -215,40 +247,35 @@ def open_one(governor, key, body, at=None, report=None):
                            "the parent's row is gone")
     record = _live(governor, parent)
     lane = str(parent["lane"] or body.get("lane") or "")
-    policy = _policy(governor)
-    order = str(body.get("order") or "")
     if report is not None:
         import dispatch
         room = dispatch.room_left(report, dispatch.planner_children(governor))
         if room is not None and room <= 0:
             raise ChildRefused("child_no_slot",
                                "the cap has no room for another lane")
-    import dispatch
+    mine = child_key(lane, key)
     lease_id = str(body.get("lease_id") or "")
     slot_key = str(body.get("slot_key") or "")
     if not lease_id:
-        slot_key, lease = dispatch._lease(governor, lane, lane)
+        slot_key, lease = _acquire(governor, mine)
         lease_id = lease.lease_id
     _note(governor.store(), conn, key, dict(body, state="intent",
                                             lease_id=lease_id,
                                             slot_key=slot_key,
                                             at=clock.now(at)), at)
     try:
-        # the child's own lane key names its parent and is not the lane's own:
-        # a child that carried the lane would read as a second session of it
-        child_lane = "%s/child" % (lane,)
         binding = governor.host.bind(
-            child_lane, lease_id, slot_key, parent_sid=parent["sid"],
+            mine, lease_id, slot_key, parent_sid=parent["sid"],
             parent_title=str(parent["name"] or ""), model=None,
             workspace_root=getattr(record, "cwd", None) or None)
     except ifc.InterfaceRefused as exc:
-        _abandon(governor, lease_id, lane)
+        _abandon(governor, lease_id, mine)
         raise ChildRefused("child_create_refused",
                            "%s: %s" % (exc.code, exc.detail or "")) from None
     state = str(getattr(binding, "state", "") or "")
     child_sid = getattr(binding, "session_id", None)
     if state != "done" or not child_sid:
-        _abandon(governor, lease_id, lane)
+        _abandon(governor, lease_id, mine)
         raise ChildRefused("child_create_refused",
                            "the host answered %r%s"
                            % (state, (" (%s)" % getattr(binding, "detail", ""))
@@ -256,8 +283,6 @@ def open_one(governor, key, body, at=None, report=None):
     row = conn.execute("SELECT * FROM sessions WHERE sid=?",
                        (str(child_sid),)).fetchone()
     name = str(row["name"]) if row is not None else ""
-    # the slot the create took is renamed to the child, as a lane start does:
-    # a slot that still names its key reads as a second session of the lane
     slot_id = getattr(binding, "slot_id", None)
     if slot_id:
         import caps
@@ -266,22 +291,225 @@ def open_one(governor, key, body, at=None, report=None):
                              getattr(binding, "slot_key", None) or slot_key,
                              str(child_sid))
         except ifc.InterfaceRefused as exc:
-            _abandon(governor, lease_id, lane)
+            _abandon(governor, lease_id, mine)
             raise ChildRefused("child_create_refused",
                                "the slot was not renamed: %s"
                                % (exc.detail or exc.code,)) from None
-    # the child is told why it exists, before the row calls it open
-    sent = _send_order(governor, str(child_sid), order, policy)
-    opened = {"state": "opened", "parent_sid": parent["sid"],
-              "child_sid": str(child_sid), "name": name, "lane": child_lane,
-              "purpose": body.get("purpose"), "order": order,
-              "lease_id": lease_id, "slot_key": slot_key,
-              "prompt": sent, "at": clock.now(at)}
+    # the child exists and holds its slot: the row says so before its order, and
+    # the order is a step of its own (the same prompt id on every retry)
+    created = {"state": "created", "parent_sid": parent["sid"],
+               "child_sid": str(child_sid), "name": name, "lane": mine,
+               "purpose": body.get("purpose"), "order": body.get("order"),
+               "lease_id": lease_id, "slot_key": slot_key,
+               "slot_id": slot_id, "at": clock.now(at)}
+    _note(governor.store(), conn, key, created, at)
+    return _order_step(governor, key, created, at=at, report=report)
+
+
+def _order_step(governor, key, body, at=None, report=None):
+    """The child's order: its own prompt id, retried until it lands."""
+    conn = governor.store().connection()
+    child_sid = str(body["child_sid"])
+    if not _known(governor, child_sid):
+        # the host no longer knows the session: ended, not retried for ever
+        _end_child(governor, key, body, at, code="child_session_gone",
+                   outcome="the host no longer knows the session")
+        return dict(body, state="ended", code="child_session_gone")
+    parent = conn.execute("SELECT * FROM sessions WHERE sid=?",
+                          (body["parent_sid"],)).fetchone()
+    policy = _policy(governor)
+    try:
+        sent = _send_order(governor, child_sid, str(body.get("order") or ""),
+                           policy)
+    except ChildRefused as exc:
+        _note(governor.store(), conn, key, dict(
+            body, order_step={"state": "refused", "code": exc.code,
+                              "detail": exc.detail, "at": clock.now(at)}), at)
+        return dict(body, state="created", code=exc.code)
+    opened = dict(body, state="opened",
+                  order_step=dict(sent, state="delivered"),
+                  at=clock.now(at))
     _note(governor.store(), conn, key, opened, at)
     opened["notice"] = _tell_and_note(governor, conn, key, parent, opened, at,
                                       policy)
     opened["open_children"] = open_children(conn, parent["sid"])
     return opened
+
+
+def _gone(exc):
+    """The host's answer says the session is not there (never guessed otherwise)."""
+    code = str(getattr(exc, "code", "") or "")
+    text = str(exc or "").lower()
+    return code == ifc.KEY_LOOKUP_MISSING or "key_lookup_missing" in text \
+        or "session not found" in text or "40401" in text
+
+
+def _known(governor, sid):
+    """Does the host still know this session? An unreadable answer is not gone."""
+    try:
+        governor.host.session(sid)
+        return True
+    except Exception as exc:                     # noqa: BLE001 - by its own words
+        return not _gone(exc)
+
+
+def _end_child(governor, key, body, at=None, *, code="child_closed",
+               outcome=""):
+    """A child that is done or gone: its row closed, its lease and slot back."""
+    conn = governor.store().connection()
+    child_sid = str(body.get("child_sid") or "")
+    if child_sid:
+        try:
+            conn.execute("UPDATE sessions SET state='closed' WHERE sid=?",
+                         (child_sid,))
+            conn.commit()
+        except Exception:                        # noqa: BLE001 - already gone
+            pass
+        slot_id = body.get("slot_id")
+        if slot_id:
+            try:
+                governor.leases().release_slot(slot_id, child_sid)
+            except ifc.InterfaceRefused:
+                pass
+    lease_id = str(body.get("lease_id") or "")
+    if lease_id:
+        _abandon(governor, lease_id, str(body.get("lane") or ""))
+    ended = dict(body, state="ended", code=code, outcome=outcome,
+                 at=clock.now(at))
+    _note(governor.store(), conn, key, ended, at)
+    return ended
+
+
+def _finish_step(governor, key, body, at=None, report=None):
+    """A child whose turn has ended is read, told, closed and its slot freed."""
+    child_sid = str(body["child_sid"])
+    try:
+        record = governor.host.session(child_sid)
+    except Exception as exc:                     # noqa: BLE001 - by its own words
+        if not _gone(exc):
+            return {"intent": key, "state": "opened",
+                    "unreadable": getattr(exc, "code", None) or "unknown"}
+        record = None
+    if record is None:
+        ended = _end_child(governor, key, body, at,
+                           code="child_session_gone",
+                           outcome="the host no longer knows the session")
+        return ended
+    activity = str(getattr(record, "activity", None) or "").lower()
+    if activity and activity not in ("idle", "completed", "interrupted",
+                                     "ended"):
+        # a running child follows the lane's own stall rule: watched, one page
+        _stalled(governor, body, record, at, report)
+        return {"intent": key, "state": "opened", "activity": activity}
+    try:
+        pending = governor.host.prompts(child_sid)
+    except ifc.InterfaceRefused:
+        pending = None
+    if pending is not None and (getattr(pending, "active", None)
+                                or getattr(pending, "queued", ())):
+        return {"intent": key, "state": "opened", "pending": True}
+    text = _last_message(governor, child_sid)
+    where = _write_message(governor, body, text)
+    parent = governor.store().connection().execute(
+        "SELECT * FROM sessions WHERE sid=?", (body["parent_sid"],)).fetchone()
+    notice = {"state": "delivered"}
+    if parent is not None:
+        try:
+            notice = _tell_parent(
+                governor, parent,
+                dict(body, outcome=(text or "")[:400], message_file=where), at,
+                _policy(governor), done=True)
+        except ChildRefused as exc:
+            notice = {"state": "refused", "code": exc.code,
+                      "detail": exc.detail}
+    ended = _end_child(governor, key, dict(body, message_file=where), at,
+                       code="child_done", outcome=(text or "")[:400])
+    ended["notice"] = notice
+    return ended
+
+
+def _stalled(governor, body, record, at, report):
+    """A running child whose progress stands still: one page, never a restart."""
+    import dispatch
+    import liveness
+    progress = getattr(record, "updated_at", None)
+    if isinstance(progress, bool) or not isinstance(progress, (int, float)):
+        return None
+    now_s = clock.epoch(at or clock.now())
+    if now_s is None:
+        return None
+    last = float(progress) / 1000.0
+    turn = liveness.Turn(lane=str(body.get("lane") or ""),
+                         turn_id=str(body.get("child_sid") or ""),
+                         started_at=last, last_progress_at=last)
+    flag = liveness.flag(turn, now_s)
+    if flag is None:
+        return None
+    return dispatch.page_condition(
+        governor, report, "child_missed_progress",
+        [("lane", str(body.get("lane") or "")),
+         ("child", str(body.get("child_sid") or "")),
+         ("since", int(progress))],
+        "The governor has seen no progress from a child session for %d s (its "
+        "window is %d s): the child is watched, not restarted."
+        % (int(flag["silent_s"]), int(flag["window_s"])), at)
+
+
+def _last_message(governor, child_sid):
+    """The child's last turn, as text (the host's own read; empty when none)."""
+    try:
+        turns = governor.host.turns(child_sid)
+    except ifc.InterfaceRefused:
+        return ""
+    if isinstance(turns, (list, tuple)):
+        items = list(turns)
+    else:
+        items = list(getattr(turns, "turns", None)
+                     or getattr(turns, "items", ()) or ())
+    if not items:
+        return ""
+    last = items[-1]
+    parts = []
+    own = last.get("text") if isinstance(last, dict) else \
+        getattr(last, "text", None)
+    if own:
+        parts.append(str(own))
+    inner = last.get("items") if isinstance(last, dict) else \
+        getattr(last, "items", None)
+    for item in inner or ():
+        text = item.get("text") if isinstance(item, dict) else \
+            getattr(item, "text", None)
+        if text:
+            parts.append(str(text))
+    return "\n".join(parts)
+
+
+def _write_message(governor, body, text):
+    """The child's last message, in a file beside its parent's order."""
+    if not str(text or "").strip():
+        text = "(the host kept no text from this child's last turn)\n"
+    import os
+    import lane_order
+    path = lane_order.folder(governor.config, _ticket_of(governor, body)) \
+        / ("child-%s.md" % (body.get("child_sid"),))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".md.tmp")
+    temporary.write_text(text, encoding="utf-8", newline="\n")
+    os.replace(str(temporary), str(path))
+    return str(path)
+
+
+def _ticket_of(governor, body):
+    """The parent's ticket, as the lane's order folder names it."""
+    parent = governor.store().connection().execute(
+        "SELECT lane FROM sessions WHERE sid=?", (body.get("parent_sid"),)
+    ).fetchone()
+    lane = str((parent["lane"] if parent is not None else None)
+               or body.get("lane") or "")
+    for document in getattr(governor, "targets", ()) or ():
+        if isinstance(document, dict) and str(document.get("lane")) == lane:
+            return str(document.get("tracker_ticket") or "")
+    return lane.replace("/", "-")
 
 
 def _send_order(governor, child_sid, order, policy):
@@ -516,11 +744,22 @@ def _abandon(governor, lease_id, lane):
         pass
 
 
-def _tell_parent(governor, parent, body, at=None, policy=None):
-    """The parent hears the child's id, through the one outbound path."""
-    text = ("A child session is open for your lane: `%s` (`%s`), for: %s.\n"
-            "Its order is the one you gave; do not start a session yourself.\n"
-            % (body.get("child_sid"), body.get("name"), body.get("purpose")))
+def _tell_parent(governor, parent, body, at=None, policy=None, done=False):
+    """The parent hears the child's id — or, at the end, what it did."""
+    if done:
+        text = ("Your child session `%s` has finished: %s\n"
+                "Its last message is in `%s`. The governor closed it and gave "
+                "its slot back.\n"
+                % (body.get("child_sid"),
+                   (str(body.get("outcome") or "").strip().splitlines() or
+                    ["(no text)"])[0][:300],
+                   body.get("message_file") or "(no file)"))
+    else:
+        text = ("A child session is open for your lane: `%s` (`%s`), for: %s.\n"
+                "Its order is the one you gave; do not start a session "
+                "yourself.\n"
+                % (body.get("child_sid"), body.get("name"),
+                   body.get("purpose")))
     try:
         outbound_scan.require_allowed("write", "child notice", body=text,
                                       policy=policy or {})
@@ -528,7 +767,8 @@ def _tell_parent(governor, parent, body, at=None, policy=None):
         raise ChildRefused("child_scan_refused",
                            "the word to the parent is not allowed to leave: %s"
                            % (exc.reason,)) from None
-    prompt_id = "child-%s" % (body.get("child_sid"),)
+    prompt_id = ("child-done-%s" if done else "child-%s") \
+        % (body.get("child_sid"),)
     ok, sent = _guarded(governor.host.prompt, parent["sid"], text, prompt_id)
     if not ok:
         raise ChildRefused("child_parent_uninformed",
@@ -543,6 +783,7 @@ def _guarded(function, *args, **kwargs):
     except (KeyboardInterrupt, SystemExit):
         raise
     except Exception as exc:                     # noqa: BLE001 - one named failure
+        code = getattr(exc, "code", None)
         return False, ifc.InterfaceRefused(
-            INTERFACE, getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN,
+            INTERFACE, code if code in ifc.CODES else ifc.ADAPTER_UNKNOWN,
             str(exc)[:300])

@@ -94,8 +94,8 @@ class Opens(Base):
         row = self.conn.execute("SELECT * FROM sessions WHERE sid=?",
                                 (child_sid,)).fetchone()
         self.assertEqual(row["parent_sid"], parent, "the link in control.db")
-        self.assertEqual(row["lane"], LANE + "/child",
-                         "the child's own key, not the lane's")
+        self.assertTrue(row["lane"].startswith(LANE + "/child/"),
+                        "the child's own key, one per child")
         self.assertTrue(governor.host.fake.prompts_seen("child-%s" % child_sid),
                         "the parent was told, through the outbound path")
         self.assertTrue(row["lease_id"], "the child holds its own lease")
@@ -345,6 +345,99 @@ class Notice(Base):
         self.assertEqual(len(self.children(governor)), 1,
                          "the retry is the notice's, not a second child")
         self.assertTrue(governor.host.fake.prompts_seen("child-%s" % child_sid))
+
+
+class Orders(Base):
+    def test_a_failed_order_keeps_the_child_and_is_retried_under_its_id(self):
+        import child_sessions
+        governor, parent = self.started()
+        real = child_sessions._send_order
+
+        def fails(*args, **kwargs):
+            raise child_sessions.ChildRefused("child_order_unsent",
+                                              "the host is busy")
+
+        child_sessions._send_order = fails
+        self.addCleanup(setattr, child_sessions, "_send_order", real)
+        self.child(governor, parent)
+        first = self.tick(governor)
+        made = (first.spool.get("children") or [{}])[0]
+        self.assertEqual(made.get("state"), "created", made)
+        child_sid = made["child_sid"]
+        self.assertTrue(child_sid, made)
+        self.assertEqual(len(self.children(governor)), 1)
+        self.assertTrue(self.conn.execute(
+            "SELECT 1 FROM sessions WHERE sid=? AND state<>'closed'",
+            (child_sid,)).fetchone(), "the child was not given up")
+        # the order is its own step: the same id, the same child, one child
+        child_sessions._send_order = real
+        second = self.tick(governor)
+        opened = [one for one in second.spool.get("children") or ()
+                  if one.get("state") == "opened"]
+        self.assertTrue(opened, second.spool)
+        self.assertEqual(opened[0]["child_sid"], child_sid)
+        self.assertEqual(len(self.children(governor)), 1)
+
+
+class Ends(Base):
+    def test_a_finished_child_is_read_told_closed_and_its_slot_freed(self):
+        governor, parent = self.started()
+        self.child(governor, parent)
+        opened = self.tick(governor).spool["children"][0]
+        child_sid = opened["child_sid"]
+        slot = self.conn.execute(
+            "SELECT id FROM slot_leases WHERE session_id=? AND state='held'",
+            (child_sid,)).fetchone()
+        self.assertIsNotNone(slot, "the child holds its slot")
+        governor.host.fake.finish(child_sid, "completed")
+        report = self.tick(governor)
+        ended = [one for one in report.spool.get("children") or ()
+                 if one.get("state") == "ended"]
+        self.assertTrue(ended, report.spool)
+        self.assertEqual(ended[0].get("code"), "child_done", ended[0])
+        row = self.conn.execute("SELECT state FROM sessions WHERE sid=?",
+                                (child_sid,)).fetchone()
+        self.assertEqual(row["state"], "closed")
+        after = self.conn.execute(
+            "SELECT id FROM slot_leases WHERE id=? AND state='held'",
+            (slot["id"],)).fetchone()
+        self.assertIsNone(after, "the slot went back")
+        self.assertTrue(governor.host.fake.prompts_seen("child-done-%s"
+                                                        % child_sid),
+                        "the parent heard how it ended")
+        where = ended[0].get("message_file")
+        self.assertTrue(where and Path(where).is_file(), where)
+
+
+class Twins(Base):
+    def test_two_children_one_ending_leaves_the_others_slot_and_session(self):
+        governor, parent = self.started()
+        self.child(governor, parent, purpose="the first subtask")
+        first = self.tick(governor).spool["children"][0]
+        self.child(governor, parent, purpose="the second subtask")
+        report = self.tick(governor)
+        opened = [one for one in report.spool.get("children") or ()
+                  if one.get("state") == "opened"]
+        second = [one for one in opened
+                  if one.get("child_sid")
+                  and one["child_sid"] != first["child_sid"]][0]
+        self.assertNotEqual(first["lane"], second["lane"],
+                            "each child has its own key")
+        keeper = second
+        gone = first
+        # one of them loses its session; the other must not be touched
+        governor.host.fake.sessions.pop(gone["child_sid"], None)
+        third = self.tick(governor)
+        states = {one["child_sid"]: one.get("state")
+                  for one in third.spool.get("children") or ()
+                  if one.get("child_sid")}
+        self.assertEqual(states.get(gone["child_sid"]), "ended", third.spool)
+        held = {one.session_id for one in governor.leases().held_slots()}
+        self.assertIn(keeper["child_sid"], held,
+                      "the other child's slot is untouched")
+        row = self.conn.execute("SELECT state FROM sessions WHERE sid=?",
+                                (keeper["child_sid"],)).fetchone()
+        self.assertNotEqual(row["state"], "closed")
 
 
 if __name__ == "__main__":
