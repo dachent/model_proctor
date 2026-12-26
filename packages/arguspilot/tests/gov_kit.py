@@ -622,6 +622,13 @@ class GovCase(unittest.TestCase):
             if not isinstance(ticket, str) or not ticket or ticket in seen:
                 continue
             seen.add(ticket)
+            # a target's ticket stands on the doubled board too: the start's
+            # order names its title, and a ticket the board does not hold is not
+            # a ticket this governor can order (the kit names them)
+            tickets = getattr(tracker, "tickets", None)
+            if isinstance(tickets, dict) and ticket not in tickets:
+                tickets[ticket] = ifc.TicketView(ticket, "In Progress", 1,
+                                                 title="the kit's ticket")
             tracker.plans[ticket] = ifc.PlanView(KIT_PLAN["locator"],
                                                  KIT_PLAN["digest"],
                                                  KIT_PLAN["version"],

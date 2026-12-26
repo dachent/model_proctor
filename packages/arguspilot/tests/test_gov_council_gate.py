@@ -103,7 +103,10 @@ class Generated(GovCase):
 
 class Missing(Generated):
     def test_a_generated_plan_with_no_round_is_not_dispatched(self):
-        governor = self.governor(project=kit.project(), page_ticket=TICKET)
+        # the fixture records its own plan below: the kit seeds none here, or the
+        # same text (the kit's plan) would be recorded twice
+        governor = self.governor(project=kit.project(), page_ticket=TICKET,
+                                 plans=False)
         digest, _plan = self.harness_plan(governor)
         report = self.tick(governor)
         self.assertEqual(report.dispatch["started"], [], report.dispatch)
@@ -125,7 +128,10 @@ class Missing(Generated):
                          "the digest is in the key, so another plan is told")
 
     def test_a_round_for_another_digest_leaves_it_unpublished(self):
-        governor = self.governor(project=kit.project(), page_ticket=TICKET)
+        # the fixture records its own plan below: the kit seeds none here, or the
+        # same text (the kit's plan) would be recorded twice
+        governor = self.governor(project=kit.project(), page_ticket=TICKET,
+                                 plans=False)
         digest, plan = self.harness_plan(governor)
         self.round(governor, plan, OTHER_DIGEST)
         report = self.tick(governor)
@@ -133,7 +139,10 @@ class Missing(Generated):
         self.assertEqual(self.codes(report), [("t-1", "council_other_digest")])
 
     def test_a_round_edited_after_it_was_recorded_is_refused(self):
-        governor = self.governor(project=kit.project(), page_ticket=TICKET)
+        # the fixture records its own plan below: the kit seeds none here, or the
+        # same text (the kit's plan) would be recorded twice
+        governor = self.governor(project=kit.project(), page_ticket=TICKET,
+                                 plans=False)
         digest, plan = self.harness_plan(governor)
         self.round(governor, plan, digest)
         self.conn.execute("UPDATE plan_rounds SET verdict='FAIL' WHERE "
@@ -144,7 +153,10 @@ class Missing(Generated):
         self.assertEqual(self.codes(report), [("t-1", "council_edited")])
 
     def edited(self, field, sql, args):
-        governor = self.governor(project=kit.project(), page_ticket=TICKET)
+        # the fixture records its own plan below: the kit seeds none here, or the
+        # same text (the kit's plan) would be recorded twice
+        governor = self.governor(project=kit.project(), page_ticket=TICKET,
+                                 plans=False)
         digest, plan = self.harness_plan(governor)
         self.round(governor, plan, digest)
         self.conn.execute(sql, args(plan))
@@ -173,7 +185,10 @@ class Missing(Generated):
 
     def test_the_event_written_with_the_round_cannot_be_edited(self):
         """The store refuses the edit; the gate also checks the chain (belt)."""
-        governor = self.governor(project=kit.project(), page_ticket=TICKET)
+        # the fixture records its own plan below: the kit seeds none here, or the
+        # same text (the kit's plan) would be recorded twice
+        governor = self.governor(project=kit.project(), page_ticket=TICKET,
+                                 plans=False)
         digest, plan = self.harness_plan(governor)
         self.round(governor, plan, digest)
         row = self.conn.execute(
@@ -191,7 +206,10 @@ class Missing(Generated):
                          ["t-1"], report.dispatch)
 
     def test_a_round_that_did_not_pass_keeps_it_unpublished(self):
-        governor = self.governor(project=kit.project(), page_ticket=TICKET)
+        # the fixture records its own plan below: the kit seeds none here, or the
+        # same text (the kit's plan) would be recorded twice
+        governor = self.governor(project=kit.project(), page_ticket=TICKET,
+                                 plans=False)
         digest, plan = self.harness_plan(governor)
         self.round(governor, plan, digest, verdict="NOT CONVERGED")
         report = self.tick(governor)
@@ -201,7 +219,10 @@ class Missing(Generated):
 
 class Passed(Generated):
     def test_a_pass_bound_to_the_digest_lets_the_lane_start(self):
-        governor = self.governor(project=kit.project(), page_ticket=TICKET)
+        # the fixture records its own plan below: the kit seeds none here, or the
+        # same text (the kit's plan) would be recorded twice
+        governor = self.governor(project=kit.project(), page_ticket=TICKET,
+                                 plans=False)
         digest, plan = self.harness_plan(governor)
         self.round(governor, plan, digest)
         report = self.tick(governor)
@@ -212,7 +233,10 @@ class Passed(Generated):
                          "a PASS pages nothing")
 
     def test_an_owner_plan_needs_no_round(self):
-        governor = self.governor(project=kit.project(), page_ticket=TICKET)
+        # the fixture records its own plan below: the kit seeds none here, or the
+        # same text (the kit's plan) would be recorded twice
+        governor = self.governor(project=kit.project(), page_ticket=TICKET,
+                                 plans=False)
         kit.seed_owner_plan(self, governor)
         report = self.tick(governor)
         self.assertEqual([one["target"] for one in report.dispatch["started"]],
@@ -226,7 +250,10 @@ class HowMany(Generated):
     """The count is the council's own table for the ticket's tier, not a floor."""
 
     def test_a_tier_one_ticket_is_dispatched_on_its_one_reviewer(self):
-        governor = self.governor(project=kit.project(), page_ticket=TICKET)
+        # the fixture records its own plan below: the kit seeds none here, or the
+        # same text (the kit's plan) would be recorded twice
+        governor = self.governor(project=kit.project(), page_ticket=TICKET,
+                                 plans=False)
         digest, plan = self.harness_plan(governor, tier="T1")
         self.round(governor, plan, digest, reviewers=1)
         report = self.tick(governor)
@@ -234,7 +261,10 @@ class HowMany(Generated):
                          ["t-1"], report.dispatch)
 
     def test_a_thin_round_at_a_higher_tier_is_refused_by_name(self):
-        governor = self.governor(project=kit.project(), page_ticket=TICKET)
+        # the fixture records its own plan below: the kit seeds none here, or the
+        # same text (the kit's plan) would be recorded twice
+        governor = self.governor(project=kit.project(), page_ticket=TICKET,
+                                 plans=False)
         digest, plan = self.harness_plan(governor, tier="T2")
         self.round(governor, plan, digest, reviewers=1)
         report = self.tick(governor)
@@ -243,7 +273,10 @@ class HowMany(Generated):
         self.assertIn("T2 needs 2", report.dispatch["refused"][0]["detail"])
 
     def test_an_unknown_tier_needs_the_highest_count(self):
-        governor = self.governor(project=kit.project(), page_ticket=TICKET)
+        # the fixture records its own plan below: the kit seeds none here, or the
+        # same text (the kit's plan) would be recorded twice
+        governor = self.governor(project=kit.project(), page_ticket=TICKET,
+                                 plans=False)
         digest, plan = self.harness_plan(governor, tier=None)   # no marker
         self.round(governor, plan, digest, reviewers=2)
         report = self.tick(governor)

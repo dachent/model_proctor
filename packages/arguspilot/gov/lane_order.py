@@ -213,8 +213,10 @@ def _title(governor, ticket):
             "the ticket cannot be read: %s" % (exc.detail or exc.code,)) from None
     title = str(getattr(view, "title", None) or "").strip()
     if not title:
-        raise LaneOrderRefused("order_title_unreadable",
-                               "the tracker gives no title for %s" % (ticket,))
+        # an empty title is a titleless ticket, not an unreadable one: the
+        # order names the key (a tracker may hold a ticket with no summary, and
+        # that must not cost the lane its start)
+        title = str(ticket)
     return title, str(getattr(view, "state", None) or "")
 
 
