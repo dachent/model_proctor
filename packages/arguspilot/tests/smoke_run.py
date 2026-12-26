@@ -342,12 +342,12 @@ def leg_test(out, pattern, what):
     run = run_process([sys.executable, "-B", "-m", "unittest", "discover",
                        "-s", "packages/arguspilot/tests", "-p", pattern],
                       cwd=_REPO)
-    (Path(out) / "stdout.txt").write_text(run["out"], encoding="utf-8",
-                                          newline="\n")
-    (Path(out) / "stderr.txt").write_text(run["err"], encoding="utf-8",
-                                          newline="\n")
-    ran = re.search(r"(?m)^Ran (\d+) tests?", run["out"])
-    tail = [one for one in run["out"].strip().splitlines() if one.strip()][-1:]
+    (Path(out) / "output.txt").write_text(
+        "%s\n--- stderr ---\n%s" % (run["out"], run["err"]), encoding="utf-8",
+        newline="\n")
+    ran = re.search(r"(?m)^Ran (\d+) tests?", run["out"] + run["err"])
+    tail = [one for one in (run["out"] + run["err"]).strip().splitlines()
+            if one.strip()][-1:]
     return {"ok": run["rc"] == 0, "exit": run["rc"], "seconds": run["seconds"],
             "code": None if run["rc"] == 0 else "test_leg_red",
             "problems": [] if run["rc"] == 0 else [{"pattern": pattern,
@@ -415,7 +415,7 @@ def run(out, hosts_=("github", "bitbucket"), only=None):
     for leg_id, pattern, what in TEST_LEGS:
         do(leg_id, "test",
            lambda leg_dir, p=pattern, w=what: leg_test(leg_dir, p, w),
-           report_name="stdout.txt")
+           report_name="output.txt")
 
     artifacts = collect(out)
     data = {"schema": SCHEMA, "head": head, "tree": tree,
