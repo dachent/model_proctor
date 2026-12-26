@@ -320,5 +320,38 @@ class ReplayIsTheSame(unittest.TestCase):
         self.assertIn('"verdict": "PASS"', out[0])
 
 
+
+def deep_bed(case):
+    """A T3 bed: three workers of two families and a chair (cap 2)."""
+    reviewers = [
+        {"id": "r%d" % n, "model": "m%d" % n, "route": "worker",
+         "chain": chain(("m%d" % n, "google" if n % 2 else "meta")),
+         "worker": {"delegate": FAKE}} for n in (1, 2, 3)]
+    chair = {"id": "c1", "model": "m9", "route": "worker",
+             "chain": chain(("m9", "meta"), ("m1", "google")),
+             "worker": {"delegate": FAKE}}
+    return Bed(case, tier="T3", reviewers=reviewers, chair=chair)
+
+
+class TheAuthorsObjection(unittest.TestCase):
+    """A finding reaches the redraft word for word, mid-loop and at the cap."""
+
+    CLAIM = "the store is read twice, not once"
+
+    def test_a_mid_loop_record_carries_the_claim_word_for_word(self):
+        bed = deep_bed(self)
+        bed.mode(mode="findings", text=self.CLAIM)
+        record = bed.run(1)
+        self.assertEqual(record["verdict"], "IN PROGRESS", record)
+        self.assertTrue(record["open_findings"], record)
+        self.assertEqual(record["open_findings"][0]["text"], self.CLAIM)
+
+    def test_a_not_converged_record_carries_it_too(self):
+        bed = Bed(self)
+        bed.mode(mode="findings", text=self.CLAIM)
+        record = bed.run(1)
+        self.assertEqual(record["verdict"], "NOT CONVERGED", record)
+        self.assertEqual(record["open_findings"][0]["text"], self.CLAIM)
+
 if __name__ == "__main__":
     unittest.main()

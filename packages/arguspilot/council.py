@@ -1217,6 +1217,14 @@ def _plan_line(lines, seed):
     return candidates[random.Random(seed).randrange(0, len(candidates))]
 
 
+def _bounded_finding(one):
+    """One finding for the caller: its id, its line, its claim's own words."""
+    claim = one.get("claim")
+    text = claim.get("text") if isinstance(claim, dict) else claim
+    return {"id": one.get("id"), "line": one.get("line"),
+            "text": str(text if text is not None else "")[:200]}
+
+
 def run(draft, ticket, plan_id, tier, db, round_no, work, config_path, *,
         extra=False, opener=None):
     """One live council round over a draft; the author redrafts between calls.
@@ -1386,17 +1394,14 @@ def run(draft, ticket, plan_id, tier, db, round_no, work, config_path, *,
                    "verdict": "IN PROGRESS", "converged": False,
                    "holds_approval": False, "approval_effect": "none",
                    "final_artifact_sha256": digest}
-            out["open_findings"] = [
-                {"id": one["id"], "line": one.get("line"),
-                 "text": str(one.get("claim"))[:200]}
-                for item in record["verdicts"] for one in item["findings"]]
+            out["open_findings"] = [one for item in record["verdicts"]
+                                    for one in item["findings"]]
             if rows is not None:
                 rows.write(record["round_no"], record["artifact_sha256"],
                            record["round_verdict"], len(record["verdicts"]))
                 rows.flush()
     out["round_file"] = str(draft_file if not extra else folder / "extra.txt")
-    out["open_findings"] = [{"id": one["id"], "line": one.get("line"),
-                             "text": str(one.get("claim"))[:200]}
+    out["open_findings"] = [_bounded_finding(one)
                             for one in out.get("open_findings") or ()]
     record_file = folder / ("round-%d.record.json" % round_no
                             + (".extra" if extra else ""))
