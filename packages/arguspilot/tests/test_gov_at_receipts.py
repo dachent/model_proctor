@@ -247,10 +247,11 @@ class Green(Base):
         governor = self.governor(green_landed())
         governor.run_tick()
         self.host.reads = []
-        second = governor.run_tick()
-        self.assertEqual(second.at_receipts["unchanged"], ["t-" + LANE],
-                         second.at_receipts)
-        self.assertEqual(second.at_receipts["issued"], [])
+        # the stage itself: the item stage beside it reads its own blobs, so the
+        # cost this test is about is the AT stage's
+        second = at_module.stage(governor)
+        self.assertEqual(second["unchanged"], ["t-" + LANE], second)
+        self.assertEqual(second["issued"], [])
         # the head and the runs: nothing else the stage reads is asked for
         self.assertEqual(self.host.count("tree_of"), 0)
         self.assertEqual(self.host.count("read_blob"), 0,

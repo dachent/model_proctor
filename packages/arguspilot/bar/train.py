@@ -31,6 +31,7 @@ for _path in (_CORE, _PKG):
         sys.path.insert(0, _path)
 
 import interfaces as ifc  # noqa: E402
+import pr_words  # noqa: E402
 import merge_train as merge_train_module  # noqa: E402
 import refusal  # noqa: E402
 
@@ -96,7 +97,7 @@ def outside_train(report, open_prs, *, page=None):
     reasons = []
     for pr in open_prs or ():
         number = int(getattr(pr, "number", 0) or 0)
-        if not number or getattr(pr, "state", "") != "merged":
+        if not number or not pr_words.is_merged(getattr(pr, "state", "")):
             continue
         if number in landed:
             continue

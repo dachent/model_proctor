@@ -35,6 +35,7 @@ for _path in (_CORE, _BAR):
         sys.path.insert(0, _path)
 
 import interfaces as ifc  # noqa: E402
+import pr_words  # noqa: E402
 
 INTERFACE = "BarHook"
 #: The controls this module is the live implementation of (CTL-1).
@@ -295,8 +296,7 @@ class Hook:
         if listed is None:
             return None, why
         return ([one for one in listed
-                 if str(getattr(one, "state", "")).lower() in ("open",
-                                                               "opened")], "")
+                 if pr_words.is_open(getattr(one, "state", ""))], "")
 
     def _listed(self, base):
         """Every PR the host lists for a base, or `(None, why)`."""
@@ -433,7 +433,7 @@ class Hook:
             import train as train_module
             reasons = train_module.outside_train(
                 report, [one for one in listed
-                         if str(getattr(one, "state", "")).lower() == "merged"],
+                         if pr_words.is_merged(getattr(one, "state", ""))],
                 page=lambda reason: self._page(
                     reason, "outside_train:%s" % reason.subject))
         return tuple(reasons)
@@ -443,8 +443,7 @@ class Hook:
         if listed is None:
             return None, why
         return ([one for one in listed
-                 if str(getattr(one, "state", "")).lower() in ("open",
-                                                               "opened")], "")
+                 if pr_words.is_open(getattr(one, "state", ""))], "")
 
     def _expire_grants(self):
         """The register's own expiry writer, called once; a fault is named.
@@ -559,11 +558,12 @@ class Hook:
             state = str(getattr(view, "state", "") or "").lower()
             merged_head = str(getattr(view, "head_sha", "") or "")
             self.evaluated.pop(number, None)
-            if state not in ("merged", "closed") or not head:
+            if not (pr_words.is_merged(view.state)
+                    or pr_words.closed_without_merge(view.state)) or not head:
                 out.append({"number": int(number), "state": state or "unknown",
                             "code": None})
                 continue
-            if state == "merged" and merged_head and merged_head != head:
+            if pr_words.is_merged(view.state) and merged_head and                     merged_head != head:
                 reason = refusal.make(
                     "merged_head_differs", str(number),
                     "merged at %s; the evaluated head was %s"

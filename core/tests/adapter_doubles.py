@@ -21,6 +21,12 @@ if _CORE not in sys.path:
 
 import interfaces as ifc  # noqa: E402
 
+#: One merged pull request as the reads beside the frozen interface answer it
+#: (`gov/item_receipts.py` asks `list_merged_prs`, whose rows carry a time).
+_Merged = __import__("collections").namedtuple("_Merged",
+                                              "number view merged_at",
+                                              defaults=("",))
+
 BASE_REF = "integration/s1"
 TICKET = "PROJ-1"
 # What publish_plan takes as its expected_version for a first publish: the
@@ -332,6 +338,26 @@ class StrictCodeHost:
             raise ifc.InterfaceRefused("CodeHost", "list_prs",
                                        ifc.ARGUMENT_MISSING)
         return [view for view in self.prs.values() if view.base_ref == base_ref]
+
+    def list_merged_prs(self, base_ref, head_ref):
+        """The reads `gov/item_receipts.py` asks beside the frozen interface."""
+        if not base_ref or not head_ref:
+            raise ifc.InterfaceRefused("CodeHost", "list_merged_prs",
+                                       ifc.ARGUMENT_MISSING)
+        out = []
+        for view in self.prs.values():
+            if view.base_ref != base_ref or view.head_ref != head_ref:
+                continue
+            if str(getattr(view, "state", "")).lower() != "merged":
+                continue
+            out.append(_Merged(int(view.number), view))
+        return tuple(out)
+
+    def commit_of(self, rev):
+        if not rev:
+            raise ifc.InterfaceRefused("CodeHost", "commit_of",
+                                       ifc.ARGUMENT_MISSING)
+        return str(rev)
 
     def read_pr_comments(self, number):
         self.pr_state(number)

@@ -64,7 +64,8 @@ from pathlib import Path
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO = os.path.dirname(os.path.dirname(_HERE))
 _CORE = os.path.join(_REPO, "core")
-for _path in (_CORE, _HERE):
+_GOV = os.path.join(_HERE, "gov")
+for _path in (_CORE, _HERE, _GOV):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
@@ -95,6 +96,8 @@ ACCEPTANCE_TEXT_MISSING = "acceptance_text_missing"
 ACCEPTANCE_FOREIGN_TEXT = "acceptance_foreign_text"
 ACCEPTANCE_NO_ITEM = "acceptance_no_item"
 ITEM_UNBOUND = "item_unbound"
+#: The receipt an item binds was made for another Proof (item_receipts' own code).
+PROOF_CHANGED = "proof_changed"
 RECEIPTS_UNREADABLE = "receipts_unreadable"
 FINDINGS_UNREADABLE = "findings_unreadable"
 RESIDUAL_NOT_GIVEN = "residual_not_given"
@@ -110,7 +113,7 @@ CODES = (VERBATIM_NOT_OWNER, ACCEPTANCE_AMBIGUOUS, ACCEPTANCE_TEXT_MISSING,
          ITEM_UNBOUND, RECEIPTS_UNREADABLE, FINDINGS_UNREADABLE,
          RESIDUAL_NOT_GIVEN, RESIDUAL_UNREADABLE, RESIDUAL_UNOWNED,
          VERDICT_NOT_USABLE, RECORD_UNPUBLISHED, FIELD_OVERWRITTEN,
-         LANDED_TREE_MISSING)
+         LANDED_TREE_MISSING, PROOF_CHANGED)
 REFUSALS = set(ifc.CODES) | set(CODES)
 #: The codes the store raises are the store's own and travel unchanged.
 STORE_CODES = set(closure_store.CODES) | set(closure_verdict.CODES)
@@ -455,7 +458,8 @@ def _describe(row):
 # The one comparison: is this record still the record for this ticket?
 # ---------------------------------------------------------------------------
 
-def is_current(record, body, verdict, rule=None, allow_whole_text=False):
+def is_current(record, body, verdict, rule=None, allow_whole_text=False,
+               conn=None):
     """(True, "") or (False, why): the three hashes CLO-1 R24 names, re-read.
 
     `body` is the ticket's text as the tracker holds it now, `verdict` the
@@ -463,6 +467,12 @@ def is_current(record, body, verdict, rule=None, allow_whole_text=False):
     `rule` the owner's verbatim words the record was issued with. A changed
     acceptance text, another verdict and a verdict that no longer - or never -
     closed each make this record not the record for this ticket.
+
+    `conn` is the store, when the caller has one: each item's receipt is then
+    asked the question `item_receipts.receipt_state` asks — does its
+    `artifact_hash` still name the item's present Proof? A Proof edited after the
+    record makes it not current, with the same way out `_bind` gives. Without the
+    store only the text and the verdict are re-read (stated, not assumed).
     """
     if record is None:
         return False, "no record"
@@ -472,6 +482,39 @@ def is_current(record, body, verdict, rule=None, allow_whole_text=False):
     if wanted != given:
         return False, ("the acceptance text changed: the record is for %s"
                        % wanted)
+    # the Proof each item was bound to, re-read from the ticket's own text: a
+    # Proof edited after the record makes it not the record for this ticket, the
+    # same question _bind asks before it issues one
+    import item_receipts
+    entries, _why = item_receipts.items_of(body, rule)
+    proof = item_receipts.proof_of(body)
+    by_text = {canonical_text(one["text"]): one for one in entries or ()}
+    for item in getattr(record, "items", ()) or ():
+        def field(name, default=""):
+            if isinstance(item, dict):
+                return item.get(name, default)
+            return getattr(item, name, default)
+        text_hash = field("text_hash")
+        found = None
+        for key, one in by_text.items():
+            if closure_store.item_text_hash(one["text"]) == text_hash:
+                found = one
+                break
+        if found is None:
+            return False, ("the record binds an item the ticket no longer states "
+                           "(%s)" % (field("item", "?"),))
+        if conn is None:
+            continue
+        try:
+            row = conn.execute("SELECT origin, artifact_hash FROM receipts "
+                               "WHERE id=?", (field("receipt_id"),)).fetchone()
+        except sqlite3.Error:
+            continue
+        if row is None or str(row["origin"]) != "code_host_run":
+            continue
+        nodes = item_receipts.nodes_for(found, proof)
+        if str(row["artifact_hash"]) != item_receipts.proof_hash(nodes):
+            return False, (item_receipts.PROOF_CHANGED_TEXT % (found["text"],))
     if record.verdict_id:
         if verdict is None:
             return False, "the verdict %s was not read" % record.verdict_id
@@ -697,10 +740,21 @@ class ClosureRecord:
         for row in rows:
             key = canonical_text(row["acceptance_item"])
             by_item.setdefault(key, []).append(row)
+        # The present Proof, through item_receipts' own functions: a receipt made
+        # for another Proof binds nothing. `_receipt_rows` selects passed rows by
+        # (text, tree); the artifact hash is what ties one to the Proof it was
+        # issued for, and the refusal says the way out.
+        import item_receipts
+        body = self.ticket_text(ticket)
+        entries, _why = item_receipts.items_of(body, rule)
+        proof = item_receipts.proof_of(body)
+        by_text = {canonical_text(one["text"]): one for one in entries or ()}
         bound = {}
         unbound = []
         for text_one in items:
             candidates = by_item.get(canonical_text(text_one)) or []
+            entry = by_text.get(canonical_text(text_one))
+            nodes = item_receipts.nodes_for(entry, proof) if entry else None
             chosen = None
             for row in candidates:
                 if row["tree_hash"] != landed_tree:
@@ -713,6 +767,12 @@ class ClosureRecord:
                         "receipt %r does not verify (%s), so nothing it says is "
                         "evidence" % (row["id"], exc.code), counts=counts) \
                         from None
+                if row["origin"] == "code_host_run" and \
+                        row["artifact_hash"] != item_receipts.proof_hash(nodes):
+                    raise RecordRefused(
+                        "issue", PROOF_CHANGED,
+                        item_receipts.PROOF_CHANGED_TEXT % (text_one,),
+                        counts=counts)
                 chosen = receipt
                 break
             if chosen is None:
@@ -732,9 +792,9 @@ class ClosureRecord:
         """The ticket's receipts as rows, and a count of the ones not decodable."""
         try:
             rows = self._conn.execute(
-                "SELECT id, acceptance_item, tree_hash, terminal_status FROM "
-                "receipts WHERE ticket_key=? AND terminal_status='passed' "
-                "ORDER BY id", (ticket,)).fetchall()
+                "SELECT id, acceptance_item, tree_hash, terminal_status, "
+                "artifact_hash, origin FROM receipts WHERE ticket_key=? AND "
+                "terminal_status='passed' ORDER BY id", (ticket,)).fetchall()
         except sqlite3.Error as exc:
             raise RecordRefused("issue", RECEIPTS_UNREADABLE,
                                 "the receipts cannot be read: %s: %s"
