@@ -128,20 +128,17 @@ def job_states(jobs):
     return out
 
 
-def tier_of(paths):
-    """The tier the diff reaches, from S8's one classifier (`tier._path_tier`).
+def tier_of(paths, declared="T3", classes=None):
+    """COU-1: the tier the diff reaches, from S8's one computation (`tier.merge`).
 
-    An unknown answer is T3 (`tier.TIERS`' rule: an unknown value is T3 for that
-    row), so a path the classifier cannot read is never a low tier.
+    The project's `extend` rows are passed in as `classes` (`tier.path_classes`
+    reads them from the config), so a class a project adds is judged at merge the
+    way the table says. An under-declared change is **re-tiered** to T3 by
+    `tier._result` and comes back with `retiered: True`; the caller records it.
+    An unknown answer is T3, so a path the classifier cannot read is never low.
     """
-    best = None
-    for path in paths or ():
-        one = tier_module._path_tier(str(path))
-        if one == "unknown":
-            return "T3"
-        if best is None or tier_module.TIER_RANK[one] > tier_module.TIER_RANK[best]:
-            best = one
-    return best
+    return tier_module.merge(declared, {"paths": [str(one) for one in paths or ()]},
+                             classes=classes)
 
 
 def reached_tier(paths):
@@ -413,8 +410,23 @@ def evaluate(read, cfg=None):
     unruled = _ruled(paths, given_rulings)
     for path in unruled:
         log.add("paths_unruled", path, "a T3 path no owner's ruling names")
-    reached = reached_tier(paths)
     declared = cfg.get("declared_tier")
+    classes = None
+    try:
+        classes = tier_module.path_classes(cfg.get("path_classes"))
+    except tier_module.TierRefused as exc:
+        log.add(getattr(exc, "code", None) or "tier_declaration_refused",
+                "the project's path classes", str(exc)[:200])
+    reached_result = tier_of(paths, declared if declared in TIERS else "T3",
+                             classes)
+    reached = reached_result.get("tier")
+    if reached_result.get("retiered"):
+        # COU-1: the diff is recomputed at merge; an under-declared change is
+        # re-tiered to T3 and cannot be merged at the declared tier
+        log.add("tier_retiered", str(declared),
+                "the diff re-tiers this change to %s: %s"
+                % (reached, "; ".join(str(one) for one in
+                                      reached_result.get("reasons") or ())[:300]))
     if reached and declared in TIERS and TIERS.index(declared) < TIERS.index(reached)             and not unruled:
         # an unruled path is already the sharper reason; this one is for a ruling
         # that covers the file but a tier declared below what the diff reaches
