@@ -103,13 +103,9 @@ def install_lane_workspace(case):
     the same signature and the same answer shape — one folder per lane under the
     state root, the lane's branch, the base the target names.
     """
-    if "lane_workspace" in sys.modules:
-        return
-    try:
-        import lane_workspace  # noqa: F401 - shipped: the real one runs
-        return
-    except ImportError:
-        pass
+    if "lane_workspace" in sys.modules and \
+            not getattr(sys.modules["lane_workspace"], "__file__", None):
+        return                                   # the stand-in is already installed
     import types
     module = types.ModuleType("lane_workspace")
 
@@ -124,6 +120,47 @@ def install_lane_workspace(case):
                 "base_sha": base}
 
     module.folder_of = folder_of
+
+    def placed(governor, clone=None):
+        return True
+
+    module.placed = placed
+
+    def prepare(governor, target, lease_id, at=None, clone=None):
+        """The fixture's placement: the folder the read answers, made."""
+        answer = folder_of(governor, target.lane
+                           if hasattr(target, "lane") else target)
+        Path(answer["path"]).mkdir(parents=True, exist_ok=True)
+        return {"state": "prepared", "path": answer["path"],
+                "branch": answer["branch"], "base_sha": answer["base_sha"],
+                "lease_id": lease_id}
+
+    module.prepare = prepare
+
+    class Refused(RuntimeError):
+        def __init__(self, call, code, detail=None):
+            self.call, self.code, self.detail = call, code, detail
+            super().__init__(detail or code)
+
+    def confirm(host, sid, path, folder=None):
+        record = host.session(sid)
+        metadata = getattr(record, "metadata", None) or {}
+        cwd = getattr(record, "cwd", None) or metadata.get("cwd")
+        if not cwd or str(cwd) != str(path):
+            raise Refused("confirm", "adapter_unknown",
+                          "the host shows %r, not %r" % (cwd, path))
+        return {"state": "confirmed", "path": str(path)}
+
+    def release(governor, lane, at=None):
+        return {"state": "released", "lane": str(lane)}
+
+    def abandon(governor, lane, at=None):
+        return {"state": "abandoned", "lane": str(lane)}
+
+    module.confirm = confirm
+    module.release = release
+    module.abandon = abandon
+    module.WorkspaceRefused = Refused
     sys.modules["lane_workspace"] = module
 
     def remove():
@@ -308,7 +345,6 @@ class GovCase(unittest.TestCase):
         # takes it back so a tick can run, and the guard's own test sets it again
         self.saved_prefix = sys.pycache_prefix
         sys.pycache_prefix = None
-        install_lane_workspace(self)
         self.roots = Roots(revision=self.REVISION)
         self.conn = self.roots.migrated_store()
         self.addCleanup(self._tidy)
@@ -353,7 +389,11 @@ class GovCase(unittest.TestCase):
             body["seats"] = seats_table
         governor = tick.Governor(body)
         self.addCleanup(governor.close)
-        self._prepare_lane_folders(governor)
+        if not body.get("repo_checkout"):
+            # no repository in this fixture: the workspace's read is the
+            # stand-in's, with the shipped signature (`folder_of`, `placed`)
+            install_lane_workspace(self)
+            self._prepare_lane_folders(governor)
         self._settings_present(governor._raw_tracker, body.get("project"),
                                governor._raw_code_host)
         if seed:
@@ -373,6 +413,13 @@ class GovCase(unittest.TestCase):
             import lane_workspace
         except ImportError:                      # noqa: BLE001 - nothing to make
             return
+        try:
+            if getattr(lane_workspace, "__file__", None) and \
+                    lane_workspace.placed(governor):
+                # the shipped workspace: the start prepares the folder itself
+                return
+        except Exception:                        # noqa: BLE001 - a stub's own answer
+            pass
         for document in getattr(governor, "targets", ()) or ():
             if not isinstance(document, dict):
                 continue

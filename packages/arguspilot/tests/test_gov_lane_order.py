@@ -26,6 +26,7 @@ from gov_kit import GovCase  # noqa: E402
 
 import adapter_doubles  # noqa: E402
 import interfaces as ifc  # noqa: E402
+import test_gov_lane_workspace as lw  # noqa: E402 - WIRE-C's world: a real repo
 import test_wire_readiness as kit  # noqa: E402
 
 TICKET = adapter_doubles.TICKET
@@ -251,6 +252,45 @@ class Secrets(Ordered):
 class Spool(Ordered):
     def test_the_request_example_the_order_renders_is_taken_by_the_tick(self):
         governor, row = self.started()
+        body, path, text = self.example(governor, row)
+        self.assertIn(str(path), text, "the order names the file it asks for")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body + "\n", encoding="utf-8", newline="\n")
+        report = self.tick(governor)
+        answer = self.answer(governor, row, body)
+        self.assertTrue(answer.get("ok"), (answer, report.spool))
+
+    def test_two_requests_following_the_order_are_both_taken(self):
+        governor, row = self.started()
+        body, path, text = self.example(governor, row)
+        # the order says: a new id for every request, and read the revision again
+        self.assertIn("a NEW one for every request", text)
+        self.assertIn("ops.py revision", text)
+        import os
+        import subprocess
+        command = text.split("read `register_revision` again before each "
+                             "request, with this exact command", 1)[1]
+        command = command.split("```text", 1)[1].split("```", 1)[0].strip()
+        first = json.loads(body)
+        second = dict(first, request_id="r-order-2", resume_hash=None)
+        for index, one in enumerate((first, second), start=1):
+            path = Path(governor.spool) / row["session_id"] / (
+                "req-%s.json" % (one["request_id"],))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(one), encoding="utf-8", newline="\n")
+        report = self.tick(governor)
+        for one in (first, second):
+            self.assertTrue(self.answer(governor, row, json.dumps(one)).get("ok"),
+                            (one["request_id"], report.spool))
+        done = subprocess.run(command.split(), capture_output=True, text=True,
+                              timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr[-400:])
+        printed = json.loads(done.stdout)
+        self.assertEqual(printed.get("register_revision"),
+                         second["register_revision"],
+                         "the command the order names prints the revision")
+
+    def example(self, governor, row):
         text = self.prompts(governor, row["session_id"])[0]
         marker = "````json"
         self.assertIn(marker, text)
@@ -258,19 +298,17 @@ class Spool(Ordered):
         example = json.loads(body)
         self.assertEqual(example["sid"], row["session_id"])
         self.assertEqual(example["verb"], "next")
-        import state_service
         path = Path(governor.spool) / row["session_id"] / (
             "req-%s.json" % (example["request_id"],))
-        self.assertIn(str(path), text, "the order names the file it asks for")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(body + "\n", encoding="utf-8", newline="\n")
-        report = self.tick(governor)
-        answer_path = Path(state_service.answer_path(
-            governor.spool, row["session_id"], example["request_id"]))
-        self.assertTrue(answer_path.is_file(),
-                        "the example was not taken: %s" % (report.spool,))
-        answer = json.loads(answer_path.read_text(encoding="utf-8"))
-        self.assertTrue(answer.get("ok"), answer)
+        return body, path, text
+
+    def answer(self, governor, row, body):
+        import state_service
+        one = json.loads(body)
+        path = Path(state_service.answer_path(
+            governor.spool, row["session_id"], one["request_id"]))
+        self.assertTrue(path.is_file(), "no answer at %s" % (path,))
+        return json.loads(path.read_text(encoding="utf-8"))
 
 
 class NoPolicy(Ordered):
@@ -344,6 +382,40 @@ class Crash(Ordered):
         self.assertIn("Which setting did you mean?", text)
         self.assertIn(str(order), text, "the wake names the order file again")
         self.assertIn(row["prompt"]["order_digest"], text)
+
+
+class FirstStart(lw.Base):
+    """A first start on an empty ledger, the shipped workspace placing the folder."""
+
+    def test_the_folder_is_not_there_and_the_order_reaches_the_session(self):
+        import lane_workspace
+        sys.modules.pop("lane_workspace", None)     # the shipped one, not the kit's
+        self.addCleanup(sys.modules.pop, "lane_workspace", None)
+        lane_workspace = __import__("lane_workspace")
+        import dispatch
+        saved = dispatch.lane_workspace
+        dispatch.lane_workspace = lane_workspace
+        self.addCleanup(setattr, dispatch, "lane_workspace", saved)
+        self.assertTrue(getattr(lane_workspace, "__file__", None),
+                        "the shipped lane_workspace runs here")
+        self.start_host()
+        governor = self.governor(project=kit.project())
+        folder = Path(lane_workspace.folder_of(governor, LANE)["path"])
+        self.assertFalse(folder.is_dir(), "the folder is not there before the start")
+        report = self.tick(governor)
+        rows = [one for one in report.dispatch.get("started") or ()
+                if one.get("state") == "started"]
+        self.assertTrue(rows, report.dispatch)
+        self.assertTrue(folder.is_dir(), "the start prepared the lane's folder")
+        prompt = rows[0].get("prompt") or {}
+        self.assertIn(prompt.get("state"), ("done", "unknown"), prompt)
+        order = Path(governor.state) / "orders" / TICKET / "order.md"
+        self.assertTrue(order.is_file())
+        import hashlib
+        self.assertEqual(prompt.get("order_digest"),
+                         hashlib.sha256(order.read_text(
+                             encoding="utf-8").encode("utf-8")).hexdigest())
+        self.assertIn(str(folder), order.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

@@ -76,7 +76,7 @@ CONTROLS = ("ctl-s9-init-config",)
 SCHEMA = "bvh.ops/1"
 VERBS = ("init", "status", "reconcile", "next", "doctor", "pause", "resume",
          "cancel", "export-evidence", "backup", "restore", "accept-restore",
-         "settle", "probes")
+         "settle", "probes", "revision")
 READER_ROLE = "reader"
 DEFAULT_SID = "ops"
 LOOKUP_SCHEMA = "bvh.lookup/1"
@@ -736,6 +736,33 @@ def accept_restore(state_root, *, actor, reason, db_path=None, now=None,
                     "stated, not proven, and the governor pages it once")}
 
 
+def revision(state_root, *, ticket=None, db_path=None):
+    """The register revision a spool request must carry, read from the ledger.
+
+    `state_commands` refuses a request whose `register_revision` is behind the
+    register (`stale_revision`), and a lane writing its own request has to read
+    the number for its ticket: this is that read, as one shipped command.
+    """
+    if not isinstance(ticket, str) or not ticket.strip():
+        raise OpsRefused("revision", "argument_missing",
+                         "a revision is read for one ticket (--ticket)")
+    root = _state(state_root)
+    db = Path(db_path) if db_path else root / "control.db"
+    try:
+        store = ledger_module.Ledger.open(db)
+    except Exception as exc:                        # noqa: BLE001
+        code = getattr(exc, "code", None) or "store_unreadable"
+        raise OpsRefused("revision", code,
+                         "%s: %s" % (db, type(exc).__name__)) from None
+    try:
+        register = grant_register.AuthorityRegister(store)
+        value = int(register.revision(ticket))
+    finally:
+        store.close()
+    return {"schema": SCHEMA, "verb": "revision", "ticket": ticket,
+            "register_revision": value}
+
+
 def submit(state_root, verb, *, sid=DEFAULT_SID, scope=None, ticket=None,
            revision=0, spool_root=None):
     """pause, resume and cancel are spool requests; the governor applies them."""
@@ -857,6 +884,8 @@ def main(argv=None):
         elif args.verb == "settle":
             answer = settle(args.state, lookup=args.lookup,
                             keys=_tickets(args.keys), db_path=args.db)
+        elif args.verb == "revision":
+            answer = revision(args.state, ticket=args.ticket, db_path=args.db)
         else:
             answer = submit(args.state, args.verb, sid=args.sid,
                             scope=args.scope, ticket=args.ticket,

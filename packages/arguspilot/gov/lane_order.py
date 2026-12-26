@@ -289,11 +289,20 @@ def check(governor, target, plan=None, run=None):
     title, state = _title(governor, ticket)
     published = _plan(governor, ticket, digest)
     work = work_folder(governor, target)
-    if not str(work["path"]) or not Path(work["path"]).is_dir():
+    if not str(work["path"]):
+        raise LaneOrderRefused("order_no_folder",
+                               "the workspace answered no folder for the lane")
+    # before the lease and the bind the folder is not made yet: what the check
+    # can know here is that the workspace is able to place one
+    try:
+        import lane_workspace
+        placeable = lane_workspace.placed(governor)
+    except Exception:                            # noqa: BLE001 - unknown is not yes
+        placeable = False
+    if not placeable:
         raise LaneOrderRefused(
             "order_no_folder",
-            "the lane's working folder %s is not there; the workspace prepares "
-            "it before the order is written" % (work["path"],))
+            "the governor cannot place a lane folder (no repo_checkout)")
     base = str(getattr(target, "base_ref", None) or "").strip()
     if not base:
         raise LaneOrderRefused("order_no_base",
@@ -459,6 +468,15 @@ def render(order, file=None):
         order["spool"]["example"],
         "````",
         "",
+        "- replace `request_id` with a NEW one for every request: an id is used "
+        "once, and a copied one is refused (`request_id_reused`)",
+        "- read `register_revision` again before each request, with this exact "
+        "command (a stale number is refused `stale_revision`):",
+        "",
+        "```text",
+        " ".join(order["spool"]["revision_command"]),
+        "```",
+        "",
         "- the spool root is `%s`" % (order["spool"]["root"],),
         "- a child session: the governor has no request verb for one yet (the",
         "  spool takes `init`, `reconcile`, `next` and `cancel`); do not start",
@@ -542,6 +560,13 @@ def text(governor, target, plan=None, run=None, sid=None):
     config = governor.config
     ticket = target.tracker_ticket
     order = check(governor, target, plan, run)
+    if not Path((order["work"] or {}).get("folder") or "").is_dir():
+        # after the bind: the start's own prepare has made the folder, and an
+        # order that names a folder the lane does not have is not sent
+        raise LaneOrderRefused(
+            "order_no_folder",
+            "the lane's working folder %s is not there after the start prepared "
+            "it" % ((order["work"] or {}).get("folder"),))
     import mint
     text_file = mint.text_path(config, ticket)
     if not text_file.is_file():
@@ -561,8 +586,14 @@ def text(governor, target, plan=None, run=None, sid=None):
         order["resume"] = pack(governor, target, sid)
         resume_hash = order["resume"]["sha256"]
     request = spool_example(governor, target, sid=sid, resume_hash=resume_hash)
+    ops = Path(__file__).resolve().parents[1] / "ops.py"
     order["spool"].update({"request": request["request"],
-                           "example": request["example"]})
+                           "example": request["example"],
+                           "revision_command": [sys.executable, str(ops),
+                                                "revision",
+                                                "--state", str(config.get("state") or ""),
+                                                "--db", str(config.get("db") or ""),
+                                                "--ticket", ticket]})
     order["plan"]["file"] = str(plan_path(config, ticket))
     _write_text(order["plan"]["file"], order["plan"]["text"])
     back = Path(order["plan"]["file"]).read_text(encoding="utf-8")
