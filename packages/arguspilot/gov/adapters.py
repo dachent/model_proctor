@@ -278,10 +278,10 @@ def _kimi_code(*, conn=None, leases=None, config=None, wait=None, options=None):
     # the governor's configuration names the project once (`project`, the key
     # `gov/wiring.py` reads); the family block may name it too, and the top-level
     # key is the one both read
-    if options.get("project") is None and (config or {}).get("project") is not None:
+    if options.get("project") is None and config.get("project") is not None:
         options["project"] = config["project"]
-        if options.get("project_sha256") is None:
-            options["project_sha256"] = (config or {}).get("project_sha256")
+    if options.get("project_sha256") is None             and config.get("project_sha256") is not None:
+        options["project_sha256"] = config["project_sha256"]
     project = _project(config or {}, options)
     # the machine's mapping is checked at start: a profile no command answers is
     # refused here, once, and no value outlives the check

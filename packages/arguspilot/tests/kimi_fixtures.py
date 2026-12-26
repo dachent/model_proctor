@@ -94,7 +94,12 @@ def scene(key=TICKET, state="In Progress", **over):
               "fields": {}}
     ticket.update(over.pop("ticket", {}))
     body = {"key": key, "tickets": {key: ticket},
-            "bot": "gov-bot", "now_ms": 0, "settings": []}
+            "bot": "gov-bot", "now_ms": 0,
+            # the tracker conditions the settings preflight reads (CFG-2): the
+            # done category named status by status, each one owner-only
+            "settings": [
+                {"name": "done_statuses", "state": "present", "value": "Closed"},
+                {"name": "owner_only:Closed", "state": "present", "value": ""}]}
     body.update(over)
     return body
 
@@ -351,6 +356,16 @@ def github_table(repo="example/assignment", main=None):
             reply({"message": "not found"}, 404),
         ("GET", "%s/rules/branches/integration%%2Fs1?per_page=100" % root):
             reply([]),
+        ("GET", "%s/rules/branches/main?per_page=100" % root):
+            reply([]),
+        ("GET", "%s/branches/main/protection" % root):
+            reply({"enforce_admins": {"enabled": True},
+                   "required_status_checks": {"strict": True,
+                                              "contexts": ["CI"]},
+                   "required_pull_request_reviews":
+                       {"required_approving_review_count": 1},
+                   "allow_force_pushes": {"enabled": False},
+                   "allow_deletions": {"enabled": False}}),
         ("GET", "%s/rules/branches/refs%%2Fheads%%2Fno-such-ref?per_page=100"
          % root): reply({"message": "not found"}, 404),
         ("POST", "%s/git/refs" % root):

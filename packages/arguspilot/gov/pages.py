@@ -264,16 +264,22 @@ def page(store, conn, writer, adapter, *, ticket, key, code, text, at=None,
                           "the recorded path needs the remote writer")
     # The bytes the write is known by: what this adapter posts for a comment. An
     # adapter that puts its own note above the text says so (`comment_body`, as
-    # `plan_body` says it for a plan); storing the bare text there would leave
-    # every landed page in doubt, and a reply lost after the post unsettled.
-    # The gate forwards the frozen methods only, so the builder is read from the
-    # adapter below it (the same seam `remote_writes._watch` uses).
+    # `plan_body` says it for a plan) and appends the key itself; one that stores
+    # what it is given gets the key line from here, and either way the writer's
+    # hash is of the bytes that stand. The gate forwards the frozen methods only,
+    # so the builder is read from the adapter below it (the seam
+    # `remote_writes._watch` uses).
     shaped = getattr(adapter, "_inner", adapter)
     own = getattr(shaped, "comment_body", None)
     if not callable(own):
         own = getattr(adapter, "comment_body", None)
-    body = own(ticket, body) if callable(own) else body
-    call = lambda tracked, intent_key: tracked.comment(ticket, body, intent_key)
+    if callable(own):
+        body = own(ticket, body)
+        call = lambda tracked, intent_key: tracked.comment(ticket, body,
+                                                           intent_key)
+    else:
+        call = lambda tracked, intent_key: tracked.comment(
+            ticket, remote_writes.body_with_key(body, intent_key), intent_key)
     try:
         outcome = writer.send(adapter, call, kind="page", target=ticket,
                               body=body, key=key)

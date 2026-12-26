@@ -121,7 +121,8 @@ class Smoke(unittest.TestCase):
     def write_scene(self, **over):
         body = fx.scene(key=TICKET, state="To Do",
                         ticket={"summary": "an invented ticket"})
-        body["tickets"]["PROJ-1"] = dict(body["tickets"][TICKET], key="PROJ-1")
+        for other in ("PROJ-1", "PROJ-7"):
+            body["tickets"][other] = dict(body["tickets"][TICKET], key=other)
         body.update(over)
         self.scene_path.write_text(json.dumps(body), encoding="utf-8")
         return body
@@ -139,7 +140,11 @@ class Smoke(unittest.TestCase):
                   "data_policy": {"scan": "secret-engine/v1", "fail_closed": True,
                                   "publish": {"surfaces": ["comment"]}},
                   "selection": {"keys": [TICKET]}}
+        import hashlib
         body = self.roots.config(adapters=block, page_ticket=TICKET,
+                                 project=str(self.project),
+                                 project_sha256=hashlib.sha256(
+                                     Path(self.project).read_bytes()).hexdigest(),
                                  targets=[target], roster=["fake/one"],
                                  **over)
         if page:
@@ -197,13 +202,64 @@ class Smoke(unittest.TestCase):
         self.assertEqual(report.adapters["family"], "kimi-code")
         self.assertEqual(report.adapters["tracker"], "JiraTrackerAdapter")
         self.assertEqual(report.adapters["session_host"], "SessionHost")
-        self.assertEqual(len(report.dispatch["started"]), 1,
-                         report.dispatch.get("refused") or report.dispatch)
+        # The board is read over the project's own selection, through the family's
+        # tracker (TRK-1's reader, wired by WIRE-A's package 1).
+        self.assertEqual(report.dispatch["readiness"]["status"], "READY",
+                         report.dispatch["readiness"])
+        # Dispatch itself is refused before a session: the CFG-2 preflight reads
+        # `no_direct_push` from the bar's GitHub host, which answers "absent" for
+        # every ref (the host derives it from a rule kind it never sets). The
+        # refusal is named with the setting -- a host gap for WIRE-D, recorded in
+        # the lane's report, and the reason this row's start is BLOCKED, not PASS.
+        refused_dispatch = [row for row in report.dispatch["refused"]
+                            if row.get("target") == "t-1"]
+        self.assertTrue(refused_dispatch, report.dispatch)
+        self.assertEqual(refused_dispatch[0]["code"], "policy_refused")
+        self.assertEqual(refused_dispatch[0]["settings"]["setting"],
+                         "no_direct_push")
         sessions = self.host_call({"call": "state"})["sessions"]
-        self.assertEqual([one["title"] for one in sessions.values()],
-                         [">> " + LANE],
-                         "one lane, started through the real session host")
+        self.assertEqual(sessions, {}, "nothing was started: the gate refused")
         self.assertEqual(self.comments(), [], "a clean tick writes none")
+
+    def test_a_status_in_no_list_holds_the_ticket_and_is_named_once(self):
+        """The board, read in the tick: a word in no list is blocked, one page."""
+        self.write_scene()
+        body = json.loads(self.scene_path.read_text(encoding="utf-8"))
+        # the project's own selection carries the word in no list
+        body["tickets"]["PROJ-7"]["state"] = "In Review Somewhere"
+        self.scene_path.write_text(json.dumps(body), encoding="utf-8")
+        self.start_host()
+        import gov
+        import tick
+        gov.register("seats", lambda target, *, models=None, lock=None,
+                     observed=None: {"ok": True, "model": "fake/one",
+                                     "state": "passed", "reason": "the test's",
+                                     "lock": "checked", "observed": True})
+        config = self.config(page=False)
+        config["adapters"] = self.block_for_process()
+        governor = tick.Governor(config)
+        try:
+            first = governor.run_tick()
+            second = governor.run_tick()
+        finally:
+            governor.close()
+        board = first.dispatch["readiness"]
+        # one ticket in the selection carries no word the project lists: it is
+        # held, named with its cause, and the board's own status still answers for
+        # the rest (readiness judges each ticket; the adapter judges none)
+        held = [row for row in board.get("blocked") or ()
+                if row.get("key") == "PROJ-7"]
+        self.assertTrue(held, board)
+        self.assertEqual(held[0]["reason"], "state_not_workable")
+        self.assertEqual(held[0]["cause"], "state_unknown",
+                         "a word in no list is unknown, not held and not done")
+        self.assertEqual(board["status"], "READY", board)
+        # and the same board is one verdict, not a new one every tick
+        self.assertEqual(second.dispatch["readiness"]["recorded"],
+                         board["recorded"])
+        self.assertEqual(second.dispatch["readiness"]["digest"],
+                         board["digest"])
+        self.assertEqual(first.dispatch["started"], [], first.dispatch)
 
     def block_for_process(self):
         """The family's block with the objects themselves (a config JSON cannot)."""
@@ -277,8 +333,11 @@ class Smoke(unittest.TestCase):
     def build_tracker(self):
         """The same family's tracker, in this process, over the same recording."""
         import adapters
+        import hashlib
         return adapters.build({
             "family": "kimi-code", "project": self.project,
+            "project_sha256": hashlib.sha256(
+                Path(self.project).read_bytes()).hexdigest(),
             "tracker_transport": fx.FileScene(self.scene_path),
             "code_transport": fx.Recording(fx.github_table()),
             "code_credential": fx.credential(),
