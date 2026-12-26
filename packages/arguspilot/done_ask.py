@@ -55,6 +55,7 @@ for _path in (_CORE, _HERE):
 import closure_record  # noqa: E402
 import jira_adapter  # noqa: E402
 import owner_lines  # noqa: E402
+import owner_rule  # noqa: E402
 import closure_store  # noqa: E402
 import closure_verdict  # noqa: E402
 import grant_register  # noqa: E402
@@ -772,7 +773,8 @@ class DoneGate:
             body = self._adapter.read_ticket(ticket).body
             self._items_now(ticket, record, body, "ask")
             if ruling_id is not None:
-                rule, _owner_source = self._records.verbatim_rule(ruling_id)
+                rule = ("" if ruling_id is owner_rule.NONE
+                        else self._records.verbatim_rule(ruling_id)[0])
                 current, why = closure_record.is_current(record, body, verdict,
                                                          rule)
                 if not current:
@@ -889,7 +891,8 @@ class DoneGate:
         keys = _tickets(tickets, "close")
         ticket = keys[0]
         source = _text("close", "source_id", source_id, required=True)
-        _text("close", "ruling_id", ruling_id, required=True)
+        if ruling_id is not owner_rule.NONE:
+            _text("close", "ruling_id", ruling_id, required=True)
         if _merge_form(source):
             raise DoneRefused(
                 "close", CLOSE_AT_OWN_MERGE,
@@ -908,7 +911,8 @@ class DoneGate:
                           source_id=source,
                           why="already closed by this record")
         verdict = self._closing_verdict(record, "close")
-        rule, _owner_source = self._records.verbatim_rule(ruling_id)
+        rule = ("" if ruling_id is owner_rule.NONE
+                else self._records.verbatim_rule(ruling_id)[0])
         body = self._adapter.read_ticket(ticket).body
         current, why = closure_record.is_current(record, body, verdict, rule)
         if not current:
@@ -1185,7 +1189,8 @@ class DoneGate:
                 if latest is None or latest["id"] != record.verdict_id:
                     moved.append("the verdict (the sprint's latest is %r)"
                                  % (latest["id"] if latest else None))
-            rule, _source = self._records.verbatim_rule(ruling_id)
+            rule = ("" if ruling_id is owner_rule.NONE
+                    else self._records.verbatim_rule(ruling_id)[0])
             body = self._adapter.read_ticket(ticket).body
             ok, why = closure_record.is_current(record, body, verdict, rule)
             if not ok:

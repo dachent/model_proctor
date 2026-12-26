@@ -71,6 +71,7 @@ for _path in (_CORE, _HERE):
 import closure_store  # noqa: E402
 import closure_verdict  # noqa: E402
 import definitional as definitional_module  # noqa: E402
+import owner_rule  # noqa: E402
 import grant_register  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import jira_plan  # noqa: E402
@@ -565,7 +566,8 @@ class ClosureRecord:
         _text("issue", "ticket", ticket, required=True)
         _text("issue", "landed_commit", landed_commit, required=True,
               )
-        _text("issue", "ruling_id", ruling_id, required=True)
+        if ruling_id is not owner_rule.NONE:
+            _text("issue", "ruling_id", ruling_id, required=True)
         if landed_tree is None or (isinstance(landed_tree, str)
                                    and not landed_tree.strip()):
             raise RecordRefused(
@@ -576,16 +578,22 @@ class ClosureRecord:
         note = _evidence(evidence)
 
         body = self.ticket_text(ticket)
-        rule, source = self.verbatim_rule(ruling_id)
+        if ruling_id is owner_rule.NONE:
+            rule, source = "", ""
+        else:
+            rule, source = self.verbatim_rule(ruling_id)
         parsed = parse_acceptance(body, allow_whole_text)
         if not parsed["ok"]:
             raise RecordRefused("issue", parsed["code"], parsed["detail"])
         section = parsed["section"]
-        items = [one for one in parsed["items"] if one != rule]
-        if rule not in parsed["items"]:
-            items = [rule] + items
+        if not rule:
+            items = list(parsed["items"])
         else:
-            items = parsed["items"]
+            items = [one for one in parsed["items"] if one != rule]
+            if rule not in parsed["items"]:
+                items = [rule] + items
+            else:
+                items = parsed["items"]
         verbatim_item = VERBATIM_ITEM
 
         text = acceptance_text(body, rule, allow_whole_text=allow_whole_text)
