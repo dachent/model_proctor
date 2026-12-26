@@ -148,8 +148,11 @@ class StrictCodeHost:
                                        ifc.ADAPTER_UNKNOWN, rev)
         sha = rev if rev in self.shas else self.refs[rev]
         if (sha, path) not in self.blobs:
-            raise ifc.InterfaceRefused("CodeHost", "read_blob",
-                                       ifc.ADAPTER_UNKNOWN, path)
+            missing = ifc.InterfaceRefused("CodeHost", "read_blob",
+                                           ifc.ADAPTER_UNKNOWN, path)
+            # the platform's own 404 shape: a stated absence, not a failed read
+            missing.not_found = True
+            raise missing
         return self.blobs[(sha, path)]
 
     def compare(self, base_ref, head_ref):

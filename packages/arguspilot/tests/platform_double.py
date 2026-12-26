@@ -308,6 +308,7 @@ class GitHub:
             merged = one["state"] == "merged"
             return Answer(200, {
                 "number": one["number"], "state": one["state"].lower(),
+                "title": one["title"], "body": one["body"],
                 "merged": merged,
                 "merged_at": "2026-12-24T12:00:00Z" if merged else None,
                 "mergeable": one["mergeable"],
@@ -420,9 +421,10 @@ class GitHub:
             left_sha = s.branches.get(left, left)
             right_sha = s.branches.get(right, right)
             ahead, behind = _distance(s.commits, left_sha, right_sha)
+            files = _changed(s.commits, s.trees, left_sha, right_sha)
             return Answer(200, {"status": "ahead" if ahead else "identical",
                                 "ahead_by": ahead, "behind_by": behind,
-                                "files": [], "files_count": 0,
+                                "files": files, "files_count": len(files),
                                 "commits": []})
         raise Unrecorded("%s %s" % (method, url))
 
@@ -649,6 +651,20 @@ _BB_KINDS = {"push": "no_direct_push", "delete": "no_deletion",
              "force": "no_force_push",
              "require_approvals_to_merge": "required_approvals",
              "require_passing_builds_to_merge": "required_checks"}
+
+
+def _changed(commits, trees, left, right):
+    """The paths whose blob differs between two commits, as GitHub lists them."""
+    left_tree = trees.get(commits.get(left, {}).get("tree"), {})
+    right_tree = trees.get(commits.get(right, {}).get("tree"), {})
+    out = []
+    for rel in sorted(set(left_tree) | set(right_tree)):
+        if left_tree.get(rel) == right_tree.get(rel):
+            continue
+        out.append({"filename": rel,
+                    "status": "modified" if rel in left_tree else "added",
+                    "additions": 1, "deletions": 0})
+    return out
 
 
 def _distance(commits, left, right):

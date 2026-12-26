@@ -828,8 +828,11 @@ def stage(governor, at=None):
         return answer
     # a channel with no item at all is not judged: nothing can be taken from it
     # either way, and the figure says so beside the channels it did judge
+    # only a channel with an item **waiting for an owner act** is judged: nothing
+    # written yet means nothing to compare, which is no fault; an item whose page
+    # is out and whose account cannot be read is the fault this names.
     judged = {item.get("channel") or "tracker" for item in items_of(governor)
-              if item.get("kind") != "unreadable"}
+              if item.get("kind") != "unreadable" and item.get("floor")}
     _figure(governor, at, (tracker_owner, code_owner), None,
             {name: state for name, state in states.items() if name in judged})
     threads = {}

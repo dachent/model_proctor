@@ -12,6 +12,7 @@ calls `governor.now(at)`.
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -30,6 +31,7 @@ for _path in (CORE, GOV, PKG, _HERE, CORE_TESTS):
 
 import adapter_doubles  # noqa: E402
 import interfaces as ifc  # noqa: E402
+import plan_home  # noqa: E402
 import quota  # noqa: E402
 import state_schema  # noqa: E402
 import tick  # noqa: E402
@@ -69,9 +71,16 @@ PROJECT = {
     "data_policy": {"scan": "secret-engine/v1", "fail_closed": True},
 }
 #: The plan every kit target starts on: the fake tracker's own row for a ticket
-#: (`StrictTracker.plans`), recorded as an owner plan the ledger approves.
-KIT_PLAN = {"locator": "comment:1", "digest": "d", "version": "v1",
-            "author": "acct-owner"}
+#: (`StrictTracker.plans`), recorded as an owner plan the ledger approves. The
+#: text is the row's body and the digest is that text's own: a start's order
+#: reads the text back and refuses a digest the text does not hash to.
+KIT_PLAN_TEXT = ("## Implementation Plan\n"
+                 "Status: APPROVED\n"
+                 "1. Read the fixture.\n"
+                 "2. Answer with a refusal.\n")
+KIT_PLAN = {"locator": "comment:1",
+            "digest": plan_home.digest_of(KIT_PLAN_TEXT), "version": "v1",
+            "author": "acct-owner", "body": KIT_PLAN_TEXT}
 
 
 def _give_room():
@@ -86,6 +95,83 @@ def _give_room():
 _give_room()
 
 
+def install_lane_workspace(case):
+    """A lane's folder, branch and base in a fixture with no git repository.
+
+    `gov/lane_order.py` reads `lane_workspace.folder_of(governor, lane) ->
+    {path, branch, base_sha}`. The shipped module makes a real worktree and
+    needs a repository, so a fixture that has none installs this stand-in with
+    the same signature and the same answer shape — one folder per lane under the
+    state root, the lane's branch, the base the target names.
+    """
+    if "lane_workspace" in sys.modules and \
+            not getattr(sys.modules["lane_workspace"], "__file__", None):
+        return                                   # the stand-in is already installed
+    import types
+    module = types.ModuleType("lane_workspace")
+
+    def folder_of(governor, lane):
+        path = Path(governor.state) / "lanes" / str(lane).replace("/", "-")
+        path.mkdir(parents=True, exist_ok=True)
+        base = ""
+        for document in getattr(governor, "targets", ()) or ():
+            if isinstance(document, dict) and str(document.get("lane")) == str(lane):
+                base = str(document.get("base_ref") or "")
+        return {"path": str(path), "branch": "step/%s" % (str(lane).strip("/"),),
+                "base_sha": base}
+
+    module.folder_of = folder_of
+
+    def placed(governor, clone=None):
+        return True
+
+    module.placed = placed
+
+    def prepare(governor, target, lease_id, at=None, clone=None):
+        """The fixture's placement: the folder the read answers, made."""
+        answer = folder_of(governor, target.lane
+                           if hasattr(target, "lane") else target)
+        Path(answer["path"]).mkdir(parents=True, exist_ok=True)
+        return {"state": "prepared", "path": answer["path"],
+                "branch": answer["branch"], "base_sha": answer["base_sha"],
+                "lease_id": lease_id}
+
+    module.prepare = prepare
+
+    class Refused(RuntimeError):
+        def __init__(self, call, code, detail=None):
+            self.call, self.code, self.detail = call, code, detail
+            super().__init__(detail or code)
+
+    def confirm(host, sid, path, folder=None):
+        record = host.session(sid)
+        metadata = getattr(record, "metadata", None) or {}
+        cwd = getattr(record, "cwd", None) or metadata.get("cwd")
+        if not cwd or str(cwd) != str(path):
+            raise Refused("confirm", "adapter_unknown",
+                          "the host shows %r, not %r" % (cwd, path))
+        return {"state": "confirmed", "path": str(path)}
+
+    def release(governor, lane, at=None):
+        return {"state": "released", "lane": str(lane)}
+
+    def abandon(governor, lane, at=None):
+        return {"state": "abandoned", "lane": str(lane)}
+
+    module.confirm = confirm
+    module.release = release
+    module.abandon = abandon
+    module.WorkspaceRefused = Refused
+    sys.modules["lane_workspace"] = module
+
+    def remove():
+        saved = sys.modules.pop("lane_workspace", None)
+        if saved is not module:              # a later install put another back
+            sys.modules["lane_workspace"] = saved
+
+    case.addCleanup(remove)
+
+
 def force_remove(path):
     for _attempt in range(5):
         try:
@@ -94,6 +180,36 @@ def force_remove(path):
         except OSError:
             time.sleep(0.1)
     shutil.rmtree(str(path), ignore_errors=True)
+
+
+#: The workstation's git first: `C:\Dev\bin\git` (a managed shim) refuses
+#: `git init` with exit 0xFFFF0000, and a fixture's checkout is a real repo.
+GIT_CANDIDATES = (r"C:\Program Files\Git\cmd\git.exe",
+                  r"C:\Program Files\Git\bin\git.exe",
+                  r"C:\Program Files\Git\mingw64\bin\git.exe", "git")
+
+
+def real_git():
+    """The first git on this machine that answers `--version`."""
+    for one in GIT_CANDIDATES:
+        try:
+            run = subprocess.run([one, "--version"], capture_output=True,
+                                 text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if run.returncode == 0:
+            return one
+    return "git"
+
+
+def _git_env(git):
+    env = dict(os.environ)
+    env["PATH"] = os.pathsep.join([str(Path(git).parent), env.get("PATH", "")])
+    env.update({"GIT_AUTHOR_NAME": "a fixture",
+                "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+                "GIT_COMMITTER_NAME": "a fixture",
+                "GIT_COMMITTER_EMAIL": "fixture@example.invalid"})
+    return env
 
 
 class Roots:
@@ -108,6 +224,7 @@ class Roots:
         self.gov = self.tmp / "gov"
         self.sessions = self.tmp / "sessions"
         self.release = self.gov / "release"
+        self._checkout = None
         for folder in (self.spool, self.state, self.custody, self.sessions,
                        self.release):
             folder.mkdir(parents=True, exist_ok=True)
@@ -118,6 +235,48 @@ class Roots:
         self.revision = revision
         self.write_release(self.revision, self.files)
         self.authorize(self.revision if authorized is None else authorized)
+
+    def checkout(self):
+        """A real repository, its base branch and that branch's commit.
+
+        A start cuts a worktree from a real clone (STO-1), so every fixture that
+        starts a lane is given one: a bare repository, one commit on the base
+        branch, and a clone beside them. The fixture's doubled code host answers
+        this commit for the base ref (`gov/adapters.py`'s `_point_fake_host`).
+        """
+        if self._checkout is not None:
+            return self._checkout
+        git = real_git()
+        env = _git_env(git)
+
+        def run(args, cwd=None):
+            done = subprocess.run([git] + list(args), cwd=str(cwd or self.tmp),
+                                  capture_output=True, text=True, timeout=300,
+                                  env=env)
+            if done.returncode != 0:
+                raise RuntimeError("git %s failed: %s"
+                                   % (" ".join(args), done.stderr[-400:]))
+            return done
+        remote = self.tmp / "remote.git"
+        seed = self.tmp / "seed"
+        repo = self.tmp / "checkout"
+        run(["init", "--bare", "--quiet", str(remote)])
+        run(["init", "--quiet", str(seed)])
+        (seed / "README.md").write_text("an invented project\n", encoding="utf-8")
+        run(["add", "README.md"], seed)
+        run(["commit", "--quiet", "-m", "the base commit"], seed)
+        run(["branch", "-M", adapter_doubles.BASE_REF], seed)
+        run(["remote", "add", "origin", str(remote)], seed)
+        run(["push", "--quiet", "origin", adapter_doubles.BASE_REF], seed)
+        # the bare repository's default branch is the base, so the clone checks
+        # that branch out (a bare init leaves HEAD on master, which it lacks)
+        run(["symbolic-ref", "HEAD",
+             "refs/heads/" + adapter_doubles.BASE_REF], remote)
+        run(["clone", "--quiet", "--branch", adapter_doubles.BASE_REF,
+             str(remote), str(repo)])
+        sha = run(["rev-parse", "HEAD"], repo).stdout.strip()
+        self._checkout = (str(repo), sha)
+        return self._checkout
 
     def write_release(self, revision, files):
         import hashlib
@@ -245,6 +404,52 @@ def plain(path):
     return os.path.normcase(text)
 
 
+#: The room a governor **child process** is given (S7b-2's shim): a sitecustomize
+#: that answers the kit's own fixture reading for `shutil.disk_usage`, never a
+#: config key of the shipped governor. GitHub's runner has about 25 GB free and
+#: the governor pauses below 50 GB, so a child without it pauses a tick the
+#: suite expects to dispatch; the kit's in-process reading is already room.
+LOW_DISK = Path(__file__).resolve().parent / "smoke" / "low_disk"
+
+
+def child_env(environ=None, *, extra=(), temp=None, low_disk=True, **overrides):
+    """The one environment a governor child process is given.
+
+    PYTHON* variables are cleared the way the suite clears them (a cache prefix
+    on this workstation would otherwise reach the child), `TEMP`/`TMP` are the
+    caller's folder when one is named, `LOW_DISK` is put first on `PYTHONPATH`
+    (with `extra` paths after it — a clock step — and any `PYTHONPATH` the
+    caller already holds last), and `overrides` are set verbatim. Every test
+    that starts `gov/tick.py` or another governor command goes through this
+    call; a second copy of it is how the runner's 25 GB turns a green suite red.
+    """
+    env = {key: value for key, value in (environ or os.environ).items()
+           if not key.upper().startswith("PYTHON")}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if temp is not None:
+        env["TEMP"] = str(temp)
+        env["TMP"] = str(temp)
+    # the room comes FIRST on the path on purpose: a shim patches after it has
+    # chained to the next one on the path, so the first is the one whose patch
+    # stands. The test's room therefore wins over a machine's or a proof's shim
+    # that comes after it (a simulation of a small disk) — 25 GB is what such a
+    # shim simulates, never what the child is asked to believe.
+    parts = []
+    #: the proof's own switch (`BVH_TEST_ROOM=off`): run the suite on a simulated
+    #: small machine *without* the room and see the tests that start a governor
+    #: child go red; nothing in the product reads it
+    if low_disk and (environ or os.environ).get("BVH_TEST_ROOM", "").lower() != "off":
+        parts.append(str(LOW_DISK))
+    parts.extend(str(one) for one in extra if one)
+    held = (environ or os.environ).get("PYTHONPATH")
+    if held:
+        parts.extend(one for one in held.split(os.pathsep) if one)
+    if parts:
+        env["PYTHONPATH"] = os.pathsep.join(parts)
+    env.update({str(key): str(value) for key, value in overrides.items()})
+    return env
+
+
 class GovCase(unittest.TestCase):
     """A temporary root, a saved environment, and the shipped start-up path."""
 
@@ -261,6 +466,11 @@ class GovCase(unittest.TestCase):
         self.saved_prefix = sys.pycache_prefix
         sys.pycache_prefix = None
         self.roots = Roots(revision=self.REVISION)
+        self.wt = self.roots.tmp / "wt"
+        self.wt.mkdir(parents=True, exist_ok=True)
+        # a start makes a real worktree under `paths.get("wt")`; a fixture keeps
+        # that under its own root, never the workstation's
+        os.environ["BVH_PATH_WT"] = str(self.wt)
         self.conn = self.roots.migrated_store()
         self.addCleanup(self._tidy)
 
@@ -299,16 +509,56 @@ class GovCase(unittest.TestCase):
                              "observed": bool(observed)})
         seats_table = over.pop("seats_table", None)
         seed = over.pop("plans", True)
+        if "repo_checkout" not in over:
+            # every lane starts in its own folder (STO-1): the fixture's real
+            # clone and the base commit its doubled host will answer
+            over["repo_checkout"] = self.roots.checkout()[0]
         body = self.roots.config(**over)
         if seats_table is not None:
             body["seats"] = seats_table
         governor = tick.Governor(body)
         self.addCleanup(governor.close)
+        if not body.get("repo_checkout"):
+            # no repository in this fixture: the workspace's read is the
+            # stand-in's, with the shipped signature (`folder_of`, `placed`)
+            install_lane_workspace(self)
+            self._prepare_lane_folders(governor)
         self._settings_present(governor._raw_tracker, body.get("project"),
                                governor._raw_code_host)
         if seed:
             self.seed_plans(governor, body)
         return governor
+
+    @staticmethod
+    def _prepare_lane_folders(governor):
+        """The lanes' working folders, as the workspace prepares them (STO-1).
+
+        `gov/lane_order.py` refuses an order whose folder is not there: the
+        workspace makes it before the order is written. A fixture that runs the
+        workspace's read on a machine with no git repository gets the folder the
+        read answers, made here the way a start would find it.
+        """
+        try:
+            import lane_workspace
+        except ImportError:                      # noqa: BLE001 - nothing to make
+            return
+        try:
+            if getattr(lane_workspace, "__file__", None) and \
+                    lane_workspace.placed(governor):
+                # the shipped workspace: the start prepares the folder itself
+                return
+        except Exception:                        # noqa: BLE001 - a stub's own answer
+            pass
+        for document in getattr(governor, "targets", ()) or ():
+            if not isinstance(document, dict):
+                continue
+            try:
+                answer = lane_workspace.folder_of(governor, document.get("lane"))
+            except Exception:                    # noqa: BLE001 - a test's own stub
+                continue
+            path = (answer or {}).get("path") if isinstance(answer, dict) else None
+            if path:
+                Path(path).mkdir(parents=True, exist_ok=True)
 
     def seed_plans(self, governor, config):
         """An owner plan for every target's ticket, and settings the project shows.
@@ -347,7 +597,8 @@ class GovCase(unittest.TestCase):
             seen.add(ticket)
             tracker.plans[ticket] = ifc.PlanView(KIT_PLAN["locator"],
                                                  KIT_PLAN["digest"],
-                                                 KIT_PLAN["version"])
+                                                 KIT_PLAN["version"],
+                                                 KIT_PLAN["body"])
             done = list(((config.get("project") or {}).get("tracker") or {})
                         .get("statuses", {}).get("done") or ())
             ticket_row = (getattr(tracker, "tickets", {}) or {}).get(ticket)

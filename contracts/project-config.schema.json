@@ -390,6 +390,38 @@
         "minLength": 1
       },
       "description": "Steps only the owner can take. Adds to the owner's fixed mandate, never narrows it."
+    },
+    "path_classes": {
+      "type": "object",
+      "description": "COU-1: the project appends tier rows to the one path table the bar and the planner share (tier.path_classes). A 'replace' or any attempt to shorten or lower the table is refused at validation.",
+      "properties": {
+        "extend": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "tier",
+              "pattern"
+            ],
+            "properties": {
+              "tier": {
+                "enum": [
+                  "T0",
+                  "T1",
+                  "T2",
+                  "T3"
+                ]
+              },
+              "pattern": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

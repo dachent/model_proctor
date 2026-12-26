@@ -35,8 +35,8 @@ import grant_register  # noqa: E402
 
 TICKET = gov_kit.adapter_doubles.TICKET
 OTHER = "PROJ-2"
-JIRA_OWNER = "5b10ac8d82e05b22cc7d4ef5"      # an account id, not a name
-STRANGER = "5b10ac8d82e05b22cc7d4ef6"
+JIRA_OWNER = "000000000000000000000001"      # an invented account id, not a name
+STRANGER = "000000000000000000000002"
 PLACED = 900
 
 

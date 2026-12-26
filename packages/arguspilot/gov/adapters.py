@@ -259,7 +259,87 @@ def _fake(*, conn=None, leases=None, config=None, wait=None):
         tracker = durable_tracker.JsonTracker(os.path.abspath(str(tracker_path)))
     else:
         tracker = adapter_doubles.StrictTracker()
-    return Adapters("fake", tracker, adapter_doubles.StrictCodeHost(), adapter)
+    host = adapter_doubles.StrictCodeHost()
+    _point_fake_host(host, config.get("repo_checkout"))
+    return Adapters("fake", tracker, host, adapter)
+
+
+def _point_fake_host(host, clone):
+    """The fixture's doubled code host states the base the real checkout holds.
+
+    The fake family is a fixture, and a governor given a real checkout (the key
+    it places lanes from) needs a base commit the worktree can be cut at: the
+    doubled host's base branch answers that checkout's HEAD, and the seed's runs
+    move with it. A checkout that is not a repository leaves the host as it was,
+    and the start refuses at the fetch with its own code.
+    """
+    if not isinstance(clone, str) or not os.path.isdir(clone):
+        return host
+    import adapter_doubles
+    try:
+        run = subprocess.run(["git", "-C", os.path.abspath(clone), "rev-parse",
+                              "HEAD"], capture_output=True, text=True,
+                             timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return host
+    sha = (run.stdout or "").strip()
+    if run.returncode != 0 or len(sha) != 40:
+        return host
+    base_ref = adapter_doubles.BASE_REF
+    refs = getattr(host, "refs", None)
+    if not isinstance(refs, dict) or base_ref not in refs:
+        return host
+    refs[base_ref] = sha
+    getattr(host, "shas", set()).add(sha)
+    getattr(host, "parents", {}).setdefault(sha, ())
+    # the seed's content is the base commit's content, whatever SHA the fixture
+    # gave it: the blob and the tree follow the commit to the checkout's own
+    seed = adapter_doubles.BASE_SHA
+    blobs = getattr(host, "blobs", None)
+    if isinstance(blobs, dict):
+        for (rev, path), body in list(blobs.items()):
+            if rev == seed:
+                blobs.setdefault((sha, path), body)
+    trees = getattr(host, "trees", None)
+    if isinstance(trees, dict) and seed in trees:
+        trees.setdefault(sha, trees[seed])
+    getattr(host, "trees", {}).setdefault(sha, "tree-" + sha[:12])
+    # a fixture may seed its blobs after the governor is built, so the base
+    # commit's content is also read through the checkout's SHA by falling back
+    # to the seed: the checkout is that base snapshot
+    blob_read = getattr(host, "read_blob", None)
+    tree_read = getattr(host, "tree_of", None)
+    refs_now = getattr(host, "refs", {})
+
+    def read_blob(rev, path, _inner=blob_read, _refs=refs_now, _sha=sha,
+                  _seed=seed):
+        try:
+            return _inner(rev, path)
+        except ifc.InterfaceRefused:
+            if _sha in (rev, _refs.get(rev)):
+                return _inner(_seed, path)
+            raise
+
+    def tree_of(rev, _inner=tree_read, _refs=refs_now, _sha=sha, _seed=seed):
+        try:
+            return _inner(rev)
+        except ifc.InterfaceRefused:
+            if _sha in (rev, _refs.get(rev)):
+                return _inner(_seed)
+            raise
+    if callable(blob_read):
+        host.read_blob = read_blob
+    if callable(tree_read):
+        host.tree_of = tree_of
+    for name, one in list((getattr(host, "runs", {}) or {}).items()):
+        if getattr(one, "sha", None) == adapter_doubles.BASE_SHA:
+            replace = getattr(one, "_replace", None)
+            if callable(replace):
+                host.runs[name] = replace(sha=sha)
+            else:
+                import dataclasses
+                host.runs[name] = dataclasses.replace(one, sha=sha)
+    return host
 
 
 def _kimi_code(*, conn=None, leases=None, config=None, wait=None, options=None):

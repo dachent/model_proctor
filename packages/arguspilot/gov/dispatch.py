@@ -47,9 +47,12 @@ import caps  # noqa: E402
 import clock  # noqa: E402
 import hold_eval  # noqa: E402
 import lane_view  # noqa: E402
+import lane_workspace  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import pages as pages_module  # noqa: E402
 import reasons  # noqa: E402
+import scope_gate  # noqa: E402
+import standing_rules  # noqa: E402
 import targets as targets_module  # noqa: E402
 import wiring  # noqa: E402
 
@@ -57,9 +60,10 @@ INTERFACE = "Dispatch"
 ENTITY_PREFLIGHT = "preflight"
 ENTITY_ASK = "done_ask"
 ENTITY_RED = "red_main"
-#: The one text a start or a wake sends: why the session exists. A real
-#: brief arrives with the plan gate's digest; this is the constant until then.
-START_TEXT = "The governor resumes this lane."
+#: A start whose lane has no folder of its own: the config names no checkout.
+ORDER_NO_FOLDER = "order_no_folder"
+#: A start's text is its own order (`gov/lane_order.py`), built from facts; no
+#: constant is sent to a lane. A wake says what happened and names that order.
 DONE_ASK = "done_ask:%s:%d"
 PASSED = ("success", "passed", "green")
 PENDING = ("queued", "pending", "in_progress", "waiting", "requested")
@@ -343,13 +347,14 @@ def ask_after_close(governor, sid, at=None):
                               "not sent: %s" % (str(getattr(exc, "detail", "")
                                                     or exc)[:300],),
                     "ticket": target.tracker_ticket}
+        released = _release_lane(governor, target, head, at)
         ask = ask_done(governor.store(), conn, target.tracker_ticket,
                        code_host=governor.code_host, leases=governor.leases(),
                        repo=target.repo, base_ref=target.base_ref,
                        lane=target.lane, branch=branch, verified_sha=head,
                        acceptance=acceptance, at=at)
         return {"state": "asked", "ticket": target.tracker_ticket,
-                "pr": ask.get("pr"), "land": land}
+                "pr": ask.get("pr"), "land": land, "workspace": released}
     except (DispatchRefused, ifc.InterfaceRefused) as exc:
         return {"state": "refused", "code": getattr(exc, "code",
                                                     type(exc).__name__),
@@ -361,6 +366,20 @@ def ask_after_close(governor, sid, at=None):
                                           "the ask was recorded")
             except ifc.InterfaceRefused:
                 pass
+
+
+def _release_lane(governor, target, head, at=None):
+    """The lane's lease back, and its folder when the work is on the remote.
+
+    Called once the branch and its pull request are read back at `head`:
+    `complete_lane` refuses while the lane's worktree lease is held (STO-2), so
+    the lease goes before the Done ask. `lane_workspace.release` removes the
+    folder only when it is clean and its HEAD is on the remote branch; anything
+    else keeps it, names the reason, and loses nothing.
+    """
+    if not lane_workspace.placed(governor, clone=_prepared(governor)):
+        return None
+    return lane_workspace.release(governor, target.lane, at=at)
 
 
 def _processes():
@@ -1108,12 +1127,26 @@ def _one_target(governor, target, views, active_holds, stamp, models=None,
     if view.state not in (lane_view.NONE, lane_view.IDLE):
         return {"target": target.key, "state": "no_start", "lane": target.lane,
                 "detail": "the lane is %s, so nothing starts" % view.state}
+    refused = standing_rules.refuse(governor, target)
+    if refused is not None:
+        return refused
     # TRK-1: the board's own word for this ticket, asked before a start or a
     # wake — a running lane is described as running above, never as "blocked"
     verdict = wiring.target_verdict(governor, target,
                                     (cache or {}).get("readiness"))
     if verdict is not None:
         return verdict
+    # AUT-3/AUT-4: the owner's scope ruling, an unwritten directive on the
+    # ticket, an untracked "Go" and the scope text the G0 pin approved are
+    # asked once here -- after the board has said the ticket may start, before
+    # a slot is taken; each refusal is named and paged once
+    ok, scope = _guarded("scope %s" % target.key, scope_gate.check, governor,
+                         target, report=report, at=stamp, cache=cache)
+    if not ok:
+        return {"target": target.key, "state": "refused", "code": scope.code,
+                "detail": "the scope gate could not answer: %s" % scope.detail}
+    if scope is not None:
+        return scope
     # a start is due, if the cap has room for one: a live planner or council
     # child is a lane, and the last slot it holds starts nothing here
     room = room_left(report, cache.get("children") if cache else None)
@@ -1168,34 +1201,115 @@ def _one_target(governor, target, views, active_holds, stamp, models=None,
                       plan=plan.get("digest"))
 
 
+def _prepared(governor):
+    """The checkout the start places lanes from, read by name (STO-1).
+
+    The key is read here, in the dispatcher, so `tick.CONFIG_OPTIONAL`'s entry
+    and its reader are the same list (J4); `lane_workspace` validates the path.
+    """
+    return governor.config.get("repo_checkout")
+
+
+def _order_check(governor, target, plan=None):
+    """The lane's order, checked before anything is taken (`gov/lane_order.py`)."""
+    import lane_order
+    return lane_order.check(governor, target, plan)
+
+
+def _close_session(governor, sid):
+    """Close a session the start just made (the host's own call), named."""
+    if sid is None or governor.host is None \
+            or not hasattr(governor.host, "close"):
+        return None
+    ok, closed = _guarded("close %s" % sid, governor.host.close, sid)
+    if not ok:
+        return {"state": "unknown", "code": closed.code,
+                "detail": closed.detail}
+    return {"state": getattr(closed, "state", None),
+            "code": getattr(closed, "code", None),
+            "detail": getattr(closed, "detail", ""),
+            "cancelled": (getattr(closed, "data", None) or {}).get("cancel")}
+
+
+def _give_back(governor, lane, sid, lease, slot_key, at=None):
+    """A refused start's session, folder, slot and lease -- each named.
+
+    The session first: a live session whose start was refused must not outlive
+    the refusal. The folder goes only when it is empty (`lane_workspace.abandon`
+    refuses one that holds work), and the slot and the lease go with it.
+    """
+    closed = _close_session(governor, sid)
+    ok, back = _guarded("abandon %s" % lane, lane_workspace.abandon, governor,
+                        lane, at)
+    dropped = _drop_lease(governor, lease, slot_key, lane)
+    return {"session": closed,
+            "workspace": back if ok else {"state": "refused",
+                                          "code": back.code,
+                                          "detail": back.detail},
+            "dropped": dropped}
+
+
 def _start_new(governor, target, stamp, model=None, plan=None):
-    """A start: one lease, its slot key, the intent, then the adapter's bind."""
+    """A start: its order, its folder, one lease, its slot, the intent, the bind.
+
+    The order is checked first (`gov/lane_order.py`), then the folder is known to
+    exist as a place (the config's `repo_checkout`); both refusals cost no
+    session, no slot and no lease. A refusal after the bind -- the host shows
+    another folder, the order refuses once written -- closes the session it just
+    created, gives the folder, the slot and the lease back, and is the row.
+    """
+    ok, checked = _guarded("order %s" % target.key, _order_check, governor,
+                           target, plan)
+    if not ok:
+        return {"target": target.key, "state": "refused",
+                "code": checked.code,
+                "detail": "the lane's order was refused: %s"
+                          % (checked.detail,)}
+    clone = _prepared(governor)
+    if not lane_workspace.placed(governor, clone=clone):
+        return {"target": target.key, "state": "refused",
+                "code": ORDER_NO_FOLDER,
+                "detail": "the governor names no `repo_checkout`, so the lane "
+                          "has no working folder of its own; no start without one"}
     ok, made = _guarded("start %s" % target.key, _lease, governor, stamp,
                         target.lane)
     if not ok:
         return {"target": target.key, "state": "refused", "code": made.code,
                 "detail": str(made.detail)[:400]}
     slot_key, lease = made
+    workspace = None
+    ok, prepared = _guarded("workspace %s" % target.key,
+                            lane_workspace.prepare, governor, target,
+                            lease.lease_id, stamp, clone)
+    if not ok:
+        dropped = _drop_lease(governor, lease, slot_key, target.lane)
+        return {"target": target.key, "state": "refused",
+                "code": prepared.code,
+                "detail": "the lane's folder was refused: %s"
+                          % (prepared.detail,), "dropped": dropped}
+    workspace = prepared
     ok, _intent_body = _guarded("intent %s" % target.key, _record_intent,
                                governor, target.lane, lease.lease_id, slot_key,
                                "open", stamp)
     if not ok:
-        dropped = _drop_lease(governor, lease, slot_key, target.lane)
+        back = _give_back(governor, target.lane, None, lease, slot_key, stamp)
         return {"target": target.key, "state": "refused",
                 "code": _intent_body.code,
-                "detail": "the intent was not recorded (%s); the lease went "
-                          "back: %r" % (_intent_body.detail, dropped)}
-    ok, binding = _guarded("bind %s" % target.key, governor.host.bind,
-                           target.lane, lease.lease_id, slot_key, model=model)
+                "detail": "the intent was not recorded (%s); everything went "
+                          "back: %r" % (_intent_body.detail, back)}
+    ok, binding = _guarded(
+        "bind %s" % target.key, governor.host.bind, target.lane,
+        lease.lease_id, slot_key, model=model,
+        workspace_root=workspace["path"] if workspace else None)
     if not ok and binding.origin in ("release", "release_slot"):
         # the create was answered plainly and only its clean-up failed: the
         # start did not happen, so the intent closes and everything goes back
         _record_intent(governor, target.lane, lease.lease_id, slot_key,
                        "not_landed", stamp)
-        dropped = _drop_lease(governor, lease, slot_key, target.lane)
+        back = _give_back(governor, target.lane, None, lease, slot_key, stamp)
         return {"target": target.key, "state": "refused", "code": binding.code,
                 "detail": "the start did not land and its clean-up was refused: "
-                          "%s" % binding.detail, "dropped": dropped}
+                          "%s" % binding.detail, "back": back}
     if not ok:
         # a create whose reply never came back is unknown, never "not done"
         # (S7a-A's outcome rule): the intent, the slot and the lease all stay and
@@ -1205,12 +1319,29 @@ def _start_new(governor, target, stamp, model=None, plan=None):
                 "code": binding.code,
                 "detail": "the start did not answer: %s" % binding.detail,
                 "lease_id": lease.lease_id, "slot_key": slot_key}
+    if workspace is not None and getattr(binding, "state", None) == "done":
+        ok, shown = _guarded("confirm %s" % target.key, lane_workspace.confirm,
+                             governor.host, binding.session_id,
+                             workspace["path"])
+        if not ok:
+            _record_intent(governor, target.lane, lease.lease_id, slot_key,
+                           "not_landed", stamp,
+                           session_id=getattr(binding, "session_id", None))
+            back = _give_back(governor, target.lane,
+                              getattr(binding, "session_id", None), lease,
+                              slot_key, stamp)
+            return {"target": target.key, "state": "refused",
+                    "code": shown.code,
+                    "detail": "the host did not confirm the folder: %s"
+                              % (shown.detail,),
+                    "session_id": getattr(binding, "session_id", None),
+                    "back": back}
     return _bound(governor, target, binding, lease.lease_id, slot_key, stamp,
-                  plan=plan, model=model)
+                  plan=plan, model=model, workspace=workspace)
 
 
 def _bound(governor, target, binding, lease_id, slot_key, stamp, plan=None,
-           model=None):
+           model=None, workspace=None):
     """The rest of a start whose create the host answered yes to."""
     state = getattr(binding, "state", None) or (
         "done" if getattr(binding, "done", False) else "unknown")
@@ -1252,11 +1383,27 @@ def _bound(governor, target, binding, lease_id, slot_key, stamp, plan=None,
                          if isinstance(bound, dict) else None, at=stamp)
     read_back = _model_read_back(governor, binding.session_id, model)
     sent = _first_prompt(governor, target.lane, binding.session_id, stamp)
+    if isinstance(sent, dict) and sent.get("state") == "refused" \
+            and str(sent.get("code") or "").startswith("order_"):
+        # the order refused after the bind: this session never gets a start, so
+        # it is closed, the folder, the slot and the lease go back, and the row
+        # is the refusal with the order's own code
+        _record_intent(governor, target.lane, lease_id, slot_key, "not_landed",
+                       stamp, session_id=binding.session_id)
+        back = _give_back(governor, target.lane, binding.session_id,
+                          _Lease(lease_id), slot_key, stamp)
+        return {"target": target.key, "state": "refused",
+                "code": sent["code"],
+                "detail": "the lane's order was refused after the bind: %s"
+                          % (sent.get("detail"),),
+                "session_id": binding.session_id, "back": back,
+                "prompt": sent}
     one = {"target": target.key, "state": "started", "plan": plan,
            "run": bound if ok else bound.as_dict(),
            "lane": target.lane, "session_id": binding.session_id,
            "slot": binding.slot_id, "renamed": renamed["renamed"],
            "name": binding.read_back, "model": model,
+           "workspace": workspace,
            "assignment": minted if ok else None,
            "assignment_error": None if ok else minted.code,
            "model_read_back": read_back, "prompt": sent}
@@ -1266,11 +1413,18 @@ def _bound(governor, target, binding, lease_id, slot_key, stamp, plan=None,
 
 
 def _mint_for_start(governor, target, plan, lease_id, run_id, at=None):
-    """PLN-4: the assignment the run is bounded by, written where the runner reads it."""
+    """PLN-4: the assignment the run is bounded by, written where the runner reads it.
+
+    The assignment names the lane's own folder and branch (STO-1): the folder
+    when the governor places lanes, the branch always (`step/<lane>`).
+    """
     import mint
+    folder = lane_workspace.folder_of(governor, target.lane)
+    worktree = folder["path"] if lane_workspace.placed(
+        governor, clone=_prepared(governor)) else str(target.repo)
     return mint.mint_for_start(governor, target, plan, lease_id, run_id,
-                               branch="step/" + str(target.lane).strip("/"),
-                               worktree=str(target.repo), at=at)
+                               branch=folder["branch"],
+                               worktree=worktree, at=at)
 
 
 def _record_run_plan(governor, run_id, target, plan, at=None):
@@ -1313,28 +1467,70 @@ def first_prompt_id(sid):
 
 
 def _first_prompt(governor, lane, sid, at=None):
-    """The start's own prompt: a new session is told why it exists, once."""
+    """The start's own prompt: the lane's order, once, with its digest kept.
+
+    The text is `gov/lane_order.py`'s: the ticket, the published plan and the
+    file holding its full text, the folder and branch, the assignment and the
+    command that verifies it, the tests, the spool, the rules. A fact the order
+    needs and the governor cannot read refuses the prompt, naming it — and an
+    order already written is sent again byte for byte, so a crash between the
+    start and this prompt sends the same text under the same id.
+    """
     if sid is None or governor.host is None:
         return None
+    import lane_order
     prompt_id = first_prompt_id(sid)
+    target = _target_for_lane(governor, lane)
+    if target is None:
+        return {"state": "refused", "code": "order_no_target",
+                "detail": "no target names the lane %r" % (lane,)}
+    try:
+        order = lane_order.stored(governor.config, target.tracker_ticket,
+                                  sid=sid) \
+            or lane_order.text(governor, target, sid=sid)
+    except lane_order.LaneOrderRefused as exc:
+        return {"state": "refused", "code": exc.code, "detail": exc.detail}
     ok, sent = _guarded("prompt %s" % sid, governor.host.prompt, sid,
-                        START_TEXT, prompt_id)
+                        order["text"], prompt_id)
     if not ok:
         return {"state": "refused", "code": sent.code, "detail": sent.detail}
     state = getattr(sent, "state", "unknown")
     if state in ("done", "unknown"):
         # an unknown reply is recorded too: the id makes the retry the same
         # prompt, and "never prompted" must not read true after it went
-        _note_prompt(governor, lane, sid, prompt_id, "start", at)
+        _note_prompt(governor, lane, sid, prompt_id, "start", at,
+                     order_digest=order["digest"], order_file=order["file"])
     return {"state": state, "prompt_id": prompt_id,
+            "order_digest": order["digest"], "order_file": order["file"],
             "detail": getattr(sent, "detail", "")}
 
 
-def _note_prompt(governor, lane, sid, prompt_id, kind, at=None):
-    """One prompt, recorded: the fact a lane's first prompt is asked of (X1)."""
+def _target_for_lane(governor, lane):
+    """The target document that names this lane, as the tick reads them."""
+    for document in getattr(governor, "targets", ()) or ():
+        try:
+            one = targets_module.read(document)
+        except targets_module.TargetRefused:
+            continue
+        if str(one.lane) == str(lane):
+            return one
+    return None
+
+
+def _note_prompt(governor, lane, sid, prompt_id, kind, at=None, *,
+                 order_digest=None, order_file=None):
+    """One prompt, recorded: the fact a lane's first prompt is asked of (X1).
+
+    A start's note carries the order's own digest and file, so the text a lane
+    was sent is named by what it hashed to, not by when it was sent.
+    """
     conn = governor.store().connection()
     body = {"sid": sid, "prompt_id": prompt_id, "kind": kind,
             "at": clock.now(at)}
+    if order_digest:
+        body["order_digest"] = order_digest
+    if order_file:
+        body["order_file"] = str(order_file)
     revision = governor.store().current_revision(conn, "prompt", lane)
     try:
         governor.store().append(conn, ifc.Event(
@@ -1455,8 +1651,27 @@ def _wake(governor, target, view, reason, stamp, model=None):
     record = {"target": target.key, "state": "woken", "lane": target.lane,
               "session_id": view.session_id, "reason_id": reason["reason_id"],
               "reason": reason.get("kind"), "prompt_id": prompt_id}
+    # a lane that never had its first prompt is sent the **same order** the
+    # start would have sent, under the same id; any other wake says what
+    # happened and names the order file in one line
+    first = str(reason.get("reason_id") or "").startswith("first:")
+    try:
+        import lane_order
+        if first:
+            order = lane_order.stored(governor.config,
+                                      target.tracker_ticket,
+                                      sid=view.session_id) \
+                or lane_order.text(governor, target, sid=view.session_id)
+            text = order["text"]
+            record["order_digest"] = order["digest"]
+            record["order_file"] = order["file"]
+        else:
+            text = lane_order.wake_text(governor, target, reason)
+    except lane_order.LaneOrderRefused as exc:
+        record.update(state="refused", code=exc.code, detail=exc.detail)
+        return record
     ok, sent = _guarded("wake %s" % target.lane, governor.host.wake,
-                        view.session_id, reason.get("text") or START_TEXT,
+                        view.session_id, text,
                         prompt_id, lane=target.lane, slot_key=slot_key,
                         lease_id=lease_id, model=model)
     if not ok:
@@ -1476,7 +1691,8 @@ def _wake(governor, target, view, reason, stamp, model=None):
         _note_wake(governor, target.lane, reason, prompt_id, view.session_id,
                    stamp)
         _note_prompt(governor, target.lane, view.session_id, prompt_id,
-                     "wake", stamp)
+                     "wake", stamp, order_digest=record.get("order_digest"),
+                     order_file=record.get("order_file"))
         reasons.consume(governor.store(), conn, target.lane,
                         reason["reason_id"], prompt_id, at=stamp)
         record["delivery"] = getattr(sent, "detail", "")
@@ -1752,8 +1968,11 @@ def settle_asks(governor, at=None):
                 revision)
             made.append(body)
             continue
+        # the refusal's own words travel with the waiting item: a code alone
+        # (`lease_held`) does not name the lease the operator has to look at
         waiting.append(dict(item, last=state,
                             code=answer.get("code"),
+                            detail=answer.get("detail"),
                             attempts=int(item.get("attempts") or 0) + 1))
     return {"made": made, "waiting": waiting}
 
@@ -1919,6 +2138,9 @@ def _bind_run(governor, binding, target, plan=None, at=None):
     call = getattr(ledger, "bind_run", None)
     body = {"run_id": run_id, "branch": branch, "session_id": binding.session_id,
             "plan": plan}
+    if lane_workspace.placed(governor, clone=_prepared(governor)):
+        body["worktree"] = lane_workspace.folder_of(governor,
+                                                    target.lane)["path"]
     if not callable(call):
         body["bound"] = False
         body["why"] = "this ledger has no bind_run (S6-A's seam)"

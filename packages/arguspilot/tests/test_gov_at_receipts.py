@@ -233,11 +233,11 @@ class Green(Base):
         self.assertEqual(self.tree_now(), BASE_TREE)
         self.assertEqual(len(self.rows(
             "SELECT 1 FROM events WHERE entity_type='base'")), 1)
-        # the hold reads the record on the next tick, and releases there
-        second = governor.run_tick()
+        # the landed record is written before the holds in this tick (the join's
+        # one order), so the hold reads it here and releases in the same tick
         self.assertIn(hold.hold_id,
-                      [one["hold_id"] for one in second.hold["released"]],
-                      second.hold)
+                      [one["hold_id"] for one in first.hold["released"]],
+                      first.hold)
         self.assertEqual(hold_eval.active(governor.register()), [])
         # the same tree again writes none
         self.assertEqual(governor.run_tick().at_receipts["issued"], [])
@@ -253,7 +253,9 @@ class Green(Base):
         self.assertEqual(second.at_receipts["issued"], [])
         # the head and the runs: nothing else the stage reads is asked for
         self.assertEqual(self.host.count("tree_of"), 0)
-        self.assertEqual(self.host.count("read_blob"), 0)
+        self.assertEqual(self.host.count("read_blob"), 0,
+                         [one for one in self.host.reads
+                          if "read_blob" in str(one)])
 
 
 class Unlinked(Base):
@@ -377,8 +379,12 @@ class TwoBases(Base):
                           for one in self.receipts(AT_A)],
                          [(BASE_TREE, "passed"), ("tree-two", "failed")])
         second = governor.run_tick()
-        released = [one["hold_id"] for one in second.hold["released"]]
-        self.assertEqual(released, [green_hold.hold_id], second.hold)
+        # the record and the holds run in one tick (the join's order): the green
+        # hold went in the first, and the red one stays
+        self.assertIn(green_hold.hold_id,
+                      [one["hold_id"] for one in first.hold["released"]],
+                      first.hold)
+        self.assertEqual(second.hold["released"], [], second.hold)
         self.assertEqual([one.hold_id for one in hold_eval.active(
             governor.register())], [red_hold.hold_id])
         self.assertTrue(hold_eval.at_green(self.conn, AT_A, BASE_TREE))

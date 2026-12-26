@@ -43,6 +43,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import sys
 import uuid
 from datetime import datetime, timezone
@@ -76,7 +77,7 @@ CONTROLS = ("ctl-s9-init-config",)
 SCHEMA = "bvh.ops/1"
 VERBS = ("init", "status", "reconcile", "next", "doctor", "pause", "resume",
          "cancel", "export-evidence", "backup", "restore", "accept-restore",
-         "settle", "probes")
+         "settle", "probes", "revision")
 READER_ROLE = "reader"
 DEFAULT_SID = "ops"
 LOOKUP_SCHEMA = "bvh.lookup/1"
@@ -736,6 +737,48 @@ def accept_restore(state_root, *, actor, reason, db_path=None, now=None,
                     "stated, not proven, and the governor pages it once")}
 
 
+def revision(state_root, *, ticket=None, db_path=None):
+    """The register revision a spool request must carry, read from the ledger.
+
+    `state_commands` refuses a request whose `register_revision` is behind the
+    register (`stale_revision`), and a lane writing its own request has to read
+    the number for its ticket: this is that read, as one shipped command, and it
+    runs in the **lane's** process — so it opens the store through the reader's
+    door (`mode=ro`, no migration, no WAL, no writer's lock) and writes nothing:
+    the file and its `-wal` are the bytes they were.
+    """
+    if not isinstance(ticket, str) or not ticket.strip():
+        raise OpsRefused("revision", "argument_missing",
+                         "a revision is read for one ticket (--ticket)")
+    root = _state(state_root)
+    db = Path(db_path) if db_path else root / "control.db"
+    if not db.is_file():
+        raise OpsRefused("revision", "store_unreadable",
+                         "%s is not there" % (db,))
+    try:
+        conn = sqlite3.connect("file:%s?mode=ro" % (db.as_posix(),), uri=True)
+    except sqlite3.Error as exc:                    # noqa: BLE001
+        raise OpsRefused("revision", "store_unreadable",
+                         "%s: %s" % (db, type(exc).__name__)) from None
+
+    class _Reader:
+        """The register's one requirement of its store: a connection."""
+
+        def __init__(self, shared):
+            self._shared = shared
+
+        def connection(self):
+            return self._shared
+
+    try:
+        value = int(grant_register.AuthorityRegister(_Reader(conn))
+                    .revision(ticket))
+    finally:
+        conn.close()
+    return {"schema": SCHEMA, "verb": "revision", "ticket": ticket,
+            "register_revision": value, "door": "reader"}
+
+
 def submit(state_root, verb, *, sid=DEFAULT_SID, scope=None, ticket=None,
            revision=0, spool_root=None):
     """pause, resume and cancel are spool requests; the governor applies them."""
@@ -857,6 +900,8 @@ def main(argv=None):
         elif args.verb == "settle":
             answer = settle(args.state, lookup=args.lookup,
                             keys=_tickets(args.keys), db_path=args.db)
+        elif args.verb == "revision":
+            answer = revision(args.state, ticket=args.ticket, db_path=args.db)
         else:
             answer = submit(args.state, args.verb, sid=args.sid,
                             scope=args.scope, ticket=args.ticket,

@@ -60,6 +60,7 @@ import ledger as ledger_module  # noqa: E402
 import plan_home  # noqa: E402
 import plan_publish  # noqa: E402
 import project_config  # noqa: E402
+import state_schema  # noqa: E402
 import state_service  # noqa: E402
 
 MISSION_ROOT = _HERE / "fixtures" / "mission"
@@ -114,20 +115,38 @@ def _json_stdout(text):
         return _last_json(body)
 
 
-def child_env(tmp):
-    env = {key: value for key, value in os.environ.items()
-           if not key.upper().startswith("PYTHON")}
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
-    env["TEMP"] = str(tmp)
-    env["TMP"] = str(tmp)
-    env.pop("PYTHONPYCACHEPREFIX", None)
+#: The programs the mission's machine has. The seat preflight reads them from
+#: the machine it runs on, and GitHub's runner has neither host, plugin nor
+#: scanner; the mission is about the governor, so it brings its own.
+MACHINE = {"kimi_code": "2.11.0", "superpowers": "7.0.1", "gitleaks": "8.28.0"}
+#: The smoke's clock step, for one governor process (`smoke/late_clock`).
+CLOCK_DIR = _HERE / "smoke" / "late_clock"
+
+
+def child_env(tmp, offset=None):
+    """The kit's one child environment, plus this machine's programs.
+
+    No second copy of the room or the clock step here: `gov_kit.child_env` puts
+    `smoke/low_disk` first on the path and `smoke/late_clock` after it when this
+    process's clock is stepped (TICK-B's one helper). The mission's own machine
+    — the host's version, a skills root, a tools root and the scanner's version
+    — is written beside it, because GitHub's runner has none of them.
+    """
+    extra = (CLOCK_DIR,) if offset else ()
+    overrides = ({"BVH_SMOKE_CLOCK_OFFSET_S": "%g" % float(offset)}
+                 if offset else {})
+    env = gov_kit.child_env(temp=tmp, extra=extra, **overrides)
+    machine = Path(tmp) / "machine"
+    if machine.is_dir():
+        env["BVH_PATH_KIMI_HOME"] = str(machine / "kimi")
+        env["BVH_PATH_SKILLS"] = str(machine / "kimi" / "skills")
+        env["BVH_PATH_TOOLS"] = str(machine / "tools")
+        env["BVH_MISSION_GITLEAKS"] = MACHINE["gitleaks"]
     return env
 
 
-def run_python(args, tmp, timeout=180, extra_env=None):
-    env = child_env(tmp)
-    if extra_env:
-        env.update({str(key): str(value) for key, value in extra_env.items()})
+def run_python(args, tmp, timeout=180, clock_offset=None):
+    env = child_env(tmp, clock_offset)
     started = time.perf_counter()
     proc = subprocess.run([sys.executable, "-B"] + [str(one) for one in args],
                           env=env, cwd=str(tmp), capture_output=True,
@@ -135,16 +154,6 @@ def run_python(args, tmp, timeout=180, extra_env=None):
     return {"rc": proc.returncode, "out": proc.stdout, "err": proc.stderr[-3000:],
             "seconds": round(time.perf_counter() - started, 3),
             "json": _json_stdout(proc.stdout)}
-
-
-#: The smoke's clock step, for one governor process (`smoke/late_clock`).
-CLOCK_DIR = _HERE / "smoke" / "late_clock"
-
-
-def clock_env(offset):
-    """The environment that moves one governor's clock by `offset` seconds."""
-    return {"PYTHONPATH": str(CLOCK_DIR),
-            "BVH_SMOKE_CLOCK_OFFSET_S": "%g" % float(offset)}
 
 
 class World:
@@ -157,6 +166,12 @@ class World:
         self.fault = fault or {}
         self.roots = gov_kit.Roots()
         self.tmp = Path(self.roots.tmp)
+        # a start makes a real worktree under `paths.get("wt")`: the mission
+        # keeps that under its own root, where no earlier run's folder stands
+        self.saved_wt = os.environ.get("BVH_PATH_WT")
+        self.wt = self.tmp / "wt"
+        self.wt.mkdir(parents=True, exist_ok=True)
+        os.environ["BVH_PATH_WT"] = str(self.wt)
         self.db = Path(self.roots.db)
         self.tracker_path = self.tmp / "tracker.json"
         self.host_dir = self.tmp / "host"
@@ -167,6 +182,7 @@ class World:
         self.mission_dir = Path(root)
         self.targets = []
         self._seed()
+        self._write_machine()
         self._write_lock()
         self.config()
 
@@ -189,9 +205,28 @@ class World:
         self.tracker._save()
         self.roots.migrated_store().close()
 
+    def _write_machine(self):
+        """The files the preflight's own observers read; none without a profile."""
+        if not os.environ.get("USERPROFILE"):
+            return
+        machine = self.tmp / "machine"
+        for path, text in (
+                ("kimi/server/instances/mission.json",
+                 json.dumps({"host_version": MACHINE["kimi_code"],
+                             "heartbeat_at": 1})),
+                ("kimi/plugins/managed/superpowers/package.json",
+                 json.dumps({"version": MACHINE["superpowers"]})),
+                ("tools/gitleaks.exe", "answered by smoke/low_disk")):
+            out = machine / path
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(text, encoding="utf-8")
+
     def _write_lock(self):
         import preflight
-        observed = preflight.observe_all()
+        env = child_env(self.tmp)
+        observed = {name: preflight.observe(name, env)
+                    for name in preflight.REQUIRED if name != "gitleaks"}
+        observed["gitleaks"] = {"version": MACHINE["gitleaks"]}
         licences = {"kimi_code": "proprietary", "superpowers": "MIT",
                     "gitleaks": "MIT", "python": "PSF-2.0"}
         components = {}
@@ -221,6 +256,9 @@ class World:
             targets=self.targets, roster=["fake/one"], lock=str(self.lock_file),
             seats=SEAT, host_ttl_seconds=5, fake_host=str(self.host_dir),
             fake_tracker=str(self.tracker_path),
+            # every lane starts in its own folder: the fixture's real clone, and
+            # the doubled host answers the commit it holds
+            repo_checkout=self.roots.checkout()[0],
             project=str(self.mission_dir / "target.json"),
             # the hash of the bytes the mission's project was accepted at: the
             # governor compares it at start (adapters.read_project)
@@ -292,9 +330,7 @@ class World:
         other tick sees it.
         """
         return run_python([TICK, "--config", self.config_path, "--once"],
-                          self.tmp, timeout=timeout,
-                          extra_env=clock_env(clock_offset)
-                          if clock_offset else None)
+                          self.tmp, timeout=timeout, clock_offset=clock_offset)
 
     def spawn_tick(self):
         return subprocess.Popen(
@@ -332,9 +368,30 @@ class World:
     def close(self):
         self.stop_host()
         self.roots.close()
+        if self.saved_wt is None:
+            os.environ.pop("BVH_PATH_WT", None)
+        else:
+            os.environ["BVH_PATH_WT"] = self.saved_wt
 
 
 # -- the states ------------------------------------------------------------
+def _stored_schema_version(world):
+    """The store's own `schema_version` row (J-b): not PRAGMA user_version, which
+    this schema does not keep."""
+    conn = sqlite3.connect(str(world.db))
+    try:
+        row = conn.execute("SELECT value FROM schema_meta WHERE "
+                           "key='schema_version'").fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    try:
+        return int(row[0]) if row is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
 def state_onboard(world, ctx):
     record = run_python([OPS, "init", "--state", world.roots.state, "--config",
                          world.mission_dir / "target.json", "--db", world.db],
@@ -344,9 +401,12 @@ def state_onboard(world, ctx):
     reading = {"rc": record["rc"], "init": bool(body.get("initialized")),
                "config_sha256": body.get("config_sha256"),
                "db": world.db.is_file(),
-               "control_version": world.rows("PRAGMA user_version")}
+               "control_version": _stored_schema_version(world)}
     ok = (record["rc"] == 0 and reading["init"] and reading["db"]
-          and reading["config_sha256"])
+          and reading["config_sha256"]
+          # J-b: the store's schema version is the one this tree ships, read
+          # from its own number, not from whatever the file says
+          and reading["control_version"] == state_schema.CONTROL_VERSION)
     return {"ok": ok, "reading": reading,
             "code": None if ok else "onboard_refused"}
 

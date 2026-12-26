@@ -83,10 +83,13 @@ def manifest_blobs(state):
         b'"jobs": []}')
     state.blobs["blob-workflow"] = (
         b"name: suites\njobs:\n  suites:\n    runs-on: fixture\n")
-    state.trees["tree-base"].update(
-        {"docs/ab/manifest.json": "blob-manifest",
-         ".bvh/prepush.json": "blob-prepush",
-         ".github/workflows/suites.yml": "blob-workflow"})
+    # the head is a commit on top of the base, so it carries the same files: a
+    # compare that listed them as changed would be a fixture's deletion, not a PR
+    for tree in ("tree-base", "tree-head"):
+        state.trees[tree].update(
+            {"docs/ab/manifest.json": "blob-manifest",
+             ".bvh/prepush.json": "blob-prepush",
+             ".github/workflows/suites.yml": "blob-workflow"})
     return state
 
 
@@ -366,7 +369,12 @@ class Moved(Base):
         state.commits[repaired] = {"tree": "tree-repaired",
                                    "message": "the repair",
                                    "parents": [platform_double.HEAD_SHA]}
-        state.trees["tree-repaired"] = {"README.md": "blob-repaired"}
+        state.trees["tree-repaired"] = {
+            "README.md": "blob-repaired",
+            # the repair commit carries the pipeline its base carried
+            "docs/ab/manifest.json": "blob-manifest",
+            ".bvh/prepush.json": "blob-prepush",
+            ".github/workflows/suites.yml": "blob-workflow"}
         state.blobs["blob-repaired"] = b"the repair\n"
         state.branches[BRANCH] = repaired
         state.prs[number]["head"] = repaired

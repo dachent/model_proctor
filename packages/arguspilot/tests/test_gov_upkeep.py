@@ -21,6 +21,7 @@ governor's verbs), and the hold's body has no `stop`.
 Run: python -m unittest discover -s packages/arguspilot/tests -p "test_gov_upkeep.py" -v
 """
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -33,6 +34,7 @@ from gov_kit import GovCase  # noqa: E402
 
 import interfaces as ifc  # noqa: E402
 import state_service  # noqa: E402
+import stop  # noqa: E402
 
 LANE = "s7a/lane-a"
 ANCHOR_DAY_S = 86401
@@ -65,14 +67,26 @@ class Base(GovCase):
             governor.host.prompt(sid, "the queued one", "p-2")
         return sid
 
-    def until_closed(self, governor, ticks=3):
-        """Tick until the stop closes; the ledger row carries it between ticks."""
+    def until_closed(self, governor, seconds=45.0):
+        """Tick until the stop closes, bounded by **time**, not by a tick count.
+
+        A slow machine needs more ticks than a fast one for the same stop, and a
+        tick closer than GOV-4's own wait (2 s, read from the ledger's clock) is
+        skipped — so the wait is a deadline, and the gap between two ticks is
+        never shorter than that wait.
+        """
+        import time as time_module
         seen = []
-        for _ in range(ticks):
+        deadline = time_module.monotonic() + seconds
+        while True:
             report = self.tick(governor)
-            seen.append(report.stops if hasattr(report, "stops") else {})
+            seen.append(getattr(report, "stops", {}) or {})
             if not (report.stops or {}).get("still_open"):
                 break
+            left = deadline - time_module.monotonic()
+            if left <= 0:
+                break
+            time_module.sleep(min(2.0, left))
         return seen
 
     def cancel(self, governor, lane=LANE, request_id="stop-1"):
@@ -130,6 +144,81 @@ class Cancel(Base):
                          [one["prompt_id"] for one in payload["aborted"]], ["p-2"],
                          "the abort did not go by the queue's own id: %s"
                          % (payload.get("aborted"),))
+
+    def test_the_stop_ends_the_tree_the_launcher_recorded(self):
+        """GOV-4: the shipped caller ends a tree only a launcher recorded.
+
+        No shipped code writes a lane's processes to its session lease today
+        (`add_process` is called only for a measurement, and a start records the
+        governor itself). What this shows is the shipped caller's behaviour when
+        a launcher **has** recorded one: the spool's cancel ends the role-named
+        tree through `upkeep.stop_lane`'s `kill_started` (pid with its creation
+        time, read back with `alive`), and a process recorded as the governor
+        survives — the exclusion is the row's role, never a pid, because the
+        tick that started the lane may still be alive.
+        """
+        import subprocess
+        import sys
+        import time as time_module
+        governor = self.governor()
+        sid = self.lane_with_a_queue(governor)
+        lease_id = self.conn.execute(
+            "SELECT lease_id FROM sessions WHERE sid=?", (sid,)).fetchone()[0]
+        tree = subprocess.Popen([sys.executable, "-c",
+                                 "import time; time.sleep(120)"])
+        # a second live process recorded on the same lease **as the governor**:
+        # an overlapping or hung tick's own identity. It must survive.
+        governor_like = subprocess.Popen([sys.executable, "-c",
+                                          "import time; time.sleep(120)"])
+        stranger = subprocess.Popen([sys.executable, "-c",
+                                     "import time; time.sleep(120)"])
+        self.addCleanup(lambda: (stranger.kill(), stranger.wait(10)))
+        self.addCleanup(lambda: (governor_like.kill(), governor_like.wait(10)))
+        try:
+            governor_row = ifc.ProcessIdentity(
+                governor_like.pid,
+                ifc.process_creation_time(governor_like.pid))
+            self.conn.execute(
+                "INSERT INTO lease_processes(lease_id, pid, created_at, role) "
+                "VALUES(?, ?, ?, 'governor')",
+                (lease_id, governor_row.pid, governor_row.created_at))
+            self.conn.commit()
+            tree_ident = ifc.ProcessIdentity(
+                tree.pid, ifc.process_creation_time(tree.pid))
+            self.conn.execute(
+                "INSERT INTO lease_processes(lease_id, pid, created_at, role) "
+                "VALUES(?, ?, ?, 'tree')",
+                (lease_id, tree_ident.pid, tree_ident.created_at))
+            self.conn.commit()
+            self.assertTrue(stop.alive(tree_ident), "the tree never started")
+            request = self.cancel(governor)
+            self.tick(governor)
+            self.until_closed(governor)
+            import json
+            row = self.conn.execute(
+                "SELECT payload FROM events WHERE entity_type='stop' "
+                "ORDER BY seq DESC LIMIT 1").fetchone()
+            final = json.loads(row[0])
+            self.assertFalse(stop.alive(tree_ident),
+                             "the recorded tree survived the stop: %s" % (final,))
+            self.assertTrue(stop.alive(ifc.ProcessIdentity(
+                stranger.pid, ifc.process_creation_time(stranger.pid))),
+                "a process the governor did not start was killed")
+            self.assertTrue(stop.alive(governor_row),
+                            "a process recorded as the governor was killed: the "
+                            "exclusion must be the recorded role, not this pid")
+            self.assertEqual(final.get("state"), "closed", final)
+            self.assertTrue((final.get("proven") or {}).get("quiet"), final)
+            self.assertIn(tree_ident.pid,
+                          [int(one.get("pid")) for one in
+                           (final.get("processes_recorded") or ())],
+                          "the proof does not name the tree it ended: %s"
+                          % (final,))
+            self.assertTrue(self.answer(governor, request).ok)
+        finally:
+            if tree.poll() is None:
+                tree.kill()
+            tree.wait(timeout=10)
 
     def test_a_cancel_that_names_nothing_is_refused_not_guessed(self):
         governor = self.governor()
@@ -351,6 +440,30 @@ class Figures(Base):
         self.assertTrue(json.loads(rows[-1]["payload"]).get("previous"),
                         "the restart event does not name the previous instance")
 
+    def test_two_facts_in_one_second_are_two_rows_and_one_fact_twice_is_one(self):
+        """GOV-5/OPS-1: the figure's id holds the fact, not only the instant.
+
+        Red when the id is `figure:<kind>:<at>` alone: two ticks inside one
+        second — a fast machine, a crash loop of two restarts, two 429s — write
+        the first row and drop the second, and the doctor's count under-reports
+        it. The same fact written twice stays one row.
+        """
+        import upkeep
+        governor = self.governor()
+        at = "2026-12-26T00:00:00Z"
+        first = upkeep._event(governor, "tracker_read", at,
+                              {"status": "READY", "ready": 1})
+        second = upkeep._event(governor, "tracker_read", at,
+                               {"status": "BLOCKED", "ready": 0})
+        again = upkeep._event(governor, "tracker_read", at,
+                              {"status": "READY", "ready": 1})
+        self.assertIsNotNone(first, first)
+        self.assertIsNotNone(second,
+                             "a second fact in one second was dropped")
+        self.assertIsNone(again, "the same fact twice wrote a second row")
+        rows = self._rows("tracker_read")
+        self.assertEqual(len(rows), 2, [dict(one) for one in rows])
+
     def test_a_turn_without_usage_is_stored_unknown_never_zero(self):
         governor = self.governor()
         sid = self.lane_with_a_queue(governor, queued=False)
@@ -439,6 +552,8 @@ class Figures(Base):
                          "the setting was written on every tick")
         # a changed configuration is a new fact (one governor at a time)
         governor.close()
+        # no second to wait for: a figure's id holds the fact (the anchor row's
+        # payload), so a changed configuration in the same second is a new row
         changed = self.governor(anchor_issue=gov_kit.adapter_doubles.TICKET,
                                 anchor_author="author")
         self.tick(changed)

@@ -61,6 +61,7 @@ import owner_channel  # noqa: E402
 import pages  # noqa: E402
 import release as release_module  # noqa: E402
 import remote_writes  # noqa: E402
+import standing_rules  # noqa: E402
 import state_commands  # noqa: E402
 import state_schema  # noqa: E402
 
@@ -171,6 +172,7 @@ class TickReport:
     pages: list = field(default_factory=list)
     incidents: dict = field(default_factory=dict)
     turns: dict = field(default_factory=dict)
+    standing: dict = field(default_factory=dict)
     closure_drift: dict = field(default_factory=dict)
     planner: dict = field(default_factory=dict)
     alarm: dict = field(default_factory=dict)
@@ -191,7 +193,7 @@ class TickReport:
                 ("at", "tick", "adapters", "release", "schema", "env", "spool",
                  "hold", "cap", "backup", "wal", "anchor", "dispatch",
                  "sweep", "figures", "stops",
-                 "sessions", "pages", "incidents", "turns",
+                 "sessions", "pages", "incidents", "turns", "standing",
                  "closure_drift", "planner", "alarm", "conditions", "drain",
                  "moved_aside", "named", "heartbeat", "asks", "closing",
                  "elapsed_ns", "refused")}
@@ -488,6 +490,11 @@ class Governor:
         else:
             report.conditions.append({"state": "clear", "code": "release_changed"})
         report.spool = self._spool(report)
+        # the landed-tree record, before the holds: what the base branch holds
+        # now is a fact the hold and the item receipts both read (TICK-B's and
+        # RECEIPT's stages, one order -- see docs/steps/WIRE-C.md)
+        import at_receipts as at_receipts_module
+        report.at_receipts = at_receipts_module.stage(self, report, at=report.at)
         report.stops = self._stops(report)
         report.hold = self._holds(report)
         seen.extend(report.hold.pop("_conditions", []))
@@ -496,6 +503,7 @@ class Governor:
         owner_channel.stage(self, at=report.at)       # AUT-2: the owner's act
         import council_gate
         council_gate.reset_cache(self)
+        report.standing = standing_rules.read(self, report, at=report.at)
         # the turn end runs **before** the dispatch: a turn's own record decides
         # what the lane is told once, and a turn the scan has not seen gets no
         # wake this tick (one answer per ended turn, decided in one place)
@@ -507,8 +515,6 @@ class Governor:
         seen.extend(report.dispatch.pop("_conditions", []))
         import receipts as receipts_module
         report.receipts = receipts_module.stage(self, report, at=report.at)
-        import at_receipts as at_receipts_module
-        report.at_receipts = at_receipts_module.stage(self, report, at=report.at)
         import item_receipts as item_receipts_module
         report.item_receipts = item_receipts_module.stage(self, report,
                                                           at=report.at)
@@ -592,19 +598,27 @@ class Governor:
         return entry.get("entity", "")
 
     def _spool(self, report=None):
-        """The spool's requests; an operator's `cancel` ends in `upkeep.stop_lane`."""
+        """The spool's requests; `cancel` ends a lane, `child` opens a child session."""
+        import child_sessions
         import upkeep
         commands = state_commands.StateCommands(
             self.db, self.spool, self.state, ledger=self._store(),
             register=self.register(), leases=self.leases(),
             writer=self.writer(), adapter=self.tracker, tracker=self.tracker,
-            handlers={"cancel": upkeep.cancel(self, report, at=self.now())})
+            handlers={"cancel": upkeep.cancel(self, report, at=self.now()),
+                      child_sessions.VERB: child_sessions.handler(
+                          self, report, at=self.now())})
         try:
             answers, named = commands.take()
             held = list(getattr(commands, "held", ()) or ())
         finally:
             commands.close()
-        return {"answers": len(answers), "named": named, "held": held}
+        # a `child` request is opened after the spool's own transaction: the
+        # lease and the create are their own writes (the handler only records
+        # the intent), so nothing here holds two connections at once
+        opened = child_sessions.open_pending(self, report, at=self.now())
+        return {"answers": len(answers), "named": named, "held": held,
+                "children": opened}
 
     def _stops(self, report):
         """GOV-4: every open stop takes its next pass; the tick never waits."""
@@ -788,6 +802,20 @@ class Governor:
         """
         import backups
         import dispatch
+        import os
+        import quota
+        try:
+            # RULES/GOV-6 (plan 3.4, row 141): the governor's own growing write
+            # asks its class cap before it is made; a refusal is named, never a
+            # half-written backup
+            quota.require_write("custody_total",
+                                _folder_bytes(self.backups_folder),
+                                os.path.getsize(self.db))
+        except quota.QuotaRefused as exc:
+            return {"state": backups.REFUSED, "at": report.at,
+                    "code": ifc.POLICY_REFUSED,
+                    "detail": "the backup would exceed custody_total: %s"
+                              % (exc,)}
         try:
             body = backups.hour(self._store(), self._store().connection(),
                                 self.backups_folder, self.backup_interval,
@@ -1387,7 +1415,59 @@ class Governor:
         # reads as ENDED and what W5 refuses to wake.
         conn.execute("UPDATE sessions SET state='closed' WHERE sid=?", (sid,))
         conn.commit()
-        return dict(body, state="closed")
+        # STO-4: the custody copy the close took is the transcript this tick
+        # takes over, and the one entry point STO-4 names is run on it here --
+        # before this it was copied and never read
+        return dict(body, state="closed",
+                    scan=self._scan_copy(closed.get("copy") or {}, sid,
+                                         at=stamp))
+
+    def _scan_copy(self, copy, sid, at=None):
+        """STO-4: scan the custody copy of a closed session; a hit blocks its lane.
+
+        `incidents.scan_transcript` opens the incident for the lane the session
+        belonged to, and `outbound_gate.lane_refusal` (which `dispatch` asks
+        before a start and before a wake) then refuses that lane. The incident's
+        own page is the tick's incident step, one per open incident. A copy that
+        cannot be scanned opens the incident too: custody of something that could
+        not be scanned is not allowed either way.
+        """
+        import incidents
+        path = copy.get("path")
+        conn = self._store().connection()
+        row = conn.execute("SELECT lane FROM sessions WHERE sid=?",
+                           (sid,)).fetchone()
+        lane = row["lane"] if row is not None else None
+        if not isinstance(path, str) or not path:
+            return {"state": "not_scanned", "code": ifc.ADAPTER_UNKNOWN,
+                    "detail": "the close named no custody copy to scan"}
+        if not isinstance(lane, str) or not lane.strip():
+            return {"state": "not_scanned", "code": ifc.ARGUMENT_MISSING,
+                    "detail": "the session names no lane, so an incident on it "
+                              "would block none"}
+        folder = os.path.dirname(os.path.abspath(self.db))
+        try:
+            incident = incidents.scan_transcript(
+                folder, path, lane, session=sid, policy=self.page_policy,
+                at=at)
+        except Exception as exc:               # noqa: BLE001 - a named refusal
+            code = getattr(exc, "code", None) or "scan_refused"
+            detail = "%s: %s" % (type(exc).__name__, str(exc)[:400])
+            try:
+                opened = incidents.open_incident(
+                    folder, lane, path, ("scan_refused",), session=sid, at=at)
+                incident_id = opened.get("id")
+            except Exception as again:         # noqa: BLE001 - the store's own
+                return {"state": "refused", "code": code, "detail": detail,
+                        "incident": None,
+                        "store": getattr(again, "code", type(again).__name__)}
+            return {"state": "refused", "code": code, "detail": detail,
+                    "incident": incident_id}
+        if incident is None:
+            return {"state": "clean"}
+        return {"state": "incident",
+                "incident": incident.get("id"),
+                "rules": list(incident.get("rules") or ())}
 
     # -- the loop ----------------------------------------------------------
     def run(self, once=False, sleep=None):

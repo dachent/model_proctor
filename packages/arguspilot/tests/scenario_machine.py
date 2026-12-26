@@ -84,6 +84,12 @@ class World:
         os.environ.pop("PYTHONPYCACHEPREFIX", None)
         self.roots = roots or gov_kit.Roots()
         self.conn = self.roots.migrated_store()
+        # a start makes a real worktree under `paths.get("wt")`; the world keeps
+        # that under its own root, never the workstation's
+        self.saved_wt = os.environ.get("BVH_PATH_WT")
+        self.wt = self.roots.tmp / "wt"
+        self.wt.mkdir(parents=True, exist_ok=True)
+        os.environ["BVH_PATH_WT"] = str(self.wt)
         self.host = gov_host.build()
         self.tracker = adapter_doubles.StrictTracker()
         self.code_host = adapter_doubles.StrictCodeHost()
@@ -142,8 +148,13 @@ class World:
         self.adapter = adapter
         family = adapters.Adapters("fake", self.tracker, self.code_host,
                                    adapter)
+        # every lane starts in its own folder: the fixture's real clone, and the
+        # doubled host answers the commit it holds
+        checkout, base_sha = self.roots.checkout()
+        adapters._point_fake_host(self.code_host, checkout)
         body = self.roots.config(roster=["fake/one", "fake/two"],
-                                 lock=str(self.lock_file))
+                                 lock=str(self.lock_file),
+                                 repo_checkout=checkout)
         # the fixture states its platform's settings truthfully: the project's
         # own words, all present (the kit's one place for it)
         gov_kit.GovCase._settings_present(self.tracker, body.get("project"),
@@ -184,6 +195,10 @@ class World:
             self.conn.close()
         finally:
             self.roots.close()
+            if self.saved_wt is None:
+                os.environ.pop("BVH_PATH_WT", None)
+            else:
+                os.environ["BVH_PATH_WT"] = self.saved_wt
             sys.pycache_prefix = self.saved_prefix
             if self.saved_cache_env is None:
                 os.environ.pop("PYTHONPYCACHEPREFIX", None)

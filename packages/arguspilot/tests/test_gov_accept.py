@@ -395,8 +395,7 @@ class ReleaseStop(GovCase):
         config = self.roots.config()
         path = self.roots.tmp / "governor.json"
         path.write_text(json.dumps(config), encoding="utf-8")
-        env = dict(os.environ)
-        env.pop("PYTHONPYCACHEPREFIX", None)
+        env = gov_kit.child_env()
         done = subprocess.run(
             [sys.executable, "-X", "utf8", str(gov_kit.GOV / "tick.py"),
              "--config", str(path), "--once"],
@@ -478,7 +477,7 @@ class Seams(GovCase):
             seen["plan"] = target.key
             # the digest the ledger holds for this ticket (the kit's own plan):
             # the council gate refuses one nothing is recorded at
-            return {"ok": True, "digest": "d"}
+            return {"ok": True, "digest": gov_kit.KIT_PLAN["digest"]}
 
         # WIRE-A: the governor's config names a project, and its real plan gate
         # wins over a stand-in (as the seat table does); the stand-in is the
@@ -490,7 +489,7 @@ class Seams(GovCase):
         started = report.dispatch["started"][0]
         self.assertEqual(seen.get("plan"), "t-1",
                          "dispatchable runs before the start")
-        self.assertEqual(started["plan"], "d",
+        self.assertEqual(started["plan"], gov_kit.KIT_PLAN["digest"],
                          "the plan digest is in the start's record")
         run = started["run"]
         self.assertEqual(run["branch"], "step/s7a/lane-a")

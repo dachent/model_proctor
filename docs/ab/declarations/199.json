@@ -144,6 +144,10 @@
     "kind": "changed"
   },
   {
+    "test": "packages/arguspilot/tests/smoke/low_disk/sitecustomize.py",
+    "kind": "changed"
+  },
+  {
     "test": "packages/arguspilot/tests/test_bar_approval_settle.py",
     "kind": "added"
   },
