@@ -68,3 +68,29 @@ class DoneDrift(GovCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OneBoardOneFact(GovCase):
+    """A488: the answer is appended when it differs, not once a tick."""
+
+    def test_the_same_board_is_one_event_and_a_new_flag_pages_once(self):
+        governor = self.governor()
+        governor._raw_tracker.tickets[TICKET] = ifc.TicketView(
+            TICKET, "DONE", 0, title="done there", body="")
+        first = self.tick(governor)
+        self.assertEqual(first.closure_drift["state"], "changed")
+        self.assertIn("done_not_recorded", first.closure_drift["new_flags"])
+        pages = [one for one in first.pages
+                 if str(one.get("code") or "").startswith("closure_drift_")]
+        self.assertEqual(len(pages), len(first.closure_drift["new_flags"]),
+                         "one page per new flag")
+        second = self.tick(governor)
+        self.assertEqual(second.closure_drift["state"], "unchanged",
+                         second.closure_drift)
+        self.assertEqual(second.closure_drift["new_flags"], [])
+        self.assertEqual(len(gov_kit.events(self.conn, "closure_drift")), 1,
+                         "one board is one fact")
+        self.assertEqual([one for one in second.pages
+                          if str(one.get("code") or "")
+                          .startswith("closure_drift_")], [],
+                         "no second page for the same condition")
