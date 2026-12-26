@@ -97,8 +97,6 @@ OWED = {
     "core/usage_log.py": ("WIRE-A", "gov/tick.py"),
     "packages/arguspilot/council.py": ("WIRE-A", "the councils runner"),
     "packages/arguspilot/bar/train.py": ("WIRE-A", "gov/tick.py"),
-    "packages/arguspilot/gov/alarm.py": ("WIRE-A", "gov/tick.py"),
-    "packages/arguspilot/gov/stop.py": ("WIRE-A", "gov/tick.py"),
     "packages/arguspilot/gov/worker.py": ("WIRE-A", "gov/dispatch.py"),
 }
 

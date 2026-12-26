@@ -34,6 +34,29 @@ CODES = ("council_plan_missing", "council_missing", "council_other_digest",
          "council_edited", "council_not_passed", "council_too_few")
 
 
+#: The chain's answer, kept for one tick: walking it per target is the cost the
+#: lead named, and one walk per tick proves the same thing.
+_CHAIN = {"tick": None, "answer": None}
+
+
+def reset_cache():
+    """A new tick: the chain is walked once, on its first question."""
+    _CHAIN["tick"], _CHAIN["answer"] = None, None
+
+
+def _chain_ok(store, conn, tag):
+    if _CHAIN["tick"] == tag:
+        return _CHAIN["answer"]
+    try:
+        store.verify_chain(conn)
+        answer = None
+    except ifc.InterfaceRefused as exc:
+        answer = ("the ledger's chain does not recompute, so no round event is "
+                  "believed (%s)" % (exc.code,))
+    _CHAIN["tick"], _CHAIN["answer"] = tag, answer
+    return answer
+
+
 class CouncilGateRefused(RuntimeError):
     """A generated plan without a usable round record; `code` names which."""
 
@@ -123,12 +146,9 @@ def require(governor, target, digest, at=None):
             "SELECT * FROM plan_rounds WHERE plan_id=? ORDER BY round_no",
             (plan_id,)).fetchall())
     store = governor.store()
-    try:
-        store.verify_chain(conn)
-    except ifc.InterfaceRefused as exc:
-        _refuse(governor, ticket, digest, "council_edited",
-                "the ledger's chain does not recompute, so no round event is "
-                "believed (%s)" % (exc.code,), at)
+    broken = _chain_ok(store, conn, id(store))
+    if broken is not None:
+        _refuse(governor, ticket, digest, "council_edited", broken, at)
     # every round of the plan is compared with its event before a digest
     # decides anything: an edited hash must be named as an edit, not read as
     # another plan's round

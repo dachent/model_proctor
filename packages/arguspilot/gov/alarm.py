@@ -104,6 +104,58 @@ def decide(window):
     return {}
 
 
+def check(governor, report, at=None):
+    """The tick's own counters, judged by this module: one page per verdict.
+
+    The tick already knows what the window would say — how much work was ready,
+    how many lanes ran, which sessions nobody admitted — so the window is built
+    from those counters and the detector judges it. A verdict is paged through the
+    governor's own page path, once per condition; the clause's own words (R4,
+    R12) are the page's code, so a repeated tick does not post twice.
+    """
+    import dispatch
+    dispatch_body = report.dispatch or {}
+    ready = [one for one in dispatch_body.get("ready") or ()
+             if isinstance(one, dict)]
+    started = dispatch_body.get("started") or []
+    running = [one for one in dispatch_body.get("running") or ()
+               if isinstance(one, dict)]
+    stamp = str(report.at or "")
+    pages = []
+    # R4: ready work, room, and nothing started in this tick
+    if ready and not started:
+        verdict = VERDICT_OF["R4"]
+        pages.append(_one_page(governor, "R4", verdict, [("ready", str(len(ready)))],
+                               "%d ticket(s) were ready and no lane started"
+                               % (len(ready),), at))
+    # R12: a session the ledger never admitted
+    for one in report.sessions or ():
+        if not isinstance(one, dict) or one.get("state") != "admitted":
+            continue
+        if one.get("admitted") is False:
+            verdict = VERDICT_OF["R12"]
+            pages.append(_one_page(governor, "R12", verdict,
+                                   [("session", str(one.get("sid")))],
+                                   "a session ran that the ledger never admitted"
+                                   " (%s)" % (one.get("sid"),), at))
+    return {"at": stamp, "pages": pages}
+
+
+def _one_page(governor, family, verdict, parts, text, at=None):
+    import dispatch
+    try:
+        entry = dispatch.page_condition(governor, None, verdict, list(parts),
+                                        text, at)
+    except Exception as exc:                       # noqa: BLE001 - named
+        return {"family": family, "verdict": verdict, "state": "refused",
+                "code": getattr(exc, "code", type(exc).__name__)}
+    return {"family": family, "verdict": verdict,
+            "state": (entry or {}).get("state", "delivered"),
+            "key": (entry or {}).get("key"),
+            "page": (entry or {}).get("page") or (entry or {}).get("comment_id"),
+            "why": (entry or {}).get("code") if isinstance(entry, dict) else None}
+
+
 def _id_of(row):
     """A row's own id: `taskId`/`subagentId`/`id`, or the same field in `text`.
 

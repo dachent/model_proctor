@@ -46,8 +46,6 @@ Two more ways a module may stand, both checked by
 | core/usage_log.py | GOV-5 | gov/tick.py: the usage the host reported, stored UNKNOWN never 0 |
 | packages/arguspilot/bar/train.py | MRG-3 | gov/tick.py, the merge train's turn |
 | packages/arguspilot/council.py | COU-2 | the councils runner: its rounds are read by gov/council_gate.py, and the runner itself has no live caller (its model calls need a provider) |
-| packages/arguspilot/gov/alarm.py | GOV-1 | gov/tick.py, the alarm on fixture time |
-| packages/arguspilot/gov/stop.py | GOV-4 | gov/tick.py, the stop path |
 | packages/arguspilot/gov/worker.py | RUN-2 | gov/dispatch.py, the script worker |
 
 ## Parked (the ported step, with no data source in this build)
