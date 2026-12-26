@@ -32,7 +32,8 @@ import mission_runner  # noqa: E402
 #: The states that are red until WIRE-A lands, with the code each must show.
 OWED_TODAY = {"preflight-dispatch": "governor_did_not_read_settings",
               "plan-gate-dispatch": "session_started_for_unpublished_plan",
-              "blocked-dispatch": "session_started_for_blocked"}
+              "blocked-dispatch": "session_started_for_blocked",
+              "page-settle": "page_intent_not_settled"}
 #: The states that must be green on this head.
 GREEN_TODAY = ("onboard", "settings-preflight", "plan-publish",
                "blocked-readiness", "kill-page", "kill-spool", "closure-done",

@@ -380,12 +380,18 @@ class JsonCodeHost:
         return dict(self.check_authors_map)
 
     def lookup_by_key(self, intent_key):
+        """The answer the real hosts give: a search hit on the PR, kind `pull`.
+
+        `GitHubHost.lookup_by_key` and `BitbucketHost.lookup_by_key` return the
+        issue or pull request whose text carries the key, and never a kind named
+        `approval`. The double answers the same way, so what it shows about an
+        approval is what the real hosts show (see `test_bar_approval_settle.py`).
+        """
         self.reload()
-        found = self.keys.get(intent_key)
-        if found is None:
+        if intent_key not in self.keys:
             raise ifc.InterfaceRefused("CodeHost", "lookup_by_key",
                                        ifc.KEY_LOOKUP_MISSING, intent_key)
-        return found
+        return ifc.Found(key=intent_key, remote_id="7", kind="pull")
 
     def validate_delivery(self, repo, number, expected):
         return expected

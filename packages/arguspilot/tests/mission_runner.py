@@ -75,7 +75,7 @@ PAGE_WORD = "bvh:page:"
 RED_CODES = ("session_started_for_blocked", "duplicate_page",
              "session_started_for_unpublished_plan")
 OWED_BY = {"settings-read": "WIRE-A", "plan-gate": "WIRE-A",
-           "readiness": "WIRE-A", "page-settle": "S7a-B",
+           "readiness": "WIRE-A", "page-settle": "WIRE-A",
            "plan-binding": "WIRE-A"}
 SEAT = {"seats": {"orchestrator": {"model_scoped": False,
                                    "routes": [{"model": "fake/one"}]}}}
@@ -614,15 +614,65 @@ def state_kill_page(world, ctx):
                "intents": intents, "open_intents": open_intents,
                "integrity": integrity,
                "owed": [{"id": "page-settle", "owes": OWED_BY["page-settle"],
-                         "why": "a page intent left WRITTEN by the kill is not "
-                                "settled: RemoteWriter.reconcile has no "
-                                "production caller"}]}
+                         "why": "the page intent is settled by the case "
+                                "'page-settle'; this state only counts the "
+                                "comment"}]}
     ok = (landed and killed["rc"] not in (0, None) and len(rows) == before + 1
           and reading["keys_unique"]
           and all(one["rc"] == 0 for one in restarts)
           and integrity and integrity[0].get("integrity_check") == "ok")
     return {"ok": ok, "reading": reading,
             "code": None if ok else "page_not_settled_after_kill"}
+
+
+def state_page_settle(world, ctx):
+    """The page's condition is gone when the governor comes back; the row settles.
+
+    Killed inside a page's remote write, the release file put back (the
+    condition closed), then a bounded number of honest ticks. The row must not
+    stay open: either the page is confirmed by the look-up or it is abandoned,
+    within the bound. The bound is four ticks (one tick plus the settle window).
+    """
+    blocker = world.mission["tickets"]["blocker"]["key"]
+    world.config(targets=[world.target("blocker")])
+    world.tracker.finish(blocker, "Done")
+    world.tick()
+    release = Path(world.roots.release) / "gov" / "tick.py"
+    original = release.read_text(encoding="utf-8")
+    release.write_text("changed by the mission's page-settle\n", encoding="utf-8")
+    world.config(delay=3.0)
+    before = len(world.page_rows())
+    proc = world.spawn_tick()
+    landed = False
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        if len(world.page_rows()) > before:
+            landed = True
+            break
+        if proc.poll() is not None:
+            break
+        time.sleep(0.02)
+    if proc.poll() is None:
+        proc.kill()
+    proc.wait(timeout=30)
+    world.close_proc(proc)
+    release.write_text(original, encoding="utf-8")
+    world.config(delay=0.0)
+    ticks = [world.tick() for _ in range(4)]
+    intents = world.rows("SELECT state, COUNT(*) AS n FROM remote_write_intents "
+                         "GROUP BY state")
+    results = world.rows("SELECT outcome, COUNT(*) AS n FROM remote_write_results "
+                         "GROUP BY outcome")
+    open_states = ("INTENDED", "WRITTEN", "OUTCOME_UNKNOWN")
+    left = [one for one in intents if str(one.get("state")) in open_states]
+    reading = {"landed": landed, "kill_rc": proc.returncode, "ticks": len(ticks),
+               "tick_rcs": [one["rc"] for one in ticks], "intents": intents,
+               "results": results, "open": left,
+               "condition": "the release file is back to its installed text"}
+    if left:
+        return {"ok": False, "reading": reading, "owed_by": OWED_BY["page-settle"],
+                "code": "page_intent_not_settled"}
+    return {"ok": True, "reading": reading, "code": None}
 
 
 def state_kill_spool(world, ctx):
@@ -822,7 +872,8 @@ STATES = {"onboard": state_onboard, "settings-preflight": state_settings,
           "plan-gate-dispatch": state_plan_gate_dispatch,
           "blocked-readiness": state_blocked_readiness,
           "blocked-dispatch": state_blocked_dispatch,
-          "kill-page": state_kill_page, "kill-spool": state_kill_spool,
+          "kill-page": state_kill_page, "page-settle": state_page_settle,
+          "kill-spool": state_kill_spool,
           "closure-done": state_closure_done, "renderers": state_renderers,
           "bar-repair": state_bar_repair}
 

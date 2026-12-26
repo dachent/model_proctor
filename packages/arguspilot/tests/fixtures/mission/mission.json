@@ -96,6 +96,12 @@
       "claim": "K1: a kill inside a page's remote write resumes to one comment"
     },
     {
+      "id": "page-settle",
+      "expect": "green",
+      "caller": "packages/arguspilot/gov/tick.py:1070",
+      "claim": "a page intent left open by a kill settles within a bounded number of ticks after its condition is gone"
+    },
+    {
       "id": "kill-spool",
       "expect": "green",
       "caller": "packages/arguspilot/gov/tick.py:1070",
@@ -161,12 +167,12 @@
     {
       "id": "WIRE-A",
       "owes": "lane WIRE-A",
-      "why": "settings reading, published plan, readiness and the plan binding have no caller in gov/dispatch.py yet"
+      "why": "settings reading, published plan, readiness, the plan binding and the page settle have no caller in gov/ yet"
     },
     {
       "id": "S7a-B",
       "owes": "S7a-B (the reconcile on start)",
-      "why": "RemoteWriter.reconcile has no production caller, so a page intent left WRITTEN by a kill stays open"
+      "why": "RemoteWriter.reconcile has no production caller; the page-settle state names WIRE-A for the same act"
     },
     {
       "id": "bar-code-host",
