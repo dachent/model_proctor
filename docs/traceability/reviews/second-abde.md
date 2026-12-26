@@ -131,8 +131,8 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - verdict: AGREE
 - words: `test_definitional.py::Measurement` — a caller-supplied row is stored and `decide_definitional` refuses "caller supplied"; a constant script and a name-keyed script are `MEASUREMENT_NOT_DISCRIMINATING` with "all gave"/"cannot be told apart" and store no row (the count is asserted 0); `Condition.test_an_unmet_condition_stays_open` refuses `ADJUDICATION_OPEN` until the condition is met; `Verbatim` carries the rule verbatim and refuses an altered `owner_verbatim`
 - part: AUT-7#1
-- part: AUT-7#2
-- part: AUT-7#4
+- part: AUT-7#3
+- part: AUT-7#5
 
 ## LED-4 S2
 

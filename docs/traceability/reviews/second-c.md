@@ -38,7 +38,7 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - step: S2, S6, S9
 - verdict: AGREE
 - words: `closure_record.issue` calls `verbatim_rule` (owner/verbatim check) and `acceptance_text(body, rule)`, binds a receipt to `VERBATIM_ITEM`, and hashes the notice's words appended (`"- " + GREEN + "\n" + RULE`): the proxy-receipt case is `ITEM_UNBOUND` naming the owner's rule with nothing written, and the hash mutant is the `Mutants` assertion; removing the rule from `acceptance_text`/the item list turns both red. The plan's measurement half is S9, outside this row's S6 claim
-- part: AUT-7#5
+- part: AUT-7#6
 
 ## CLO-1 S6
 

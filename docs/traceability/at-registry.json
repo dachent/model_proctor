@@ -340,7 +340,28 @@
     },
     "AUT-5": {
       "step": "S0, S9",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row OM1-13 and the S9 step row",
+      "rows": [
+        "OM1-13",
+        "step:S9"
+      ],
+      "parts": [
+        {
+          "text": "ask for a step the agent can do, or a signature ask on a non-authority step, refused",
+          "test": [
+            "packages/arguspilot/tests/test_gov_owner_asks.py::Step"
+          ],
+          "note": "train 8 gave the governor a producer for the step and setting questions; for a second reader"
+        },
+        {
+          "text": "ask for a step the agent can do with its own tools (B 14:33 shape) refused",
+          "test": [
+            "packages/arguspilot/tests/test_gov_owner_asks.py::Step.test_a_step_the_agent_can_do_is_refused_and_not_written"
+          ],
+          "note": "the S9 step row's own words; train 8 built it; for a second reader"
+        }
+      ]
     },
     "AUT-6": {
       "step": "FS, S9",
@@ -409,6 +430,13 @@
           }
         },
         {
+          "text": "self-comparing measurement refused",
+          "test": [
+            "packages/arguspilot/tests/test_gov_ruling_ask.py::NotDiscriminating.test_one_value_for_every_candidate_is_refused_and_not_shown"
+          ],
+          "note": "the ask's own check, which no test asserted before (the reader's gap); train 8 built it; for a second reader"
+        },
+        {
           "text": "conditional adjudication stays OPEN",
           "test": [
             "core/tests/test_definitional.py::Condition.test_an_unmet_condition_stays_open"
@@ -462,7 +490,28 @@
     },
     "AUT-8": {
       "step": "S9",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row OM1-10 and the S9 step row",
+      "rows": [
+        "OM1-10",
+        "step:S9"
+      ],
+      "parts": [
+        {
+          "text": "cmd.exe-syntax command for a PowerShell owner and unsourced slug not shown; ask template uses the renderer",
+          "test": [
+            "packages/arguspilot/tests/test_ask_command_shipped.py::Shipped"
+          ],
+          "note": "train 8 parses the command with the owner's own shell through the shipped CLI; for a second reader"
+        },
+        {
+          "text": "a cmd.exe-syntax command for a PowerShell owner and a command with a typed, unsourced workspace slug (B 14:30 shape) are not shown",
+          "test": [
+            "packages/arguspilot/tests/test_ask_command_shipped.py::Shipped.test_a_typed_path_in_the_template_is_not_shown"
+          ],
+          "note": "the S9 step row's own words; for a second reader"
+        }
+      ]
     },
     "CFG-1": {
       "step": "S-PLN, S-E2Ea",
@@ -474,7 +523,10 @@
       "parts": [
         {
           "text": "mixed providers refused",
-          "remaining": "S-PLN"
+          "test": [
+            "core/tests/test_project_config.py::Tracker.test_two_providers_are_refused"
+          ],
+          "note": "train 8 wrote the test for the branch; for a second reader"
         },
         {
           "text": "the fixture target onboarded from config with no code change (R17: Rev 16 still said 'sandbox'; a real target from config alone is deferred live, 3.8)",
@@ -752,7 +804,20 @@
     },
     "COU-2": {
       "step": "S8",
-      "status": "pending"
+      "status": "built",
+      "source": "the S8 step row (COU-2's cells state the replay rules)",
+      "rows": [
+        "step:S8"
+      ],
+      "parts": [
+        {
+          "text": "a provider timeout or malformed reply is a reviewer failure, never a verdict",
+          "test": [
+            "packages/arguspilot/tests/test_t8c_council_http.py::Exchange"
+          ],
+          "note": "train 8 ran the transport over a real socket; for a second reader"
+        }
+      ]
     },
     "COU-3": {
       "step": "S8, S10",
@@ -811,7 +876,18 @@
         },
         {
           "text": "bar cases in S5 row; import scan",
-          "test": "packages/arguspilot/tests/test_no_council_import.py"
+          "test": [
+            "packages/arguspilot/tests/test_no_council_import.py"
+          ],
+          "note": "already registered before this work"
+        },
+        {
+          "text": "bar cases in S5 row; import scan",
+          "test": [
+            "packages/arguspilot/tests/test_no_council_import.py::NoCouncilImport",
+            "packages/arguspilot/tests/test_cou4_import_scan.py::SelfCheck"
+          ],
+          "note": "train 8 made the scan see a relative import and the bar's own entry; for a second reader"
         }
       ]
     },
@@ -1067,7 +1143,29 @@
     },
     "CTL-6": {
       "step": "S4",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 49 and the S4 step row",
+      "rows": [
+        "49",
+        "step:S4"
+      ],
+      "parts": [
+        {
+          "text": "uncalibrated blocking gate refused",
+          "test": [
+            "core/tests/test_t8c_calibrated_gate.py::GateRefused",
+            "core/tests/test_t8c_calibrated_gate.py::GuardIntact"
+          ],
+          "note": "train 8 built the wiring; for a second reader"
+        },
+        {
+          "text": "R9 (CTL-6, OM1-11): a local validator that passes a platform-rejected fixture is not counted calibrated",
+          "test": [
+            "packages/arguspilot/tests/test_s11f_b.py::Calibration.test_a_gate_that_passes_what_the_platform_rejected_is_not_calibrated"
+          ],
+          "note": "the S4 step row states the rule the 5 row abbreviates; train 8 built it; for a second reader"
+        }
+      ]
     },
     "CTL-7": {
       "step": "S4",
@@ -1154,7 +1252,36 @@
     },
     "GOV-1": {
       "step": "S7a, S7b",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 rows 36, 40, 51",
+      "rows": [
+        "36",
+        "40",
+        "51"
+      ],
+      "parts": [
+        {
+          "text": "an agent's stop of the governor probed and recorded (R20, 3.1) and the governor restarts; dead-man pages",
+          "test": [
+            "packages/arguspilot/tests/test_deadman_command.py::Command"
+          ],
+          "note": "train 8 shipped the dead-man as its own command; the restart by the scheduled task is the owner's step; for a second reader"
+        },
+        {
+          "text": "smoke run with injected work (R16; Rev 15: soak)",
+          "test": [
+            "packages/arguspilot/tests/test_gov_smoke_legs.py::Legs"
+          ],
+          "note": "the smoke legs at CI size; train 8 built them; for a second reader"
+        },
+        {
+          "text": "floor met each tick of the smoke run (R16)",
+          "test": [
+            "packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_the_pages_case_has_its_page_kinds"
+          ],
+          "note": "train 8 built it; for a second reader"
+        }
+      ]
     },
     "GOV-2": {
       "step": "S7a",
@@ -1208,7 +1335,28 @@
     },
     "GOV-4": {
       "step": "S3, S7a",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 59 and the S7a step row",
+      "rows": [
+        "59",
+        "step:S7a"
+      ],
+      "parts": [
+        {
+          "text": "0 processes and tasks remain",
+          "test": [
+            "packages/arguspilot/tests/test_gov_host_tree.py::HostTree.test_a_start_writes_the_host_it_runs_in_on_the_lane_s_lease"
+          ],
+          "note": "the row a start writes, which the stop's read-back reads; the stop itself is the S3 adapter's. Train 8 built it; for a second reader"
+        },
+        {
+          "text": "for a lane in a host session by the host's cancel and the read-back S3 established, GOV-4",
+          "test": [
+            "packages/arguspilot/tests/test_gov_host_tree.py::HostTree.test_the_killer_still_takes_a_launcher_s_row"
+          ],
+          "note": "the killer reads the row the start wrote; train 8 built it; for a second reader"
+        }
+      ]
     },
     "GOV-5": {
       "step": "S7a",
@@ -1597,6 +1745,13 @@
               "5e55aa14e91791a0a74ec37f1f7e8ae4eb25751a9e16b5e24eb0e9d4e3fd554b"
             ]
           }
+        },
+        {
+          "text": "the governor is killed after each kind of remote write and before its result row: after the restart one remote object and one completed row exist, and a landed batch is attributed",
+          "test": [
+            "packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_the_remote_kill_leaves_one_comment_and_the_lookup_settles_it"
+          ],
+          "note": "the remote kill in the suite (the reader's own gap); train 8 built it; for a second reader"
         }
       ]
     },
@@ -1764,9 +1919,10 @@
     "MRG-3": {
       "step": "S2, S5",
       "status": "built",
-      "source": "plan 5.1 row Sprint 2026-12 (R23)",
+      "source": "plan 5.1 rows Sprint 2026-12 (R23) and row 45",
       "rows": [
-        "Sprint 2026-12 (R23) / MRG-3, MRG-2"
+        "Sprint 2026-12 (R23) / MRG-3, MRG-2",
+        "45"
       ],
       "parts": [
         {
@@ -1805,16 +1961,24 @@
         {
           "text": "a manifest with another Python version reports an environment failure and no code finding",
           "remaining": "S5"
+        },
+        {
+          "text": "the failing PR ejected and the rest merged",
+          "test": [
+            "packages/arguspilot/tests/test_wire_d.py::LandThroughTheTick.test_a_conflicting_pr_is_ejected_and_the_rest_lands"
+          ],
+          "note": "the land through the tick (the reader's own gap); train 8 built it; for a second reader"
         }
       ]
     },
     "MRG-4": {
       "step": "S4, FS",
       "status": "built",
-      "source": "plan 5 row 31 and 5.1 row Sprint 2026-12 (R24)",
+      "source": "plan 5 row 31, 5.1 row Sprint 2026-12 (R24) and the S5 step row",
       "rows": [
         "31",
-        "Sprint 2026-12 (R24) / CFG-2, MRG-4"
+        "Sprint 2026-12 (R24) / CFG-2, MRG-4",
+        "step:S5"
       ],
       "parts": [
         {
@@ -1868,6 +2032,13 @@
             ]
           },
           "note": "the retry shown is the preflight's; the governor's own call passes tries=1, wait=0 (the reader's limit)"
+        },
+        {
+          "text": "an approval that relied on an expired grant is revoked",
+          "test": [
+            "packages/arguspilot/tests/test_gov_bar_grant_expiry.py::Expiry"
+          ],
+          "note": "the S5 step row states it; train 8 built the tick-side revoke; for a second reader"
         }
       ]
     },
@@ -2043,11 +2214,45 @@
     },
     "PUB-1a": {
       "step": "S10",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 22 and the S10 step row",
+      "rows": [
+        "22",
+        "step:S10"
+      ],
+      "parts": [
+        {
+          "text": "count without script rejected",
+          "test": [
+            "packages/arguspilot/tests/test_s11f_b.py::PublishCount"
+          ],
+          "note": "train 8 made the gate judge the typed count; for a second reader"
+        },
+        {
+          "text": "R11: a script that mis-totals the control corpus (duplicates, contrary and unclassifiable rows) is not registered",
+          "test": [
+            "packages/arguspilot/tests/test_s11f_b.py::Corpus"
+          ],
+          "note": "train 8 registered the shipped counting script; for a second reader"
+        }
+      ]
     },
     "PUB-1d": {
       "step": "S10",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 21",
+      "rows": [
+        "21"
+      ],
+      "parts": [
+        {
+          "text": "perf claim without paired timer rejected",
+          "test": [
+            "packages/arguspilot/tests/test_run_lease.py::Perf.test_the_run_reads_its_measurement_with_perf_claim"
+          ],
+          "note": "train 8 feeds the claim from the run's own measurement row, not a test helper's store; for a second reader"
+        }
+      ]
     },
     "RUN-1": {
       "step": "S10",
@@ -2220,11 +2425,15 @@
       ],
       "parts": [
         {
-          "text": "pinned skills seeded in the child home per role",
-          "test": "core/tests/test_skill_pins.py::SeedTest"
+          "text": "pinned skills seeded in the child home per role (S1b test)",
+          "test": [
+            "core/tests/test_skill_pins.py::SeedTest",
+            "packages/arguspilot/tests/test_run_lease.py::Pins.test_the_launcher_seeds_the_child_home_and_the_report_says_so"
+          ],
+          "note": "train 8 passes the pins from the launcher's own path; for a second reader"
         },
         {
-          "text": "the invocation observed in a real child home",
+          "text": "the invocation observed in a real child home is deferred live (3.8",
           "remaining": "S11f"
         }
       ]
@@ -2340,7 +2549,10 @@
         },
         {
           "text": "R24: a process tries to write a control file (works), a locked file (refused) and a locked file that also carries OWNER RIGHTS full control (refused)",
-          "remaining": "S1a"
+          "test": [
+            "scripts/tests/test_lock_release.py::ThreeTries"
+          ],
+          "note": "train 8's ThreeTries: the three tries are each attempted and recorded, never skipped; the earlier citation (GatePathsTest) was the wrong class; for a second reader"
         },
         {
           "text": "the report states what happened each time",
@@ -2419,9 +2631,10 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "06145c8b722329e7351e9ab010c4825d06b0669d93a862f5a0c0493295d421ad"
+              "15de1bda00c6479c94dbf51527ca098b9f30ad8f3fef468424f0911f94f01dcd"
             ]
-          }
+          },
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged"
         },
         {
           "text": "an expired lease with a living or unreadable child is held and with none is reclaimed",
@@ -2438,10 +2651,11 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "06145c8b722329e7351e9ab010c4825d06b0669d93a862f5a0c0493295d421ad",
-              "06145c8b722329e7351e9ab010c4825d06b0669d93a862f5a0c0493295d421ad"
+              "15de1bda00c6479c94dbf51527ca098b9f30ad8f3fef468424f0911f94f01dcd",
+              "15de1bda00c6479c94dbf51527ca098b9f30ad8f3fef468424f0911f94f01dcd"
             ]
-          }
+          },
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged"
         },
         {
           "text": "R24: a process that got the number of a dead one does not hold the lease",
@@ -2453,9 +2667,10 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "06145c8b722329e7351e9ab010c4825d06b0669d93a862f5a0c0493295d421ad"
+              "15de1bda00c6479c94dbf51527ca098b9f30ad8f3fef468424f0911f94f01dcd"
             ]
-          }
+          },
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged"
         },
         {
           "text": "a lease past its end time pages",
@@ -2467,9 +2682,10 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "06145c8b722329e7351e9ab010c4825d06b0669d93a862f5a0c0493295d421ad"
+              "15de1bda00c6479c94dbf51527ca098b9f30ad8f3fef468424f0911f94f01dcd"
             ]
-          }
+          },
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged"
         },
         {
           "text": "second remote-write lease refused",
@@ -2481,9 +2697,10 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "06145c8b722329e7351e9ab010c4825d06b0669d93a862f5a0c0493295d421ad"
+              "15de1bda00c6479c94dbf51527ca098b9f30ad8f3fef468424f0911f94f01dcd"
             ]
-          }
+          },
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged"
         },
         {
           "text": "second lease refused",
@@ -2495,9 +2712,10 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "06145c8b722329e7351e9ab010c4825d06b0669d93a862f5a0c0493295d421ad"
+              "15de1bda00c6479c94dbf51527ca098b9f30ad8f3fef468424f0911f94f01dcd"
             ]
-          }
+          },
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged"
         },
         {
           "text": "leftover worktree fails close",
@@ -2678,7 +2896,7 @@
     "STO-7": {
       "step": "S-PLN, S7a",
       "status": "built",
-      "source": "plan 5.1 row Owner 2026-12-04",
+      "source": "plan 5.1 rows Owner 2026-12-04 and the S7a step row",
       "rows": [
         "Owner 2026-12-04 / STO-7"
       ],
@@ -2686,13 +2904,17 @@
         {
           "text": "config with an invalid `data_policy` or an unwired scan refused",
           "test": [
-            "core/tests/test_data_policy.py::ValidationTest.test_an_invalid_policy_never_allows_a_write",
-            "core/tests/test_data_policy.py::ValidationTest.test_an_unwired_scan_is_refused"
-          ]
+            "core/tests/test_data_policy.py::ValidationTest.test_an_invalid_policy_never_allows_a_write"
+          ],
+          "note": "already registered before this work"
         },
         {
           "text": "dispatch to it refused",
-          "remaining": "S7a"
+          "test": [
+            "packages/arguspilot/tests/test_gov_data_policy.py::Refused.test_an_unwired_scan_refuses_the_dispatch",
+            "packages/arguspilot/tests/test_gov_data_policy.py::Twin.test_the_wired_scan_starts_the_lane"
+          ],
+          "note": "train 8 wired the dispatch refusal; for a second reader"
         }
       ]
     },
@@ -2803,11 +3025,25 @@
       "parts": [
         {
           "text": "every #121 id has an AT",
-          "test": "core/tests/test_traceability_report.py::CommittedData.test_dispositions_cover_the_id_index_exactly_once"
+          "test": [
+            "core/tests/test_traceability_report.py::CommittedData.test_dispositions_cover_the_id_index_exactly_once"
+          ],
+          "note": "already registered before this work"
+        },
+        {
+          "text": "every #121 id has an AT",
+          "test": [
+            "core/tests/test_traceability_report.py::CommittedData.test_a_committed_gap_is_named_and_never_counts_as_coverage",
+            "core/tests/test_traceability_report.py::CommittedData.test_the_four_former_gaps_are_receipts_void_until_one_is_valid"
+          ],
+          "note": "train 8 made a committed gap named and never coverage, and ran the report over the committed files; for a second reader"
         },
         {
           "text": "an id with none fails GD",
-          "test": "core/tests/test_traceability_report.py::Issue121.test_an_id_with_no_disposition_is_reported_and_fails"
+          "test": [
+            "core/tests/test_traceability_report.py::Issue121.test_an_id_with_no_disposition_is_reported_and_fails"
+          ],
+          "note": "already registered before this work"
         }
       ]
     },
@@ -2849,7 +3085,29 @@
     },
     "PLN-5": {
       "step": "S-PLN",
-      "status": "pending"
+      "status": "built",
+      "source": "the S-PLN step row (PLN-5 has no 5.1 cell)",
+      "rows": [
+        "step:S-PLN"
+      ],
+      "parts": [
+        {
+          "text": "R9 (PLN-5): a material edit to the published plan during coding pauses the lane and re-verifies the digest",
+          "test": [
+            "packages/arguspilot/tests/test_gov_plan_pause.py::Pause",
+            "packages/arguspilot/tests/test_gov_plan_pause.py::PageRetried",
+            "packages/arguspilot/tests/test_gov_plan_pause.py::HarnessPlan"
+          ],
+          "note": "PLN-5 has no cell in 5 or 5.1; the step row states the rule and train 8 built it; for a second reader"
+        },
+        {
+          "text": "an unrelated ticket edit (label, comment) does not",
+          "test": [
+            "packages/arguspilot/tests/test_gov_plan_pause.py::Pause.test_a_relabelled_plan_is_not_material"
+          ],
+          "note": "for a second reader"
+        }
+      ]
     }
   }
 }
