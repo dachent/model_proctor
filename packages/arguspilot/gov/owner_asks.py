@@ -39,8 +39,14 @@ def _stores(governor, config, repo, integration_ref, at=None):
     register = governor.register()
     stores = ask_module.stores_for(governor.store(), register=register,
                                    config=config, at=at)
-    stores["measurement"] = {"repo": str(repo), "integration_ref":
-                             integration_ref} if repo else {}
+    if repo:
+        # AUT-7's measurement is an ordinary worker process under the governor's
+        # own lease store, against the sprint branch the lane is cut from
+        stores["measurement"] = {"repo": str(repo),
+                                 "integration_ref": integration_ref,
+                                 "leases": governor.leases()}
+    else:
+        stores["measurement"] = {}
     return stores
 
 
@@ -93,7 +99,8 @@ def _step_asks(governor, at=None):
     for target in _targets(governor):
         if _current_plan(governor, target.tracker_ticket) is not None:
             continue
-        out.append({"kind": "question", "questions": [{
+        out.append({"kind": "question", "ticket": target.tracker_ticket,
+                    "questions": [{
             "id": "step:publish-plan:%s" % target.tracker_ticket,
             "kind": "step", "subject": target.tracker_ticket,
             "text": "The lane %s has no plan on %s; the plan is yours to "
@@ -218,8 +225,9 @@ def _deliver(governor, ask, filtered, at=None):
     import pages
     question = ask["questions"][0]
     subject = str(question.get("subject") or question.get("id") or "")
-    ticket = subject if _looks_ticket(subject) else str(
-        governor.config.get("page_ticket") or "")
+    # the ticket the question is written on is the producer's own answer or the
+    # governor's page ticket -- never a subject that merely looks like a key
+    ticket = str(ask.get("ticket") or governor.config.get("page_ticket") or "")
     if not ticket:
         return {"state": "not_delivered",
                 "why": "no ticket to write the question on"}
@@ -242,8 +250,3 @@ def _deliver(governor, ask, filtered, at=None):
                 "detail": str(exc)[:300]}
     return {"state": "delivered", "key": key, "ticket": ticket,
             "comment_id": getattr(written, "comment_id", None)}
-
-
-def _looks_ticket(text):
-    import re
-    return bool(re.match(r"^[A-Z][A-Z0-9]{1,9}-[0-9]{1,6}$", str(text or "")))
