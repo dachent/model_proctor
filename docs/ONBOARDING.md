@@ -35,7 +35,7 @@ if [ ! -f "$GATE" ]; then
   echo "pre-push: the gate is not here; the push is refused" >&2
   exit 1
 fi
-if ! python "$GATE" prepush --run >/dev/null 2>&1; then
+if ! python "$GATE" prepush --run >&2; then
   echo "pre-push: the project's gate refused; the push is refused" >&2
   exit 1
 fi
@@ -54,8 +54,8 @@ python core/hooks_check.py --repo <repo-root> --hook pre-push
 
 `hooks_path_unset`, `hooks_dir_missing`, `hook_missing`, `hook_empty`,
 `hook_did_not_refuse` and `probe_flag_missing` are its refusals, each naming
-what is missing; a hook that exits non-zero passes, and the check prints the
-two answers (`good_hook_passes`, `empty_hook_refused`). CI repeats the
+what is missing; the check prints its two answers (`good_hook_passes`,
+`empty_hook_refused`). CI repeats the
 same check on a scratch repository, so a hook that works only on your machine is
 caught there:
 
