@@ -382,7 +382,7 @@ class TierRules(Base):
     def project(self, extend=None):
         """A real project config file; `extend` adds the tier rows when given."""
         import project_config
-        body = json.loads(json.dumps(self.CONFIG))
+        body = json.loads(json.dumps(TierRules.CONFIG))
         if extend is not None:
             body["path_classes"] = {"extend": extend}
         path = self.bed.roots.tmp / "project.json"
@@ -486,6 +486,65 @@ class Expiry(Base):
         row = self.bed.conn.execute(
             "SELECT state FROM grants WHERE id='G-1'").fetchone()
         self.assertEqual(row[0], "active")
+
+
+class Scope(Base):
+    """J-c's Q10: the PR's diff against the owner's ruled scope of its ticket."""
+
+    def project(self, keys=("DEMO-1",)):
+        import project_config
+        body = json.loads(json.dumps(TierRules.CONFIG))
+        body["selection"] = {"keys": list(keys)}
+        path = self.bed.roots.tmp / "project.json"
+        path.write_text(json.dumps(body), encoding="utf-8", newline="\n")
+        project_config.load(str(path))
+        return str(path)
+
+    def ruling(self, text="SCOPE DEMO-1: docs/**",
+               source="github:comment:12", ruling_id="R-scope-1"):
+        import ledger
+        self.bed.conn.execute(
+            "INSERT INTO rulings(id, kind, text, text_hash, source_id, "
+            "author_kind, verbatim, created_at) VALUES(?,?,?,?,?,?,?,?)",
+            (ruling_id, "scope", text, ledger.text_hash(text), source, "owner",
+             1, "2026-12-24T10:00:00"))
+        self.bed.conn.commit()
+
+    def host(self, changed):
+        host = PipelineHost([real.Pr(1, HEAD)], {HEAD: (a_green_run(),)},
+                            settings={"integration/s2": SPRINT_SETTINGS,
+                                      "main": MAIN_SETTINGS})
+        host.trees[HEAD] = "tree-head"
+        host.changed = tuple(changed)
+        host.check["message"] = ("a change\nTier: T1\nData: repo_code\n"
+                                 "Undo: <=2\n\nDEMO-1")
+        return host
+
+    def tick_scope(self, changed):
+        self.bed.receipt("tree-head")
+        self.scope_host = self.host(changed)
+        return self.tick(self.scope_host, project=self.project())
+
+    def test_a_path_outside_the_ruled_scope_is_not_approved(self):
+        self.ruling()
+        one = self.answer(self.tick_scope(("vendor/lib.py", "src.py")))
+        self.assertIn("scope_outside", one["codes"], one)
+        self.assertFalse(one["approved"], one)
+        self.assertIsNone(one["attempt"])
+        self.assertEqual(self.scope_host.writes, [])
+
+    def test_a_path_inside_the_ruled_scope_is_approved(self):
+        self.ruling()
+        one = self.answer(self.tick_scope(("docs/notes.md",)))
+        self.assertTrue(one["approved"], one)
+        self.assertEqual(one["attempt"]["state"], "approved")
+        self.assertEqual(one["scope"]["ticket"], "DEMO-1")
+
+    def test_no_ruling_is_not_judged(self):
+        # the ticket has no owner scope ruling: nothing is ruled, nothing refused
+        one = self.answer(self.tick_scope(("vendor/lib.py", "src.py")))
+        self.assertTrue(one["approved"], one)
+        self.assertNotIn("scope", one)
 
 
 if __name__ == "__main__":

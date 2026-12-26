@@ -119,6 +119,26 @@ MEANINGS = {
                              "reaches"),
     "tier_retiered": ("rule", "the diff re-tiers the change to T3 at merge "
                               "(an under-declared plan, COU-1)"),
+    "scope_outside": ("rule", "a changed path lies outside the owner's ruled "
+                              "scope of the ticket (AUT-4)"),
+    "directive_unwritten": ("rule", "the ticket carries an owner directive with "
+                                    "no write-back row: dispatch is refused"),
+    "change_unknown": ("read", "the change set handed to the scope rule is empty "
+                               "or is not a list of relative paths"),
+    "go_held": ("rule", "the ticket's text holds the owner's own step: "
+                        "'do not start <key>'"),
+    "go_untracked": ("rule", "the ticket's text calls a GO that no owner-written "
+                             "directive names"),
+    "scope_not_newest": ("rule", "the scope ruling named is not the newest one "
+                                 "for the ticket"),
+    "scope_not_owner": ("rule", "the scope ruling named is not the owner's"),
+    "scope_order_unknown": ("read", "two scope rulings of the ticket cannot be "
+                                    "ordered: the owner is asked"),
+    "scope_withdrawn": ("rule", "the newest scope act of the ticket withdraws "
+                                "its scope and names no new one"),
+    "scope_register_unread": ("read", "the ruling register cannot be read, so no "
+                                      "scope is ruled: refused, never 'none'"),
+    "scope_refused": ("rule", "the ticket's own scope rule refused at dispatch"),
     "receipt_missing": ("rule", "an acceptance receipt the bar requires is "
                                 "absent or does not validate"),
     "grant_expired": ("rule", "the approval relied on a grant that has expired"),
