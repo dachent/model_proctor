@@ -78,7 +78,7 @@ CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
                    "host_ttl_seconds", "backups", "backup_interval_seconds",
                    "wal_ceiling_bytes", "wal_read_bound_seconds", "project",
                    "project_sha256", "anchor_issue", "anchor_author",
-                   "planner")
+                   "planner", "repo_checkout")
 ERROR_ALREADY_EXISTS = 183
 MARKER_KEYS = ("sid", "log", "trace")
 #: A marker that cannot be read is paged after this many ticks (Z1).
@@ -238,6 +238,8 @@ class Governor:
         self.targets = config.get("targets") or ()
         self.cap_config = config.get("cap")
         self.policy = config.get("policy")
+        # WIRE-D: the checkout git proves a tree from where the host states none
+        self.checkout = config.get("repo_checkout")
         self.seat_table = config.get("seats")
         self.lock_path = config.get("lock")
         self.installed = bool(config.get("installed"))
@@ -501,6 +503,8 @@ class Governor:
         report.alarm = self._alarm(report)
         report.closure_drift = self._closure_drift(report)
         seen.extend(report.dispatch.pop("_conditions", []))
+        import receipts as receipts_module
+        report.receipts = receipts_module.stage(self, report, at=report.at)
         report.bar = self._bar(report)
         report.sweep = self._sweep()
         report.sessions = self._sessions(report)
