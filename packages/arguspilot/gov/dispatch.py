@@ -1118,8 +1118,9 @@ def _bound(governor, target, binding, lease_id, slot_key, stamp, plan=None,
         _guarded("run_plan %s" % target.key, _record_run_plan, governor,
                  run_id, target, plan, stamp)
     ok, minted = _guarded("mint %s" % target.key, _mint_for_start, governor,
-                         target, plan, lease_id, (bound or {}).get("run_id"),
-                         at=stamp)
+                         target, plan, lease_id,
+                         (bound or {}).get("run_id")
+                         if isinstance(bound, dict) else None, at=stamp)
     read_back = _model_read_back(governor, binding.session_id, model)
     sent = _first_prompt(governor, target.lane, binding.session_id, stamp)
     one = {"target": target.key, "state": "started", "plan": plan,
@@ -1127,6 +1128,8 @@ def _bound(governor, target, binding, lease_id, slot_key, stamp, plan=None,
            "lane": target.lane, "session_id": binding.session_id,
            "slot": binding.slot_id, "renamed": renamed["renamed"],
            "name": binding.read_back, "model": model,
+           "assignment": minted if ok else None,
+           "assignment_error": None if ok else minted.code,
            "model_read_back": read_back, "prompt": sent}
     if isinstance(read_back, dict) and read_back.get("state") == "other":
         one["model_mismatch"] = True
