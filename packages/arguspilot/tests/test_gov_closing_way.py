@@ -541,3 +541,48 @@ class BranchGone(Base):
         self.assertIn(row["state"], ("named", "record_refused", "withdrawn"),
                       second.closing)
         self.assertEqual(self.ticket_state(), "INTEGRATE")
+class Squash(Base):
+    """Point 2: a squash merge leaves the branch at the PR's head, not behind."""
+
+    def squash(self):
+        """The platform's squash: a new commit of the same tree, the branch kept."""
+        squash = "5" * 40
+        self.one.commits[squash] = {"tree": kit.TREE, "message": "the change",
+                                    "parents": [platform_double.BASE_SHA]}
+        number = self.number
+        self.one.prs[number] = dict(self.one.prs[number], state="merged",
+                                    merge_sha=squash)
+        self.one.branches[kit.BASE] = squash
+        self.one.runs["run-squash"] = {
+            "sha": squash, "status": "completed", "conclusion": "success",
+            "started_at": "2026-12-24T12:00:00Z",
+            "jobs": [{"name": "suites", "conclusion": "success"}]}
+        return squash
+
+    def test_a_squash_merge_still_closes(self):
+        governor = self.prepare(merged=False)
+        self.completion(governor)
+        self.squash()
+        first = self.tick(governor)
+        asked = self.row(first)
+        self.assertEqual(asked["state"], "asked", asked)
+        # the branch still stands at the PR head: the merge is the PR's
+        self.answer(governor, done_ask.done_line(TICKET, asked["record"]))
+        second = self.tick(governor)
+        self.assertEqual(self.row(second)["state"], "done", second.closing)
+        self.assertEqual(self.ticket_state(), "DONE")
+
+    def test_a_commit_pushed_after_the_merge_is_the_residual(self):
+        governor = self.prepare(merged=False)
+        self.completion(governor)
+        self.squash()
+        late = "6" * 40
+        self.one.commits[late] = {"tree": "tree-late", "message": "after",
+                                  "parents": [kit.HEAD]}
+        self.one.trees["tree-late"] = {"README.md": "blob-late"}
+        self.one.branches["step/" + LANE] = late
+        first = self.tick(governor)
+        row = self.row(first)
+        self.assertIn(row["state"], ("named", "record_refused"), first.closing)
+        self.assertIn(late, json.dumps(row), row)
+        self.assertEqual(self.ticket_state(), "INTEGRATE")
