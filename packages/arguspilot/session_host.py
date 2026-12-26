@@ -119,6 +119,11 @@ class SessionRecord:
     #: The host's own last-change time for the session, epoch milliseconds: the
     #: one progress counter a running turn moves (GOV-2's missed-progress fact).
     updated_at: float = None
+    #: The workspace the host placed the session in, and the folder it reports
+    #: (a start confirms its own folder through these; absent = the host names
+    #: none, which is not the same as a different one).
+    workspace_id: str = None
+    cwd: str = None
 
     @property
     def lease_id(self):
@@ -743,13 +748,18 @@ class SessionHost:
                           "the answer names another session")
         metadata = body.get("metadata")
         updated = body.get("updated_at")
+        workspace = body.get("workspace_id")
         return SessionRecord(
             session_id=got, title=body.get("title") or "",
             activity=body.get("activity") or "",
             metadata=metadata if isinstance(metadata, dict) else {},
             last_turn_outcome=body.get("last_turn_outcome"),
             updated_at=updated if isinstance(updated, (int, float))
-            and not isinstance(updated, bool) else None)
+            and not isinstance(updated, bool) else None,
+            workspace_id=workspace if isinstance(workspace, str)
+            and workspace else None,
+            cwd=body.get("cwd") if isinstance(body.get("cwd"), str)
+            and body.get("cwd") else None)
 
     def list_sessions(self, *, instance=None, has_prompt=None, archived=None,
                       page_size=100, all_pages=True, limit_pages=200):
@@ -1033,7 +1043,7 @@ class SessionHost:
                         session_id=sid, data=data)
 
     def create(self, lane, title, *, instance=None, model=None, metadata=None,
-               workspace_id=None):
+               workspace_id=None, workspace_root=None):
         inst = self._instance(instance)
         body = {"title": title,
                 "metadata": dict(metadata or {}, bvh_lane=lane)}
@@ -1041,6 +1051,11 @@ class SessionHost:
             body["agent_config"] = {"model": _text(model, "create", "a model")}
         if workspace_id is not None:
             body["workspace_id"] = workspace_id
+        if workspace_root is not None:
+            # the host's own call for "create the session in this folder": it
+            # names the workspace back, and the folder as the session's cwd
+            body["workspace_root"] = _text(workspace_root, "create",
+                                           "a workspace root")
         data = self._call("create", inst, body=body)
         return self._record(data)
 
@@ -1247,7 +1262,8 @@ class SessionHost:
     # -- create-and-bind --------------------------------------------------
     def bind(self, lane, lease_id, slot_key, *, parent_sid=None,
              parent_title=None, model=None, agent_id=None, instance=None,
-             ttl_seconds=None, previous_sid=None, workspace_id=None):
+             ttl_seconds=None, previous_sid=None, workspace_id=None,
+             workspace_root=None):
         """Take the slot, create once, read the name back, write the row.
 
         Every step of this path is a row of `SLOT_TABLE`, applied by `_SlotStep`:
@@ -1309,7 +1325,8 @@ class SessionHost:
                                   metadata={"lease_id": lease_id,
                                             "lane": lane,
                                             "session_key": slot_key},
-                                  workspace_id=workspace_id)
+                                  workspace_id=workspace_id,
+                                  workspace_root=workspace_root)
         except SessionHostRefused as exc:
             if exc.code == ifc.ADAPTER_UNKNOWN or exc.status == 0:
                 state, slot_id = step("slot_taken", "create_unknown",

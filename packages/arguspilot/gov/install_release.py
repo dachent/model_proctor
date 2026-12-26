@@ -360,7 +360,7 @@ def copy_runtime(source, folder, skip=("test", "idlelib", "tkinter",
 #: The governor settings an owner sets at install (each one is the tick's own key).
 SETTINGS = ("targets", "page_ticket", "heartbeat_ticket", "roster", "cap",
             "policy", "installed", "seats", "anchor_issue",
-            "anchor_author")
+            "anchor_author", "repo_checkout")
 
 
 def write_config(root, folder, at=None, family="kimi-code", target=None,

@@ -93,9 +93,12 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="host_server")
     parser.add_argument("--instances", required=True)
     parser.add_argument("--server-id", default="srv-smoke")
+    parser.add_argument("--other-workspace", action="store_true",
+                        help="a host that answers with another folder")
     args = parser.parse_args(argv)
     host = fake_host.FakeHost(server_id=args.server_id, host_version="2.11.0",
                               token=TOKEN)
+    host.other_workspace = bool(args.other_workspace)
     host.start()
     record = publish(args.instances, host)
     print(json.dumps({"ready": True, "port": record["port"],

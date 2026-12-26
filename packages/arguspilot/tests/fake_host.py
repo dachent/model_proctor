@@ -109,6 +109,7 @@ class FakeHost:
         self.ignore_cancel = False     # a cancel the host answers but does not honour
         self.prompt_answer = None      # fields to add to (or change in) a reply
         self.prompt_not_landed = False # the reply says submitted false, nothing queued
+        self.other_workspace = False   # a host that shows a different folder back
         self._seq = 0
         self._lock = threading.Lock()
         self.server = None
@@ -469,11 +470,19 @@ class FakeHost:
             self.creates += 1
             self._seq += 1
             sid = "session_%03d" % self._seq
+            root = body.get("workspace_root")
+            named = body.get("workspace_id")
+            if isinstance(root, str) and root and not named:
+                slug = "".join(ch if ch.isalnum() or ch in "._-" else "-"
+                               for ch in root.replace("\\", "/").lower())[-40:]
+                named = "wd_%s_%012x" % (slug or "root", self._seq)
             one = {"id": sid, "title": body.get("title") or "",
                    "activity": "idle",
                    "metadata": dict(body.get("metadata") or {}),
                    "turns": [], "queued": [], "active": None, "turn": None,
-                   "archived": False}
+                   "archived": False,
+                   "workspace_id": named,
+                   "cwd": root or named}
             if self.delay_listings:
                 self.pending.append([self.delay_listings, sid, one])
             else:
@@ -558,9 +567,21 @@ class FakeHost:
         view = {"id": one["id"], "title": one["title"],
                 "activity": one["activity"], "metadata": one["metadata"],
                 "archived": bool(one.get("archived")),
-                "workspace_id": "wd_test_0123456789ab", "cwd": "<cwd>",
                 "created_at": self.started_at,
                 "updated_at": one.get("updated_at", self.updated_at)}
+        named = one.get("workspace_id")
+        if named and not self.other_workspace:
+            # the create named a workspace (and, for a lane, its folder): the
+            # view shows both back
+            view["workspace_id"] = named
+            view["cwd"] = one.get("cwd") or named
+        elif named:
+            # a host that answers with another folder: the start must refuse it
+            view["workspace_id"] = "wd_elsewhere_%012x" % 0
+            view["cwd"] = "<another folder>"
+        else:
+            view["workspace_id"] = "wd_test_0123456789ab"
+            view["cwd"] = "<cwd>"
         if one["turns"]:
             view["last_turn_outcome"] = one["turns"][-1]["outcome"]
         return view
