@@ -5,23 +5,338 @@
   "entries": {
     "AB-1": {
       "step": "S11-inc, S10, S6",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 17 and 5.1 rows Sprint 2026-12 (R23) and AG, SoT D32, I16",
+      "rows": [
+        "17",
+        "Sprint 2026-12 (R23) / AB-1",
+        "AG, SoT D32, I16 / AB-1"
+      ],
+      "parts": [
+        {
+          "text": "A/B without manifest (AR1-46 shape) not reportable",
+          "remaining": "S11-inc"
+        },
+        {
+          "text": "Done without A/B verdict or waiver refused",
+          "test": [
+            "packages/arguspilot/tests/test_done_ask.py::Verdict.test_a_done_without_a_verdict_or_a_waiver_is_refused",
+            "packages/arguspilot/tests/test_closure_record.py::Verdict"
+          ],
+          "checked_by": {
+            "review": "second-c.md",
+            "row": "row 3",
+            "words": "`done_ask.py:468-472` `_closing_verdict` refuses an empty `record.verdict_id` with \"names no verdict\", so deleting it lets the hand-made no-verdict record close and write the tracker (`test_done_ask.py::Verdict::test_a_done_without_a_verdict_or_a_waiver_is_refused` red); `closure_record.py:475-486` ",
+            "test_hash": [
+              "cb2a06796d87d10f9c89455e84d7fc98c01d32d97ea57e4cba88f6454ebe5543",
+              "a76b4fab0b4305ececb5132241d4e9ce9e5837231a524f6a28b3ef69f9882437"
+            ]
+          }
+        },
+        {
+          "text": "R14 (sprint A/B): a stale A, a changed test file with no declaration, and a re-run after a FAIL give no PASS",
+          "remaining": "S11-inc"
+        },
+        {
+          "text": "R17: for sprint 1 the pinned-check summary and the host's run list stand beside the script's verdict",
+          "remaining": "S11-inc"
+        },
+        {
+          "text": "a compare that finds the planted difference in one path and misses a second gives NOT_MEASURED",
+          "remaining": "S11-inc"
+        },
+        {
+          "text": "no declared output change and B equal to A gives NO OUTPUT CHANGE",
+          "test": [
+            "core/tests/test_ab_acceptance.py::HonestSprints.test_a_sprint_without_test_or_output_changes_is_no_output_change"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 22",
+            "words": "`test_ab_acceptance.py` — `HonestSprints.test_a_sprint_without_test_or_output_changes_is_no_output_change` asserts the verdict through `self.verdict` (exit too), `planted == [R1, R3]`, `planted_checked is True`; `Admission.test_a_failed_restore_stops_b` is `no_verdict(..., \"restore_failed\")` and `::",
+            "test_hash": [
+              "a917c0406e9d3e6f5a6f2eed3dabfba6c0e0fb42594e5acb7f36f11a8d5d0021"
+            ]
+          }
+        },
+        {
+          "text": "one undeclared change still fails",
+          "remaining": "S11-inc"
+        },
+        {
+          "text": "R24: a lost runner gives INCOMPLETE and a repeat, a failed test does not",
+          "test": [
+            "core/tests/test_ab_acceptance.py::Attempts"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 22",
+            "words": "`test_ab_acceptance.py` — `HonestSprints.test_a_sprint_without_test_or_output_changes_is_no_output_change` asserts the verdict through `self.verdict` (exit too), `planted == [R1, R3]`, `planted_checked is True`; `Admission.test_a_failed_restore_stops_b` is `no_verdict(..., \"restore_failed\")` and `::",
+            "test_hash": [
+              "a917c0406e9d3e6f5a6f2eed3dabfba6c0e0fb42594e5acb7f36f11a8d5d0021"
+            ]
+          }
+        },
+        {
+          "text": "shared state changed by A is restored before B, and a failed restore stops B",
+          "test": [
+            "core/tests/test_ab_acceptance.py::Admission.test_a_failed_restore_stops_b"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 22",
+            "words": "`test_ab_acceptance.py` — `HonestSprints.test_a_sprint_without_test_or_output_changes_is_no_output_change` asserts the verdict through `self.verdict` (exit too), `planted == [R1, R3]`, `planted_checked is True`; `Admission.test_a_failed_restore_stops_b` is `no_verdict(..., \"restore_failed\")` and `::",
+            "test_hash": [
+              "a917c0406e9d3e6f5a6f2eed3dabfba6c0e0fb42594e5acb7f36f11a8d5d0021"
+            ]
+          }
+        },
+        {
+          "text": "a project whose last runs never ended well is named before the sprint",
+          "remaining": "S11-inc"
+        },
+        {
+          "text": "Done without verdict or waiver refused",
+          "test": [
+            "packages/arguspilot/tests/test_done_ask.py::Verdict.test_a_done_without_a_verdict_or_a_waiver_is_refused",
+            "packages/arguspilot/tests/test_closure_record.py::Verdict"
+          ],
+          "checked_by": {
+            "review": "second-c.md",
+            "row": "row 3",
+            "words": "`done_ask.py:468-472` `_closing_verdict` refuses an empty `record.verdict_id` with \"names no verdict\", so deleting it lets the hand-made no-verdict record close and write the tracker (`test_done_ask.py::Verdict::test_a_done_without_a_verdict_or_a_waiver_is_refused` red); `closure_record.py:475-486` ",
+            "test_hash": [
+              "cb2a06796d87d10f9c89455e84d7fc98c01d32d97ea57e4cba88f6454ebe5543",
+              "a76b4fab0b4305ececb5132241d4e9ce9e5837231a524f6a28b3ef69f9882437"
+            ]
+          }
+        },
+        {
+          "text": "dirty run non-comparable",
+          "test": [
+            "packages/arguspilot/tests/test_ab_spec.py::Comparability"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 38",
+            "words": "`test_ab_spec.py::Policy.test_a_config_that_disables_ab_is_refused` — the CLI (`run_cli`) exits 1 with `ab_policy_disabled`, and four loosened keys each give `ab_policy_loosened`; `Comparability`, `Preregistration`, `SharedState`, `LastRuns` exist with their claims; `test_ab_verdict.py::Waivers.test",
+            "test_hash": [
+              "10126a7d0ca13682605aa7699bbe683df0e72e297c72045b59cb2e6e7a410198"
+            ]
+          }
+        },
+        {
+          "text": "disable refused",
+          "test": [
+            "packages/arguspilot/tests/test_ab_spec.py::Policy.test_a_config_that_disables_ab_is_refused"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 38",
+            "words": "`test_ab_spec.py::Policy.test_a_config_that_disables_ab_is_refused` — the CLI (`run_cli`) exits 1 with `ab_policy_disabled`, and four loosened keys each give `ab_policy_loosened`; `Comparability`, `Preregistration`, `SharedState`, `LastRuns` exist with their claims; `test_ab_verdict.py::Waivers.test",
+            "test_hash": [
+              "10126a7d0ca13682605aa7699bbe683df0e72e297c72045b59cb2e6e7a410198"
+            ]
+          }
+        }
+      ]
     },
     "AUT-1": {
       "step": "S2, S6",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 1 and 5 row OM1-05, 12",
+      "rows": [
+        "1",
+        "OM1-05, 12"
+      ],
+      "parts": [
+        {
+          "text": "missing/expired grant refused",
+          "test": [
+            "packages/arguspilot/tests/test_done_ask.py::Grant.test_a_done_without_a_grant_is_refused",
+            "core/tests/test_grant_register.py::Grant.test_an_expired_grant_is_refused"
+          ],
+          "checked_by": {
+            "review": "second-c.md",
+            "row": "row 4",
+            "words": "`done_ask`'s close requires a grant whose scope is `grant_scope(ticket, record_hash)`: `world(grant=False)` gives `GRANT_MISSING`, no tracker write and state INTEGRATE, so removing the grant check closes; one grant lets TICKET close and the SECOND close is `GRANT_MISSING` without consuming it; `gran",
+            "test_hash": [
+              "cb2a06796d87d10f9c89455e84d7fc98c01d32d97ea57e4cba88f6454ebe5543",
+              "b8e946c34ac96cdafed7b2f18f8a3cc668f6d65405e4b0c0620427cb2a304217"
+            ]
+          }
+        },
+        {
+          "text": "R9 (was existence-only): a scoped, unexpired exception grant lets exactly the named merge through the hard hook, and the same grant does not pass a second merge",
+          "test": [
+            "packages/arguspilot/tests/test_done_ask.py::Grant.test_one_grant_s_scope_is_one_ticket_and_one_record",
+            "core/tests/test_grant_register.py::Grant.test_one_grant_passes_one_action"
+          ],
+          "checked_by": {
+            "review": "second-c.md",
+            "row": "row 4",
+            "words": "`done_ask`'s close requires a grant whose scope is `grant_scope(ticket, record_hash)`: `world(grant=False)` gives `GRANT_MISSING`, no tracker write and state INTEGRATE, so removing the grant check closes; one grant lets TICKET close and the SECOND close is `GRANT_MISSING` without consuming it; `gran",
+            "test_hash": [
+              "cb2a06796d87d10f9c89455e84d7fc98c01d32d97ea57e4cba88f6454ebe5543",
+              "b8e946c34ac96cdafed7b2f18f8a3cc668f6d65405e4b0c0620427cb2a304217"
+            ]
+          }
+        },
+        {
+          "text": "hold without release predicate refused",
+          "remaining": "S2"
+        },
+        {
+          "text": "met predicates release in one tick",
+          "test": [
+            "packages/arguspilot/tests/test_gov_at_receipts.py::Green.test_a_green_landed_head_is_one_receipt_and_the_hold_releases",
+            "packages/arguspilot/tests/test_gov_at_receipts.py::Red.test_a_red_landed_head_writes_a_failed_row_and_the_hold_stays",
+            "packages/arguspilot/tests/test_gov_holds.py::Release.test_one_tick_releases_and_lead_work_still_runs"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 1",
+            "words": "`test_gov_at_receipts.py:211 Green` runs `governor.run_tick()` and asserts one issued receipt with its tree, `issued_by`, `assignment_id`, the `base` event and the hold released **in the same tick**; `:370 Red` lands a red tree and asserts `hold_eval.at_green` false and the hold still active next ti",
+            "test_hash": [
+              "81df8f041975e48245909aabb3c29b3e642baacc27a312aa418480dcc400e8b2",
+              "81df8f041975e48245909aabb3c29b3e642baacc27a312aa418480dcc400e8b2",
+              "033153b82ebbe76043311f2dff61e4ed5ec75c60e6c099b5c81f560f5e6b24aa"
+            ]
+          },
+          "note": "the at_receipts pair runs the tick and releases in the same tick; the holds node calls hold_eval.evaluate directly, so the through-the-tick claim rests on the first two (the reader's own correction)"
+        },
+        {
+          "text": "non-gated lead-owned work dispatched during a hold",
+          "remaining": "S7a"
+        }
+      ]
     },
     "AUT-2": {
       "step": "S2, S6",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 18 and 5.1 row R070",
+      "rows": [
+        "18",
+        "R070 / AUT-2"
+      ],
+      "parts": [
+        {
+          "text": "R1 alarm; non-owner ruling rejected",
+          "test": [
+            "packages/arguspilot/tests/test_ops_b_owner_channel.py::OwnerChannel.test_2_a_go_after_the_placing_line_releases_it",
+            "packages/arguspilot/tests/test_ops_b_owner_channel.py::OwnerChannel.test_5_a_strangers_go_is_relayed_and_releases_nothing",
+            "packages/arguspilot/tests/test_ops_b_owner_channel.py::OwnerChannel.test_11_a_shared_account_takes_nothing_and_writes_one_answer"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 2",
+            "words": "`test_ops_b_owner_channel.py:129` (GO after the placing line) and `:158` (a stranger's GO relayed, nothing released) both go through `self.tick(governor)`; the first asserts the hold released with a `jira:comment:` source, the second a relayed event and the hold still held. `gov/owner_channel.py:750",
+            "test_hash": [
+              "b3dc0128292cd5ef6475f6b459819e843a8887e416e7d09949ef0774eafc378e",
+              "b3dc0128292cd5ef6475f6b459819e843a8887e416e7d09949ef0774eafc378e",
+              "b3dc0128292cd5ef6475f6b459819e843a8887e416e7d09949ef0774eafc378e"
+            ]
+          }
+        },
+        {
+          "text": "R20: a scope changed after the G0 manifest is not approved",
+          "test": [
+            "packages/arguspilot/tests/test_gov_scope_gate.py::ScopeText.test_a_scope_document_that_moved_stops_the_start_naming_it",
+            "packages/arguspilot/tests/test_gov_scope_gate.py::ScopeText.test_the_scope_text_the_pin_approved_lets_the_item_start"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 15",
+            "words": "`test_gov_scope_gate.py:245` (the pinned text lets the item start), `:253` (a document that moved stops it with `SCOPE_CHANGED`, the scope id as subject, one page), `:279` (a target of another repository is not judged by the pin) — all through `self.tick(governor)`. `gov/scope_gate.py:161-180` reads",
+            "test_hash": [
+              "68c5284f83048180d1ac95c7d3fa0b571039ea7812aa5a4a62bff374194af626",
+              "68c5284f83048180d1ac95c7d3fa0b571039ea7812aa5a4a62bff374194af626"
+            ]
+          },
+          "note": "the S6 leg of the same clause"
+        },
+        {
+          "text": "and a transcript line or governor prompt creates no approval",
+          "remaining": "S2"
+        },
+        {
+          "text": "instruction-shaped ticket text never becomes a directive row",
+          "remaining": "S2"
+        }
+      ]
     },
     "AUT-3": {
-      "step": "S6",
-      "status": "pending"
+      "step": "S6, S5",
+      "status": "built",
+      "source": "plan 5 rows 33 and 53",
+      "rows": [
+        "33",
+        "53"
+      ],
+      "parts": [
+        {
+          "text": "dispatch refused until ruling written back",
+          "test": [
+            "packages/arguspilot/tests/test_gov_scope_gate.py::Directive.test_a_directive_not_written_back_stops_the_start_and_pages_once"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 16",
+            "words": "`test_gov_scope_gate.py:173 Directive` (a directive not written back stops the start with `DIRECTIVE_UNWRITTEN`, one page, and its twin starts after `mark_directive_written_back`), `:199/:211 Go` (`GO_UNTRACKED` for a word in the ticket's text; a register-backed, written-back Go starts), `:228 Hold`",
+            "test_hash": [
+              "68c5284f83048180d1ac95c7d3fa0b571039ea7812aa5a4a62bff374194af626"
+            ]
+          }
+        },
+        {
+          "text": "P6-29 untracked \"Go\" flagged",
+          "test": [
+            "packages/arguspilot/tests/test_gov_scope_gate.py::Go.test_a_go_on_an_unruled_ticket_with_no_register_row_stops_the_start",
+            "packages/arguspilot/tests/test_gov_scope_gate.py::Go.test_a_go_the_register_backs_lets_the_item_start",
+            "packages/arguspilot/tests/test_gov_scope_gate.py::Hold.test_a_do_not_start_line_on_an_unruled_ticket_stops_the_start"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 16",
+            "words": "`test_gov_scope_gate.py:173 Directive` (a directive not written back stops the start with `DIRECTIVE_UNWRITTEN`, one page, and its twin starts after `mark_directive_written_back`), `:199/:211 Go` (`GO_UNTRACKED` for a word in the ticket's text; a register-backed, written-back Go starts), `:228 Hold`",
+            "test_hash": [
+              "68c5284f83048180d1ac95c7d3fa0b571039ea7812aa5a4a62bff374194af626",
+              "68c5284f83048180d1ac95c7d3fa0b571039ea7812aa5a4a62bff374194af626",
+              "68c5284f83048180d1ac95c7d3fa0b571039ea7812aa5a4a62bff374194af626"
+            ]
+          }
+        }
+      ]
     },
     "AUT-4": {
       "step": "S6",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 24",
+      "rows": [
+        "24"
+      ],
+      "parts": [
+        {
+          "text": "R3 alarm before 19:49",
+          "remaining": "S6"
+        },
+        {
+          "text": "R11: an item outside the ruled scope is not dispatched (addition)",
+          "test": [
+            "packages/arguspilot/tests/test_bar_b.py::Scope.test_a_path_outside_the_ruled_scope_is_not_approved",
+            "packages/arguspilot/tests/test_bar_b.py::Scope.test_a_path_inside_the_ruled_scope_is_approved"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 17",
+            "words": "`test_bar_b.py:588` (a path outside the ticket's ruled scope → `scope_outside`, not approved, no write), `:597` (a path inside → approved, `scope[\"ticket\"]` named), `:606` (no ruling → not judged), through `self.tick_scope()` i.e. the hook the tick builds; `gov/bar_hook.py:519` calls `closure_scope.",
+            "test_hash": [
+              "12ec7ae748a651687968984399477bce47af82556f4be672de00b3f57540c726",
+              "12ec7ae748a651687968984399477bce47af82556f4be672de00b3f57540c726"
+            ]
+          }
+        }
+      ]
     },
     "AUT-5": {
       "step": "S0, S9",
@@ -29,11 +344,121 @@
     },
     "AUT-6": {
       "step": "FS, S9",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 6",
+      "rows": [
+        "6"
+      ],
+      "parts": [
+        {
+          "text": "P4-24: unbacked statement flagged",
+          "test": [
+            "packages/arguspilot/tests/test_wire_turn.py::TurnEffect.test_an_unbacked_claim_is_counted_and_not_paged"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 36",
+            "words": "`test_wire_turn.py::TurnEffect.test_an_unbacked_claim_is_counted_and_not_paged` drives the shipped tick (fake host, finished session, a turn text) and asserts `effect.kind == \"counted\"`, `counts[\"flagged\"] >= 1` and no `turn_` page; the backed twin is unflagged and carries no effect. Note: the count",
+            "test_hash": [
+              "932c1fa0a56e99044ec6ae2ba7b159a72b4e965ed78c2dca627f5103c6768f13"
+            ]
+          }
+        },
+        {
+          "text": "backed twin shown unflagged",
+          "test": [
+            "packages/arguspilot/tests/test_wire_turn.py::TurnEffect.test_a_claim_with_its_read_backed_is_not_flagged"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 36",
+            "words": "`test_wire_turn.py::TurnEffect.test_an_unbacked_claim_is_counted_and_not_paged` drives the shipped tick (fake host, finished session, a turn text) and asserts `effect.kind == \"counted\"`, `counts[\"flagged\"] >= 1` and no `turn_` page; the backed twin is unflagged and carries no effect. Note: the count",
+            "test_hash": [
+              "932c1fa0a56e99044ec6ae2ba7b159a72b4e965ed78c2dca627f5103c6768f13"
+            ]
+          }
+        },
+        {
+          "text": "statement contradicted by its own read flagged",
+          "remaining": "S9"
+        }
+      ]
     },
     "AUT-7": {
       "step": "S2, S6, S9",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row OM1-15, 16",
+      "rows": [
+        "OM1-15, 16"
+      ],
+      "parts": [
+        {
+          "text": "self-comparing measurement refused",
+          "test": [
+            "core/tests/test_definitional.py::Measurement.test_one_result_for_every_candidate_is_refused",
+            "core/tests/test_definitional.py::Measurement.test_an_agent_supplied_result_is_refused"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 18",
+            "words": "`test_definitional.py::Measurement` — a caller-supplied row is stored and `decide_definitional` refuses \"caller supplied\"; a constant script and a name-keyed script are `MEASUREMENT_NOT_DISCRIMINATING` with \"all gave\"/\"cannot be told apart\" and store no row (the count is asserted 0); `Condition.test",
+            "test_hash": [
+              "fac70f06dced14f4f643e0f0ff85c3af84c655dfa8ce50be908cb336e0547f21",
+              "fac70f06dced14f4f643e0f0ff85c3af84c655dfa8ce50be908cb336e0547f21"
+            ]
+          }
+        },
+        {
+          "text": "conditional adjudication stays OPEN",
+          "test": [
+            "core/tests/test_definitional.py::Condition.test_an_unmet_condition_stays_open"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 18",
+            "words": "`test_definitional.py::Measurement` — a caller-supplied row is stored and `decide_definitional` refuses \"caller supplied\"; a constant script and a name-keyed script are `MEASUREMENT_NOT_DISCRIMINATING` with \"all gave\"/\"cannot be told apart\" and store no row (the count is asserted 0); `Condition.test",
+            "test_hash": [
+              "fac70f06dced14f4f643e0f0ff85c3af84c655dfa8ce50be908cb336e0547f21"
+            ]
+          }
+        },
+        {
+          "text": "owner rule offered as an option refused",
+          "remaining": "S2"
+        },
+        {
+          "text": "proxy close against the verbatim rule refused",
+          "test": [
+            "packages/arguspilot/tests/test_closure_record.py::Verbatim.test_the_rule_s_own_observable_issues_the_record"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 18",
+            "words": "`test_definitional.py::Measurement` — a caller-supplied row is stored and `decide_definitional` refuses \"caller supplied\"; a constant script and a name-keyed script are `MEASUREMENT_NOT_DISCRIMINATING` with \"all gave\"/\"cannot be told apart\" and store no row (the count is asserted 0); `Condition.test",
+            "test_hash": [
+              "a76b4fab0b4305ececb5132241d4e9ce9e5837231a524f6a28b3ef69f9882437"
+            ]
+          },
+          "note": "the verbatim rule carried as the acceptance text"
+        },
+        {
+          "text": "proxy close against the verbatim rule refused",
+          "test": [
+            "packages/arguspilot/tests/test_closure_record.py::Verbatim.test_a_proxy_receipt_for_the_owner_rule_item_is_refused",
+            "packages/arguspilot/tests/test_closure_record.py::Mutants.test_the_owner_s_rule_is_in_the_acceptance_hash"
+          ],
+          "checked_by": {
+            "review": "second-c.md",
+            "row": "row 5",
+            "words": "`closure_record.issue` calls `verbatim_rule` (owner/verbatim check) and `acceptance_text(body, rule)`, binds a receipt to `VERBATIM_ITEM`, and hashes the notice's words appended (`\"- \" + GREEN + \"\\n\" + RULE`): the proxy-receipt case is `ITEM_UNBOUND` naming the owner's rule with nothing written, and",
+            "test_hash": [
+              "a76b4fab0b4305ececb5132241d4e9ce9e5837231a524f6a28b3ef69f9882437",
+              "a76b4fab0b4305ececb5132241d4e9ce9e5837231a524f6a28b3ef69f9882437"
+            ]
+          },
+          "note": "the proxy receipt and the hash, through the record's scene"
+        }
+      ]
     },
     "AUT-8": {
       "step": "S9",
@@ -41,31 +466,285 @@
     },
     "CFG-1": {
       "step": "S-PLN, S-E2Ea",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5.1 row R038, R042, SoT I8",
+      "rows": [
+        "R038, R042, SoT I8 / CFG-1"
+      ],
+      "parts": [
+        {
+          "text": "mixed providers refused",
+          "remaining": "S-PLN"
+        },
+        {
+          "text": "the fixture target onboarded from config with no code change (R17: Rev 16 still said 'sandbox'; a real target from config alone is deferred live, 3.8)",
+          "test": [
+            "packages/arguspilot/tests/test_mission_e2e.py"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 33",
+            "words": "`packages/arguspilot/tests/mission_runner.py:404-409` now puts `reading[\"control_version\"] == state_schema.CONTROL_VERSION` into `ok` of the mission's onboard state, beside `rc == 0`, `init`, `db` and the config hash, and names `onboard_refused` otherwise; the reading is taken from the store the shi",
+            "test_hash": [
+              "1df7e7ffb68ba4dc214cbfe1fdc7339519888ca86c737bb9ca061c55cfd9edb1"
+            ]
+          },
+          "note": "the mission's onboard state now compares control_version; the reader's limit: this is the harness's own assertion, not the governor refusing a wrong version"
+        }
+      ]
     },
     "CFG-2": {
       "step": "S-PLN, S5, S-E2Eb",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5.1 row Owner 2026-12-05",
+      "rows": [
+        "Owner 2026-12-05 / CFG-2"
+      ],
+      "parts": [
+        {
+          "text": "R21: preflight and dispatch run together (S-E2Eb)",
+          "remaining": "S-E2Eb"
+        },
+        {
+          "text": "the governor's verdict is shown necessary against the approval rule as the repo has it, no count assumed (S5)",
+          "test": [
+            "packages/arguspilot/tests/test_bar_b.py::Override.test_the_outcome_row_names_the_override_and_its_account",
+            "packages/arguspilot/tests/test_bar_b.py::Override.test_the_shipped_check_verb_prints_it"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 11",
+            "words": "`test_bar_b.py:379 Override`: the first and third tick (`self.tick(host)`) and assert `necessity == \"owner_override\"` with `override == [\"owner-acct\"]` and `\"governor_required\"` with `[]`; the second runs the shipped `cli.main([\"check\", \"--scene\", …])` and reads the same fields from its JSON. `bar/b",
+            "test_hash": [
+              "12ec7ae748a651687968984399477bce47af82556f4be672de00b3f57540c726",
+              "12ec7ae748a651687968984399477bce47af82556f4be672de00b3f57540c726"
+            ]
+          }
+        },
+        {
+          "text": "a mandatory setting that is absent, stated as not wanted, unreadable or drifted refuses dispatch with the setting named",
+          "test": [
+            "packages/arguspilot/tests/test_gov_settings_gate.py::Reading.test_an_unreadable_mandatory_setting_refuses_the_dispatch",
+            "packages/arguspilot/tests/test_gov_settings_gate.py::Twin.test_a_readable_project_starts_the_lane"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 10",
+            "words": "`test_gov_settings_gate.py` is tick-driven: `Reading::test_an_unreadable_mandatory_setting_refuses_the_dispatch` makes `read_settings(\"main\")` refuse and asserts `started == []`, `settings.state == \"refused\"` with the ref and the setting named, and the target's refusal carrying that code; `::test_a_",
+            "test_hash": [
+              "4fb01923c21342853aa95324443ec1712bacb6d3eb9cc205214f1ce534f80c2e",
+              "4fb01923c21342853aa95324443ec1712bacb6d3eb9cc205214f1ce534f80c2e"
+            ]
+          }
+        },
+        {
+          "text": "a mandatory setting that is absent, stated as not wanted, unreadable or drifted refuses dispatch with the setting named",
+          "test": [
+            "packages/arguspilot/tests/test_gov_settings_gate.py::Reading.test_a_reading_about_the_tracker_refuses_too"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 21",
+            "words": "the same seam as row 10: `test_gov_settings_gate.py` ticks a governor whose `main` reading is unreadable and asserts the target is undispatched with the setting, reason and ref named plus the page; `gov/dispatch.py:1110` is the `wiring.settings_gate` call. The row's own words (\"the dispatch seam thi",
+            "test_hash": [
+              "4fb01923c21342853aa95324443ec1712bacb6d3eb9cc205214f1ce534f80c2e"
+            ]
+          },
+          "note": "the S-PLN leg of the same seam"
+        },
+        {
+          "text": "an optional setting stated as not wanted is reported with its observed state, not as enforced, and the project runs",
+          "remaining": "S-PLN"
+        },
+        {
+          "text": "R22: an outcome that cannot be shown is UNKNOWN and refuses dispatch",
+          "remaining": "S-PLN"
+        }
+      ]
     },
     "CLO-1": {
-      "step": "S6",
-      "status": "pending"
+      "step": "S-IMP, S6",
+      "status": "built",
+      "source": "plan 5 row 2 and 5.1 row Neon 2026-12 (R24)",
+      "rows": [
+        "2",
+        "Neon 2026-12 (R24) / CLO-1, CLO-2, CLO-3, CTL-2"
+      ],
+      "parts": [
+        {
+          "text": "close-at-own-merge replays and AR1-17 refused",
+          "remaining": "S-IMP"
+        },
+        {
+          "text": "Done without governor record flagged",
+          "remaining": "S6"
+        },
+        {
+          "text": "R11: a record made stale by an amended acceptance item is cleared and Done refused, the current-record twin closes",
+          "test": [
+            "packages/arguspilot/tests/test_closure_invalidate.py::Amend.test_an_amended_item_clears_the_record_and_refuses_done",
+            "packages/arguspilot/tests/test_closure_invalidate.py::Amend.test_the_current_record_twin_closes"
+          ],
+          "checked_by": {
+            "review": "second-c.md",
+            "row": "row 6",
+            "words": "`closure_invalidate.check` compares the record's acceptance hash, landed commit and verdict through `is_current` and, on a change, answers legs `(\"withdrawn\",\"paged\",\"cleared\")` and clears `store.current`; `done_ask` then refuses `RECORD_UNISSUED`, while the unreadable adapter is `DOUBT` (record kep",
+            "test_hash": [
+              "bf609299017dabd232ff739a281dd5f957adbf973b4a0cab19258aaf8756a48f",
+              "bf609299017dabd232ff739a281dd5f957adbf973b4a0cab19258aaf8756a48f"
+            ]
+          }
+        },
+        {
+          "text": "an acceptance text changed while the governor is down withdraws the ask at the next start",
+          "test": [
+            "packages/arguspilot/tests/test_closure_invalidate.py::Down.test_a_text_changed_while_the_governor_was_down_withdraws_the_ask",
+            "packages/arguspilot/tests/test_done_ask.py::Record.test_a_done_with_no_record_refuses_the_close"
+          ],
+          "checked_by": {
+            "review": "second-c.md",
+            "row": "row 6",
+            "words": "`closure_invalidate.check` compares the record's acceptance hash, landed commit and verdict through `is_current` and, on a change, answers legs `(\"withdrawn\",\"paged\",\"cleared\")` and clears `store.current`; `done_ask` then refuses `RECORD_UNISSUED`, while the unreadable adapter is `DOUBT` (record kep",
+            "test_hash": [
+              "bf609299017dabd232ff739a281dd5f957adbf973b4a0cab19258aaf8756a48f",
+              "cb2a06796d87d10f9c89455e84d7fc98c01d32d97ea57e4cba88f6454ebe5543"
+            ]
+          },
+          "note": "the withdrawal is the start check's own CLI; the gate refuses the stale record (the reader's hole 12)"
+        }
+      ]
     },
     "CLO-2": {
       "step": "FS, S7a",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 3",
+      "rows": [
+        "3"
+      ],
+      "parts": [
+        {
+          "text": "local-only lane cannot report complete",
+          "test": [
+            "packages/arguspilot/tests/test_gov_dispatch.py::Complete"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 24",
+            "words": "`test_gov_dispatch.py::Complete` — no branch → not complete, branch with no PR → not complete, branch + open PR at the verified sha → complete with the PR number; a worktree lease still held → `complete=False`, `code == LEASE_HELD`, then complete after release; `ask_done` raises `ADAPTER_UNKNOWN` wh",
+            "test_hash": [
+              "83e9008c593442b07c20bdc02bd1e028b8c8fa67271132b12479575564ce745c"
+            ]
+          }
+        },
+        {
+          "text": "local-only lane cannot report complete",
+          "test": [
+            "packages/arguspilot/tests/test_gov_dispatch.py::Complete.test_a_lane_without_its_branch_and_pr_is_not_complete"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 25",
+            "words": "the same class, named for its first method; it asserts `ADAPTER_UNKNOWN`, the branch-no-PR case and the PR number, all from `complete_lane`; b.md's own note (calls the module; `ask_after_close` is the caller) is accurate",
+            "test_hash": [
+              "83e9008c593442b07c20bdc02bd1e028b8c8fa67271132b12479575564ce745c"
+            ]
+          },
+          "note": "the S7a leg of the same clause, named for its first method"
+        }
+      ]
     },
     "CLO-3": {
       "step": "S6",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 28",
+      "rows": [
+        "28"
+      ],
+      "parts": [
+        {
+          "text": "unowned residual refuses close",
+          "test": [
+            "packages/arguspilot/tests/test_closure_residual.py::Residual.test_an_unowned_residual_refuses_close"
+          ],
+          "checked_by": {
+            "review": "second-c.md",
+            "row": "row 7",
+            "words": "`closure_residual.check`'s `owned` rule over findings (and remote writes, incidents, leases, restores) is the only producer of `residual_unowned`, so removing it makes `Unowned::test_an_unowned_residual_refuses_close` usable; `closure_invalidate.refuse` compares the store's open findings with the cl",
+            "test_hash": [
+              "1a64228c1f3c35e9458f8dae32d1a0e9b7937f40dd06077f142413c990c6f783"
+            ]
+          }
+        },
+        {
+          "text": "R11: a finding in the review record but absent from the close request refuses close",
+          "test": [
+            "packages/arguspilot/tests/test_closure_invalidate.py::Findings.test_a_finding_absent_from_the_close_request_refuses_close"
+          ],
+          "checked_by": {
+            "review": "second-c.md",
+            "row": "row 7",
+            "words": "`closure_residual.check`'s `owned` rule over findings (and remote writes, incidents, leases, restores) is the only producer of `residual_unowned`, so removing it makes `Unowned::test_an_unowned_residual_refuses_close` usable; `closure_invalidate.refuse` compares the store's open findings with the cl",
+            "test_hash": [
+              "bf609299017dabd232ff739a281dd5f957adbf973b4a0cab19258aaf8756a48f"
+            ]
+          }
+        }
+      ]
     },
     "CLO-4": {
-      "step": "S6, S0",
-      "status": "pending"
+      "step": "S6",
+      "status": "built",
+      "source": "plan 5 row 30",
+      "rows": [
+        "30"
+      ],
+      "parts": [
+        {
+          "text": "reconcile flags drift in one tick",
+          "test": [
+            "packages/arguspilot/tests/test_wire_closure.py::DoneDrift.test_a_tracker_closed_word_beside_a_ledger_done_is_done_outside",
+            "packages/arguspilot/tests/test_wire_closure.py::DoneDrift.test_a_ticket_done_on_the_tracker_and_not_in_the_ledger_is_reported",
+            "packages/arguspilot/tests/test_wire_closure.py::DoneDrift.test_a_ledger_done_the_tracker_reopened_is_reported"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 34",
+            "words": "`test_wire_closure.py:60::test_a_tracker_closed_word_beside_a_ledger_done_is_done_outside` sets the project's done category to two words, makes the ledger `DONE` and the tracker `Closed`, ticks, and finds a `done_outside_harness` row naming the tracker's word; the same file's `:29` and `:70` carry `",
+            "test_hash": [
+              "32f0de656598618794911354bb7cdfd644da5594c9efbf2828ec8a4077b61ab8",
+              "32f0de656598618794911354bb7cdfd644da5594c9efbf2828ec8a4077b61ab8",
+              "32f0de656598618794911354bb7cdfd644da5594c9efbf2828ec8a4077b61ab8"
+            ]
+          },
+          "note": "the tick case with a tracker word other than DONE is the test added in train 7 (the earlier reading's correction)"
+        }
+      ]
     },
     "CLO-5": {
       "step": "S6",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 9",
+      "rows": [
+        "9"
+      ],
+      "parts": [
+        {
+          "text": "B7-05 \"healed\" without re-run refused",
+          "test": [
+            "packages/arguspilot/tests/test_closure_residual.py::Healed.test_an_earlier_green_run_does_not_heal_a_later_failure",
+            "packages/arguspilot/tests/test_closure_residual.py::Healed.test_a_later_green_run_on_the_same_tree_heals_it"
+          ],
+          "checked_by": {
+            "review": "second-c.md",
+            "row": "row 9",
+            "words": "`closure_residual.check` reads the landed commit's runs: a red run is a `healed_check` residual, and only a **later** green of the same check on the same tree clears it (the `started_at`/check match), so an earlier green, another check's green, a null start or a claim on a green/not-run check leaves",
+            "test_hash": [
+              "1a64228c1f3c35e9458f8dae32d1a0e9b7937f40dd06077f142413c990c6f783",
+              "1a64228c1f3c35e9458f8dae32d1a0e9b7937f40dd06077f142413c990c6f783"
+            ]
+          }
+        }
+      ]
     },
     "COU-1": {
       "step": "S8",
@@ -77,7 +756,46 @@
     },
     "COU-3": {
       "step": "S8, S10",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 rows 44 and 37",
+      "rows": [
+        "44",
+        "37"
+      ],
+      "parts": [
+        {
+          "text": "claim without falsifier rejected",
+          "test": [
+            "packages/arguspilot/tests/test_falsifier.py::RootCause.test_a_claim_without_a_falsifier_is_refused",
+            "packages/arguspilot/tests/test_falsifier.py::Absence",
+            "packages/arguspilot/tests/test_falsifier.py::Batch"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 35",
+            "words": "`test_falsifier.py::RootCause.test_a_claim_without_a_falsifier_is_refused` raises `ClaimRefused` with `claim_falsifier_missing`; `Absence`/`Placeholder`/`Batch` exist; `test_council.py::Findings.test_one_bad_finding_keeps_the_good_ones_and_the_verdict` runs `council.run_case` and asserts the verdict",
+            "test_hash": [
+              "44af9f12e01370919c95ec4ee6bb4764e18885b81fd10b5918391beafa101313",
+              "44af9f12e01370919c95ec4ee6bb4764e18885b81fd10b5918391beafa101313",
+              "44af9f12e01370919c95ec4ee6bb4764e18885b81fd10b5918391beafa101313"
+            ]
+          }
+        },
+        {
+          "text": "P6-25 park without positive control refused",
+          "test": [
+            "packages/arguspilot/tests/test_publish_gate.py::PositiveControl.test_a_park_claim_without_a_positive_control_is_refused"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 39",
+            "words": "`test_publish_gate.py::PositiveControl.test_a_park_claim_without_a_positive_control_is_refused` — a probe-only claim, this run's own permission and a hand-typed receipt each give exit 1 `publish_claim_unproven`, and the clean run publishes (`code == 0`)",
+            "test_hash": [
+              "89f215c66e002d318530ca8138a689d47e530cd1e5d55b679f2e596c8c0cfb07"
+            ]
+          }
+        }
+      ]
     },
     "COU-4": {
       "step": "S5",
@@ -99,7 +817,99 @@
     },
     "CTL-1": {
       "step": "S4",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 14",
+      "rows": [
+        "14",
+        "4"
+      ],
+      "parts": [
+        {
+          "text": "frozen inert set matched",
+          "test": [
+            "core/tests/test_seed_runner.py::Freeze"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 21",
+            "words": "`test_seed_runner.py` — `CleanRun` asserts the seed/twin/at-test trinity is `(\"ok\",\"ok\",\"ok\")`, `BrokenSeed` gives `seed_passed_on_violation`, `expected_code_mismatch`, `clean_twin_failed`, `ShippedEntry` refuses a gate call, own argv and an entry point under the seed tree, `AcceptanceTest` refuses ",
+            "test_hash": [
+              "3fe176abe213c4a5bf4195d68de052be26d2878f1ac05e3b4958e9228a84f185"
+            ]
+          }
+        },
+        {
+          "text": "broken seed not live",
+          "test": [
+            "core/tests/test_seed_runner.py::BrokenSeed"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 21",
+            "words": "`test_seed_runner.py` — `CleanRun` asserts the seed/twin/at-test trinity is `(\"ok\",\"ok\",\"ok\")`, `BrokenSeed` gives `seed_passed_on_violation`, `expected_code_mismatch`, `clean_twin_failed`, `ShippedEntry` refuses a gate call, own argv and an entry point under the seed tree, `AcceptanceTest` refuses ",
+            "test_hash": [
+              "3fe176abe213c4a5bf4195d68de052be26d2878f1ac05e3b4958e9228a84f185"
+            ]
+          }
+        },
+        {
+          "text": "R10: a control whose own AT does not fail on its seeded violation is not live",
+          "test": [
+            "core/tests/test_seed_runner.py::AcceptanceTest"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 21",
+            "words": "`test_seed_runner.py` — `CleanRun` asserts the seed/twin/at-test trinity is `(\"ok\",\"ok\",\"ok\")`, `BrokenSeed` gives `seed_passed_on_violation`, `expected_code_mismatch`, `clean_twin_failed`, `ShippedEntry` refuses a gate call, own argv and an entry point under the seed tree, `AcceptanceTest` refuses ",
+            "test_hash": [
+              "3fe176abe213c4a5bf4195d68de052be26d2878f1ac05e3b4958e9228a84f185"
+            ]
+          }
+        },
+        {
+          "text": "R11: clean twin must pass, seed enters through the shipped entry point",
+          "test": [
+            "core/tests/test_seed_runner.py::CleanRun",
+            "core/tests/test_seed_runner.py::ShippedEntry"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 21",
+            "words": "`test_seed_runner.py` — `CleanRun` asserts the seed/twin/at-test trinity is `(\"ok\",\"ok\",\"ok\")`, `BrokenSeed` gives `seed_passed_on_violation`, `expected_code_mismatch`, `clean_twin_failed`, `ShippedEntry` refuses a gate call, own argv and an entry point under the seed tree, `AcceptanceTest` refuses ",
+            "test_hash": [
+              "3fe176abe213c4a5bf4195d68de052be26d2878f1ac05e3b4958e9228a84f185",
+              "3fe176abe213c4a5bf4195d68de052be26d2878f1ac05e3b4958e9228a84f185"
+            ]
+          }
+        },
+        {
+          "text": "one reviewer-written violation on the merge, Done, publish and custody controls",
+          "test": [
+            "core/tests/test_reviewed_violation.py::Check",
+            "core/tests/test_reviewed_violation.py::Records",
+            "core/tests/test_reviewed_violation.py::Cli"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 8",
+            "words": "`core/reviewed_violation.py` and `core/tests/test_reviewed_violation.py` exist; the test drives the module's own check function (what `--check` runs) over temp folders — a covered control with no record is refused (`:87`), a whole-family row covers its controls (`:111`), a reviewer-less or wrong-see",
+            "test_hash": [
+              "f332518206526e12a9cf8e6815e204fb1a8dc7a9d69c83f345d0e9af587a6a50",
+              "f332518206526e12a9cf8e6815e204fb1a8dc7a9d69c83f345d0e9af587a6a50",
+              "f332518206526e12a9cf8e6815e204fb1a8dc7a9d69c83f345d0e9af587a6a50"
+            ]
+          },
+          "note": "CI runs core/reviewed_violation.py --check over docs/controls/reviewed/"
+        },
+        {
+          "text": "P7-41 test-only module refused as unwired",
+          "remaining": "S6"
+        },
+        {
+          "text": "R11: a module reached but with its result unused is refused (no declared delta in the A/B)",
+          "remaining": "S4"
+        }
+      ]
     },
     "CTL-2": {
       "step": "S4",
@@ -122,23 +932,183 @@
     },
     "CTL-3": {
       "step": "S0, S5",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 15",
+      "rows": [
+        "15"
+      ],
+      "parts": [
+        {
+          "text": "T3-path diff without ruling: no approval",
+          "test": [
+            "packages/arguspilot/tests/test_gov_bar_final.py::Rulings",
+            "packages/arguspilot/tests/test_bar_evaluator.py::Tier"
+          ],
+          "checked_by": {
+            "review": "second-c.md",
+            "row": "row 1",
+            "words": "`bar/bar_evaluator.py:400-402` is the only source of `paths_unruled` (`_ruled` over `_owner_ruling`: owner, directive/scope, verbatim, text hash): delete it and `test_bar_evaluator.py::Tier::test_a_t3_path_without_a_ruling_refuses` loses its only code, the four `test_gov_bar_final.py::Rulings` negat",
+            "test_hash": [
+              "511f840af2d15fe93d30aa949a520c2f476a1ed99e8fe2b73273f198427c26c1",
+              "f1c3d67c1dbe502af78632a5a6c81d7649673120c6f79a30056e137751a23eed"
+            ]
+          },
+          "note": "the ruling's text must name the path; the PR need not cite its id (the reader's caveat)"
+        },
+        {
+          "text": "R14: before the governor exists, a PR that edits the pinned check is unmergeable without your review and a deleted baseline test fails the pinned check (S0)",
+          "remaining": "S0"
+        },
+        {
+          "text": "R17: `main`'s copy of the suite run still fails a PR whose own `ci.yml` dropped the failing suite or check",
+          "remaining": "S0"
+        }
+      ]
     },
     "CTL-4": {
       "step": "S4, FS",
       "status": "pending"
     },
     "CTL-5": {
-      "step": "S11-inc, S4",
-      "status": "pending"
+      "step": "S4, S11-inc",
+      "status": "built",
+      "source": "plan 5 row 10 and 5.1 row Sprint 2026-12 (R23)",
+      "rows": [
+        "10",
+        "Sprint 2026-12 (R23) / CTL-5"
+      ],
+      "parts": [
+        {
+          "text": "same-tree flip quarantined",
+          "test": [
+            "core/tests/test_quarantine.py::Flip"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 20",
+            "words": "`test_quarantine.py` — `Flip` (same tree → `quarantine`/`same_tree_flip`; another tree → `allow`/`repaired_on_another_tree`; exact case compare; one commit on two trees → `run_inconsistent`), `Retrigger`, `Failures`, `Serial` (the alone-run rules), `List`, `History`, `Cli` all exist, and every code ",
+            "test_hash": [
+              "3afda99249c4b64b0fabcf6990c51c0b1d4c180061eb0b697bfe322ac2d7cc33"
+            ]
+          }
+        },
+        {
+          "text": "R14: a green sprint B run after a failed one on the same head is not a PASS",
+          "test": [
+            "core/tests/test_ab_acceptance.py::Attempts.test_green_beside_red_on_one_head_is_a_flip"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 32",
+            "words": "`core/tests/test_ab_acceptance.py:904 Attempts::test_green_beside_red_on_one_head_is_a_flip` runs the acceptance reader over four fixtures (\"flip\", \"flip back\", \"failed run beside\", \"failed, lost, green\") and demands `same_tree_flip` on each; the neighbouring nodes add the pinned-check and lost-run ",
+            "test_hash": [
+              "a917c0406e9d3e6f5a6f2eed3dabfba6c0e0fb42594e5acb7f36f11a8d5d0021"
+            ]
+          },
+          "note": "the flip method is Attempts', not NoiseLateAndWaived's (the reader's correction); the assertion is the claim"
+        },
+        {
+          "text": "R24, on a fixture target repo with parallel tests: a load-failed test moved to the `serial` list by a commit runs alone in CI and decides there",
+          "test": [
+            "core/tests/test_quarantine.py::Serial"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 20",
+            "words": "`test_quarantine.py` — `Flip` (same tree → `quarantine`/`same_tree_flip`; another tree → `allow`/`repaired_on_another_tree`; exact case compare; one commit on two trees → `run_inconsistent`), `Retrigger`, `Failures`, `Serial` (the alone-run rules), `List`, `History`, `Cli` all exist, and every code ",
+            "test_hash": [
+              "3afda99249c4b64b0fabcf6990c51c0b1d4c180061eb0b697bfe322ac2d7cc33"
+            ]
+          }
+        },
+        {
+          "text": "the earlier red run is never approved",
+          "test": [
+            "core/tests/test_quarantine.py::Flip"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 20",
+            "words": "`test_quarantine.py` — `Flip` (same tree → `quarantine`/`same_tree_flip`; another tree → `allow`/`repaired_on_another_tree`; exact case compare; one commit on two trees → `run_inconsistent`), `Retrigger`, `Failures`, `Serial` (the alone-run rules), `List`, `History`, `Cli` all exist, and every code ",
+            "test_hash": [
+              "3afda99249c4b64b0fabcf6990c51c0b1d4c180061eb0b697bfe322ac2d7cc33"
+            ]
+          }
+        },
+        {
+          "text": "a test that fails alone stays a failure",
+          "test": [
+            "core/tests/test_quarantine.py::Failures"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 20",
+            "words": "`test_quarantine.py` — `Flip` (same tree → `quarantine`/`same_tree_flip`; another tree → `allow`/`repaired_on_another_tree`; exact case compare; one commit on two trees → `run_inconsistent`), `Retrigger`, `Failures`, `Serial` (the alone-run rules), `List`, `History`, `Cli` all exist, and every code ",
+            "test_hash": [
+              "3afda99249c4b64b0fabcf6990c51c0b1d4c180061eb0b697bfe322ac2d7cc33"
+            ]
+          }
+        },
+        {
+          "text": "any other same-tree flip quarantines the gate",
+          "test": [
+            "core/tests/test_quarantine.py::Flip"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 20",
+            "words": "`test_quarantine.py` — `Flip` (same tree → `quarantine`/`same_tree_flip`; another tree → `allow`/`repaired_on_another_tree`; exact case compare; one commit on two trees → `run_inconsistent`), `Retrigger`, `Failures`, `Serial` (the alone-run rules), `List`, `History`, `Cli` all exist, and every code ",
+            "test_hash": [
+              "3afda99249c4b64b0fabcf6990c51c0b1d4c180061eb0b697bfe322ac2d7cc33"
+            ]
+          }
+        }
+      ]
     },
     "CTL-6": {
       "step": "S4",
       "status": "pending"
     },
     "CTL-7": {
-      "step": "S4, S9",
-      "status": "pending"
+      "step": "S4",
+      "status": "built",
+      "source": "plan 5 row 5 and 5 row OM1-19",
+      "rows": [
+        "5",
+        "OM1-19"
+      ],
+      "parts": [
+        {
+          "text": "conflicting active rules refuse start",
+          "test": [
+            "packages/arguspilot/tests/test_gov_standing.py::PerBase.test_two_bases_in_one_tick_one_starts_one_refuses"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 5",
+            "words": "`test_gov_standing.py:182 PerBase::test_two_bases_in_one_tick_one_starts_one_refuses` ticks one governor with two bases: the healthy target starts, the conflicting base is refused with `rules_conflict`, exactly one page, and the second tick pages no more. `gov/dispatch.py:1130` calls `standing_rules",
+            "test_hash": [
+              "5f1726d847fa297b941f1cb7f64ca98900cf48792133cefcf44b7b27be66aa26"
+            ]
+          }
+        },
+        {
+          "text": "rule outside root `AGENTS.md` -> CI red",
+          "remaining": "S4"
+        },
+        {
+          "text": "R11: a shipped default contradicting a keyed register rule -> CI red",
+          "remaining": "S4"
+        },
+        {
+          "text": "non-English turn halts output on that turn, counted as a model fault",
+          "test": [
+            "packages/arguspilot/tests/test_gov_standing.py::Languages.test_the_project_languages_are_the_turn_policy",
+            "packages/arguspilot/tests/test_wire_turn.py::TurnEnd.test_a_foreign_turn_halts"
+          ],
+          "note": "the second reader's correction: the earlier pair cannot go red for the wiring (the fixture seeds no register, so the default policy answers); the red node is Languages' own; this row waits for a fresh second reading"
+        }
+      ]
     },
     "CTL-8": {
       "step": "S4, S1a",
@@ -149,15 +1119,35 @@
       ],
       "parts": [
         {
-          "text": "CLAUDE.md -> CI red",
-          "test": "core/tests/test_agent_files.py::RepoScanTest"
+          "text": "`CLAUDE.md` -> CI red",
+          "test": [
+            "core/tests/test_agent_files.py::RepoScanTest"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 1",
+            "words": "`core/tests/test_agent_files.py::RepoScanTest` — `paths.agent_rule_files` (real file, loaded by path) returns the nested `pkg/CLAUDE.md` and `pkg/venv/CLAUDE.md` and nothing for a root `AGENTS.md`; drop the scan (return `[]`) and three of its six tests go red, and `paths.py --scan-agent-files` exits",
+            "test_hash": [
+              "0f3ae0408ba65ccf4a900804b2216e34ae8b78406337113410e4daf6e71c2167"
+            ]
+          }
         },
         {
           "text": "global-file write denied",
-          "test": "core/tests/test_agent_files.py::AllowlistTest"
+          "test": [
+            "core/tests/test_agent_files.py::AllowlistTest"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 2",
+            "words": "`::AllowlistTest` — `paths.resolve` allows only the repo-root `AGENTS.md` (owner/governor) and refuses the four global files and a target repo's `CLAUDE.md` for all three roles; delete the allowlist branch and all five tests raise nothing",
+            "test_hash": [
+              "0f3ae0408ba65ccf4a900804b2216e34ae8b78406337113410e4daf6e71c2167"
+            ]
+          }
         },
         {
-          "text": "onboarding leaves target agent files unchanged",
+          "text": "onboarding leaves target agent files unchanged (S-E2Ea)",
           "remaining": "S-E2Ea"
         }
       ]
@@ -168,140 +1158,805 @@
     },
     "GOV-2": {
       "step": "S7a",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 48",
+      "rows": [
+        "48"
+      ],
+      "parts": [
+        {
+          "text": "\"done\" without artifact refused",
+          "test": [
+            "packages/arguspilot/tests/test_gov_liveness.py::Artifact.test_done_without_its_artifact_is_refused"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 9",
+            "words": "`test_gov_liveness.py:62 Artifact` drives the shipped `dispatch.ask_done` (`gov/dispatch.py:143`): with no branch, and with a branch but no PR, it is refused `ADAPTER_UNKNOWN`; with an open PR at the verified sha the ask opens with `pr == 1`. The read is `dispatch.complete_lane` (`:182-215`): `read_",
+            "test_hash": [
+              "c0c7f9a32e9b24733733ad6966fa0f6d284f1a82f6bf00d058b0d681e2040626"
+            ]
+          }
+        }
+      ]
     },
     "GOV-3": {
       "step": "S7a",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 58",
+      "rows": [
+        "58"
+      ],
+      "parts": [
+        {
+          "text": "RQ5-28 stops after 1 retry",
+          "test": [
+            "packages/arguspilot/tests/test_gov_retry.py::Retry.test_rq5_28_stops_after_one_retry",
+            "packages/arguspilot/tests/test_gov_smoke_stall.py::Provider"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 26",
+            "words": "`test_gov_retry.py::Retry.test_rq5_28_stops_after_one_retry` — `retry.decide` retries at attempt 0 and at 1 answers `retry False`, `reason == \"one retry only\"`, and `resumed_session` raises `RetryRefused`; the tick half (`test_gov_smoke_stall.py::Provider`) asserts `woken[0][\"reason\"] == \"provider_e",
+            "test_hash": [
+              "fb1ebfcd43f4781e1515c2ef34b10d4d2be28f9eba4164819ffe7bdf929864c1",
+              "a0ef3679d98f1d26ec0eee9a135e8f3e479e2499fd9a4907845fc86ddbdb9613"
+            ]
+          }
+        }
+      ]
     },
     "GOV-4": {
       "step": "S3, S7a",
       "status": "pending"
     },
     "GOV-5": {
-      "step": "S7a, S9",
-      "status": "pending"
+      "step": "S7a",
+      "status": "built",
+      "source": "plan 5 rows 47 and OM1-04, 17, 18 and the S9 step row",
+      "rows": [
+        "47",
+        "OM1-04, 17, 18",
+        "step:S9"
+      ],
+      "parts": [
+        {
+          "text": "dead route fails preflight",
+          "test": [
+            "packages/arguspilot/tests/test_gov_seats.py::Route.test_a_dead_route_fails_preflight",
+            "packages/arguspilot/tests/test_gov_rules.py::SeatsWire"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 27",
+            "words": "`test_gov_seats.py::Route.test_a_dead_route_fails_preflight` raises `SeatRefused` with `CHECK_REFUSED` and a `refused` record while the twin is `ok`; `Orchestrator`, `Token` exist with their claims; `test_gov_rules.py::SeatsWire` installs the configured table through `gov.hook(\"seats\")` and the tick",
+            "test_hash": [
+              "53c26bdf786b8bfed2320f4689fdd8a8903fc249b0ef4dfd5fefe4528a0fc2a7",
+              "d063ee68a7bfb89c27122dd8cd78f169cf5bfd40bd556de5f3daa42fee5c0686"
+            ]
+          }
+        },
+        {
+          "text": "orchestrator seat with a dead leg or unrecorded model fails preflight",
+          "test": [
+            "packages/arguspilot/tests/test_gov_seats.py::Orchestrator"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 27",
+            "words": "`test_gov_seats.py::Route.test_a_dead_route_fails_preflight` raises `SeatRefused` with `CHECK_REFUSED` and a `refused` record while the twin is `ok`; `Orchestrator`, `Token` exist with their claims; `test_gov_rules.py::SeatsWire` installs the configured table through `gov.hook(\"seats\")` and the tick",
+            "test_hash": [
+              "53c26bdf786b8bfed2320f4689fdd8a8903fc249b0ef4dfd5fefe4528a0fc2a7"
+            ]
+          }
+        },
+        {
+          "text": "stale inherited token cleared",
+          "test": [
+            "packages/arguspilot/tests/test_gov_seats.py::Token.test_a_stale_inherited_token_is_cleared_first"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 27",
+            "words": "`test_gov_seats.py::Route.test_a_dead_route_fails_preflight` raises `SeatRefused` with `CHECK_REFUSED` and a `refused` record while the twin is `ok`; `Orchestrator`, `Token` exist with their claims; `test_gov_rules.py::SeatsWire` installs the configured table through `gov.hook(\"seats\")` and the tick",
+            "test_hash": [
+              "53c26bdf786b8bfed2320f4689fdd8a8903fc249b0ef4dfd5fefe4528a0fc2a7"
+            ]
+          }
+        },
+        {
+          "text": "in-place seat change detected and recorded (refused only under a model-scoped profile, R20)",
+          "remaining": "S7a"
+        },
+        {
+          "text": "unreplayed seat change recorded UNPROVEN",
+          "remaining": "S7a"
+        },
+        {
+          "text": "standing-rules renderer with the per-turn language check (GOV-5)",
+          "test": [
+            "packages/arguspilot/tests/test_gov_standing.py::Languages.test_the_canary_is_the_register_at_the_base",
+            "packages/arguspilot/tests/test_gov_standing.py::Languages.test_the_project_languages_are_the_turn_policy",
+            "packages/arguspilot/tests/test_standing_rules.py::Rule.test_the_canary_reads_the_register_and_names_its_rule"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 20",
+            "words": "`test_gov_standing.py:266` reads `report.standing[\"bases\"][BASE_OK][\"canary\"]` from a tick and asserts it is the register's own text at that base (\"STANDING RULES\", its rule line, `LANGUAGE: en, de only`) and not this repository's `AGENTS.md`; `:259` asserts a German turn is not halted because the b",
+            "test_hash": [
+              "5f1726d847fa297b941f1cb7f64ca98900cf48792133cefcf44b7b27be66aa26",
+              "5f1726d847fa297b941f1cb7f64ca98900cf48792133cefcf44b7b27be66aa26",
+              "1d8f8430418e976e5763635e0265945fbad8b90fd883b5d07e5747a8e37ce415"
+            ]
+          },
+          "note": "the S9 leg: the tick's report.standing carries the base's own canary; the plan's GOV-5 cell names it only as \"L9c canary\" (too short to be a part), so the step row is quoted"
+        }
+      ]
     },
     "GOV-6": {
-      "step": "S1b, S2, S7a",
-      "status": "pending"
+      "step": "S2, S7a",
+      "status": "built",
+      "source": "plan 5.1 row SoT D33 and the S1b step row",
+      "rows": [
+        "SoT D33 / GOV-6",
+        "step:S1b"
+      ],
+      "parts": [
+        {
+          "text": "cap follows injected readings",
+          "test": [
+            "core/tests/test_cap_meter.py::Readings.test_injected_readings_change_the_cap_in_one_tick",
+            "core/tests/test_cap_meter.py::Readings.test_the_disk_floor_pauses_in_one_tick"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 17",
+            "words": "`test_cap_meter.py` — `Readings.test_injected_readings_change_the_cap_in_one_tick` follows 1→2→1 with `reading_id` recorded per decision; `Slots.test_a_slot_request_above_the_cap_is_refused` raises `CAP_EXCEEDED`, `::test_a_dead_tree_frees_its_slot` runs three real processes and frees it, `::test_an",
+            "test_hash": [
+              "02e5fcb62d9e2a3d5a65c1e957463e08516ae1538458aa94034e2d42ab592768",
+              "02e5fcb62d9e2a3d5a65c1e957463e08516ae1538458aa94034e2d42ab592768"
+            ]
+          }
+        },
+        {
+          "text": "over-cap dispatch refused",
+          "test": [
+            "core/tests/test_cap_meter.py::Slots.test_a_slot_request_above_the_cap_is_refused",
+            "packages/arguspilot/tests/test_gov_join.py::K4CapAfterStart"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 17",
+            "words": "`test_cap_meter.py` — `Readings.test_injected_readings_change_the_cap_in_one_tick` follows 1→2→1 with `reading_id` recorded per decision; `Slots.test_a_slot_request_above_the_cap_is_refused` raises `CAP_EXCEEDED`, `::test_a_dead_tree_frees_its_slot` runs three real processes and frees it, `::test_an",
+            "test_hash": [
+              "02e5fcb62d9e2a3d5a65c1e957463e08516ae1538458aa94034e2d42ab592768",
+              "89c6d64ea69d3f5e510f06b717608999a1954f4e57207b685fab67a60b398198"
+            ]
+          }
+        },
+        {
+          "text": "dead tree frees slot",
+          "test": [
+            "core/tests/test_cap_meter.py::Slots.test_a_dead_tree_frees_its_slot"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 17",
+            "words": "`test_cap_meter.py` — `Readings.test_injected_readings_change_the_cap_in_one_tick` follows 1→2→1 with `reading_id` recorded per decision; `Slots.test_a_slot_request_above_the_cap_is_refused` raises `CAP_EXCEEDED`, `::test_a_dead_tree_frees_its_slot` runs three real processes and frees it, `::test_an",
+            "test_hash": [
+              "02e5fcb62d9e2a3d5a65c1e957463e08516ae1538458aa94034e2d42ab592768"
+            ]
+          }
+        },
+        {
+          "text": "cap follows injected readings",
+          "test": [
+            "core/tests/test_cap_meter.py::Readings.",
+            "core/tests/test_cap_meter.py::Readings.test_the_disk_floor_pauses_in_one_tick"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 28",
+            "words": "`test_cap_meter.py::Readings` (1→2→1 with `reading_id`), `::test_the_disk_floor_pauses_in_one_tick`, `Slots.test_a_dead_tree_frees_its_slot`; `test_gov_join.py::K4CapAfterStart` shows 3 starts, `provider_in_flight == 3` for just-started sessions with no turn, and 0 starts on the next tick; `test_gov",
+            "test_hash": [
+              "02e5fcb62d9e2a3d5a65c1e957463e08516ae1538458aa94034e2d42ab592768",
+              "02e5fcb62d9e2a3d5a65c1e957463e08516ae1538458aa94034e2d42ab592768"
+            ]
+          },
+          "note": "the S7a leg: the same arithmetic, plus the disk floor in one tick"
+        },
+        {
+          "text": "over-cap dispatch refused",
+          "test": [
+            "packages/arguspilot/tests/test_gov_join.py::K4CapAfterStart"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 28",
+            "words": "`test_cap_meter.py::Readings` (1→2→1 with `reading_id`), `::test_the_disk_floor_pauses_in_one_tick`, `Slots.test_a_dead_tree_frees_its_slot`; `test_gov_join.py::K4CapAfterStart` shows 3 starts, `provider_in_flight == 3` for just-started sessions with no turn, and 0 starts on the next tick; `test_gov",
+            "test_hash": [
+              "89c6d64ea69d3f5e510f06b717608999a1954f4e57207b685fab67a60b398198"
+            ]
+          },
+          "note": "the cap after a start: three starts, no fourth on the next tick"
+        },
+        {
+          "text": "injected free space below the 50 GB floor pauses dispatch in one tick",
+          "test": [
+            "core/tests/test_quota.py::TickTest",
+            "packages/arguspilot/tests/test_gov_caps.py::Pause"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 16",
+            "words": "`test_quota.py::TickTest` — `decide_tick` pauses at 49 GB with `disk_floor`/`floor == 50 GB`, pauses at exactly 50 GB, recovers at 51 GB, pauses an over-quota `wt` class with `class_quota`/`cap == 30 GB` and ends that class's lease; drop any term from `quota.decide_tick` and its own test fails, and ",
+            "test_hash": [
+              "ca5dc7c2ac233a3713ebc3b651b731c2b83166d0e9282e2aa7bfee634183ee61",
+              "148ec80b8652a799b816b2a468f44c69bab365383d0461ff404fdae32ccad9ce"
+            ]
+          },
+          "note": "the S1b leg of the floor; its own rows name the floor, not the cap"
+        },
+        {
+          "text": "a governor write over a class quota refused at write",
+          "test": [
+            "packages/arguspilot/tests/test_wire_rules.py::WriteCap.test_a_backup_over_its_class_cap_is_refused_and_pages",
+            "core/tests/test_quota.py::GovernorWriteTest"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 7",
+            "words": "`test_wire_rules.py:18 WriteCap::test_a_backup_over_its_class_cap_is_refused_and_pages` sets `quota.CLASS_CAPS[\"custody_total\"] = 1`, ticks, and asserts `report.backup[\"state\"] == \"refused\"`, the cap named, and no file in the backups folder; the twin (`:30`) asserts a backup under the cap is taken. ",
+            "test_hash": [
+              "f1bfcd6fecc230854b4d745091b04cd42370c65aacd5fd2f0ddbd5f0d60a4cd7",
+              "ca5dc7c2ac233a3713ebc3b651b731c2b83166d0e9282e2aa7bfee634183ee61"
+            ]
+          },
+          "note": "the node's name says \"and pages\"; the body asserts the refusal and the naming, and a page comes only from the overdue condition (the reader's overclaim)"
+        }
+      ]
     },
     "GOV-7": {
       "step": "S7a",
-      "status": "pending"
-    },
-    "LED-1": {
-      "step": "S2, S9",
       "status": "built",
-      "source": "plan 5 rows 30 and 62 and 5.1 row R059",
+      "source": "plan 5 row 41",
+      "rows": [
+        "41"
+      ],
       "parts": [
         {
-          "text": "reconcile flags drift in one tick",
-          "remaining": "S6"
-        },
-        {
-          "text": "the board shows the ledger state",
-          "remaining": "S6"
-        },
-        {
-          "text": "the reconcile flags the divergent ticket",
-          "remaining": "S6"
-        },
+          "text": "red main opens lane in one tick",
+          "test": [
+            "packages/arguspilot/tests/test_gov_wiring.py::RedMain"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 29",
+            "words": "`test_gov_wiring.py::RedMain` — `_tick` builds `tick.Governor(body)` over the fake host and calls `run_tick()`; one failed required run beside a passed one is `state == \"red\"`, `failed == [\"suites\"]`, `opened` true and a ticket row exists; a pending run beside a finished failure stays `red` with `pe",
+            "test_hash": [
+              "9bc1aebf73f3d97b9129f405e8d031b13a2430c7f0ef0ec1b499b02092704433"
+            ]
+          }
+        }
+      ]
+    },
+    "LED-1": {
+      "step": "S2",
+      "status": "built",
+      "source": "plan 5.1 row R059, SoT I2; R046-R047",
+      "rows": [
+        "R059, SoT I2; R046-R047 / LED-1"
+      ],
+      "parts": [
         {
           "text": "stale revision and duplicate event refused",
           "test": [
-            "core/tests/test_ledger.py::Cas.test_a_stale_expected_revision_is_refused",
-            "core/tests/test_ledger.py::Cas.test_a_duplicate_event_id_is_refused"
-          ]
-        },
-        {
-          "text": "revision CAS",
-          "remaining": "S2"
-        },
-        {
-          "text": "the governor is killed after each kind of remote write and before its result row",
-          "remaining": "S7a"
+            "core/tests/test_ledger.py::Cas"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 12",
+            "words": "`test_ledger.py::Cas` — appends at stale revisions 0, 1 and 3 are `STALE_REVISION`, a second `EV-1` is `DUPLICATE_EVENT`, and the log is unchanged in both; `Ledger.append` is the one writer the state service and the tick use, so removing the CAS turns both tests red",
+            "test_hash": [
+              "8c229cc61361220c134559ccc46a2e3a91f3eb925c07bcc25846afb5e5aba45b"
+            ]
+          }
         }
-      ],
-      "rows": [
-        "30",
-        "62",
-        "R059, SoT I2; R046-R047 / LED-1",
-        "Neon 2026-12 (R24) / LED-1, LED-2, LED-4, LED-6",
-        "step:S2"
       ]
     },
     "LED-2": {
       "step": "S2, S7a",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5.1 row Neon 2026-12 (R24)",
+      "rows": [
+        "Neon 2026-12 (R24) / LED-1, LED-2, LED-4, LED-6"
+      ],
+      "parts": [
+        {
+          "text": "the governor is killed after each kind of remote write and before its result row: after the restart one remote object and one completed row exist, and a landed batch is attributed",
+          "remaining": "S2"
+        },
+        {
+          "text": "a failed schema change brings the old release back",
+          "test": [
+            "core/tests/test_backup_recipe.py::SchemaChange.test_the_old_file_stays_after_a_failed_migration"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 30",
+            "words": "`test_state_commands.py::Revisions.test_a_change_on_ticket_a_leaves_b_valid` — a P-A advance leaves a P-B request at the carried revision `ok` with its own action; `test_backup_recipe.py::SchemaChange.test_the_old_file_stays_after_a_failed_migration` — byte-identical old file, no `upgrade` copy left",
+            "test_hash": [
+              "19c16a64a314112ef15e52db13c1326cf13090cf7090c05ddb9f47e5a585b236"
+            ]
+          }
+        },
+        {
+          "text": "a change on ticket A leaves a request for ticket B valid",
+          "test": [
+            "core/tests/test_state_commands.py::Revisions.test_a_change_on_ticket_a_leaves_b_valid"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 30",
+            "words": "`test_state_commands.py::Revisions.test_a_change_on_ticket_a_leaves_b_valid` — a P-A advance leaves a P-B request at the carried revision `ok` with its own action; `test_backup_recipe.py::SchemaChange.test_the_old_file_stays_after_a_failed_migration` — byte-identical old file, no `upgrade` copy left",
+            "test_hash": [
+              "27b76687976cd5a9bf6669b41b816155a7afc13a0cddd5b0048bdc9b23843877"
+            ]
+          }
+        },
+        {
+          "text": "a copied prompt id with other text is unattributed",
+          "remaining": "S2"
+        }
+      ]
     },
     "LED-3": {
       "step": "S2, S5",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 rows 23 and R087 (R11)",
+      "rows": [
+        "23",
+        "R087 (R11) / LED-3"
+      ],
+      "parts": [
+        {
+          "text": "17-ticket single receipt rejected",
+          "test": [
+            "core/tests/test_receipt_store.py::Shape.test_a_multi_ticket_receipt_is_refused"
+          ],
+          "checked_by": {
+            "review": "second-c.md",
+            "row": "row 2",
+            "words": "`core/receipt_store.py:594` `issue` → `_checked`: `TICKET_KEY.fullmatch` at :616 is the only producer of \"one tracker key per receipt\", so deleting it issues the 17-key/joined receipt (`counts` 0,0 vs 1,1) and `test_receipt_store.py::Shape::test_a_multi_ticket_receipt_is_refused` is red; the origin ",
+            "test_hash": [
+              "c6069f950274ab81e63c846b00fdf0e5e5384ad36c1883a1a1e497dc7dd6808f"
+            ]
+          }
+        },
+        {
+          "text": "agent cannot write receipts",
+          "remaining": "S5"
+        },
+        {
+          "text": "receipt missing an evidence field rejected",
+          "remaining": "S2"
+        },
+        {
+          "text": "receipt result supplied by a spool request refused",
+          "test": [
+            "core/tests/test_pend_receipts_gate.py::Receipts"
+          ],
+          "checked_by": {
+            "review": "second-c.md",
+            "row": "row 2",
+            "words": "`core/receipt_store.py:594` `issue` → `_checked`: `TICKET_KEY.fullmatch` at :616 is the only producer of \"one tracker key per receipt\", so deleting it issues the 17-key/joined receipt (`counts` 0,0 vs 1,1) and `test_receipt_store.py::Shape::test_a_multi_ticket_receipt_is_refused` is red; the origin ",
+            "test_hash": [
+              "b5d3205d557fc57154d5965375bb7069976c5199d7dba547c4ab55d3de047cd8"
+            ]
+          }
+        }
+      ]
     },
     "LED-4": {
       "step": "S2, S7a",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 rows 11 and 5.1 row Neon 2026-12 (R24)",
+      "rows": [
+        "11",
+        "Neon 2026-12 (R24) / LED-1, LED-2, LED-4, LED-6"
+      ],
+      "parts": [
+        {
+          "text": "M07 stub detected",
+          "remaining": "S2"
+        },
+        {
+          "text": "raw-tool drift flagged",
+          "test": [
+            "core/tests/test_remote_writes.py::Drift.test_an_unattributed_write_is_flagged"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 19",
+            "words": "`test_remote_writes.py::Crash.test_one_remote_object_and_one_completed_row` — five real children killed with `os._exit(9)` at points 0-4, then reconcile: one intent, `CONFIRMED`, one `LANDED` result, one remote object per case; `::Drift.test_an_unattributed_write_is_flagged` and `::KindTableTest.tes",
+            "test_hash": [
+              "5e55aa14e91791a0a74ec37f1f7e8ae4eb25751a9e16b5e24eb0e9d4e3fd554b"
+            ]
+          }
+        },
+        {
+          "text": "the governor is killed after each kind of remote write and before its result row: after the restart one remote object and one completed row exist, and a landed batch is attributed",
+          "test": [
+            "core/tests/test_remote_writes.py::Crash.test_one_remote_object_and_one_completed_row"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 19",
+            "words": "`test_remote_writes.py::Crash.test_one_remote_object_and_one_completed_row` — five real children killed with `os._exit(9)` at points 0-4, then reconcile: one intent, `CONFIRMED`, one `LANDED` result, one remote object per case; `::Drift.test_an_unattributed_write_is_flagged` and `::KindTableTest.tes",
+            "test_hash": [
+              "5e55aa14e91791a0a74ec37f1f7e8ae4eb25751a9e16b5e24eb0e9d4e3fd554b"
+            ]
+          }
+        }
+      ]
     },
     "LED-6": {
       "step": "S2, S11-inc",
       "status": "built",
-      "source": "plan 5 row OM1-01 and the LED-6 requirement",
+      "source": "plan 5 row OM1-01 and 5.1 row Neon 2026-12 (R24)",
+      "rows": [
+        "OM1-01",
+        "Neon 2026-12 (R24) / LED-1, LED-2, LED-4, LED-6"
+      ],
       "parts": [
         {
           "text": "mid-turn owner input captured and session count equals host log",
-          "test": "core/tests/test_owner_coverage.py::Count"
+          "test": [
+            "core/tests/test_owner_count.py",
+            "core/tests/test_owner_coverage.py::Count"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 23",
+            "words": "`gov/tick.py:1440` calls `owner_input.capture(trace, sid, log_path, at=stamp, final=True)` inside `end_session`, which the tick's session-end stage runs (not \"each tick\": at each close). `core/tests/test_owner_count.py` hands the real `owner_input.capture` to the count (`:174, :285, :309, :344, :364",
+            "test_hash": [
+              "fed3b0b2a3b2ab6ab15d0a4a3635321fe7cf77277f9088f54f763f8fb8d5ea75",
+              "b012db4d25d89b7b36c70ccc9119f13878434c53e9ea47eeee72936bb5ec0500"
+            ]
+          },
+          "note": "tick.py calls owner_input.capture in end_session (at each close, not each tick: the reader's wording)"
         },
         {
-          "text": "one owner input and one governor steer in one session are told apart by message id",
-          "test": "core/tests/test_owner_coverage.py::Count.test_a_governor_prompt_is_not_owner_input"
+          "text": "R20: one owner input and one governor steer in one session are told apart by message id",
+          "test": [
+            "core/tests/test_owner_coverage.py::Count.test_a_governor_prompt_is_not_owner_input"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 3",
+            "words": "`test_owner_coverage.py::Count.test_a_governor_prompt_is_not_owner_input` — a prompt recorded with its id and sha256 is `report.governor == [\"msg_g\"]` and `total == 1`; count it as owner input (`governor_verdict` returning False) and both assertions fall",
+            "test_hash": [
+              "b012db4d25d89b7b36c70ccc9119f13878434c53e9ea47eeee72936bb5ec0500"
+            ]
+          }
         },
         {
-          "text": "a sibling lane's message with no recorded id is reported unattributed",
-          "test": "core/tests/test_owner_coverage.py::Count.test_a_user_message_with_no_id_is_unattributed"
+          "text": "R21: and a sibling lane's message with no recorded id is reported unattributed, not as yours",
+          "test": [
+            "core/tests/test_owner_coverage.py::Count.test_a_user_message_with_no_id_is_unattributed"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 4",
+            "words": "`::Count.test_a_user_message_with_no_id_is_unattributed` — the report carries `\"no id\"` and `complete` is False; the no-id branch (`owner_coverage.py:239`) is the only producer of that reason, so removing it leaves the report complete and the test red",
+            "test_hash": [
+              "b012db4d25d89b7b36c70ccc9119f13878434c53e9ea47eeee72936bb5ec0500"
+            ]
+          }
         },
         {
-          "text": "evidence pass reported incomplete with the 44 uncovered messages and the undumped window",
-          "test": "core/tests/test_owner_coverage.py::Coverage"
-        },
-        {
-          "text": "owner-input capture incl. mid-turn with host-log count (LED-6)",
-          "remaining": "S2"
+          "text": "OM1 replay: evidence pass reported incomplete with the 44 uncovered messages and the undumped window",
+          "test": [
+            "core/tests/test_owner_coverage.py::PlanNames.test_the_plan_recorded_uncovered_ids_are_marked"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 24",
+            "words": "`test_owner_coverage.py:536::PlanNames::test_the_plan_recorded_uncovered_ids_are_marked` gives `owner_coverage.check` a record whose `recorded_uncovered` names an id and asserts the id is marked `recorded` and the summary says \"plan's recorded uncovered list\". `owner_coverage.check` is the shipped r",
+            "test_hash": [
+              "b012db4d25d89b7b36c70ccc9119f13878434c53e9ea47eeee72936bb5ec0500"
+            ]
+          },
+          "note": "the marking is shown; the record is the test's own data (the reader's limit)"
         },
         {
           "text": "a copied prompt id with other text is unattributed",
-          "test": "core/tests/test_owner_coverage.py::Count.test_a_copied_prompt_id_with_other_text_is_unattributed"
+          "test": [
+            "core/tests/test_owner_coverage.py::Count.test_a_copied_prompt_id_with_other_text_is_unattributed"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 5",
+            "words": "`::Count.test_a_copied_prompt_id_with_other_text_is_unattributed` — a recorded id re-used with other text lands in `unattributed` with \"a recorded prompt id with other text\" (`owner_coverage.py:398-401`); that branch is the only source of the phrase",
+            "test_hash": [
+              "b012db4d25d89b7b36c70ccc9119f13878434c53e9ea47eeee72936bb5ec0500"
+            ]
+          }
         }
-      ],
-      "rows": [
-        "OM1-01",
-        "Neon 2026-12 (R24) / LED-1, LED-2, LED-4, LED-6",
-        "step:S2"
       ]
     },
     "MRG-1": {
-      "step": "V1, S0, S5",
-      "status": "pending"
+      "step": "V1, S0, S-IMP, S5",
+      "status": "built",
+      "source": "plan 5 row 7",
+      "rows": [
+        "7"
+      ],
+      "parts": [
+        {
+          "text": "refusal-test suite incl. pipeline edit, `[skip ci]`, forged status",
+          "test": [
+            "packages/arguspilot/tests/test_bar_b.py::Pipeline.test_a_pr_editing_the_required_pipeline_is_refused",
+            "packages/arguspilot/tests/test_bar_b.py::Merged.test_a_merge_at_another_head_pages_once"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 12",
+            "words": "`test_bar_b.py:153` and `:164` tick over a PR whose diff touches `scripts/scope_gate.sh` / `.github/workflows/ci.yml` and assert `pipeline_edit` in the codes, not approved, no writes; `Merged::test_a_merge_at_another_head_pages_once` (`:286`) ticks the hook twice and asserts one `merged_head_differs",
+            "test_hash": [
+              "12ec7ae748a651687968984399477bce47af82556f4be672de00b3f57540c726",
+              "12ec7ae748a651687968984399477bce47af82556f4be672de00b3f57540c726"
+            ]
+          }
+        },
+        {
+          "text": "harness repo seeded PR refused (S0)",
+          "remaining": "S0"
+        },
+        {
+          "text": "R14: red PR and green twin both with your approval, the governor's refusal reason asserted per test PR",
+          "remaining": "S5"
+        }
+      ]
     },
     "MRG-2": {
       "step": "S5",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 42",
+      "rows": [
+        "42"
+      ],
+      "parts": [
+        {
+          "text": "R9 (was ordering only): manifest derived from `ci.yml`",
+          "test": [
+            "packages/arguspilot/tests/test_bar_b.py::MissingJob.test_a_required_job_with_no_step_turns_the_check_red"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 13",
+            "words": "`test_bar_b.py:180 MissingJob` copies this repository's own `docs/ab/manifest.json`, `.bvh/prepush.json` and both workflow files into a temp tree, drops the \"Pinned check\" job, and drives the shipped `cli.main([\"prepush\", \"--root\", …, \"--paths\", …])`: exit 1 with `manifest_missing_job` naming `pinne",
+            "test_hash": [
+              "12ec7ae748a651687968984399477bce47af82556f4be672de00b3f57540c726"
+            ]
+          }
+        },
+        {
+          "text": "a CI job missing from the manifest turns the manifest check red",
+          "test": [
+            "packages/arguspilot/tests/test_bar_b.py::MissingJob.test_a_required_job_with_no_step_turns_the_check_red"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 13",
+            "words": "`test_bar_b.py:180 MissingJob` copies this repository's own `docs/ab/manifest.json`, `.bvh/prepush.json` and both workflow files into a temp tree, drops the \"Pinned check\" job, and drives the shipped `cli.main([\"prepush\", \"--root\", …, \"--paths\", …])`: exit 1 with `manifest_missing_job` naming `pinne",
+            "test_hash": [
+              "12ec7ae748a651687968984399477bce47af82556f4be672de00b3f57540c726"
+            ]
+          }
+        },
+        {
+          "text": "cheapest-first order kept",
+          "remaining": "S5"
+        }
+      ]
     },
     "MRG-3": {
       "step": "S2, S5",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5.1 row Sprint 2026-12 (R23)",
+      "rows": [
+        "Sprint 2026-12 (R23) / MRG-3, MRG-2"
+      ],
+      "parts": [
+        {
+          "text": "a change lost from either parent in a hand-resolved conflict is named",
+          "test": [
+            "core/tests/test_merge_train.py::DropTest.test_dropped_change_is_named_and_stops_the_batch",
+            "core/tests/test_merge_train.py::TreadmillTest",
+            "core/tests/test_merge_train.py::EjectTest",
+            "core/tests/test_merge_train.py::UnionTest",
+            "core/tests/test_merge_train.py::StaleHeadTest",
+            "core/tests/test_merge_train.py::IntegrationRunTest"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 30",
+            "words": "the rule nodes are real and substantial: `core/tests/test_merge_train.py:846 TreadmillTest` (order by readiness then dependency, unknown/held chains), `:1831 DropTest`, `:2086 IntegrationRunTest` (the composed head run once with the integration base), `:2968 EjectTest` (eject the first red with its ",
+            "test_hash": [
+              "2edd776993d0870fdcd8a0381a7270bb6de6c3aca21a6a68a16c7f9a704b47c4",
+              "2edd776993d0870fdcd8a0381a7270bb6de6c3aca21a6a68a16c7f9a704b47c4",
+              "2edd776993d0870fdcd8a0381a7270bb6de6c3aca21a6a68a16c7f9a704b47c4",
+              "2edd776993d0870fdcd8a0381a7270bb6de6c3aca21a6a68a16c7f9a704b47c4",
+              "2edd776993d0870fdcd8a0381a7270bb6de6c3aca21a6a68a16c7f9a704b47c4",
+              "2edd776993d0870fdcd8a0381a7270bb6de6c3aca21a6a68a16c7f9a704b47c4"
+            ]
+          },
+          "note": "the earlier reader's class names ConflictTest and BaseRefTest do not exist; the rules are these, and the composed-tree run is IntegrationRunTest (the reader's citation gap)"
+        },
+        {
+          "text": "R24: a test that reads the base ref through a helper, green in its PR, fails in the B run whose base is the frozen head",
+          "remaining": "S5"
+        },
+        {
+          "text": "S5: a push goes through while a full run holds the suite lease",
+          "remaining": "S5"
+        },
+        {
+          "text": "a manifest with another Python version reports an environment failure and no code finding",
+          "remaining": "S5"
+        }
+      ]
     },
     "MRG-4": {
-      "step": "S-PLN, S5, S4",
-      "status": "pending"
+      "step": "S4, FS",
+      "status": "built",
+      "source": "plan 5 row 31 and 5.1 row Sprint 2026-12 (R24)",
+      "rows": [
+        "31",
+        "Sprint 2026-12 (R24) / CFG-2, MRG-4"
+      ],
+      "parts": [
+        {
+          "text": "unset hooksPath refused",
+          "test": [
+            "packages/arguspilot/tests/test_launch_gate.py::Hooks.test_an_unset_hooks_path_refuses_the_launch"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 6",
+            "words": "the mechanism is drift: `gov/bar_hook.py:177-179` (`drift()` → `Reader.tick`) is called inside `Hook.tick` (`:237`), and `gov/tick.py:781` builds that hook — so a governor tick reads settings on the interval, pages and revokes. `test_bar_drift.py:81 Schedule`, `:107 Retry`, `:152 Page`, `:195 Revoke",
+            "test_hash": [
+              "55bf28675dcc82dea722e22703a8b91748356e4eac1de5f3aea77fc100b59539"
+            ]
+          }
+        },
+        {
+          "text": "restriction drift pages",
+          "test": [
+            "packages/arguspilot/tests/test_bar_drift.py::Page",
+            "packages/arguspilot/tests/test_bar_drift.py::Revoke",
+            "packages/arguspilot/tests/test_gov_bar_real.py::RealInputs.test_our_approval_on_a_now_red_head_is_revoked"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 6",
+            "words": "the mechanism is drift: `gov/bar_hook.py:177-179` (`drift()` → `Reader.tick`) is called inside `Hook.tick` (`:237`), and `gov/tick.py:781` builds that hook — so a governor tick reads settings on the interval, pages and revokes. `test_bar_drift.py:81 Schedule`, `:107 Retry`, `:152 Page`, `:195 Revoke",
+            "test_hash": [
+              "6acc474a579b171b408b88dc841568f5c2e6097126846b227c3581b20b81b06b",
+              "6acc474a579b171b408b88dc841568f5c2e6097126846b227c3581b20b81b06b",
+              "fd7381fd35635634022a154201e9793f810bef67568218b165b79393241cf1fc"
+            ]
+          },
+          "note": "the revoke node goes through the hook; the drift nodes are module-level and pin the rules (the reader's own limit)"
+        },
+        {
+          "text": "a project whose only fault is on a configured `release/*` branch is refused with the branch named",
+          "remaining": "S5"
+        },
+        {
+          "text": "one failed read does not stop dispatch, and dispatch returns with the first good read after an outage",
+          "test": [
+            "core/tests/test_settings_preflight.py::Mandatory.test_one_failed_read_does_not_stop_dispatch"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 22",
+            "words": "`test_settings_preflight.py:302::Mandatory::test_one_failed_read_does_not_stop_dispatch` drives `settings_preflight.refuse_or_run` with one failing read and asserts `report.ok`, `tries[MAIN] == 2` and one wait — the retry rule itself; delete the retry and this is red. Limit: the governor's own call ",
+            "test_hash": [
+              "a4f59f66d486b7c1859de16dc3e44b8df438101248313f0432c14f8bf80b5b81"
+            ]
+          },
+          "note": "the retry shown is the preflight's; the governor's own call passes tries=1, wait=0 (the reader's limit)"
+        }
+      ]
     },
     "MRG-5": {
-      "step": "S0, V1, S5",
-      "status": "pending"
+      "step": "S0, V1, S5, S11-inc",
+      "status": "built",
+      "source": "plan 5.1 row Owner ruling C-U0251",
+      "rows": [
+        "Owner ruling C-U0251 (session C, 2026-11-27); owner 2026-12-03 (R13) / MRG-5, AB-1"
+      ],
+      "parts": [
+        {
+          "text": "agent-bot push to `main` and to `integration/*` refused by the platform",
+          "remaining": "S0"
+        },
+        {
+          "text": "step PR with red CI not merged",
+          "remaining": "S5"
+        },
+        {
+          "text": "admission PR without a sprint A/B verdict gets no governor check (R14: no waiver in place of the run)",
+          "test": [
+            "packages/arguspilot/tests/test_bar_b.py::Admission.test_no_verdict_gives_the_admission_no_check",
+            "packages/arguspilot/tests/test_bar_b.py::Admission.test_a_failed_verdict_gives_the_admission_no_check",
+            "packages/arguspilot/tests/test_bar_b.py::Admission.test_a_pass_on_the_head_s_tree_approves_the_admission"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 14",
+            "words": "`test_bar_b.py` `Admission` (`:314`) builds a PR into `main` and a complete A/B record, then ticks: no verdict → `verdict_missing`, FAIL → `verdict_failed`, PASS on the head's tree → approved with exactly one write, a head of another branch → `source_not_registered`. `gov/bar_hook.py:598-604` takes ",
+            "test_hash": [
+              "12ec7ae748a651687968984399477bce47af82556f4be672de00b3f57540c726",
+              "12ec7ae748a651687968984399477bce47af82556f4be672de00b3f57540c726",
+              "12ec7ae748a651687968984399477bce47af82556f4be672de00b3f57540c726"
+            ]
+          }
+        },
+        {
+          "text": "B run with an undeclared dropped test = FAIL",
+          "remaining": "S11-inc"
+        },
+        {
+          "text": "R14: the pinned check that runs is `main`'s, not the PR's (S0)",
+          "remaining": "S0"
+        }
+      ]
     },
     "OPS-1": {
       "step": "S9",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5.1 row R061, R109",
+      "rows": [
+        "R061, R109 / OPS-1"
+      ],
+      "parts": [
+        {
+          "text": "one legal `next` per fixture state",
+          "test": [
+            "packages/arguspilot/tests/test_ops.py::Next",
+            "packages/arguspilot/tests/test_s9_property.py::Property.test_rules_hold_after_every_step"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 37",
+            "words": "`test_ops.py` — the nine verbs are in `ops.VERBS`; `ops.py init`/`reconcile` run in a subprocess over a real store and exit 0; `Next` drives every `WORK_STATES` value to one action equal to `ACTION_OF`; `Reconcile`, `Spool`, `Doctor`, `Evidence`, `RealGovernor` exist; `test_s9_property.py::Property.",
+            "test_hash": [
+              "746e413eb6c60a83d293e28bd90c3889440de33720d727c73ec3b80d40cbc18a",
+              "329a737fcedabd0386841c4b90e7c0292b3d327ba8866c2e64501673fca1392e"
+            ]
+          }
+        },
+        {
+          "text": "`init` and `reconcile` present (R11)",
+          "test": [
+            "packages/arguspilot/tests/test_ops.py",
+            "packages/arguspilot/tests/test_ops.py::Reconcile"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 37",
+            "words": "`test_ops.py` — the nine verbs are in `ops.VERBS`; `ops.py init`/`reconcile` run in a subprocess over a real store and exit 0; `Next` drives every `WORK_STATES` value to one action equal to `ACTION_OF`; `Reconcile`, `Spool`, `Doctor`, `Evidence`, `RealGovernor` exist; `test_s9_property.py::Property.",
+            "test_hash": [
+              "746e413eb6c60a83d293e28bd90c3889440de33720d727c73ec3b80d40cbc18a",
+              "746e413eb6c60a83d293e28bd90c3889440de33720d727c73ec3b80d40cbc18a"
+            ]
+          },
+          "note": "the verbs run as the module's own CLI over a real store"
+        }
+      ]
     },
     "P0-a": {
       "step": "S0",
@@ -317,11 +1972,74 @@
     },
     "PLN-1": {
       "step": "S-PLN, S-E2Eb",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5.1 row R002/R003, R051, R019, R052, R053, R066/R067, O-§6",
+      "rows": [
+        "R002/R003, R051, R019, R052, R053, R066/R067, O-§6 / PLN-1..5"
+      ],
+      "parts": [
+        {
+          "text": "rows in S-PLN",
+          "remaining": "S-PLN"
+        },
+        {
+          "text": "generated plan challenged and sent back once in S-E2Eb, on recorded council outputs (R17",
+          "remaining": "S-E2Eb"
+        },
+        {
+          "text": "a challenge by a live provider is first seen on the live sprint)",
+          "remaining": "S-E2Eb"
+        }
+      ]
     },
     "PLN-3": {
-      "step": "S-PLN, S7a",
-      "status": "pending"
+      "step": "S7b, S2, S-PLN, S7a, S-E2Eb",
+      "status": "built",
+      "source": "plan 5.1 row R096 (R11)",
+      "rows": [
+        "R096 (R11) / GOV-1, LED-1, LED-2, PLN-3, GOV-3, GOV-5, E2E-1"
+      ],
+      "parts": [
+        {
+          "text": "covered boundaries: governor kill during a write, hang, kills at fixed fixture states (R16",
+          "remaining": "S7b"
+        },
+        {
+          "text": "owner-chosen states on the first live sprint), stale restore, plan edit race, CI failure (repair), compaction resume, classified retry",
+          "test": [
+            "packages/arguspilot/tests/test_wire_plan.py::PlanGate"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 31",
+            "words": "`test_wire_plan.py::PlanGate` — no current plan / a home that moved / a lost plan / a harness plan without a pass each start nothing, the refusal code starts `plan_`, and the readiness board is still `READY`; the tick runs the real `plan_publish.dispatchable` through `wiring.plan`",
+            "test_hash": [
+              "c708bed66224af08b86729f3c3d45c160a6822692aeee67df8210b4f1104a8ee"
+            ]
+          }
+        },
+        {
+          "text": "owner-chosen states on the first live sprint), stale restore, plan edit race, CI failure (repair), compaction resume, classified retry",
+          "test": [
+            "core/tests/test_plan_publish.py::Publish.test_a_home_that_moved_since_the_plan_was_made_is_conflict",
+            "core/tests/test_plan_publish.py::Dispatch"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 46",
+            "words": "`test_plan_publish.py::Publish.test_a_home_that_moved_since_the_plan_was_made_is_conflict` — `CONFLICT`, nothing sent, no plan row, no remote-write intent, the owner's text untouched; `::test_a_base_version_that_is_no_longer_the_home_is_conflict` (the home unchanged), `::test_a_b_a_makes_a_current_a",
+            "test_hash": [
+              "362507a954777d0d96fa22f5acda107a11daf72c182c8e7077ef9597acb3aa6e",
+              "362507a954777d0d96fa22f5acda107a11daf72c182c8e7077ef9597acb3aa6e"
+            ]
+          },
+          "note": "the publish side of the plan edit race"
+        },
+        {
+          "text": "not every state boundary: the remainder is listed as deferred in the per-id table (R20: except R096's cost-limit case, which is superseded 2026-12-04, not deferred, 3.8)",
+          "remaining": "S-E2Eb"
+        }
+      ]
     },
     "PUB-1a": {
       "step": "S10",
@@ -333,30 +2051,165 @@
     },
     "RUN-1": {
       "step": "S10",
-      "status": "pending",
-      "source": "plan 5 rows 43 and 57",
+      "status": "built",
+      "source": "plan 5 rows 43 and 57 and 5.1 row R115",
       "rows": [
         "43",
-        "57"
+        "57",
+        "R115 / RUN-1 (was RUN-5)"
       ],
       "parts": [
         {
           "text": "missing credential fails before launch",
-          "remaining": "S10"
+          "test": [
+            "packages/arguspilot/tests/test_launch_gate.py::Credential.test_a_missing_credential_fails_before_launch"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 40",
+            "words": "`test_launch_gate.py::Surfaces.test_an_enabled_surface_without_a_producer_refuses` — `surface_without_producer` naming the surface and the resolved path, the twin passes, a disabled surface needs none; `Credential.test_a_missing_credential_fails_before_launch` names only the key and the variable and",
+            "test_hash": [
+              "55bf28675dcc82dea722e22703a8b91748356e4eac1de5f3aea77fc100b59539"
+            ]
+          }
         },
         {
           "text": "enabled surface without producer (RQ1-46 shape) fails",
-          "remaining": "S10"
+          "test": [
+            "packages/arguspilot/tests/test_launch_gate.py::Surfaces.test_an_enabled_surface_without_a_producer_refuses"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 40",
+            "words": "`test_launch_gate.py::Surfaces.test_an_enabled_surface_without_a_producer_refuses` — `surface_without_producer` naming the surface and the resolved path, the twin passes, a disabled surface needs none; `Credential.test_a_missing_credential_fails_before_launch` names only the key and the variable and",
+            "test_hash": [
+              "55bf28675dcc82dea722e22703a8b91748356e4eac1de5f3aea77fc100b59539"
+            ]
+          }
+        },
+        {
+          "text": "lock mismatch refuses launch",
+          "test": [
+            "packages/arguspilot/tests/test_launch_gate.py::Shipped",
+            "packages/arguspilot/tests/test_launch_gate.py::Refusal"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 25",
+            "words": "`test_launch_gate.py` runs the shipped `launch_gate.py` as a subprocess (`cli()` at `:48`, `subprocess.run` of the module) and asserts `preflight_refused` for a missing \"superpowers\" lock entry, for a second mismatch, and for a lock that cannot be read, with the clean twin exiting 0; `launch_gate.py",
+            "test_hash": [
+              "55bf28675dcc82dea722e22703a8b91748356e4eac1de5f3aea77fc100b59539",
+              "55bf28675dcc82dea722e22703a8b91748356e4eac1de5f3aea77fc100b59539"
+            ]
+          },
+          "note": "the module runs as a subprocess, the same way the launcher calls it"
         }
       ]
     },
     "RUN-2": {
       "step": "S10",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 56 and 5.1 row Sprint 2026-12 (R23)",
+      "rows": [
+        "56",
+        "Sprint 2026-12 (R23) / RUN-2, LED-3, AUT-2"
+      ],
+      "parts": [
+        {
+          "text": "BOM, .cmd, 8191-char self-test",
+          "test": [
+            "packages/arguspilot/tests/test_brief.py"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 41",
+            "words": "`test_brief.py` — a 8191-character argv element is `argv_too_long` (8190 passes) and its text is not echoed; a 200-line brief reads back with `interface_freeze.canonical_hash` as its digest; CRLF/LF/BOM one digest; one changed byte is `brief_digest_mismatch`; two same-named sessions get distinct rel",
+            "test_hash": [
+              "2e54d73db63f6d31ce6bb0ad8085e35c2cf735d467fe2cfcefc0911bbf414479"
+            ]
+          }
+        },
+        {
+          "text": "a brief of many lines arrives whole (digest read back) with its output file and limits",
+          "test": [
+            "packages/arguspilot/tests/test_brief.py"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 41",
+            "words": "`test_brief.py` — a 8191-character argv element is `argv_too_long` (8190 passes) and its text is not echoed; a 200-line brief reads back with `interface_freeze.canonical_hash` as its digest; CRLF/LF/BOM one digest; one changed byte is `brief_digest_mismatch`; two same-named sessions get distinct rel",
+            "test_hash": [
+              "2e54d73db63f6d31ce6bb0ad8085e35c2cf735d467fe2cfcefc0911bbf414479"
+            ]
+          }
+        },
+        {
+          "text": "CRLF and LF checkouts give one hash",
+          "test": [
+            "packages/arguspilot/tests/test_brief.py"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 41",
+            "words": "`test_brief.py` — a 8191-character argv element is `argv_too_long` (8190 passes) and its text is not echoed; a 200-line brief reads back with `interface_freeze.canonical_hash` as its digest; CRLF/LF/BOM one digest; one changed byte is `brief_digest_mismatch`; two same-named sessions get distinct rel",
+            "test_hash": [
+              "2e54d73db63f6d31ce6bb0ad8085e35c2cf735d467fe2cfcefc0911bbf414479"
+            ]
+          }
+        },
+        {
+          "text": "two relays from sessions with the same name stay apart and, where they differ, hold the work",
+          "test": [
+            "packages/arguspilot/tests/test_brief.py"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 41",
+            "words": "`test_brief.py` — a 8191-character argv element is `argv_too_long` (8190 passes) and its text is not echoed; a 200-line brief reads back with `interface_freeze.canonical_hash` as its digest; CRLF/LF/BOM one digest; one changed byte is `brief_digest_mismatch`; two same-named sessions get distinct rel",
+            "test_hash": [
+              "2e54d73db63f6d31ce6bb0ad8085e35c2cf735d467fe2cfcefc0911bbf414479"
+            ]
+          }
+        },
+        {
+          "text": "R24: one changed byte in a kept generated file is found",
+          "test": [
+            "packages/arguspilot/tests/test_brief.py"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 41",
+            "words": "`test_brief.py` — a 8191-character argv element is `argv_too_long` (8190 passes) and its text is not echoed; a 200-line brief reads back with `interface_freeze.canonical_hash` as its digest; CRLF/LF/BOM one digest; one changed byte is `brief_digest_mismatch`; two same-named sessions get distinct rel",
+            "test_hash": [
+              "2e54d73db63f6d31ce6bb0ad8085e35c2cf735d467fe2cfcefc0911bbf414479"
+            ]
+          }
+        }
+      ]
     },
     "RUN-3": {
       "step": "S10",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 8",
+      "rows": [
+        "8"
+      ],
+      "parts": [
+        {
+          "text": "seeded failed run (P4-25 shape) publishes nothing",
+          "test": [
+            "packages/arguspilot/tests/test_publish_gate.py::Gate.test_a_seeded_failed_run_publishes_nothing"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 42",
+            "words": "`test_publish_gate.py::Gate.test_a_seeded_failed_run_publishes_nothing` — exit 1 `publish_gate_failed`, `publish False`, no credential, nothing written; the twin writes `publish.json` with the artifact's sha/bytes and main's config commit; `Credential.test_a_pr_branch_pipeline_gets_no_publish_creden",
+            "test_hash": [
+              "89f215c66e002d318530ca8138a689d47e530cd1e5d55b679f2e596c8c0cfb07"
+            ]
+          }
+        }
+      ]
     },
     "RUN-4": {
       "step": "S1b, S-E2Eb",
@@ -400,60 +2253,270 @@
       "status": "pending"
     },
     "STO-1": {
-      "step": "S1a, S1b, S7a",
+      "step": "S1a",
       "status": "built",
-      "source": "plan 5 row 64, its R9 rows and 5.1 row Sprint 2026-12 (R23)",
-      "parts": [
-        {
-          "text": "paths.resolve() refuses out-of-root writes for all workers",
-          "test": "core/tests/test_paths.py::PathResolveTest"
-        },
-        {
-          "text": "the direct write is probed and recorded as refused or possible",
-          "test": "core/tests/test_paths.py::DirectWriteProbeTest"
-        },
-        {
-          "text": "agent write into the governor runtime probed and recorded",
-          "test": "core/tests/test_paths_gate.py::GatePathsTest"
-        },
-        {
-          "text": "planted .pyc never imported by the governor",
-          "remaining": "S7a"
-        },
-        {
-          "text": "agent global install denied",
-          "remaining": "S1b"
-        },
-        {
-          "text": "write over class quota refused",
-          "test": "core/tests/test_quota.py"
-        },
-        {
-          "text": "free space below 50 GB floor pauses dispatch in one tick",
-          "test": "core/tests/test_quota.py"
-        },
-        {
-          "text": "a process tries to write a control file (works), a locked file (refused) and a locked file that also carries OWNER RIGHTS full control (refused)",
-          "test": "scripts/tests/test_lock_release.py::ThreeTries"
-        },
-        {
-          "text": "the same three tries are repeated on the real release files",
-          "remaining": "S7a"
-        },
-        {
-          "text": "a process the governor starts is killed with its whole tree",
-          "remaining": "S7a"
-        }
-      ],
+      "source": "plan 5 rows 64 and R9 and 5.1 row Sprint 2026-12 (R23) and the S1b step row",
       "rows": [
         "64",
         "R9",
-        "Sprint 2026-12 (R23) / STO-1"
+        "Sprint 2026-12 (R23) / STO-1",
+        "step:S1b"
+      ],
+      "parts": [
+        {
+          "text": "`paths.resolve()` refuses out-of-root writes for all workers",
+          "test": [
+            "core/tests/test_paths.py::PathResolveTest"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 6",
+            "words": "`test_paths.py::PathResolveTest` — out-of-root, `..`, absolute escape, `state`/`custody`/`gov` for the agent (`gov_only`), installs (`global_install`/`agent_install`), the governor allowed, env overrides ignored; every one is a `paths.resolve` refusal, so removing any root rule turns its test red",
+            "test_hash": [
+              "6dbf836980ef0f0bdac90b3cc820d4f14a0590092b24177868f77043f1814f5d"
+            ]
+          }
+        },
+        {
+          "text": "the direct write is probed and recorded as refused or possible (R20, 3.1; Rev 19: 'OS denies')",
+          "test": [
+            "core/tests/test_paths.py::DirectWriteProbeTest.test_every_root_recorded"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 7",
+            "words": "`test_paths.py::DirectWriteProbeTest::test_every_root_recorded` — `_WRITE_ROOT_KEYS` includes `gov` and every key must come back with `write_attempted` true, an outcome in (possible, refused, unknown) and a method; `paths.probe_roots` walks `_PROBED = _ENSURED` (which holds `gov`) and `probe_write` ",
+            "test_hash": [
+              "6dbf836980ef0f0bdac90b3cc820d4f14a0590092b24177868f77043f1814f5d"
+            ]
+          }
+        },
+        {
+          "text": "agent write into the governor runtime probed and recorded (R20, 3.1)",
+          "test": [
+            "core/tests/test_paths.py::DirectWriteProbeTest.test_every_root_recorded"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 7",
+            "words": "`test_paths.py::DirectWriteProbeTest::test_every_root_recorded` — `_WRITE_ROOT_KEYS` includes `gov` and every key must come back with `write_attempted` true, an outcome in (possible, refused, unknown) and a method; `paths.probe_roots` walks `_PROBED = _ENSURED` (which holds `gov`) and `probe_write` ",
+            "test_hash": [
+              "6dbf836980ef0f0bdac90b3cc820d4f14a0590092b24177868f77043f1814f5d"
+            ]
+          }
+        },
+        {
+          "text": "agent write into the governor runtime probed and recorded (R20, 3.1)",
+          "test": [
+            "core/tests/test_paths.py::PathResolveTest.test_gov_runtime_writes_refused"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 28",
+            "words": "`core/tests/test_paths.py:254::DirectWriteProbeTest::test_every_root_recorded` makes a real write attempt against every root in `_WRITE_ROOT_KEYS` (which includes `gov`) and demands the outcome be recorded; `:157::PathResolveTest::test_gov_runtime_writes_refused` refuses writes into the governor's o",
+            "test_hash": [
+              "6dbf836980ef0f0bdac90b3cc820d4f14a0590092b24177868f77043f1814f5d"
+            ]
+          },
+          "note": "the resolution half of the same clause; the registry's earlier citation (GatePathsTest) shows none of it"
+        },
+        {
+          "text": "planted `.pyc` never imported by the governor",
+          "remaining": "S1a"
+        },
+        {
+          "text": "agent global install denied (OM1-08)",
+          "test": [
+            "core/tests/test_paths.py::PathResolveTest"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 6",
+            "words": "`test_paths.py::PathResolveTest` — out-of-root, `..`, absolute escape, `state`/`custody`/`gov` for the agent (`gov_only`), installs (`global_install`/`agent_install`), the governor allowed, env overrides ignored; every one is a `paths.resolve` refusal, so removing any root rule turns its test red",
+            "test_hash": [
+              "6dbf836980ef0f0bdac90b3cc820d4f14a0590092b24177868f77043f1814f5d"
+            ]
+          }
+        },
+        {
+          "text": "R24: a process tries to write a control file (works), a locked file (refused) and a locked file that also carries OWNER RIGHTS full control (refused)",
+          "remaining": "S1a"
+        },
+        {
+          "text": "the report states what happened each time",
+          "test": [
+            "core/tests/test_paths.py::DirectWriteProbeTest.test_every_root_recorded"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 7",
+            "words": "`test_paths.py::DirectWriteProbeTest::test_every_root_recorded` — `_WRITE_ROOT_KEYS` includes `gov` and every key must come back with `write_attempted` true, an outcome in (possible, refused, unknown) and a method; `paths.probe_roots` walks `_PROBED = _ENSURED` (which holds `gov`) and `probe_write` ",
+            "test_hash": [
+              "6dbf836980ef0f0bdac90b3cc820d4f14a0590092b24177868f77043f1814f5d"
+            ]
+          }
+        },
+        {
+          "text": "the same three tries are repeated on the real release files when the governor is installed (S7a, carried by S11f), and that run decides",
+          "remaining": "S7a"
+        },
+        {
+          "text": "a governor write over a class quota refused at write",
+          "test": [
+            "packages/arguspilot/tests/test_wire_rules.py::WriteCap.test_a_backup_over_its_class_cap_is_refused_and_pages",
+            "core/tests/test_quota.py::GovernorWriteTest"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 26",
+            "words": "the same node as row 7: `test_wire_rules.py:18` ticks with `custody_total = 1` and asserts the backup is refused, the class named and nothing written; `gov/tick.py:856` asks `quota.require_write` before `backups.hour`. `core/tests/test_quota.py::GovernorWriteTest` carries the class-cap rules themsel",
+            "test_hash": [
+              "f1bfcd6fecc230854b4d745091b04cd42370c65aacd5fd2f0ddbd5f0d60a4cd7",
+              "ca5dc7c2ac233a3713ebc3b651b731c2b83166d0e9282e2aa7bfee634183ee61"
+            ]
+          },
+          "note": "the S1b quota leg of STO-1"
+        },
+        {
+          "text": "injected free space below the 50 GB floor pauses dispatch in one tick",
+          "test": [
+            "packages/arguspilot/tests/test_gov_caps.py::Pause",
+            "packages/arguspilot/tests/test_gov_accept.py::Guards.test_the_pause_guard",
+            "packages/arguspilot/tests/test_gov_join.py::K4CapAfterStart"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 27",
+            "words": "`test_gov_caps.py:39 Pause` is the decision object (`caps.pause`: floor, class quota, no reading), but the row's claim \"the dispatch is paused, not only the decision object\" is carried by `test_gov_accept.py:426 Guards::test_the_pause_guard` — the dispatch stage over an over-floor reading answers `s",
+            "test_hash": [
+              "148ec80b8652a799b816b2a468f44c69bab365383d0461ff404fdae32ccad9ce",
+              "39c77be678648cbd5cdb7945130a5d9cf053131ed7aa8ef3e36a2115937f79ce",
+              "89c6d64ea69d3f5e510f06b717608999a1954f4e57207b685fab67a60b398198"
+            ]
+          },
+          "note": "the dispatch is paused, not only the decision object"
+        }
       ]
     },
     "STO-2": {
-      "step": "S2, S7a, S10",
-      "status": "pending"
+      "step": "S2, S10",
+      "status": "built",
+      "source": "plan 5.1 rows Sprint 2026-12 (R23) and SoT I4; 5 rows 55 and 61",
+      "rows": [
+        "Sprint 2026-12 (R23) / STO-2",
+        "SoT I4 / STO-2",
+        "61",
+        "55"
+      ],
+      "parts": [
+        {
+          "text": "two runs started at once: one gets the lease, one is refused",
+          "test": [
+            "packages/arguspilot/tests/test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 43",
+            "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
+            "test_hash": [
+              "06145c8b722329e7351e9ab010c4825d06b0669d93a862f5a0c0493295d421ad"
+            ]
+          }
+        },
+        {
+          "text": "an expired lease with a living or unreadable child is held and with none is reclaimed",
+          "remaining": "S2"
+        },
+        {
+          "text": "S10: the same through the shipped launcher, and a delegate's targeted run is refused while a full run holds the lease",
+          "test": [
+            "packages/arguspilot/tests/test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher",
+            "packages/arguspilot/tests/test_run_lease.py::Launcher.test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 43",
+            "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
+            "test_hash": [
+              "06145c8b722329e7351e9ab010c4825d06b0669d93a862f5a0c0493295d421ad",
+              "06145c8b722329e7351e9ab010c4825d06b0669d93a862f5a0c0493295d421ad"
+            ]
+          }
+        },
+        {
+          "text": "R24: a process that got the number of a dead one does not hold the lease",
+          "test": [
+            "packages/arguspilot/tests/test_run_lease.py::Record.test_a_reused_number_does_not_hold_the_lease"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 43",
+            "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
+            "test_hash": [
+              "06145c8b722329e7351e9ab010c4825d06b0669d93a862f5a0c0493295d421ad"
+            ]
+          }
+        },
+        {
+          "text": "a lease past its end time pages",
+          "test": [
+            "packages/arguspilot/tests/test_run_lease.py::Overdue.test_a_lease_past_its_end_yields_a_page_row"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 43",
+            "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
+            "test_hash": [
+              "06145c8b722329e7351e9ab010c4825d06b0669d93a862f5a0c0493295d421ad"
+            ]
+          }
+        },
+        {
+          "text": "second remote-write lease refused",
+          "test": [
+            "packages/arguspilot/tests/test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 43",
+            "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
+            "test_hash": [
+              "06145c8b722329e7351e9ab010c4825d06b0669d93a862f5a0c0493295d421ad"
+            ]
+          }
+        },
+        {
+          "text": "second lease refused",
+          "test": [
+            "packages/arguspilot/tests/test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 43",
+            "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
+            "test_hash": [
+              "06145c8b722329e7351e9ab010c4825d06b0669d93a862f5a0c0493295d421ad"
+            ]
+          }
+        },
+        {
+          "text": "leftover worktree fails close",
+          "test": [
+            "packages/arguspilot/tests/test_gov_dispatch.py::Complete.test_a_leftover_worktree_fails_close",
+            "packages/arguspilot/tests/test_gov_caps.py::Writer.test_a_second_holder_is_refused"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 31",
+            "words": "`test_gov_dispatch.py:72 Complete::test_a_leftover_worktree_fails_close` takes a real `worktree` lease, asserts `dispatch.complete_lane` answers `complete == False` with `LEASE_HELD`, then releases and asserts completion; `test_gov_caps.py:127 Writer::test_a_second_holder_is_refused` asserts one rem",
+            "test_hash": [
+              "83e9008c593442b07c20bdc02bd1e028b8c8fa67271132b12479575564ce745c",
+              "148ec80b8652a799b816b2a468f44c69bab365383d0461ff404fdae32ccad9ce"
+            ]
+          },
+          "note": "the class is Complete in test_gov_dispatch (the earlier citation named a Close class the lease store does not hold)"
+        }
+      ]
     },
     "STO-3": {
       "step": "S1a",
@@ -465,42 +2528,99 @@
       "parts": [
         {
           "text": "agent delete and overwrite in custody denied through the state service",
-          "remaining": "S2"
+          "remaining": "S1a"
         },
         {
-          "text": "the direct file write probed and recorded",
-          "test": "core/tests/test_paths.py::DirectWriteProbeTest"
+          "text": "the direct file write probed and recorded (R20, 3.1) (R9: overwrite added)",
+          "test": [
+            "core/tests/test_paths.py::DirectWriteProbeTest.test_every_root_recorded"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 8",
+            "words": "the same class: the direct write per root, the global roots access-checked and never written, every probe file removed; the text (\"a direct file write is attempted per root and recorded\") is exactly `probe_roots`'/`probe_write`'s behaviour, and the cleanup half is `test_every_probe_cleans_its_file`",
+            "test_hash": [
+              "6dbf836980ef0f0bdac90b3cc820d4f14a0590092b24177868f77043f1814f5d"
+            ]
+          }
         },
         {
           "text": "governor deletion without a manifest diff refused",
-          "remaining": "S2"
+          "remaining": "S1a"
         }
       ]
     },
     "STO-4": {
-      "step": "S1b, S2, S9",
+      "step": "S1b",
       "status": "built",
-      "source": "plan 5 rows 34 and 35 and 5.1 row Neon 2026-12 (R24)",
+      "source": "plan 5 row 34 and 5.1 row Neon 2026-12 (R24)",
       "rows": [
         "34",
-        "35",
         "Neon 2026-12 (R24) / AUT-1, AUT-7, STO-4"
       ],
       "parts": [
         {
           "text": "synthetic key in host transcript -> incident, custody blocked",
-          "test": "core/tests/test_incidents.py::IncidentLifecycleTest"
+          "test": [
+            "core/tests/test_incidents.py::FalsePatternTest.test_a_ticket_key_opens_no_incident",
+            "core/tests/test_incidents.py::IncidentLifecycleTest.test_a_sibling_lane_is_not_blocked"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 13",
+            "words": "`test_incidents.py::FalsePatternTest.test_a_ticket_key_opens_no_incident` (a ticket key, a sha256 and a uuid open none) and `::IncidentLifecycleTest.test_a_sibling_lane_is_not_blocked` (the tainted lane is blocked, `s1/scanner` is not); the pattern set and the lane filter are the only gates in `scan",
+            "test_hash": [
+              "084f2d71c1b81f712739404073cb0da8a8476ebf66a6f296a5b6e798812dfa01",
+              "084f2d71c1b81f712739404073cb0da8a8476ebf66a6f296a5b6e798812dfa01"
+            ]
+          }
         },
         {
-          "text": "incident and lane block stay until you close the incident with a record",
-          "test": "core/tests/test_incidents.py::IncidentLifecycleTest.test_still_blocked_until_the_owner_record"
+          "text": "synthetic key in host transcript -> incident, custody blocked",
+          "test": [
+            "packages/arguspilot/tests/test_gov_incident_scan.py::Scan.test_a_synthetic_key_opens_one_incident_and_blocks_the_lane",
+            "packages/arguspilot/tests/test_gov_incident_scan.py::Clean.test_a_clean_transcript_is_reported_clean_and_blocks_no_lane"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 29",
+            "words": "`test_gov_incident_scan.py:77 Scan` writes a synthetic key into a session's log, ticks, and asserts the tick's close reports `scan.state == \"incident\"`, the scanned file is the custody copy, exactly one incident row for the lane, the lane blocked by `outbound_gate.lane_refusal` with the incident id,",
+            "test_hash": [
+              "cc2c2c1e92633a8ad9cc8bb83f767916ec3483f4af9af70db95a5e20a336fda0",
+              "cc2c2c1e92633a8ad9cc8bb83f767916ec3483f4af9af70db95a5e20a336fda0"
+            ]
+          },
+          "note": "the same clause through the tick: the close scans the custody copy it took over"
+        },
+        {
+          "text": "R11: incident and lane block stay until you close the incident with a record",
+          "test": [
+            "core/tests/test_incidents.py::IncidentLifecycleTest.test_still_blocked_until_the_owner_record"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 9",
+            "words": "`test_incidents.py::IncidentLifecycleTest.test_still_blocked_until_the_owner_record` — `incidents.close` raises `OwnerOnly` for agent and governor and `RecordRequired` for an owner close with no record, and `lane_blocked` is still true after each; `close` (`incidents.py:728-739`) is the only place t",
+            "test_hash": [
+              "084f2d71c1b81f712739404073cb0da8a8476ebf66a6f296a5b6e798812dfa01"
+            ]
+          }
         },
         {
           "text": "a ticket key in a log opens no incident, a seeded key blocks its lane and no other",
           "test": [
             "core/tests/test_incidents.py::FalsePatternTest.test_a_ticket_key_opens_no_incident",
             "core/tests/test_incidents.py::IncidentLifecycleTest.test_a_sibling_lane_is_not_blocked"
-          ]
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 13",
+            "words": "`test_incidents.py::FalsePatternTest.test_a_ticket_key_opens_no_incident` (a ticket key, a sha256 and a uuid open none) and `::IncidentLifecycleTest.test_a_sibling_lane_is_not_blocked` (the tainted lane is blocked, `s1/scanner` is not); the pattern set and the lane filter are the only gates in `scan",
+            "test_hash": [
+              "084f2d71c1b81f712739404073cb0da8a8476ebf66a6f296a5b6e798812dfa01",
+              "084f2d71c1b81f712739404073cb0da8a8476ebf66a6f296a5b6e798812dfa01"
+            ]
+          }
         }
       ]
     },
@@ -510,31 +2630,49 @@
       "of": "STO-1"
     },
     "STO-6": {
-      "step": "S1a, S1b, S2, S-PLN",
+      "step": "S1b, S0, S-PLN, S7a",
       "status": "built",
-      "source": "plan 5 row 35 and 5.1 row SoT I14, Q3",
+      "source": "plan 5 row 35",
+      "rows": [
+        "35"
+      ],
       "parts": [
         {
-          "text": "an outbound write blocked under a fixture `data_policy` that fails closed",
-          "test": "core/tests/test_data_policy.py::PolicyPairTest.test_fail_closed_policy_blocks"
+          "text": "outbound write blocked where the project's `data_policy` says so",
+          "test": [
+            "core/tests/test_data_policy.py::PolicyPairTest.test_fail_closed_policy_blocks"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 10",
+            "words": "`test_data_policy.py::PolicyPairTest.test_fail_closed_policy_blocks` — a synthetic key under `fail_closed:true` is `allowed False` with `secret_hit`, and `require_allowed` raises; `require_allowed` is the call `outbound_gate.py:664` makes, and the key is assembled at run time, so no literal is typed",
+            "test_hash": [
+              "e9bf8a23bc35cdc5ee58a5c53b4ab94b2e457aa4388d31691e15e25f076d9f6c"
+            ]
+          }
         },
         {
-          "text": "passed under one that permits it",
-          "test": "core/tests/test_data_policy.py::PolicyPairTest.test_permitting_policy_passes_the_clean_twin"
+          "text": "the same write passes under a fixture policy that permits it (clean twin)",
+          "test": [
+            "core/tests/test_data_policy.py::PolicyPairTest.test_permitting_policy_passes_the_clean_twin"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 11",
+            "words": "the same class, `test_permitting_policy_passes_the_clean_twin` — the same key under `fail_closed:false` is `allowed True` with \"permits\" and the reason never carries the key; the pair is what makes a constant answer fail",
+            "test_hash": [
+              "e9bf8a23bc35cdc5ee58a5c53b4ab94b2e457aa4388d31691e15e25f076d9f6c"
+            ]
+          }
         },
         {
-          "text": "each outbound write calls STO-6",
-          "remaining": "S2"
+          "text": "config naming an unwired scan refused",
+          "remaining": "S-PLN"
         },
         {
           "text": "in-repo fixtures carry no tool output",
           "remaining": "S1b"
         }
-      ],
-      "rows": [
-        "35",
-        "SoT I14, Q3 / STO-6",
-        "step:S2"
       ]
     },
     "STO-7": {
@@ -560,7 +2698,57 @@
     },
     "TRK-1": {
       "step": "S-PLN",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5.1 row R043",
+      "rows": [
+        "R043 / TRK-1"
+      ],
+      "parts": [
+        {
+          "text": "cycle refused",
+          "test": [
+            "core/tests/test_readiness.py::Board.test_a_cycle_blocks_members_and_hangers",
+            "core/tests/test_readiness.py::Board.test_a_hanger_names_the_cycle_it_hangs_on"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 48",
+            "words": "`test_readiness.py::Board.test_a_cycle_blocks_members_and_hangers` — the cycle's members are `blocked` with reason `cycle` and only the selected non-member is ready; `::test_a_hanger_names_the_cycle_it_hangs_on` asserts `A-1 -> A-2 -> A-1`; `::test_an_unreadable_blocker_blocks_its_dependent`, `Pagin",
+            "test_hash": [
+              "9d12be76fd2119e87bba1c8511849b922a1cc0adf1d89e79dfcc563bb61346ff",
+              "9d12be76fd2119e87bba1c8511849b922a1cc0adf1d89e79dfcc563bb61346ff"
+            ]
+          }
+        },
+        {
+          "text": "403/404 blocked",
+          "test": [
+            "core/tests/test_readiness.py::Board.test_an_unreadable_blocker_blocks_its_dependent"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 48",
+            "words": "`test_readiness.py::Board.test_a_cycle_blocks_members_and_hangers` — the cycle's members are `blocked` with reason `cycle` and only the selected non-member is ready; `::test_a_hanger_names_the_cycle_it_hangs_on` asserts `A-1 -> A-2 -> A-1`; `::test_an_unreadable_blocker_blocks_its_dependent`, `Pagin",
+            "test_hash": [
+              "9d12be76fd2119e87bba1c8511849b922a1cc0adf1d89e79dfcc563bb61346ff"
+            ]
+          }
+        },
+        {
+          "text": "all pages read",
+          "test": [
+            "core/tests/test_readiness.py::Scan.test_every_page_is_read_and_two_reads_agree"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 48",
+            "words": "`test_readiness.py::Board.test_a_cycle_blocks_members_and_hangers` — the cycle's members are `blocked` with reason `cycle` and only the selected non-member is ready; `::test_a_hanger_names_the_cycle_it_hangs_on` asserts `A-1 -> A-2 -> A-1`; `::test_an_unreadable_blocker_blocks_its_dependent`, `Pagin",
+            "test_hash": [
+              "9d12be76fd2119e87bba1c8511849b922a1cc0adf1d89e79dfcc563bb61346ff"
+            ]
+          }
+        }
+      ]
     },
     "TRK-2": {
       "step": "S-PLN, S5",
@@ -582,7 +2770,28 @@
     },
     "E2E-1": {
       "step": "S-E2Ea, S-E2Eb",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5.1 row R095, R099, SoT D11(2), (3), (5)",
+      "rows": [
+        "R095, R099, SoT D11(2), (3), (5) / E2E-1"
+      ],
+      "parts": [
+        {
+          "text": "S-E2Ea and S-E2Eb rows (R16: fixture mission; the live legs are deferred to the first live sprint, 3.8)",
+          "test": [
+            "packages/arguspilot/tests/test_mission_e2e.py"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 32",
+            "words": "`test_mission_e2e.py` — all 14 `GREEN_TODAY` states `ok` with `owed_by is None` twice per host variant from empty folders; `test_each_seeded_fault_is_red_for_its_own_reason` maps each fault to its state and code; `test_an_empty_profile_refuses_every_dispatch` requires `code == \"check_refused\"` on ev",
+            "test_hash": [
+              "1df7e7ffb68ba4dc214cbfe1fdc7339519888ca86c737bb9ca061c55cfd9edb1"
+            ]
+          },
+          "note": "the fixture mission's states and its seeded faults; the mission's live legs are the deferral the cell names"
+        }
+      ]
     },
     "per-id table": {
       "step": "S11-inc, S11f",
@@ -603,12 +2812,40 @@
       ]
     },
     "PLN-2": {
-      "step": "S-PLN",
-      "status": "pending"
+      "step": "S-PLN, S-E2Eb",
+      "status": "built",
+      "source": "plan 5.1 row R002/R003, R051, R019, R052, R053, R066/R067, O-§6",
+      "rows": [
+        "R002/R003, R051, R019, R052, R053, R066/R067, O-§6 / PLN-1..5"
+      ],
+      "parts": [
+        {
+          "text": "rows in S-PLN",
+          "remaining": "S-PLN"
+        },
+        {
+          "text": "generated plan challenged and sent back once in S-E2Eb, on recorded council outputs (R17",
+          "remaining": "S-E2Eb"
+        }
+      ]
     },
     "PLN-4": {
-      "step": "S-PLN",
-      "status": "pending"
+      "step": "S-PLN, S-E2Eb",
+      "status": "built",
+      "source": "plan 5.1 row R002/R003, R051, R019, R052, R053, R066/R067, O-§6",
+      "rows": [
+        "R002/R003, R051, R019, R052, R053, R066/R067, O-§6 / PLN-1..5"
+      ],
+      "parts": [
+        {
+          "text": "rows in S-PLN",
+          "remaining": "S-PLN"
+        },
+        {
+          "text": "generated plan challenged and sent back once in S-E2Eb, on recorded council outputs (R17",
+          "remaining": "S-E2Eb"
+        }
+      ]
     },
     "PLN-5": {
       "step": "S-PLN",

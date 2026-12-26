@@ -727,15 +727,20 @@ def _part_state(part, at_id: str, index: int, root: Path,
         return SHOWN_NAMED
     review = str(checked_by.get("review") or "")
     words = str(checked_by.get("words") or "").strip()
-    if not (review.startswith("http") or re.fullmatch(r"R-\d+|#?\d+", review)):
-        notes.append("%s part %d: the review is neither a URL nor an id -- named, "
-                     "not checked" % (at_id, index))
+    row = str(checked_by.get("row") or "").strip()
+    findings = _review_file(reviews, review)
+    if findings is None and not review.startswith("http"):
+        notes.append("%s part %d: the review %r names no review file beside the "
+                     "registry -- named, not checked" % (at_id, index, review))
+        return SHOWN_NAMED
+    if not row:
+        notes.append("%s part %d: the review's row is absent -- named, not checked"
+                     % (at_id, index))
         return SHOWN_NAMED
     if not words:
         notes.append("%s part %d: the review's own words are absent -- named, not "
                      "checked" % (at_id, index))
         return SHOWN_NAMED
-    findings = _review_file(reviews, review)
     part_id = "%s#%d" % (at_id, index)
     held = findings.read_text(encoding="utf-8", errors="replace") \
         if findings is not None else ""
