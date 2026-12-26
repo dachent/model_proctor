@@ -144,9 +144,10 @@
     "AUT-1": {
       "step": "S2, S6",
       "status": "built",
-      "source": "plan 5 row 1",
+      "source": "plan 5 row 1 and 5 row OM1-05, 12",
       "rows": [
-        "1"
+        "1",
+        "OM1-05, 12"
       ],
       "parts": [
         {
@@ -180,20 +181,162 @@
               "b8e946c34ac96cdafed7b2f18f8a3cc668f6d65405e4b0c0620427cb2a304217"
             ]
           }
+        },
+        {
+          "text": "hold without release predicate refused",
+          "remaining": "S2"
+        },
+        {
+          "text": "met predicates release in one tick",
+          "test": [
+            "packages/arguspilot/tests/test_gov_at_receipts.py::Green.test_a_green_landed_head_is_one_receipt_and_the_hold_releases",
+            "packages/arguspilot/tests/test_gov_at_receipts.py::Red.test_a_red_landed_head_writes_a_failed_row_and_the_hold_stays",
+            "packages/arguspilot/tests/test_gov_holds.py::Release.test_one_tick_releases_and_lead_work_still_runs"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 1",
+            "words": "`test_gov_at_receipts.py:211 Green` runs `governor.run_tick()` and asserts one issued receipt with its tree, `issued_by`, `assignment_id`, the `base` event and the hold released **in the same tick**; `:370 Red` lands a red tree and asserts `hold_eval.at_green` false and the hold still active next ti",
+            "test_hash": [
+              "81df8f041975e48245909aabb3c29b3e642baacc27a312aa418480dcc400e8b2",
+              "81df8f041975e48245909aabb3c29b3e642baacc27a312aa418480dcc400e8b2",
+              "033153b82ebbe76043311f2dff61e4ed5ec75c60e6c099b5c81f560f5e6b24aa"
+            ]
+          },
+          "note": "the at_receipts pair runs the tick and releases in the same tick; the holds node calls hold_eval.evaluate directly, so the through-the-tick claim rests on the first two (the reader's own correction)"
+        },
+        {
+          "text": "non-gated lead-owned work dispatched during a hold",
+          "remaining": "S7a"
         }
       ]
     },
     "AUT-2": {
       "step": "S2, S6",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 18 and 5.1 row R070",
+      "rows": [
+        "18",
+        "R070 / AUT-2"
+      ],
+      "parts": [
+        {
+          "text": "R1 alarm; non-owner ruling rejected",
+          "test": [
+            "packages/arguspilot/tests/test_ops_b_owner_channel.py::OwnerChannel.test_2_a_go_after_the_placing_line_releases_it",
+            "packages/arguspilot/tests/test_ops_b_owner_channel.py::OwnerChannel.test_5_a_strangers_go_is_relayed_and_releases_nothing",
+            "packages/arguspilot/tests/test_ops_b_owner_channel.py::OwnerChannel.test_11_a_shared_account_takes_nothing_and_writes_one_answer"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 2",
+            "words": "`test_ops_b_owner_channel.py:129` (GO after the placing line) and `:158` (a stranger's GO relayed, nothing released) both go through `self.tick(governor)`; the first asserts the hold released with a `jira:comment:` source, the second a relayed event and the hold still held. `gov/owner_channel.py:750",
+            "test_hash": [
+              "b3dc0128292cd5ef6475f6b459819e843a8887e416e7d09949ef0774eafc378e",
+              "b3dc0128292cd5ef6475f6b459819e843a8887e416e7d09949ef0774eafc378e",
+              "b3dc0128292cd5ef6475f6b459819e843a8887e416e7d09949ef0774eafc378e"
+            ]
+          }
+        },
+        {
+          "text": "R20: a scope changed after the G0 manifest is not approved",
+          "test": [
+            "packages/arguspilot/tests/test_gov_scope_gate.py::ScopeText.test_a_scope_document_that_moved_stops_the_start_naming_it",
+            "packages/arguspilot/tests/test_gov_scope_gate.py::ScopeText.test_the_scope_text_the_pin_approved_lets_the_item_start"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 15",
+            "words": "`test_gov_scope_gate.py:245` (the pinned text lets the item start), `:253` (a document that moved stops it with `SCOPE_CHANGED`, the scope id as subject, one page), `:279` (a target of another repository is not judged by the pin) — all through `self.tick(governor)`. `gov/scope_gate.py:161-180` reads",
+            "test_hash": [
+              "68c5284f83048180d1ac95c7d3fa0b571039ea7812aa5a4a62bff374194af626",
+              "68c5284f83048180d1ac95c7d3fa0b571039ea7812aa5a4a62bff374194af626"
+            ]
+          },
+          "note": "the S6 leg of the same clause"
+        },
+        {
+          "text": "and a transcript line or governor prompt creates no approval",
+          "remaining": "S2"
+        },
+        {
+          "text": "instruction-shaped ticket text never becomes a directive row",
+          "remaining": "S2"
+        }
+      ]
     },
     "AUT-3": {
-      "step": "S6",
-      "status": "pending"
+      "step": "S6, S5",
+      "status": "built",
+      "source": "plan 5 rows 33 and 53",
+      "rows": [
+        "33",
+        "53"
+      ],
+      "parts": [
+        {
+          "text": "dispatch refused until ruling written back",
+          "test": [
+            "packages/arguspilot/tests/test_gov_scope_gate.py::Directive.test_a_directive_not_written_back_stops_the_start_and_pages_once"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 16",
+            "words": "`test_gov_scope_gate.py:173 Directive` (a directive not written back stops the start with `DIRECTIVE_UNWRITTEN`, one page, and its twin starts after `mark_directive_written_back`), `:199/:211 Go` (`GO_UNTRACKED` for a word in the ticket's text; a register-backed, written-back Go starts), `:228 Hold`",
+            "test_hash": [
+              "68c5284f83048180d1ac95c7d3fa0b571039ea7812aa5a4a62bff374194af626"
+            ]
+          }
+        },
+        {
+          "text": "P6-29 untracked \"Go\" flagged",
+          "test": [
+            "packages/arguspilot/tests/test_gov_scope_gate.py::Go.test_a_go_on_an_unruled_ticket_with_no_register_row_stops_the_start",
+            "packages/arguspilot/tests/test_gov_scope_gate.py::Go.test_a_go_the_register_backs_lets_the_item_start",
+            "packages/arguspilot/tests/test_gov_scope_gate.py::Hold.test_a_do_not_start_line_on_an_unruled_ticket_stops_the_start"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 16",
+            "words": "`test_gov_scope_gate.py:173 Directive` (a directive not written back stops the start with `DIRECTIVE_UNWRITTEN`, one page, and its twin starts after `mark_directive_written_back`), `:199/:211 Go` (`GO_UNTRACKED` for a word in the ticket's text; a register-backed, written-back Go starts), `:228 Hold`",
+            "test_hash": [
+              "68c5284f83048180d1ac95c7d3fa0b571039ea7812aa5a4a62bff374194af626",
+              "68c5284f83048180d1ac95c7d3fa0b571039ea7812aa5a4a62bff374194af626",
+              "68c5284f83048180d1ac95c7d3fa0b571039ea7812aa5a4a62bff374194af626"
+            ]
+          }
+        }
+      ]
     },
     "AUT-4": {
       "step": "S6",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 24",
+      "rows": [
+        "24"
+      ],
+      "parts": [
+        {
+          "text": "R3 alarm before 19:49",
+          "remaining": "S6"
+        },
+        {
+          "text": "R11: an item outside the ruled scope is not dispatched (addition)",
+          "test": [
+            "packages/arguspilot/tests/test_bar_b.py::Scope.test_a_path_outside_the_ruled_scope_is_not_approved",
+            "packages/arguspilot/tests/test_bar_b.py::Scope.test_a_path_inside_the_ruled_scope_is_approved"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 17",
+            "words": "`test_bar_b.py:588` (a path outside the ticket's ruled scope → `scope_outside`, not approved, no write), `:597` (a path inside → approved, `scope[\"ticket\"]` named), `:606` (no ruling → not judged), through `self.tick_scope()` i.e. the hook the tick builds; `gov/bar_hook.py:519` calls `closure_scope.",
+            "test_hash": [
+              "12ec7ae748a651687968984399477bce47af82556f4be672de00b3f57540c726",
+              "12ec7ae748a651687968984399477bce47af82556f4be672de00b3f57540c726"
+            ]
+          }
+        }
+      ]
     },
     "AUT-5": {
       "step": "S0, S9",
@@ -341,7 +484,72 @@
     },
     "CFG-2": {
       "step": "S-PLN, S5, S-E2Eb",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5.1 row Owner 2026-12-05",
+      "rows": [
+        "Owner 2026-12-05 / CFG-2"
+      ],
+      "parts": [
+        {
+          "text": "R21: preflight and dispatch run together (S-E2Eb)",
+          "remaining": "S-E2Eb"
+        },
+        {
+          "text": "the governor's verdict is shown necessary against the approval rule as the repo has it, no count assumed (S5)",
+          "test": [
+            "packages/arguspilot/tests/test_bar_b.py::Override.test_the_outcome_row_names_the_override_and_its_account",
+            "packages/arguspilot/tests/test_bar_b.py::Override.test_the_shipped_check_verb_prints_it"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 11",
+            "words": "`test_bar_b.py:379 Override`: the first and third tick (`self.tick(host)`) and assert `necessity == \"owner_override\"` with `override == [\"owner-acct\"]` and `\"governor_required\"` with `[]`; the second runs the shipped `cli.main([\"check\", \"--scene\", …])` and reads the same fields from its JSON. `bar/b",
+            "test_hash": [
+              "12ec7ae748a651687968984399477bce47af82556f4be672de00b3f57540c726",
+              "12ec7ae748a651687968984399477bce47af82556f4be672de00b3f57540c726"
+            ]
+          }
+        },
+        {
+          "text": "a mandatory setting that is absent, stated as not wanted, unreadable or drifted refuses dispatch with the setting named",
+          "test": [
+            "packages/arguspilot/tests/test_gov_settings_gate.py::Reading.test_an_unreadable_mandatory_setting_refuses_the_dispatch",
+            "packages/arguspilot/tests/test_gov_settings_gate.py::Twin.test_a_readable_project_starts_the_lane"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 10",
+            "words": "`test_gov_settings_gate.py` is tick-driven: `Reading::test_an_unreadable_mandatory_setting_refuses_the_dispatch` makes `read_settings(\"main\")` refuse and asserts `started == []`, `settings.state == \"refused\"` with the ref and the setting named, and the target's refusal carrying that code; `::test_a_",
+            "test_hash": [
+              "4fb01923c21342853aa95324443ec1712bacb6d3eb9cc205214f1ce534f80c2e",
+              "4fb01923c21342853aa95324443ec1712bacb6d3eb9cc205214f1ce534f80c2e"
+            ]
+          }
+        },
+        {
+          "text": "a mandatory setting that is absent, stated as not wanted, unreadable or drifted refuses dispatch with the setting named",
+          "test": [
+            "packages/arguspilot/tests/test_gov_settings_gate.py::Reading.test_a_reading_about_the_tracker_refuses_too"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 21",
+            "words": "the same seam as row 10: `test_gov_settings_gate.py` ticks a governor whose `main` reading is unreadable and asserts the target is undispatched with the setting, reason and ref named plus the page; `gov/dispatch.py:1110` is the `wiring.settings_gate` call. The row's own words (\"the dispatch seam thi",
+            "test_hash": [
+              "4fb01923c21342853aa95324443ec1712bacb6d3eb9cc205214f1ce534f80c2e"
+            ]
+          },
+          "note": "the S-PLN leg of the same seam"
+        },
+        {
+          "text": "an optional setting stated as not wanted is reported with its observed state, not as enforced, and the project runs",
+          "remaining": "S-PLN"
+        },
+        {
+          "text": "R22: an outcome that cannot be shown is UNKNOWN and refuses dispatch",
+          "remaining": "S-PLN"
+        }
+      ]
     },
     "CLO-1": {
       "step": "S-IMP, S6",
@@ -655,7 +863,22 @@
         },
         {
           "text": "one reviewer-written violation on the merge, Done, publish and custody controls",
-          "remaining": "S4"
+          "test": [
+            "core/tests/test_reviewed_violation.py::Check",
+            "core/tests/test_reviewed_violation.py::Records",
+            "core/tests/test_reviewed_violation.py::Cli"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 8",
+            "words": "`core/reviewed_violation.py` and `core/tests/test_reviewed_violation.py` exist; the test drives the module's own check function (what `--check` runs) over temp folders — a covered control with no record is refused (`:87`), a whole-family row covers its controls (`:111`), a reviewer-less or wrong-see",
+            "test_hash": [
+              "f332518206526e12a9cf8e6815e204fb1a8dc7a9d69c83f345d0e9af587a6a50",
+              "f332518206526e12a9cf8e6815e204fb1a8dc7a9d69c83f345d0e9af587a6a50",
+              "f332518206526e12a9cf8e6815e204fb1a8dc7a9d69c83f345d0e9af587a6a50"
+            ]
+          },
+          "note": "CI runs core/reviewed_violation.py --check over docs/controls/reviewed/"
         },
         {
           "text": "P7-41 test-only module refused as unwired",
@@ -818,8 +1041,54 @@
       "status": "pending"
     },
     "CTL-7": {
-      "step": "S4, S9",
-      "status": "pending"
+      "step": "S4",
+      "status": "built",
+      "source": "plan 5 row 5 and 5 row OM1-19",
+      "rows": [
+        "5",
+        "OM1-19"
+      ],
+      "parts": [
+        {
+          "text": "conflicting active rules refuse start",
+          "test": [
+            "packages/arguspilot/tests/test_gov_standing.py::PerBase.test_two_bases_in_one_tick_one_starts_one_refuses"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 5",
+            "words": "`test_gov_standing.py:182 PerBase::test_two_bases_in_one_tick_one_starts_one_refuses` ticks one governor with two bases: the healthy target starts, the conflicting base is refused with `rules_conflict`, exactly one page, and the second tick pages no more. `gov/dispatch.py:1130` calls `standing_rules",
+            "test_hash": [
+              "5f1726d847fa297b941f1cb7f64ca98900cf48792133cefcf44b7b27be66aa26"
+            ]
+          }
+        },
+        {
+          "text": "rule outside root `AGENTS.md` -> CI red",
+          "remaining": "S4"
+        },
+        {
+          "text": "R11: a shipped default contradicting a keyed register rule -> CI red",
+          "remaining": "S4"
+        },
+        {
+          "text": "non-English turn halts output on that turn, counted as a model fault",
+          "test": [
+            "packages/arguspilot/tests/test_gov_standing.py::Languages.test_the_project_languages_are_the_turn_policy",
+            "packages/arguspilot/tests/test_wire_turn.py::TurnEnd.test_a_foreign_turn_halts"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 19",
+            "words": "the cited pair does not carry the red proof. `test_wire_turn.py:96` is tick-driven, but its fixture (`GovCase`/`gov_kit`) seeds **no** standing register, so `standing_rules.languages_of` returns the default `(\"en\",)` (`standing_rules.py:52`, `:483-490`) — identical to `render_turn`'s own default, so",
+            "test_hash": [
+              "5f1726d847fa297b941f1cb7f64ca98900cf48792133cefcf44b7b27be66aa26",
+              "932c1fa0a56e99044ec6ae2ba7b159a72b4e965ed78c2dca627f5103c6768f13"
+            ]
+          },
+          "note": "the second reader's correction: the earlier pair cannot go red for the wiring (the fixture seeds no register, so the default policy answers); the red node is Languages' own; this row waits for a fresh second reading"
+        }
+      ]
     },
     "CTL-8": {
       "step": "S4, S1a",
@@ -869,7 +1138,27 @@
     },
     "GOV-2": {
       "step": "S7a",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 48",
+      "rows": [
+        "48"
+      ],
+      "parts": [
+        {
+          "text": "\"done\" without artifact refused",
+          "test": [
+            "packages/arguspilot/tests/test_gov_liveness.py::Artifact.test_done_without_its_artifact_is_refused"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 9",
+            "words": "`test_gov_liveness.py:62 Artifact` drives the shipped `dispatch.ask_done` (`gov/dispatch.py:143`): with no branch, and with a branch but no PR, it is refused `ADAPTER_UNKNOWN`; with an open PR at the verified sha the ask opens with `pr == 1`. The read is `dispatch.complete_lane` (`:182-215`): `read_",
+            "test_hash": [
+              "c0c7f9a32e9b24733733ad6966fa0f6d284f1a82f6bf00d058b0d681e2040626"
+            ]
+          }
+        }
+      ]
     },
     "GOV-3": {
       "step": "S7a",
@@ -967,9 +1256,10 @@
     "GOV-6": {
       "step": "S2, S7a",
       "status": "built",
-      "source": "plan 5.1 row SoT D33",
+      "source": "plan 5.1 row SoT D33 and the S1b step row",
       "rows": [
-        "SoT D33 / GOV-6"
+        "SoT D33 / GOV-6",
+        "step:S1b"
       ],
       "parts": [
         {
@@ -1049,6 +1339,40 @@
             ]
           },
           "note": "the cap after a start: three starts, no fourth on the next tick"
+        },
+        {
+          "text": "injected free space below the 50 GB floor pauses dispatch in one tick",
+          "test": [
+            "core/tests/test_quota.py::TickTest",
+            "packages/arguspilot/tests/test_gov_caps.py::Pause"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 16",
+            "words": "`test_quota.py::TickTest` — `decide_tick` pauses at 49 GB with `disk_floor`/`floor == 50 GB`, pauses at exactly 50 GB, recovers at 51 GB, pauses an over-quota `wt` class with `class_quota`/`cap == 30 GB` and ends that class's lease; drop any term from `quota.decide_tick` and its own test fails, and ",
+            "test_hash": [
+              "ca5dc7c2ac233a3713ebc3b651b731c2b83166d0e9282e2aa7bfee634183ee61",
+              "148ec80b8652a799b816b2a468f44c69bab365383d0461ff404fdae32ccad9ce"
+            ]
+          },
+          "note": "the S1b leg of the floor; its own rows name the floor, not the cap"
+        },
+        {
+          "text": "a governor write over a class quota refused at write",
+          "test": [
+            "packages/arguspilot/tests/test_wire_rules.py::WriteCap.test_a_backup_over_its_class_cap_is_refused_and_pages",
+            "core/tests/test_quota.py::GovernorWriteTest"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 7",
+            "words": "`test_wire_rules.py:18 WriteCap::test_a_backup_over_its_class_cap_is_refused_and_pages` sets `quota.CLASS_CAPS[\"custody_total\"] = 1`, ticks, and asserts `report.backup[\"state\"] == \"refused\"`, the cap named, and no file in the backups folder; the twin (`:30`) asserts a backup under the cap is taken. ",
+            "test_hash": [
+              "f1bfcd6fecc230854b4d745091b04cd42370c65aacd5fd2f0ddbd5f0d60a4cd7",
+              "ca5dc7c2ac233a3713ebc3b651b731c2b83166d0e9282e2aa7bfee634183ee61"
+            ]
+          },
+          "note": "the node's name says \"and pages\"; the body asserts the refusal and the naming, and a page comes only from the overdue condition (the reader's overclaim)"
         }
       ]
     },
@@ -1298,12 +1622,80 @@
       ]
     },
     "MRG-1": {
-      "step": "V1, S0, S5",
-      "status": "pending"
+      "step": "V1, S0, S-IMP, S5",
+      "status": "built",
+      "source": "plan 5 row 7",
+      "rows": [
+        "7"
+      ],
+      "parts": [
+        {
+          "text": "refusal-test suite incl. pipeline edit, `[skip ci]`, forged status",
+          "test": [
+            "packages/arguspilot/tests/test_bar_b.py::Pipeline.test_a_pr_editing_the_required_pipeline_is_refused",
+            "packages/arguspilot/tests/test_bar_b.py::Merged.test_a_merge_at_another_head_pages_once"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 12",
+            "words": "`test_bar_b.py:153` and `:164` tick over a PR whose diff touches `scripts/scope_gate.sh` / `.github/workflows/ci.yml` and assert `pipeline_edit` in the codes, not approved, no writes; `Merged::test_a_merge_at_another_head_pages_once` (`:286`) ticks the hook twice and asserts one `merged_head_differs",
+            "test_hash": [
+              "12ec7ae748a651687968984399477bce47af82556f4be672de00b3f57540c726",
+              "12ec7ae748a651687968984399477bce47af82556f4be672de00b3f57540c726"
+            ]
+          }
+        },
+        {
+          "text": "harness repo seeded PR refused (S0)",
+          "remaining": "S0"
+        },
+        {
+          "text": "R14: red PR and green twin both with your approval, the governor's refusal reason asserted per test PR",
+          "remaining": "S5"
+        }
+      ]
     },
     "MRG-2": {
       "step": "S5",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 42",
+      "rows": [
+        "42"
+      ],
+      "parts": [
+        {
+          "text": "R9 (was ordering only): manifest derived from `ci.yml`",
+          "test": [
+            "packages/arguspilot/tests/test_bar_b.py::MissingJob.test_a_required_job_with_no_step_turns_the_check_red"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 13",
+            "words": "`test_bar_b.py:180 MissingJob` copies this repository's own `docs/ab/manifest.json`, `.bvh/prepush.json` and both workflow files into a temp tree, drops the \"Pinned check\" job, and drives the shipped `cli.main([\"prepush\", \"--root\", …, \"--paths\", …])`: exit 1 with `manifest_missing_job` naming `pinne",
+            "test_hash": [
+              "12ec7ae748a651687968984399477bce47af82556f4be672de00b3f57540c726"
+            ]
+          }
+        },
+        {
+          "text": "a CI job missing from the manifest turns the manifest check red",
+          "test": [
+            "packages/arguspilot/tests/test_bar_b.py::MissingJob.test_a_required_job_with_no_step_turns_the_check_red"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 13",
+            "words": "`test_bar_b.py:180 MissingJob` copies this repository's own `docs/ab/manifest.json`, `.bvh/prepush.json` and both workflow files into a temp tree, drops the \"Pinned check\" job, and drives the shipped `cli.main([\"prepush\", \"--root\", …, \"--paths\", …])`: exit 1 with `manifest_missing_job` naming `pinne",
+            "test_hash": [
+              "12ec7ae748a651687968984399477bce47af82556f4be672de00b3f57540c726"
+            ]
+          }
+        },
+        {
+          "text": "cheapest-first order kept",
+          "remaining": "S5"
+        }
+      ]
     },
     "MRG-3": {
       "step": "S2, S5",
@@ -1335,12 +1727,111 @@
       ]
     },
     "MRG-4": {
-      "step": "S-PLN, S5, S4",
-      "status": "pending"
+      "step": "S4, FS",
+      "status": "built",
+      "source": "plan 5 row 31 and 5.1 row Sprint 2026-12 (R24)",
+      "rows": [
+        "31",
+        "Sprint 2026-12 (R24) / CFG-2, MRG-4"
+      ],
+      "parts": [
+        {
+          "text": "unset hooksPath refused",
+          "test": [
+            "packages/arguspilot/tests/test_launch_gate.py::Hooks.test_an_unset_hooks_path_refuses_the_launch"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 6",
+            "words": "the mechanism is drift: `gov/bar_hook.py:177-179` (`drift()` → `Reader.tick`) is called inside `Hook.tick` (`:237`), and `gov/tick.py:781` builds that hook — so a governor tick reads settings on the interval, pages and revokes. `test_bar_drift.py:81 Schedule`, `:107 Retry`, `:152 Page`, `:195 Revoke",
+            "test_hash": [
+              "55bf28675dcc82dea722e22703a8b91748356e4eac1de5f3aea77fc100b59539"
+            ]
+          }
+        },
+        {
+          "text": "restriction drift pages",
+          "test": [
+            "packages/arguspilot/tests/test_bar_drift.py::Page",
+            "packages/arguspilot/tests/test_bar_drift.py::Revoke",
+            "packages/arguspilot/tests/test_gov_bar_real.py::RealInputs.test_our_approval_on_a_now_red_head_is_revoked"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 6",
+            "words": "the mechanism is drift: `gov/bar_hook.py:177-179` (`drift()` → `Reader.tick`) is called inside `Hook.tick` (`:237`), and `gov/tick.py:781` builds that hook — so a governor tick reads settings on the interval, pages and revokes. `test_bar_drift.py:81 Schedule`, `:107 Retry`, `:152 Page`, `:195 Revoke",
+            "test_hash": [
+              "6acc474a579b171b408b88dc841568f5c2e6097126846b227c3581b20b81b06b",
+              "6acc474a579b171b408b88dc841568f5c2e6097126846b227c3581b20b81b06b",
+              "fd7381fd35635634022a154201e9793f810bef67568218b165b79393241cf1fc"
+            ]
+          },
+          "note": "the revoke node goes through the hook; the drift nodes are module-level and pin the rules (the reader's own limit)"
+        },
+        {
+          "text": "a project whose only fault is on a configured `release/*` branch is refused with the branch named",
+          "remaining": "S5"
+        },
+        {
+          "text": "one failed read does not stop dispatch, and dispatch returns with the first good read after an outage",
+          "test": [
+            "core/tests/test_settings_preflight.py::Mandatory.test_one_failed_read_does_not_stop_dispatch"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 22",
+            "words": "`test_settings_preflight.py:302::Mandatory::test_one_failed_read_does_not_stop_dispatch` drives `settings_preflight.refuse_or_run` with one failing read and asserts `report.ok`, `tries[MAIN] == 2` and one wait — the retry rule itself; delete the retry and this is red. Limit: the governor's own call ",
+            "test_hash": [
+              "a4f59f66d486b7c1859de16dc3e44b8df438101248313f0432c14f8bf80b5b81"
+            ]
+          },
+          "note": "the retry shown is the preflight's; the governor's own call passes tries=1, wait=0 (the reader's limit)"
+        }
+      ]
     },
     "MRG-5": {
-      "step": "S0, V1, S5",
-      "status": "pending"
+      "step": "S0, V1, S5, S11-inc",
+      "status": "built",
+      "source": "plan 5.1 row Owner ruling C-U0251",
+      "rows": [
+        "Owner ruling C-U0251 (session C, 2026-11-27); owner 2026-12-03 (R13) / MRG-5, AB-1"
+      ],
+      "parts": [
+        {
+          "text": "agent-bot push to `main` and to `integration/*` refused by the platform",
+          "remaining": "S0"
+        },
+        {
+          "text": "step PR with red CI not merged",
+          "remaining": "S5"
+        },
+        {
+          "text": "admission PR without a sprint A/B verdict gets no governor check (R14: no waiver in place of the run)",
+          "test": [
+            "packages/arguspilot/tests/test_bar_b.py::Admission.test_no_verdict_gives_the_admission_no_check",
+            "packages/arguspilot/tests/test_bar_b.py::Admission.test_a_failed_verdict_gives_the_admission_no_check",
+            "packages/arguspilot/tests/test_bar_b.py::Admission.test_a_pass_on_the_head_s_tree_approves_the_admission"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 14",
+            "words": "`test_bar_b.py` `Admission` (`:314`) builds a PR into `main` and a complete A/B record, then ticks: no verdict → `verdict_missing`, FAIL → `verdict_failed`, PASS on the head's tree → approved with exactly one write, a head of another branch → `source_not_registered`. `gov/bar_hook.py:598-604` takes ",
+            "test_hash": [
+              "12ec7ae748a651687968984399477bce47af82556f4be672de00b3f57540c726",
+              "12ec7ae748a651687968984399477bce47af82556f4be672de00b3f57540c726",
+              "12ec7ae748a651687968984399477bce47af82556f4be672de00b3f57540c726"
+            ]
+          }
+        },
+        {
+          "text": "B run with an undeclared dropped test = FAIL",
+          "remaining": "S11-inc"
+        },
+        {
+          "text": "R14: the pinned check that runs is `main`'s, not the PR's (S0)",
+          "remaining": "S0"
+        }
+      ]
     },
     "OPS-1": {
       "step": "S9",
@@ -1516,7 +2007,20 @@
         },
         {
           "text": "lock mismatch refuses launch",
-          "remaining": "S1b"
+          "test": [
+            "packages/arguspilot/tests/test_launch_gate.py::Shipped",
+            "packages/arguspilot/tests/test_launch_gate.py::Refusal"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 25",
+            "words": "`test_launch_gate.py` runs the shipped `launch_gate.py` as a subprocess (`cli()` at `:48`, `subprocess.run` of the module) and asserts `preflight_refused` for a missing \"superpowers\" lock entry, for a second mismatch, and for a lock that cannot be read, with the clean twin exiting 0; `launch_gate.py",
+            "test_hash": [
+              "55bf28675dcc82dea722e22703a8b91748356e4eac1de5f3aea77fc100b59539",
+              "55bf28675dcc82dea722e22703a8b91748356e4eac1de5f3aea77fc100b59539"
+            ]
+          },
+          "note": "the module runs as a subprocess, the same way the launcher calls it"
         }
       ]
     },

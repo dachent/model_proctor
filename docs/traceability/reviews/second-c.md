@@ -1,6 +1,6 @@
 # Independent second reading: second-c
 
-One row per judgement of the first readers' NAMED rows: the id, the step, the reader's own words, and the registry part each placed test stands at. Written by the lane's script from the reader's table; anything of the machine it was read on is removed.
+One row per judgement: the id, the step, the reader's own words, and the registry part each placed test stands at. Written by the lane's script from the reader's table; anything of the machine it was read on is removed.
 
 ## CTL-3 S0, S5
 

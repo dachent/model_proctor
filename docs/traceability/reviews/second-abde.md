@@ -1,6 +1,6 @@
 # Independent second reading: second-abde
 
-One row per judgement of the first readers' NAMED rows: the id, the step, the reader's own words, and the registry part each placed test stands at. Written by the lane's script from the reader's table; anything of the machine it was read on is removed.
+One row per judgement: the id, the step, the reader's own words, and the registry part each placed test stands at. Written by the lane's script from the reader's table; anything of the machine it was read on is removed.
 
 ## CTL-8 S4, S1a
 
@@ -114,6 +114,7 @@ One row per judgement of the first readers' NAMED rows: the id, the step, the re
 - step: S1b
 - verdict: AGREE
 - words: `test_quota.py::TickTest` — `decide_tick` pauses at 49 GB with `disk_floor`/`floor == 50 GB`, pauses at exactly 50 GB, recovers at 51 GB, pauses an over-quota `wt` class with `class_quota`/`cap == 30 GB` and ends that class's lease; drop any term from `quota.decide_tick` and its own test fails, and `gov/caps.pause` → `dispatch.py:659` is the consumer
+- part: GOV-6#6
 
 ## GOV-6 S2
 
