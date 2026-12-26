@@ -82,12 +82,20 @@ class Drift(NamedTuple):
                 "next_at": self.next_at}
 
 
-def page_key(reason):
-    """The key a page condition is opened under: one per code, ref and detail."""
+def page_key(reason, episode=None):
+    """The key a page condition is opened under: one per code, ref and detail.
+
+    K1: an optional episode joins it. A drift that was cured and comes back is
+    another episode, so its key is new and the tracker's own look-up no longer
+    answers with the first page for ever; the first episode keeps the old key.
+    """
     import hashlib
     digest = hashlib.sha256(("%s|%s|%s" % (reason.code, reason.subject,
                                            reason.detail)).encode("utf-8"))
-    return "bvh:page:bar:%s:%s" % (reason.code, digest.hexdigest()[:16])
+    base = "bvh:page:bar:%s:%s" % (reason.code, digest.hexdigest()[:16])
+    if episode in (None, 1, "1"):
+        return base
+    return "%s:%s" % (base, episode)
 
 
 def _stamp(seconds):
@@ -138,7 +146,7 @@ class Reader:
     """
 
     def __init__(self, *, read, page=None, posted=None, expected=None,
-                 clock=None, sleep=None):
+                 clock=None, sleep=None, episode=None):
         if not callable(read):
             raise refusal.BarRefused("start", ifc.ARGUMENT_MISSING,
                                      "the reader needs a read function")
@@ -148,6 +156,9 @@ class Reader:
         self._expected = dict(expected or {})
         self._clock = clock or time.time
         self._sleep = sleep or time.sleep
+        #: `episode(code)` names the occurrence a page belongs to (K1); absent
+        #: keeps the old key for the first occurrence and no numbering at all.
+        self._episode = episode
         self.last_read = None
         self.next_at = 0.0
         self.failures = {}                 # ref -> (attempts, first_at, next_at)
@@ -226,7 +237,23 @@ class Reader:
         return reader
 
     # -- one call -----------------------------------------------------------
-    def tick(self, now=None, webhook=None, refs=(), revokes=(), expiring=()):
+    def tags(self, names, recorded):
+        """A tag no harness record made is one reason, paged once like a drift.
+
+        The harness makes the tags it needs (a release, an anchor); a tag it did
+        not record is someone's, and the bar names it rather than passing.
+        """
+        recorded = set(str(one) for one in (recorded or ()))
+        out = []
+        for name in names or ():
+            text = str(name).strip()
+            if text and text not in recorded:
+                out.append(refusal.make("tag_unrecorded", text,
+                                        "no harness record made this tag"))
+        return tuple(out)
+
+    def tick(self, now=None, webhook=None, refs=(), revokes=(), expiring=(),
+             tags=(), recorded_tags=()):
         """One call: the handed-in revokes, then a read when one is due."""
         now = self._clock() if now is None else float(now)
         refs = tuple(refs or ())
@@ -235,6 +262,9 @@ class Reader:
         reasons, pages, order, optional = [], [], [], []
         reads, limited = 0, 0
         forced = webhook is not None
+        tag_reasons = self.tags(tags, recorded_tags)
+        reasons.extend(tag_reasons)
+        order.extend(tag_reasons)
         if forced or self.due(now):
             for ref in refs:
                 settings, why, attempts, limited_here = self._read_ref(ref, now)
@@ -256,7 +286,8 @@ class Reader:
                 self.first_at = now
             self.elapsed = max(0.0, now - self.first_at)
         for one in order:
-            key = page_key(one)
+            key = page_key(one, self._episode(one.code) if self._episode is not None
+                           else None)
             if self._posted(key):
                 continue
             if self._page is not None:

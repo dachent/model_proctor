@@ -1,0 +1,71 @@
+{
+  "schema": "bvh.project-config/v1",
+  "project_id": "proj-mission-fixture",
+  "tracker": {
+    "kind": "fixture",
+    "url": "https://tracker.invalid",
+    "project": "DEMO",
+    "statuses": {
+      "workable": [
+        "To Do",
+        "CODING"
+      ],
+      "done": [
+        "Done",
+        "Won't Do"
+      ],
+      "held": [
+        "Blocked"
+      ]
+    }
+  },
+  "code": {
+    "host": "fixture-host",
+    "repo": "example/mission"
+  },
+  "selection": {
+    "keys": [
+      "DEMO-11",
+      "DEMO-12",
+      "DEMO-13",
+      "DEMO-14"
+    ]
+  },
+  "plan_home": {
+    "kind": "comment",
+    "allowed_authors": [
+      "owner-account-1"
+    ]
+  },
+  "verification": {
+    "trusted_commands": [
+      [
+        "python",
+        "-m",
+        "unittest"
+      ]
+    ],
+    "verify_timeout_s": 600,
+    "stagnation_threshold": 3,
+    "max_dispatches": 3
+  },
+  "settings": {
+    "release_refs": []
+  },
+  "policy": {},
+  "data_policy": {
+    "scan": "secret-engine/v1",
+    "fail_closed": true,
+    "publish": {
+      "surfaces": [
+        "plan",
+        "comment"
+      ],
+      "targets": []
+    }
+  },
+  "publish": {
+    "auto_publish_generated": true,
+    "credential_profile": "profile-owner-edit"
+  }
+}

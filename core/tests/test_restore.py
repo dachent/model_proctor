@@ -891,6 +891,8 @@ class Restore(_Helpers):
         self.assertTrue(before <= marker["restored_at"] <= after,
                         (marker, before, after))
         self.accept(at=None)
+        after = time.strftime("%Y-%m-%dT%H:%M:%S",
+                              time.gmtime(time.time() + 1))
         marker = resume.restore_state(self.conn)
         self.assertEqual(marker["state"], "accepted", marker)
         self.assertTrue(before <= marker["accepted_at"] <= after,

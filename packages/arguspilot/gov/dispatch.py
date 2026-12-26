@@ -51,6 +51,7 @@ import interfaces as ifc  # noqa: E402
 import pages as pages_module  # noqa: E402
 import reasons  # noqa: E402
 import targets as targets_module  # noqa: E402
+import wiring  # noqa: E402
 
 INTERFACE = "Dispatch"
 ENTITY_PREFLIGHT = "preflight"
@@ -330,13 +331,25 @@ def ask_after_close(governor, sid, at=None):
         if not acceptance:
             return {"state": "unknown",
                     "detail": "the ticket carries no acceptance text"}
+        # WIRE-A: the owner's land condition, judged before the ask is sent; the
+        # facts are the machine's and an unmet condition sends nothing
+        try:
+            land = wiring.closure_complete(governor, target.tracker_ticket,
+                                           at=at)
+        except Exception as exc:               # noqa: BLE001 - typed or unmet
+            code = getattr(exc, "code", None) or ifc.POLICY_REFUSED
+            return {"state": "refused", "code": code,
+                    "detail": "the land condition is not met, so the Done ask is "
+                              "not sent: %s" % (str(getattr(exc, "detail", "")
+                                                    or exc)[:300],),
+                    "ticket": target.tracker_ticket}
         ask = ask_done(governor.store(), conn, target.tracker_ticket,
                        code_host=governor.code_host, leases=governor.leases(),
                        repo=target.repo, base_ref=target.base_ref,
                        lane=target.lane, branch=branch, verified_sha=head,
                        acceptance=acceptance, at=at)
         return {"state": "asked", "ticket": target.tracker_ticket,
-                "pr": ask.get("pr")}
+                "pr": ask.get("pr"), "land": land}
     except (DispatchRefused, ifc.InterfaceRefused) as exc:
         return {"state": "refused", "code": getattr(exc, "code",
                                                     type(exc).__name__),
@@ -558,6 +571,9 @@ def holds(governor, report, at=None):
     body = hold_eval.evaluate(governor.register(), facts_map)
     body["unreadable"] = unreadable
     body["active"] = [getattr(one, "hold_id", None) for one in active]
+    # GOV-4 through AUT-1: a hold on the action `stop` ends the lanes it covers
+    import upkeep
+    body["stop"] = upkeep.stop_held(governor, report, active, at=at)
     return body
 
 
@@ -642,6 +658,11 @@ def tick(governor, report, comparison, at=None):
         return body
     decision = caps.pause(report.cap.get("reading"), at=stamp)
     body["pause"] = decision.as_dict()
+    # the planner's and the council's children are execution the cap must see:
+    # their markers are read once here, and a full cap starts nothing
+    children = planner_children(governor)
+    body["planner_children"] = children
+    body["room"] = room_left(report, children)
     if decision.paused:
         body["state"] = "paused"
         return body
@@ -655,10 +676,31 @@ def tick(governor, report, comparison, at=None):
                            governor.store(), conn, governor.code_host,
                            repo=target.repo, base_ref=target.base_ref, at=stamp)
         body["red_main"].append(red if ok else red.as_dict())
-    cache = {}
+    cache = {"children": children}
+    board = _board(governor, report, stamp)
+    body["readiness"] = board
+    cache["readiness"] = board
+    settings = _settings(governor, report, stamp)
+    body["settings"] = settings
+    cache["settings"] = settings
+    settled_writes = _settle_writes(governor, report)
+    body["settled_writes"] = settled_writes
+    if board is not None and wiring.no_ready_work(board):
+        # TRK-1: no ready work is BLOCKED, named, and paged once for this board;
+        # the loop below still answers each target with its own reason, so no
+        # ready work never becomes a silent tick and never a model loop.
+        page_condition(governor, report, "readiness_no_ready_work",
+                       [("status", board.get("status")),
+                        ("reason", board.get("reason")),
+                        ("digest", board.get("digest"))],
+                       "The board has no ready work (%s%s). The governor starts "
+                       "nothing and keeps no loop on it."
+                       % (board.get("status"),
+                          (": " + str(board.get("reason")))
+                          if board.get("reason") else ""), stamp)
     for target in good:
         one = _decide(governor, target, views, active_now, stamp,
-                      models=body["models"], cache=cache)
+                      models=body["models"], cache=cache, report=report)
         for state in ("started", "woken", "running", "ready"):
             if one.get("state") == state:
                 body[state].append(one)
@@ -675,6 +717,10 @@ def tick(governor, report, comparison, at=None):
         body["seat_read"] = cache["seat"].as_dict()
     if body["refused"] and not (body["started"] or body["woken"]):
         body["state"] = "refused"
+    elif board is not None and wiring.no_ready_work(board) \
+            and not (body["started"] or body["woken"]):
+        # TRK-1's word for a tick whose board offered nothing: not "ok"
+        body["state"] = "blocked"
     elif not (body["started"] or body["woken"]) and _said_something(body):
         # a tick that met a failure names it, even when nothing refused: a bare
         # "ok" beside a leaked lease is the fault the lead's run found once
@@ -758,41 +804,226 @@ def lane_view_intents(conn):
     return out
 
 
+def _turn_not_shown(governor, view):
+    """Is this idle session's turn invisible to the host yet (K4)?
+
+    Only an adapter that reports `last_turn_outcome` can answer; one that does
+    not is not given the benefit of the doubt. N3: the doubt lasts only while
+    the slot is younger than the meter's window — a session the governor never
+    prompted must not hold its slot for ever.
+    """
+    host = getattr(governor, "host", None)
+    if host is None or not view.session_id or not hasattr(host, "session"):
+        return False
+    try:
+        record = host.session(view.session_id)
+    except Exception:                      # noqa: BLE001 - unreadable is not this
+        return False
+    if not hasattr(record, "last_turn_outcome"):
+        return False
+    state = str(getattr(record, "activity", "") or "").strip().lower()
+    if not (state == "idle" and getattr(record, "last_turn_outcome", None) is None):
+        return False
+    window = _settle_window(governor)
+    if window:
+        import tick as tick_module
+        for slot in governor.leases().held_slots():
+            if slot.slot_id == view.slot_id:
+                return tick_module._slot_is_young(slot, governor.now(), window)
+    return True
+
+
+def _settle_window(governor):
+    """The meter's own settle window, one source (`core/cap_meter.py`)."""
+    meter = governor.meter() if hasattr(governor, "meter") else None
+    if meter is None:
+        return None
+    try:
+        return float(meter.config["settle_seconds"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def _release_idle(governor, good, views):
     """An idle lane keeps its slot until the tick decides it has a reason (W6).
 
     The decision stage frees the slot of every idle lane it does not wake, so
     this stage keeps them all and never races the wake: a slot released here
     would have to be taken again for a wake in the same tick.
+
+    Only a lane the decision stage can actually wake is kept (N3): a quiet
+    ticket starts and wakes nothing (W6), so keeping its idle session here
+    would hold the slot for ever — the same leak the window ends, one stage
+    earlier.
     """
     if governor.host is None or not hasattr(governor.host, "session"):
-        return caps.release_idle(governor.leases(), lambda sid: None)
-    keep = {view.session_id for target in good
-            for view in (lane_view.of(views, target.lane),)
-            if view.state == lane_view.IDLE and view.session_id}
+        return caps.release_idle(governor.leases(), lambda sid: None,
+                                 window_seconds=_settle_window(governor),
+                                 now=governor.now())
+    keep = set()
+    for target in good:
+        state, why = reasons.quiet_ticket(governor.tracker, target.tracker_ticket)
+        if why is not None or reasons.is_quiet(state):
+            continue
+        view = lane_view.of(views, target.lane)
+        if view.state == lane_view.IDLE and view.session_id:
+            keep.add(view.session_id)
     return caps.release_idle(governor.leases(),
-                             lambda sid: governor.host.session(sid), keep=keep)
+                             lambda sid: governor.host.session(sid), keep=keep,
+                             window_seconds=_settle_window(governor),
+                             now=governor.now())
 
 
 def _decide(governor, target, views, active_holds, stamp, models=None,
-            cache=None):
+            cache=None, report=None):
     """One target's decision, and the slot of an idle lane it does not wake."""
     view = lane_view.of(views, target.lane)
     one = _one_target(governor, target, views, active_holds, stamp,
-                      models=models, cache=cache if cache is not None else {})
+                      models=models, cache=cache if cache is not None else {},
+                      report=report)
     if view.state == lane_view.IDLE and one.get("state") != "woken"             and view.slot_id:
-        ok, released = _guarded("release idle slot %s" % target.lane,
-                                governor.leases().release_slot, view.slot_id,
-                                view.session_id)
-        one["slot_released"] = bool(ok)
-        if not ok:
-            one["slot_code"] = released.code
+        if _turn_not_shown(governor, view):
+            # K4: its turn is not shown yet, so it is running and the slot is
+            # the meter's (N1) — not idle's to give back
+            one["slot_released"] = False
+            one["slot_kept"] = "its turn is not shown yet"
+        else:
+            ok, released = _guarded("release idle slot %s" % target.lane,
+                                    governor.leases().release_slot,
+                                    view.slot_id, view.session_id)
+            one["slot_released"] = bool(ok)
+            if not ok:
+                one["slot_code"] = released.code
     return one
 
 
+# -- the planner's children, as lanes ------------------------------------
+#: Where the planner keeps a ticket's child marker (`planner.marker`).
+PLANNER_DIR = "planner"
+#: The phases in which a child is a lane: it is running and holds a slot's worth
+#: of the cap. `done` (or anything else) is not.
+CHILD_PHASES = ("draft", "council")
+
+
+def room_left(report, children):
+    """The slots a start could still take, beside the live children (None: no cap).
+
+    A cap that is paused or refused has no room by definition; one that names no
+    capacity is not judged (None), so a governor without a cap is never blocked
+    by a term nobody set. The lanes this tick already started are spent: the
+    cap's figure is the tick's own reading, taken before the first start, so a
+    second start must not read it as though nothing had started.
+    """
+    cap = (getattr(report, "cap", None) or {})
+    if cap.get("state") == "refused":
+        return 0
+    decision = cap.get("decision") if isinstance(cap.get("decision"), dict) else cap
+    if decision.get("paused") or cap.get("state") == "paused":
+        return 0
+    terms = decision.get("terms") or {}
+    left = terms.get("capacity_left")
+    if left is None:
+        return None
+    known = children if isinstance(children, list) else []
+    started = (getattr(report, "dispatch", None) or {}).get("started") or []
+    return int(left) - len(known) - len(started)
+
+
+def planner_children(governor):
+    """The live planner/council children, read from their markers.
+
+    PLN-2's planner and its council run as children of the governor
+    (`planner.marker`), and a child is execution the cap must see: a lane's worth
+    of the machine and of the provider. The marker names the phase and the process
+    (pid plus creation time, 4.3a); a child whose phase is `draft` or `council`
+    and whose process is alive is one lane. The reading is a read: nothing is
+    written, no marker is created, and an unreadable marker is not a lane.
+    """
+    import json
+    import os as os_module
+    root = os_module.path.join(getattr(governor, "state", "") or "",
+                               PLANNER_DIR)
+    if not root or not os_module.path.isdir(root):
+        return []
+    out = []
+    for ticket in sorted(os_module.listdir(root)):
+        path = os_module.path.join(root, ticket, "child.json")
+        try:
+            with open(path, encoding="utf-8") as stream:
+                body = json.load(stream)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(body, dict) or body.get("phase") not in CHILD_PHASES:
+            continue
+        pid = body.get("pid")
+        if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+            continue
+        created = body.get("created")
+        identity = ifc.ProcessIdentity(pid, str(created) if created else None)
+        liveness = "known"
+        try:
+            import stop as stop_module
+            alive = stop_module.alive(identity)
+        except Exception:                      # noqa: BLE001 - unreadable is not dead
+            alive = True
+        if created is None:
+            # a stated None is not "alive for ever": the process's creation time
+            # cannot be compared, so the child is counted (a slot is never given
+            # away on doubt) and named as unknown
+            liveness = "unknown"
+        elif not alive:
+            continue
+        out.append({"ticket": ticket, "pid": pid,
+                    "created": None if created is None else str(created),
+                    "phase": body.get("phase"), "liveness": liveness})
+    return out
+
+
 # -- one target's decision -------------------------------------------------
+def _board(governor, report, at):
+    """The tick's one readiness answer (TRK-1); None when no project is wired.
+
+    It is taken once per tick, before any target decides, and its failure is
+    named: a board the governor could not read starts nothing, and the reason is
+    that failure — never "ok".
+    """
+    ok, board = _guarded("readiness", wiring.readiness_verdict, governor, at)
+    if ok:
+        return board
+    body = {"status": "BLOCKED", "reason": "readiness_unreadable",
+            "code": board.code, "detail": board.detail[:400], "ready": [],
+            "blocked": [], "digest": None}
+    if report is not None:
+        report.named.append(dict(body, call=board.call))
+    return body
+
+
+def _settings(governor, report, at):
+    """The tick's one settings answer (CFG-2), read when its interval is due."""
+    ok, settings = _guarded("settings", wiring.settings_verdict, governor, at)
+    if ok:
+        return settings
+    body = {"state": "refused", "code": settings.code,
+            "detail": settings.detail[:400]}
+    if report is not None:
+        report.named.append(dict(body, call=settings.call))
+    return body
+
+
+def _settle_writes(governor, report):
+    """Every open remote-write intent looked up, oldest first, bounded (LED-4)."""
+    ok, swept = _guarded("settle", wiring.settle_writes, governor)
+    if ok:
+        return swept
+    body = {"state": "refused", "code": swept.code,
+            "detail": swept.detail[:400]}
+    if report is not None:
+        report.named.append(dict(body, call=swept.call))
+    return body
+
+
 def _one_target(governor, target, views, active_holds, stamp, models=None,
-                cache=None):
+                cache=None, report=None):
     """One target end to end, from the lane view; every fault is that target's."""
     conn = governor.store().connection()
     view = lane_view.of(views, target.lane)
@@ -804,6 +1035,19 @@ def _one_target(governor, target, views, active_holds, stamp, models=None,
         return {"target": target.key, "state": "ended", "lane": target.lane,
                 "detail": "the session-end pair closed this lane; it is never "
                           "woken or started again under the same attempt (W5)"}
+    if wiring.project_of(governor) is None:
+        # the checks that gate a start have no input, so this target is not
+        # dispatched to: an unguarded start is refused, and named
+        page_condition(governor, report, wiring.PROJECT_MISSING,
+                       [("target", target.key)],
+                       "No project config is named for %r, so the readiness and "
+                       "plan checks cannot be read. Nothing is dispatched to it "
+                       "until the configuration names one." % target.key, stamp)
+        return {"target": target.key, "state": "refused",
+                "code": wiring.PROJECT_MISSING,
+                "detail": "the configuration names no project (CFG-1), so the "
+                          "checks that gate a start cannot be read; the target "
+                          "is refused rather than run unguarded"}
     # W6: the ticket's own state decides before anything else starts
     state, why = reasons.quiet_ticket(governor.tracker, target.tracker_ticket)
     if why is not None:
@@ -818,25 +1062,67 @@ def _one_target(governor, target, views, active_holds, stamp, models=None,
         return {"target": target.key, "state": "no_start", "lane": target.lane,
                 "detail": "the ticket is %s, so nothing starts and nothing "
                           "wakes (W6)" % state}
+    # STO-4/R11: an open incident keeps its lane blocked until the owner closes
+    # it — before a start and before a wake, with the gate's own word. The page
+    # is the incident's own (one, from the tick's incident step), never a second.
+    try:
+        import outbound_gate
+        blocked = outbound_gate.lane_refusal(conn, target.lane,
+                                             op="decide", target=target.key)
+    except Exception as exc:                   # noqa: BLE001 - unreadable is blocked
+        blocked = {"code": outbound_gate.LANE_BLOCKED,
+                   "detail": "the incident reading failed: %s: %s"
+                             % (type(exc).__name__, str(exc)[:200])}
+    if isinstance(blocked, dict):
+        return {"target": target.key, "state": "refused",
+                "lane": target.lane, "code": blocked["code"],
+                "detail": blocked["detail"]}
+    if blocked is not None:
+        return {"target": target.key, "state": "refused",
+                "lane": target.lane, "code": blocked.code,
+                "incident_ids": list(getattr(blocked, "incident_ids", ()) or ()),
+                "detail": str(blocked)}
     verdict = preflight_verdict(conn, target.key)
     if verdict is not None and verdict.get("verdict") not in (None, "passed"):
         return {"target": target.key, "state": "refused",
                 "code": ifc.POLICY_REFUSED,
                 "detail": "a preflight refusal is recorded: %s"
                           % (verdict.get("detail") or verdict.get("verdict"))}
+    refused = wiring.settings_gate(governor, (cache or {}).get("settings"))
+    if refused is not None:
+        # CFG-2: a mandatory setting that is absent, unreadable, unknown or
+        # drifted refuses the dispatch, naming it (the governor reads them)
+        return dict(refused, target=target.key, lane=target.lane)
     held = hold_eval.gating(active_holds, lane=target.lane,
                             ticket=target.tracker_ticket, action="dispatch")
     if held is not None:
         return {"target": target.key, "state": "ready", "lane": target.lane,
                 "gated_by": getattr(held, "hold_id", None)}
     if view.state == lane_view.RUNNING:
-        return {"target": target.key, "state": "running", "lane": target.lane,
-                "session_id": view.session_id, "detail": "the turn is running"}
+        stalled = _missed_progress(governor, target, view, stamp, report)
+        one = {"target": target.key, "state": "running", "lane": target.lane,
+               "session_id": view.session_id, "detail": "the turn is running"}
+        if stalled is not None:
+            one["missed_progress"] = stalled
+        return one
     if view.state not in (lane_view.NONE, lane_view.IDLE):
         return {"target": target.key, "state": "no_start", "lane": target.lane,
                 "detail": "the lane is %s, so nothing starts" % view.state}
-    # a start is due: now the seat is asked, and the lock and the readings are
-    # read once for this tick (Y1)
+    # TRK-1: the board's own word for this ticket, asked before a start or a
+    # wake — a running lane is described as running above, never as "blocked"
+    verdict = wiring.target_verdict(governor, target,
+                                    (cache or {}).get("readiness"))
+    if verdict is not None:
+        return verdict
+    # a start is due, if the cap has room for one: a live planner or council
+    # child is a lane, and the last slot it holds starts nothing here
+    room = room_left(report, cache.get("children") if cache else None)
+    if room is not None and room <= 0:
+        return {"target": target.key, "state": "no_start", "lane": target.lane,
+                "code": "cap_full",
+                "detail": "the cap has no room for another lane (%s)"
+                          % (report.cap.get("state"),)}
+    # the seat is asked, and the lock and the readings are read once (Y1)
     inputs = seat_inputs(governor, cache if cache is not None else {})
     if isinstance(inputs, Failure):
         return {"target": target.key, "state": "refused", "code": inputs.code,
@@ -851,6 +1137,12 @@ def _one_target(governor, target, views, active_holds, stamp, models=None,
     if not ok:
         return {"target": target.key, "state": "refused", "code": plan.code,
                 "detail": "the plan gate failed: %s" % plan.detail}
+    ok, _round = _guarded("council %s" % target.key, _council_round, governor,
+                          target, plan)
+    if not ok:
+        return {"target": target.key, "state": "refused",
+                "code": _round.code,
+                "detail": "the council gate failed: %s" % _round.detail}
     ok, checked = _guarded("preflight %s" % target.key,
                            targets_module.require_dispatchable, target,
                            preflight=seat)
@@ -948,6 +1240,16 @@ def _bound(governor, target, binding, lease_id, slot_key, stamp, plan=None,
                    session_id=binding.session_id)
     ok, bound = _guarded("bind_run %s" % target.key, _bind_run, governor,
                          binding, target, plan=plan, at=stamp)
+    if plan:
+        # PLN-5's reference: the run's own event carries the digest it started
+        # on, in the same unit as the run's creation (S-PLN-C's seam file).
+        run_id = (bound or {}).get("run_id") if isinstance(bound, dict) else None
+        _guarded("run_plan %s" % target.key, _record_run_plan, governor,
+                 run_id, target, plan, stamp)
+    ok, minted = _guarded("mint %s" % target.key, _mint_for_start, governor,
+                         target, plan, lease_id,
+                         (bound or {}).get("run_id")
+                         if isinstance(bound, dict) else None, at=stamp)
     read_back = _model_read_back(governor, binding.session_id, model)
     sent = _first_prompt(governor, target.lane, binding.session_id, stamp)
     one = {"target": target.key, "state": "started", "plan": plan,
@@ -955,10 +1257,28 @@ def _bound(governor, target, binding, lease_id, slot_key, stamp, plan=None,
            "lane": target.lane, "session_id": binding.session_id,
            "slot": binding.slot_id, "renamed": renamed["renamed"],
            "name": binding.read_back, "model": model,
+           "assignment": minted if ok else None,
+           "assignment_error": None if ok else minted.code,
            "model_read_back": read_back, "prompt": sent}
     if isinstance(read_back, dict) and read_back.get("state") == "other":
         one["model_mismatch"] = True
     return one
+
+
+def _mint_for_start(governor, target, plan, lease_id, run_id, at=None):
+    """PLN-4: the assignment the run is bounded by, written where the runner reads it."""
+    import mint
+    return mint.mint_for_start(governor, target, plan, lease_id, run_id,
+                               branch="step/" + str(target.lane).strip("/"),
+                               worktree=str(target.repo), at=at)
+
+
+def _record_run_plan(governor, run_id, target, plan, at=None):
+    """The run's start event names its plan digest (S-PLN-C's seam, PLN-5)."""
+    if not run_id:
+        return None
+    return wiring.record_start_plan(governor, run_id, target.tracker_ticket,
+                                    plan, at)
 
 
 def _model_read_back(governor, sid, model):
@@ -1058,16 +1378,33 @@ def _wake_with_reason(governor, target, view, stamp, model=None, plan=None):
     if not view.session_id:
         return {"target": target.key, "state": "no_start", "lane": target.lane,
                 "detail": "the lane is idle with no session to wake"}
+    retry_config = governor.config.get("retry") if isinstance(
+        governor.config.get("retry"), dict) else {}
     ok, waiting = _guarded("reasons %s" % target.lane, reasons.collect, governor,
-                           target.lane, view, target.tracker_ticket, stamp)
+                           target.lane, view, target.tracker_ticket, stamp,
+                           retry_config.get("wait_base_s"))
     if not ok:
         return {"target": target.key, "state": "refused", "code": waiting.code,
                 "detail": "the reasons cannot be read: %s" % waiting.detail}
+    conn = governor.store().connection()
     if not waiting:
+        held = reasons.held(conn, target.lane)
+        if held:
+            # a classified failure retried no further: the lane is held, and the
+            # tick names why instead of waking it again (GOV-2, GOV-3)
+            return {"target": target.key, "state": "held",
+                    "lane": target.lane, "session_id": view.session_id,
+                    "reason_id": held[-1].get("reason_id"),
+                    "reason_kind": held[-1].get("kind"),
+                    "why": held[-1].get("why"),
+                    "failure": held[-1].get("failure"),
+                    "code": ifc.POLICY_REFUSED,
+                    "detail": "held: %s" % (held[-1].get("why") or "a failure "
+                                            "the retry rule does not retry")}
         # a lane that has never had its first prompt is due, whatever else is
         # quiet here (X1): the reason carries the start's own prompt id
         first_reason(governor, target.lane, view.session_id, at=stamp)
-        waiting = reasons.pending(governor.store().connection(), target.lane)
+        waiting = reasons.due(conn, target.lane, stamp)
     if not waiting:
         return {"target": target.key, "state": "no_start", "lane": target.lane,
                 "reason_id": None,
@@ -1279,9 +1616,53 @@ def page_condition(governor, report, code, parts, text, at=None):
     ok, entry = _guarded("page %s" % code, governor._page, code,
                          pages_module.digest_of(list(parts)), text, report,
                          at=at)
-    if ok and isinstance(entry, dict):
+    if ok and isinstance(entry, dict) and report is not None:
         report.pages.append(entry)
+        entity = entry.get("entity")
+        if entity:
+            # K1: the condition stays open for this tick; otherwise the tick's
+            # own clear closes it and the next tick re-opens a new occurrence
+            report.conditions_seen.append(entity)
     return entry if ok else entry.as_dict()
+
+
+def _missed_progress(governor, target, view, stamp, report=None):
+    """GOV-2's missed-progress page: a running turn whose progress stands still.
+
+    The progress fact is the host's own `updated_at` for the session — the one
+    timestamp the host moves while its turn does work; a session whose progress
+    cannot be read is UNKNOWN and pages nothing, because an unreadable answer is
+    not a stall. One page per stall episode: the condition's key carries the
+    progress stamp it stalled at, so a lane that moves again and stalls later is
+    a new condition, and the ledger's own record is what stops a second page.
+    """
+    import liveness
+    host = getattr(governor, "host", None)
+    if host is None or not view.session_id or not hasattr(host, "session"):
+        return None
+    try:
+        record = host.session(view.session_id)
+    except Exception:                          # noqa: BLE001 - unreadable is not a stall
+        return None
+    progress = getattr(record, "updated_at", None)
+    if isinstance(progress, bool) or not isinstance(progress, (int, float)):
+        return None
+    now_s = clock.epoch(stamp)
+    if now_s is None:
+        return None
+    last = float(progress) / 1000.0
+    turn = liveness.Turn(lane=target.lane, turn_id=view.session_id,
+                         started_at=last, last_progress_at=last)
+    flag = liveness.flag(turn, now_s)
+    if flag is None:
+        return None
+    return page_condition(
+        governor, report, "missed_progress",
+        [("lane", target.lane), ("session", view.session_id),
+         ("since", int(progress))],
+        "The governor has seen no progress from this lane for %d s (its window "
+        "is %d s): the lane is watched, not restarted."
+        % (int(flag["silent_s"]), int(flag["window_s"])), stamp)
 
 
 # -- the ask as its own open item (W9, B14) --------------------------------
@@ -1488,6 +1869,12 @@ def seat_inputs(governor, cache):
              "ns": time.perf_counter_ns() - started}
     cache["seat"] = value
     return value
+
+
+def _council_round(governor, target, plan):
+    """COU-2: a generated plan needs the council's own PASS for its digest."""
+    import council_gate
+    return council_gate.require(governor, target, (plan or {}).get("digest"))
 
 
 def _plan(governor, target):

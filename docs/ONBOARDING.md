@@ -147,22 +147,23 @@ brackets.
 | The target's config validates with no code change. | `python core/project_config.py --config <config-file>` | exit 0 | agent |
 | The store exists and records the config it was onboarded with. | `python packages/arguspilot/ops.py init --state <state-root> --config <config-file>` | exit 0, and `<state-root>/init.json` names the config's sha256 | agent |
 | The settings the project relies on are the settings it has. | `python core/settings_preflight.py --input <read-file>` | exit 0 | agent |
-| The doctor has nothing unreadable, stale, unknown or unrecorded. | `python packages/arguspilot/ops.py doctor --state <state-root>` | exit 0 **and** no row reads `UNREADABLE`, `STALE`, `UNKNOWN` or `NOT_RECORDED` | agent |
+| The doctor has nothing unreadable, stale, unknown or unrecorded. | `python packages/arguspilot/ops.py doctor --state <state-root>` | exit 0 | agent |
+| The project's adapters pass the frozen conformance suite, once, before its first dispatch. | `python core/conformance.py --interface <name> --adapter <path.py:Class>` | exit 0 on the test project; a red suite refuses the first dispatch | agent |
 | The project's A/B settings tighten the gate and do not disable it. | `python packages/arguspilot/ab_spec.py --check-policy <policy-file>` | exit 0 | agent |
 | The local channels are probed from the monitor's own context. | `python packages/arguspilot/gov/probes.py --roots <roots-file> --out <record-file> --no-stop` | exit 0, and every channel's `outcome` is `refused` or is listed to you as "by instruction only" | agent |
 | A governor release is installed and authorized. | `python scripts/install.py --governor-release <revision> --gov-root <gov-root>` | exit 0 installed and authorized; 2 refused; 3 installed but the lock unproven; 4 the new release's first tick did not complete | agent |
 | The governor starts by itself. | none: the scheduled task is registered by you | the governor's task exists and has restarted it at least once | owner |
 | Gate before general delivery is passed. | none | you have recorded it | owner |
 
-`doctor`'s exit code is 0 whenever it could read the store, whatever the rows
-say, so the rows are the answer. A row in `NOT_RECORDED` is not a broken store:
-it names the step that will fill it, and until that step lands the figure is
-honestly missing and cannot be watched. On this build `last_tick`, `backup`,
-`usage`, `tracker_read`, `restriction_read`, `governor_restarts` and
-`code_host_429` read `NOT_RECORDED`, so the doctor line above cannot be met yet.
-<!-- WIRE-B: when doctor records those rows and answers clean or not clean in its
-     exit code, the row above becomes "exit 0" and this paragraph keeps only the
-     five state words. -->
+`doctor`'s exit code is the answer: 0 only when every row is `OK` — read, fresh,
+of the shape it should have. A row that is `UNREADABLE`, `STALE`, `UNKNOWN` or
+`NOT_RECORDED` exits 1, and a `NOT_RECORDED` row names the module that owes it,
+so a figure nobody records is a hole in the evidence and not a green tick. On
+this build `last_tick`, `backup`, `usage`, `tracker_read`, `restriction_read`,
+`governor_restarts` and `code_host_429` read `NOT_RECORDED`, so the doctor line
+above cannot be met yet; the modules that owe them are named in the row.
+<!-- WIRE-B: the exit code and the module owner are in place (2026-12-25); the
+     seven rows close when the governor's tick and the two read steps land. -->
 
 The settings preflight reads a recorded read of the platform, not the platform:
 the file names every ref it read and what each setting says, and the command

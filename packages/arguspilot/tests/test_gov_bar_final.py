@@ -84,7 +84,7 @@ class Surface(unittest.TestCase):
         import hosts
         names = self.host_names()
         self.assertTrue(names, "the walker found no host name: it is broken")
-        base = hosts.RestHost
+        rest_base = hosts.RestHost
         missing = {}
         for name, where in sorted(names.items()):
             if name.startswith("__"):
@@ -93,8 +93,8 @@ class Surface(unittest.TestCase):
             for label, cls in (("GitHub", hosts.GitHubHost),
                                ("Bitbucket", hosts.BitbucketHost)):
                 own = getattr(cls, name, None)
-                if own is None or (name in vars(base) and own is getattr(
-                        base, name)):
+                if own is None or (name in vars(rest_base) and own is getattr(
+                        rest_base, name)):
                     lost.append(label)
             if lost:
                 missing[name] = (sorted(where), lost)
@@ -156,7 +156,7 @@ class Unreadable(unittest.TestCase):
                 with self.assertRaises(Exception):
                     self.host((404, {}), bad).required_checks("main")
         self.assertEqual(self.host((404, {}), (404, {})).required_checks("main"),
-                         ())
+                         [])
 
     def test_an_unread_protection_is_unknown_and_a_404_is_absent(self):
         def states(host):
@@ -222,9 +222,6 @@ class GreenTicks(GovCase):
                 "commit": {"message": "a change"}}),
             ("GET", root + "/git/commits/%s" % base): (200, {
                 "tree": {"sha": "tree-base"}, "commit": {"message": "the base"}}),
-            ("GET", root + "/commits/%s/check-runs?per_page=100" % sha): (200, {
-                "check_runs": [{"name": "governor-bar",
-                                "app": {"slug": "gov-app"}}]}),
             ("GET", root + "/commits/%s/statuses?per_page=100" % sha): (200, []),
             ("GET", root + "/compare/integration%%2Fs2...%s?per_page=300" % sha):
                 (200, {"files": [], "files_count": 0}),
@@ -246,12 +243,31 @@ class GreenTicks(GovCase):
             200, {"status": "ahead", "ahead_by": 1, "behind_by": 0})
         table[("GET", root + "/compare/integration/s2...%s" % sha)] = (
             200, {"status": "ahead", "ahead_by": 1, "behind_by": 0})
+        state = {"checks": []}
+
         def dynamic(method, url, body):
             if "/search/issues" in url:
                 return reply(200, b'{"items": []}')
+            if "/check-runs" in url and method == "POST":
+                sent = json.loads(body or b"{}")
+                run = {"id": len(state["checks"]) + 1,
+                       "name": sent.get("name"),
+                       "head_sha": sent.get("head_sha"),
+                       "conclusion": sent.get("conclusion"),
+                       "output": sent.get("output") or {},
+                       "app": {"slug": "gov-app"},
+                       "started_at": "2026-12-24T10:00:0%dZ"
+                                     % (len(state["checks"]) + 1)}
+                state["checks"].append(run)
+                return reply(200, json.dumps({"id": run["id"]}).encode())
+            if "/check-runs" in url and method == "GET":
+                return reply(200, json.dumps(
+                    {"total_count": len(state["checks"]),
+                     "check_runs": state["checks"]}).encode())
             return None
         return hosts.GitHubHost(Tape(table, dynamic), "example/repo",
-                                credential=lambda: "tok-gh")
+                                credential=lambda: "tok-gh",
+                                principal="gov-app")
 
     def bitbucket(self):
         import hosts
@@ -281,6 +297,14 @@ class GreenTicks(GovCase):
             ("GET", api + "/branch-restrictions?pagelen=50"): (200, {"values": [
                 {"kind": "require_approvals_to_merge", "value": 1,
                  "branch_match_kind": "glob", "pattern": "integration/*"},
+                {"kind": "require_passing_builds_to_merge", "value": 1,
+                 "branch_match_kind": "glob", "pattern": "integration/*"},
+                {"kind": "require_default_reviewer_approvals_to_merge", "value": 1,
+                 "branch_match_kind": "glob", "pattern": "integration/*"},
+                {"kind": "delete", "branch_match_kind": "glob",
+                 "pattern": "integration/*"},
+                {"kind": "force", "branch_match_kind": "glob",
+                 "pattern": "integration/*"},
                 {"kind": "push", "branch_match_kind": "glob",
                  "pattern": "main"}]}),
             ("GET", api + "/commit/%s/statuses?pagelen=100" % sha): (200, {
@@ -303,6 +327,9 @@ class GreenTicks(GovCase):
                 200, text.encode())
 
         def dynamic(method, url, body):
+            if url.endswith("/user"):
+                return reply(200, b'{"account_id": "acct-gov", '
+                                  b'"nickname": "gov"}')
             if url == api + "/pullrequests/1" and method == "GET":
                 return reply(200, json.dumps({
                     "id": 1, "state": "OPEN",

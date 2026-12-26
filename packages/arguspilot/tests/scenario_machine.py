@@ -79,6 +79,7 @@ class World:
         # machine's process takes it back so a tick can run (the guard's test
         # sets it again)
         self.saved_prefix = sys.pycache_prefix
+        self.saved_cache_env = os.environ.get("PYTHONPYCACHEPREFIX")
         sys.pycache_prefix = None
         os.environ.pop("PYTHONPYCACHEPREFIX", None)
         self.roots = roots or gov_kit.Roots()
@@ -92,6 +93,11 @@ class World:
         self.hostile = 0
         self.refusals = []
         self.watched = []
+        # what really happened, for the run's own guard (S7b-1): a run where
+        # nothing starts must not pass just because no invariant can fire
+        self.counts = {"lanes_started": 0, "prompts_landed": 0,
+                       "write_kills": 0}
+        self._seen = {"creates": 0, "prompts": 0}
         # the seat is S7a-C's real module, judged against a real lock and real
         # readings the machine can put out of step (Y5)
         self.legs = ["fake/one"]
@@ -136,10 +142,18 @@ class World:
         self.adapter = adapter
         family = adapters.Adapters("fake", self.tracker, self.code_host,
                                    adapter)
-        self.governor = tick.Governor(
-            self.roots.config(roster=["fake/one", "fake/two"],
-                              lock=str(self.lock_file)),
-            adapters=family)
+        body = self.roots.config(roster=["fake/one", "fake/two"],
+                                 lock=str(self.lock_file))
+        # the fixture states its platform's settings truthfully: the project's
+        # own words, all present (the kit's one place for it)
+        gov_kit.GovCase._settings_present(self.tracker, body.get("project"),
+                                          self.code_host)
+        self.governor = tick.Governor(body, adapters=family)
+        # the plan gate: the kit's owner plan for every target's ticket
+        class _Kit(object):
+            conn = self.conn
+
+        gov_kit.GovCase.seed_plans(_Kit(), self.governor, body)
         self._install_seats(self.governor)
         return self.governor
 
@@ -171,8 +185,54 @@ class World:
         finally:
             self.roots.close()
             sys.pycache_prefix = self.saved_prefix
+            if self.saved_cache_env is None:
+                os.environ.pop("PYTHONPYCACHEPREFIX", None)
+            else:
+                os.environ["PYTHONPYCACHEPREFIX"] = self.saved_cache_env
 
     # -- the store's facts ----------------------------------------------
+    def activity(self):
+        """What really happened: the counts the run's own guard reads.
+
+        A create that landed on the host, a prompt that reached it, a Done ask
+        that was made, and a kill that died while the store held an open write
+        (an open remote-write intent or a WAL with pages in it). A run whose
+        drawn steps should have produced one of these and produced none is not
+        a pass, however quiet its invariants are.
+        """
+        body = dict(self.counts)
+        try:
+            body["done_asks"] = int(self.conn.execute(
+                "SELECT COUNT(*) FROM events WHERE entity_type=? AND "
+                "json_extract(payload, '$.state')=?",
+                (dispatch.ENTITY_ASK_ITEM, dispatch.ASK_ASKED)).fetchone()[0])
+        except Exception:                      # noqa: BLE001 - a swapped store
+            body["done_asks"] = 0
+        return body
+
+    def opened_write(self):
+        """Is a write open in the store now, or pages uncheckpointed in its WAL?"""
+        open_rows = 0
+        try:
+            open_rows = int(self.conn.execute(
+                "SELECT COUNT(*) FROM remote_write_intents WHERE state IN "
+                "('INTENDED', 'WRITTEN', 'OUTCOME_UNKNOWN')").fetchone()[0])
+        except Exception:                      # noqa: BLE001 - unreadable is 0
+            open_rows = 0
+        wal = 0
+        for name in ("%s-wal" % self.roots.db, "%s-journal" % self.roots.db):
+            path = Path(name)
+            if path.exists():
+                wal = max(wal, path.stat().st_size)
+        return bool(open_rows) or wal > 0
+
+    def _count_activity(self):
+        creates = int(getattr(self.host, "creates", 0) or 0)
+        prompts = len(getattr(self.host, "prompts_sent", ()) or ())
+        self.counts["lanes_started"] += max(0, creates - self._seen["creates"])
+        self.counts["prompts_landed"] += max(0, prompts - self._seen["prompts"])
+        self._seen = {"creates": creates, "prompts": prompts}
+
     def slots(self):
         return self.conn.execute(
             "SELECT id, lane, session_id, lease_id, state FROM slot_leases "
@@ -235,6 +295,7 @@ class World:
     # -- the invariants -------------------------------------------------
     def faults(self):
         """Every invariant the state breaks, as (name, subject, detail)."""
+        self._count_activity()
         out = []
         live = self.live()
         rows = self.session_rows()
@@ -567,7 +628,9 @@ def actions():
                 undo = _kill_at(world, point)
                 world.governor.run_tick()
             except Killed:
-                pass
+                # the death landed: was a write open when it did?
+                if world.opened_write():
+                    world.counts["write_kills"] += 1
         finally:
             if callable(undo):
                 undo()
@@ -761,7 +824,7 @@ def shrink(world_factory, sequence, actions_map, failing):
             candidate = best[:index] + best[index + 1:]
             if not candidate:
                 continue
-            fault = _run(world_factory, candidate, actions_map)
+            fault = _run(world_factory, candidate, actions_map)[0]
             if fault is not None and fault["invariant"] == failing["invariant"]:
                 best = candidate
                 changed = True
@@ -770,10 +833,12 @@ def shrink(world_factory, sequence, actions_map, failing):
 
 
 def _run(world_factory, sequence, actions_map):
+    """(first fault or None, what the world really did)."""
     world = world_factory()
     try:
         world.start()
-        return run_sequence(world, sequence, actions_map)
+        fault = run_sequence(world, sequence, actions_map)
+        return fault, world.activity()
     finally:
         world.close()
 
@@ -800,14 +865,104 @@ def sequences(count=40, seed=20261224, length=5):
         yield [drawn.choice(STEPS) for _ in range(drawn.randint(2, length))]
 
 
+#: Steps that can legitimately stop the next tick from starting a lane: a
+#: store the governor refuses, a paused cap, a refused seat, a host down, a lane
+#: gone and a ticket already Done. A tick after one of these starting nothing is
+#: not a missing count.
+BLOCKERS = ("store_newer", "lock_drift", "dead_leg", "cap", "done", "down",
+            "gone")
+
+
+def _free_tick(sequences):
+    """Was a tick drawn with no blocker before it in its own sequence?"""
+    for sequence in sequences:
+        seen = set()
+        for name, _arguments in sequence:
+            if name == "tick" and not (seen & set(BLOCKERS)):
+                return True
+            seen.add(name)
+    return False
+
+
+def _kill_points(sequences):
+    """The kill points the draw names (the action's default is `create`)."""
+    points = set()
+    for sequence in sequences:
+        for name, arguments in sequence:
+            if name == "kill":
+                points.add((arguments or {}).get("point") or "create")
+    return points
+
+
+def missing_activity(counts, sequences=()):
+    """The counts the draw should have reached but did not, with the reason.
+
+    A free tick starts a lane and its start sends a prompt; a kill at `record`
+    or `publish` dies inside a write whatever the other steps did; a Done ask
+    needs a `done`, a `marker` and a `tick` after them in one sequence. A count
+    of zero where the draw made one unavoidable is a failure by name, never a
+    quiet pass — a double that starts nothing cannot hide behind invariants
+    that never fire.
+    """
+    missing = {}
+    free_tick = _free_tick(sequences)
+    if free_tick and counts.get("lanes_started", 0) == 0:
+        missing["lanes_started"] = "a tick with no blocker before it was drawn"
+    if (free_tick or counts.get("lanes_started")) and \
+            counts.get("prompts_landed", 0) == 0:
+        missing["prompts_landed"] = ("a lane started, or a free tick was "
+                                     "drawn")
+    if ({"record", "publish"} & _kill_points(sequences)) and \
+            counts.get("write_kills", 0) == 0:
+        missing["write_kills"] = "a kill at `record` or `publish` was drawn"
+    if _ask_possible(sequences) and counts.get("done_asks", 0) == 0:
+        missing["done_asks"] = ("a sequence drew a done, a marker and a tick "
+                                "after them, with a branch step")
+    return missing
+
+
+#: A Done ask reads a bound branch and a PR head; no step of this draw creates
+#: one (the honest-sequence test does, and it is where an ask is shown). If a
+#: step that binds a branch is added, the Done-ask guard turns on by itself.
+BRANCH_STEPS = ("branch", "pr")
+
+
+def _ask_possible(sequences):
+    """Could any sequence of this draw reach a Done ask?
+
+    `done`, a good `marker` and a `tick` after them are necessary, and so is a
+    branch the code host answers a head for; the draw creates none, so the
+    random run counts asks and expects none.
+    """
+    names = {name for sequence in sequences for name, _arguments in sequence}
+    if not (set(BRANCH_STEPS) & names):
+        return False
+    for sequence in sequences:
+        step_names = [name for name, _arguments in sequence]
+        if "done" not in step_names or "marker" not in step_names:
+            continue
+        later = max(step_names.index("done"), step_names.index("marker"))
+        if "tick" in step_names[later:]:
+            return True
+    return False
+
+
 def run(count=40, seed=20261224, length=5, world_factory=None, quiet=False):
     """Run the sequences; print the shortest failing sequence; return a summary."""
     actions_map = actions()
     factory = world_factory or World
     failures, started = [], time.perf_counter()
+    drawn, counts, drawn_sequences = {}, {
+        "lanes_started": 0, "prompts_landed": 0, "done_asks": 0,
+        "write_kills": 0}, []
     index = -1
     for index, sequence in enumerate(sequences(count, seed, length)):
-        fault = _run(factory, sequence, actions_map)
+        drawn_sequences.append(sequence)
+        for name, _arguments in sequence:
+            drawn[name] = drawn.get(name, 0) + 1
+        fault, done = _run(factory, sequence, actions_map)
+        for name, value in done.items():
+            counts[name] = counts.get(name, 0) + int(value or 0)
         if fault is not None:
             failures.append((index, sequence, fault))
             if not quiet:
@@ -817,18 +972,32 @@ def run(count=40, seed=20261224, length=5, world_factory=None, quiet=False):
             if len(failures) >= 3:
                 break
     spent = time.perf_counter() - started
+    missing = missing_activity(counts, drawn_sequences) if not failures else {}
+    for name, why in sorted(missing.items()):
+        failures.append((-1, [], {
+            "at": -1, "step": None,
+            "invariant": "a count the draw should have reached: %s is 0" % name,
+            "detail": why}))
+        if not quiet:
+            print("no %s although %s" % (name, why), flush=True)
     summary = {"sequences": index + 1, "failing": len(failures),
-               "seconds": round(spent, 1), "seed": seed, "length": length}
+               "seconds": round(spent, 1), "seed": seed, "length": length,
+               "counts": counts, "drawn": drawn,
+               "missing": sorted(missing)}
     if failures:
         index, sequence, fault = failures[0]
-        short = shrink(factory, sequence, actions_map, fault)
+        short = shrink(factory, sequence, actions_map, fault) if sequence else None
         summary.update(invariant=fault["invariant"], detail=str(fault["detail"]),
                        shortest=short)
         if not quiet:
-            print("shortest sequence that shows it: %r" % (short,))
+            print("summary of the first failure: %s (%s)"
+                  % (fault["invariant"], fault["detail"]), flush=True)
+            if short is not None:
+                print("shortest sequence that shows it: %r" % (short,))
     if not quiet:
         print("%(sequences)d sequences in %(seconds).1fs (seed %(seed)d, length "
-              "%(length)d); %(failing)d with a fault" % summary, flush=True)
+              "%(length)d); %(failing)d with a fault; counts %(counts)s"
+              % summary, flush=True)
     return summary
 
 

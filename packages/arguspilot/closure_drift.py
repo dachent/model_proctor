@@ -467,7 +467,12 @@ def main(argv=None):
                 "the ticket's tracker status is read through the shipped "
                 "adapter; pass --live to read it")
         import jira_adapter
-        adapter = jira_adapter.JiraTrackerAdapter()
+        import outbound_gate
+        # the adapter is built inside the gate: a read passes, a write is
+        # refused before the transport (this path reads the ticket, nothing else)
+        gate = outbound_gate.OutboundGate(conn=None, lane="closure-drift",
+                                          policy=None)
+        adapter = gate.gated_tracker(jira_adapter.JiraTrackerAdapter())
         import closure_store
         ledger = closure_store.open_ledger(args.db)
         conn = ledger.connection()

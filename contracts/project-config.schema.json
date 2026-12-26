@@ -124,6 +124,11 @@
         "default_branch": {
           "type": "string",
           "minLength": 1
+        },
+        "owner": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._@-]*$",
+          "description": "The platform account the project names as the only one that may merge into its repository. The hosts read their rules against it (a rule whose bypass names only this account is the owner's alone); a project that names none reads those settings unknown, and dispatch refuses by name."
         }
       }
     },

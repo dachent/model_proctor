@@ -393,6 +393,9 @@ def github_table(sha, base, token_header="Bearer tok-gh-0123456789"):
         ("GET", "%s/git/commits/%s" % (root, sha)): reply({"tree": {"sha": "tree-head"}}),
         ("GET", "%s/git/commits/%s" % (root, base)): reply({"tree": {"sha": "tree-base"}}),
         ("GET", "%s/git/commits/merge-1" % root): reply({"tree": {"sha": "tree-head"}}),
+        # the ref whose settings are read: a branch the platform states
+        ("GET", "%s/git/ref/heads/integration%%2Fs1" % root): reply({
+            "object": {"sha": base}}),
     }
     return table
 
@@ -477,6 +480,8 @@ class Transports(unittest.TestCase):
                  "users": [{"nickname": "owner"}], "branches": [{"name": "main"}]},
                 {"kind": "require_passing_builds_to_merge",
                  "branches": [{"name": "integration/s1"}]}]}),
+            ("GET", "%s/refs/branches/integration%%2Fs1" % api): reply({
+                "target": {"hash": base}}),
         }
         recording = Recording(table)
         host = hosts.build("bitbucket", recording, "example/repo")
@@ -485,7 +490,11 @@ class Transports(unittest.TestCase):
         self.assertEqual(read.pr.approvals, ("gov-bot",))
         self.assertIn("suites:success", read.run.jobs)
         states = dict((one.name, one.state) for one in read.rule.settings)
-        self.assertEqual(states["governor_approval"], "unknown")
+        # the platform states no default-reviewer rule here: the governor has no
+        # approval of its own on Bitbucket, which is an absence, not "unknown"
+        # the recording answers no default reviewers and the host has no
+        # principal: who may approve is not readable, which is "unknown"
+        self.assertEqual(states["governor_approval"], "absent")
         self.assertEqual(states["no_direct_push"], "present")
 
     def test_the_same_code_runs_on_either_transport(self):

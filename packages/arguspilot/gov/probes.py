@@ -50,6 +50,14 @@ import paths as paths_module  # noqa: E402
 
 INTERFACE = "Probes"
 CHANNELS = ("state", "custody", "gov", "governor_stop")
+#: The channels a LANE can reach (plan 3.1: every transport it can reach, from
+#: its own context). They are not probed from the governor: its adapters and its
+#: credential say nothing about a lane, and a mutating call against a live
+#: platform is not a probe. Printed UNKNOWN with their reason until the live leg
+#: has run on the test repository.
+REMOTE_CHANNELS = ("push", "tracker_transition", "spool_write",
+                   "mutating_verb", "session_prompt")
+REMOTE_UNMEASURED = "needs the test repository"
 STATEMENTS = ("refused", "deviation_observable", "attributable")
 #: What a change outside the procedure leaves behind, per channel (3.1).
 DEVIATION = {
@@ -276,6 +284,16 @@ def restart_statement(definition):
             "registered": bool(definition.get("registered")),
             "action": definition.get("action"),
             "arguments": definition.get("arguments")}
+
+
+def remote_statements(at=None):
+    """The remote channels as the record prints them: UNKNOWN, and why."""
+    return [{"channel": channel, "outcome": "unknown", "enforced": False,
+             "detail": REMOTE_UNMEASURED, "at": _stamp(at),
+             "statements": {"refused": "unknown",
+                            "deviation_observable": "not measured",
+                            "attributable": ATTRIBUTION}}
+            for channel in REMOTE_CHANNELS]
 
 
 def write_record(records, path, at=None):

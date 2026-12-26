@@ -34,8 +34,15 @@ CLASSES = ("rate_limited", "transient", "permanent", "unclassified")
 RETRYABLE = ("rate_limited", "transient")
 #: RQ5-28: one retry, then the turn stops and the lane is told.
 MAX_RETRIES = 1
+#: The first wait; each further attempt doubles it (the plan's "growing wait",
+#: inside the one-retry limit). A caller may lower it for a short smoke run.
+WAIT_BASE_S = 30.0
 PERMANENT_STATUSES = (400, 401, 403, 404, 409, 422)
 TRANSIENT_STATUSES = (500, 502, 503, 504)
+#: A turn's own words that mean the provider failed it (GOV-2's "passing
+#: provider error"). `stop` and `completed` are not failures.
+FAILED_REASONS = ("rate_limit", "rate_limited", "429", "error", "failed",
+                  "timeout", "timed_out", "transient", "unavailable")
 RATE_WORDS = re.compile(
     r"(?i)\b(rate[\s_-]?limit\w*|429|quota|out of credit|limit has reset)\b")
 PERMANENT_WORDS = ("refused", "invalid", "unauthorised", "unauthorized",
@@ -101,6 +108,77 @@ def decide(failure, attempts=0):
     return {"class": cls, "retry": True, "hold": False, "attempt": attempts + 1,
             "reason": "the failure is classified and this is its first retry",
             "same_session": True}
+
+
+def wait_for(attempt, base=None):
+    """The wait before attempt `attempt` (1 for the first): the base, doubling.
+
+    One number the ledger can hold as a due time, so a restarted governor waits
+    the same length as the one that classified the failure.
+    """
+    number = int(attempt or 0)
+    if number < 1:
+        return 0.0
+    step = float(WAIT_BASE_S if base is None else base)
+    if step <= 0:
+        return 0.0
+    return step * (2 ** (number - 1))
+
+
+def plan(failure, attempts=0, base=None):
+    """`decide` plus the wait and the due time it implies (the tick's one answer)."""
+    answer = decide(failure, attempts)
+    answer["wait_s"] = (wait_for(answer.get("attempt") or attempts + 1, base)
+                        if answer.get("retry") else 0.0)
+    answer["failure"] = dict(failure or {})
+    return answer
+
+
+def failure_of(turn):
+    """The provider failure one ended turn carries, or None.
+
+    A turn that ended `stop`/`completed` carries none. The host's own turn view
+    carries the error as a record (`status_code`, `code`, `provider_error_code`,
+    `message`), so `classify` receives its own shape and never reads prose; a
+    turn whose `end_reason` is `error` without a record is still a failure, and
+    a step's own error is read the same way.
+    """
+    if not isinstance(turn, dict):
+        return None
+    error = turn.get("error")
+    mapped = _failure(error)
+    if mapped is not None:
+        return mapped
+    steps = turn.get("steps")
+    if isinstance(steps, list) and steps:
+        last = steps[-1] if isinstance(steps[-1], dict) else {}
+        mapped = _failure(last.get("error"))
+        if mapped is not None:
+            return mapped
+        if str(last.get("outcome") or "").strip().lower() in ("error", "failed"):
+            return {"reason": str(last.get("finish_reason") or "error")}
+    if str(turn.get("end_reason") or "").strip().lower() == "error":
+        return {"reason": "error"}
+    reason = str(turn.get("finish_reason") or "").strip().lower()
+    if reason and reason not in ("stop", "completed", "complete", "success"):
+        if any(word == reason or word in reason for word in FAILED_REASONS):
+            return {"reason": reason}
+    return None
+
+
+def _failure(error):
+    """The host's error record in `classify`'s shape, or None when it is none."""
+    if not isinstance(error, dict) or not error:
+        return None
+    status = error.get("status_code", error.get("status"))
+    if isinstance(status, bool) or not isinstance(status, int):
+        status = None
+    reason = error.get("code") or error.get("provider_error_code") \
+        or error.get("reason")
+    text = error.get("message") or error.get("text")
+    if status is None and not reason and not text:
+        return None
+    return {"status": status, "reason": reason, "text": text}
 
 
 def resumed_session(session_id, decision):

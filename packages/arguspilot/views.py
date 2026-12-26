@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sqlite3
 import statistics
 import sys
@@ -48,26 +49,41 @@ import state_service  # noqa: E402
 INTERFACE = "Views"
 CONTROLS = ("ctl-s9-tracker-unreadable",)
 SCHEMA = "bvh.views/1"
+#: A tracker state that is closed: a title may be reused, as the board reads it.
+CLOSED_STATES = ("DONE", "CLOSED", "CANCELLED", "CANCELED", "REJECTED")
 OK, STALE, UNREADABLE, NOT_RECORDED, UNKNOWN = (
     "OK", "STALE", "UNREADABLE", "NOT_RECORDED", "UNKNOWN")
-#: name, label, staleness bound (None: a count), and the step that records it.
+#: name, label, staleness bound (None: a count), the step that records it, and
+#: the module that owes it when nothing records it yet.
 SOURCES = (
-    ("last_tick", "last completed tick", 60, "S7a"),
-    ("tickets", "tickets in the ledger", None, "S2"),
-    ("open_holds", "holds still held", None, "S2"),
-    ("open_incidents", "open incidents", None, "S1b"),
-    ("outcome_unknown", "open OUTCOME_UNKNOWN rows", None, "S2"),
-    ("leases_held", "leases held", None, "S2"),
-    ("backup", "last backup", 90000, "S2"),
-    ("spool_oldest", "oldest spool request", 300, "S2"),
-    ("wal_bytes", "WAL bytes", None, "S2"),
-    ("usage", "last usage reported", 3600, "S2"),
-    ("tracker_read", "last tracker read", 120, "S5"),
-    ("restriction_read", "last restriction read", 900, "S5"),
-    ("governor_restarts", "governor restarts", None, "S7b"),
-    ("code_host_requests", "code-host requests (last hour)", 3600, "S5"),
-    ("code_host_429", "code-host 429 replies (last hour)", 3600, "S5"),
+    ("last_tick", "last completed tick", 60, "S7a", "gov/tick.py"),
+    ("tickets", "tickets in the ledger", None, "S2", "core/state_commands.py"),
+    ("open_holds", "holds still held", None, "S2", "core/grant_register.py"),
+    ("open_incidents", "open incidents", None, "S1b", "core/incidents_store.py"),
+    ("outcome_unknown", "open OUTCOME_UNKNOWN rows", None, "S2",
+     "core/remote_writes.py"),
+    ("leases_held", "leases held", None, "S2", "core/lease_store.py"),
+    ("backup", "last backup", 90000, "S2", "gov/backups.py"),
+    ("spool_oldest", "oldest spool request", 300, "S2",
+     "core/state_service.py"),
+    ("wal_bytes", "WAL bytes", None, "S2", "gov/wal.py"),
+    ("usage", "last usage reported", 3600, "S2", "core/usage_log.py"),
+    ("tracker_read", "last tracker read", 120, "S5", "core/readiness.py"),
+    ("restriction_read", "last restriction read", 900, "S5",
+     "core/settings_preflight.py"),
+    ("governor_restarts", "governor restarts", None, "S7b", "gov/tick.py"),
+    ("code_host_requests", "code-host requests (last hour)", 3600, "S5",
+     "core/remote_writes.py"),
+    ("code_host_429", "code-host 429 replies (last hour)", 3600, "S5",
+     "gov/retry.py"),
+    ("anchor", "the chain anchor", None, "WIRE-E", "gov/anchors.py"),
 )
+#: A governor whose configuration leaves a check switched off is not clean: the
+#: anchor (LED-1) posts nothing, and that is a state of the governor, not a
+#: missing figure.
+NOT_CONFIGURED = "NOT_CONFIGURED"
+#: The states that are neither green nor red (s2-lessons1 point 5).
+NOT_A_VERDICT = ("NOT_RECORDED", "UNKNOWN")
 TIME_SHAPES = ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M:%S.%f",
                "%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S.%f%z")
 
@@ -105,9 +121,10 @@ def _now(value=None):
     return parsed
 
 
-def _row(name, label, state, *, value=None, at=None, why=None, step=None):
+def _row(name, label, state, *, value=None, at=None, why=None, step=None,
+         module=None):
     return {"name": name, "label": label, "state": state, "value": value,
-            "at": at, "why": why, "step": step}
+            "at": at, "why": why, "step": step, "module": module}
 
 
 def _aged(row, bound, now):
@@ -145,9 +162,23 @@ def _one(conn, sql, args=()):
     return conn.execute(sql, args).fetchone()
 
 
-def _status_rows(root, db, now, spool_root=None):
+def _wal_module():
+    """The governor's `wal` module, wherever this tree puts it (M3's caller)."""
+    try:
+        import wal as module
+        return module
+    except ImportError:
+        import importlib.util
+        path = Path(__file__).resolve().parent / "gov" / "wal.py"
+        spec = importlib.util.spec_from_file_location("_arguspilot_wal", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+
+def _status_body(conn, now):
+    """The store's rows, read inside one bounded transaction (`wal.reader`)."""
     rows = []
-    conn = _open(db)
     try:
         tick = _one(conn, "SELECT at, entity_id, payload FROM events "
                           "WHERE entity_type='tick' ORDER BY seq DESC LIMIT 1")
@@ -222,9 +253,49 @@ def _status_rows(root, db, now, spool_root=None):
             rows.append(_row("code_host_429", "code-host 429 replies (last "
                              "hour)", OK, value=replies["n"]))
     except sqlite3.Error as exc:
-        conn.close()
         raise ViewRefused("status", "store_unreadable", str(exc)) from None
-    conn.close()
+    return rows
+
+
+def _status_rows(root, db, now, spool_root=None, published=None):
+    """The status rows: one bounded read of the store, then the files beside it.
+
+    M3: the store is read through `wal.reader`, one snapshot inside one
+    transaction, which is interrupted at its bound. A reading that ran past the
+    bound is a void reading, and a void reading is an unreadable status for
+    every source, never half a status.
+
+    `published` is the governor's own snapshot payload: the tracker and
+    restriction reads are figures only the governor can observe, and it states
+    them there (`tracker_read_at`, `restriction_read_at`).
+    """
+    rows = []
+    published = published if isinstance(published, dict) else {}
+    conn = _open(db)
+    wal_module = _wal_module()
+    try:
+        with wal_module.reader(conn, "status",
+                               wal_module.DEFAULT_READ_BOUND_SECONDS) as read:
+            rows = read(lambda open_conn: _status_body(open_conn, now))
+    except Exception as exc:                   # noqa: BLE001 - one unreadable status
+        if isinstance(exc, (wal_module.ReadingVoid, sqlite3.Error)):
+            raise ViewRefused("status", "store_unreadable", str(exc)) from None
+        raise
+    finally:
+        conn.close()
+    for name, bound in (("tracker_read", 120), ("restriction_read", 900)):
+        label = "last tracker read" if name == "tracker_read" \
+            else "last restriction read"
+        stamp = published.get(name + "_at")
+        if not isinstance(stamp, str) or not stamp.strip():
+            rows.append(_row(name, label, NOT_RECORDED,
+                             why="the governor states no such read in its "
+                                 "snapshot", step="S5",
+                             module="core/readiness.py" if name == "tracker_read"
+                             else "core/settings_preflight.py"))
+        else:
+            rows.append(_aged(_row(name, label, OK, value="read", at=stamp),
+                              bound, now))
     spool = Path(spool_root) if spool_root else Path(root) / "spool"
     if spool.is_dir():
         stamps = []
@@ -260,15 +331,55 @@ def _status_rows(root, db, now, spool_root=None):
                              why="no WAL file (nothing uncheckpointed)"))
     except OSError as exc:
         rows.append(_row("wal_bytes", "WAL bytes", UNREADABLE, why=str(exc)))
+    try:
+        # the row's reader owns its connection: the status read's is closed by
+        # the time the rows after it are added
+        anchor_conn = _open(db)
+        try:
+            anchor = _one(anchor_conn,
+                          "SELECT payload FROM events WHERE "
+                          "entity_type='anchor_state' ORDER BY seq DESC LIMIT 1")
+        finally:
+            anchor_conn.close()
+    except sqlite3.Error as exc:
+        rows.append(_row("anchor", "the chain anchor", UNREADABLE,
+                         why=str(exc)))
+    else:
+        if anchor is None:
+            rows.append(_row("anchor", "the chain anchor", NOT_RECORDED,
+                             why="no tick has stated the anchor's setting yet",
+                             step="WIRE-E"))
+        else:
+            import json
+            try:
+                body = json.loads(anchor[0] or "{}")
+            except ValueError:
+                body = {}
+            if body.get("state") == "configured":
+                rows.append(_row("anchor", "the chain anchor", OK,
+                                 value=body.get("anchor_issue")))
+            else:
+                rows.append(_row("anchor", "the chain anchor", NOT_CONFIGURED,
+                                 why=body.get("why") or "the anchor is off",
+                                 step="WIRE-E"))
     missing = {"tracker_read": "S5", "restriction_read": "S5"}
     present = {row["name"] for row in rows}
-    for name, label, bound, step in SOURCES:
+    for name, label, bound, step, module in SOURCES:
         if name in present:
             continue
         rows.append(_row(name, label, NOT_RECORDED,
-                         why="no step records it yet", step=missing.get(name, step)))
+                         why="no step records it yet", step=step,
+                         module=module))
     order = [one[0] for one in SOURCES]
     rows.sort(key=lambda one: order.index(one["name"]))
+    index = {one[0]: one for one in SOURCES}
+    read_at = now.strftime("%Y-%m-%dT%H:%M:%S")
+    for row in rows:
+        row["read_at"] = read_at
+        source = index.get(row["name"])
+        if source is not None:
+            row["step"] = row.get("step") or source[3]
+            row["module"] = row.get("module") or source[4]
     return rows
 
 
@@ -277,19 +388,66 @@ def status(state_root, now=None, db_path=None, spool_root=None):
     reference = _now(now)
     root = Path(state_root)
     db = Path(db_path) if db_path else root / "control.db"
+    snapshot = state_service.read_snapshot(
+        root, now=reference.replace(tzinfo=None).strftime("%Y-%m-%dT%H:%M:%S"))
     try:
-        rows = _status_rows(root, db, reference, spool_root=spool_root)
-        snapshot = state_service.read_snapshot(
-            root, now=reference.replace(tzinfo=None).strftime("%Y-%m-%dT%H:%M:%S"))
+        rows = _status_rows(root, db, reference, spool_root=spool_root,
+                            published=snapshot.payload)
+        rows.extend(probe_rows(root))
         snap = {"stale": bool(snapshot.stale), "reason": snapshot.reason,
                 "tick": snapshot.tick, "tick_at": snapshot.tick_at}
     except ViewRefused as exc:
         return {"schema": SCHEMA, "snapshot": {"stale": True,
                                                "reason": exc.code},
                 "rows": [_row(name, label, UNREADABLE, why=exc.detail,
-                              step=step) for name, label, _b, step in SOURCES]}
+                              step=step, module=module)
+                         for name, label, _b, step, module in SOURCES],
+                "read_at": reference.strftime("%Y-%m-%dT%H:%M:%S")}
     return {"schema": SCHEMA, "snapshot": snap, "rows": rows,
             "read_at": reference.strftime("%Y-%m-%dT%H:%M:%S")}
+
+
+def probe_rows(state_root, path=None):
+    """AT-ISO's channels as `probes` recorded them, each with its statements.
+
+    A record that is not there is `NOT_RECORDED` for every channel, naming
+    `gov/probes.py` — the module that writes it. A record that cannot be read is
+    one `UNREADABLE` row: a probe nobody can read is not a green channel.
+    """
+    target = Path(path) if path else Path(state_root) / "probes.json"
+    channels = ("state", "custody", "gov", "governor_stop", "push",
+                "tracker_transition", "spool_write", "mutating_verb",
+                "session_prompt")
+    if not target.is_file():
+        return [_row(name, "channel %s (3.1)" % (name,), NOT_RECORDED,
+                     why="no probe record; run `probes`", step="S7a",
+                     module="gov/probes.py") for name in channels]
+    try:
+        body = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [_row("probes", "the probe record", UNREADABLE,
+                     why="%s cannot be read" % (target,), step="S7a",
+                     module="gov/probes.py")]
+    rows = []
+    for one in body.get("channels") or ():
+        if not isinstance(one, dict) or not one.get("channel"):
+            continue
+        statements = one.get("statements") or {}
+        outcome = one.get("outcome")
+        state = OK if outcome in ("refused", "possible") else (
+            UNKNOWN if outcome == "unknown" else UNREADABLE)
+        rows.append(_row(one["channel"], "channel %s: %s"
+                         % (one["channel"], outcome), state,
+                         value=outcome, at=one.get("at"),
+                         why=(one.get("detail") or None), step="S7a",
+                         module="gov/probes.py"))
+        rows[-1]["statements"] = {name: statements.get(name)
+                                  for name in ("refused", "deviation_observable",
+                                               "attributable")}
+        rows[-1]["enforced"] = bool(one.get("enforced"))
+    for row in rows:
+        row["read_at"] = body.get("at")
+    return rows
 
 
 def render_status(answer):
@@ -302,25 +460,28 @@ def render_status(answer):
     else:
         lines.append("SNAPSHOT: OK tick %s at %s"
                      % (snap.get("tick"), snap.get("tick_at")))
-    read_at = answer.get("read_at") or "unread"
     for row in answer["rows"]:
-        when = row.get("at") or read_at
+        when = row.get("at") or "(no stamp)"
+        read = row.get("read_at") or answer.get("read_at") or "unread"
         if row["state"] == OK:
             age = row.get("age")
-            lines.append("%s: %s (read %s%s)"
+            lines.append("%s: %s (at %s%s; read %s)"
                          % (row["label"], row.get("value"), when,
-                            "; age %ds" % int(age) if age is not None else ""))
+                            "; age %ds" % int(age) if age is not None else "",
+                            read))
         elif row["state"] == STALE:
-            lines.append("%s: STALE %s (%s; read %s)"
-                         % (row["label"], row.get("value"), row.get("why"),
-                            when))
+            lines.append("%s: STALE %s (at %s; %s; read %s)"
+                         % (row["label"], row.get("value"), when,
+                            row.get("why"), read))
         elif row["state"] == NOT_RECORDED:
-            lines.append("%s: NOT_RECORDED (no step records it yet; seam %s; "
-                         "read %s)" % (row["label"], row.get("step"), when))
+            lines.append("%s: NOT_RECORDED (no step records it yet; owed by "
+                         "%s, plan step %s; read %s)"
+                         % (row["label"], row.get("module"),
+                            row.get("step"), read))
         else:
-            lines.append("%s: %s (%s; read %s)"
-                         % (row["label"], row["state"],
-                            row.get("why") or "unreadable", when))
+            lines.append("%s: %s (at %s; %s; read %s)"
+                         % (row["label"], row["state"], when,
+                            row.get("why") or "unreadable", read))
     return "\n".join(lines) + "\n"
 
 
@@ -432,6 +593,43 @@ def tracker_view(ledger_rows, tracker_rows):
             "divergent": [one["ticket"] for one in entries if one["divergent"]]}
 
 
+TITLE_SPACE = re.compile(r"\s+")
+
+
+def normalise_title(title):
+    """One title's whole form: casefolded, runs of whitespace collapsed, trimmed.
+
+    Nothing else is touched: a word dropped or a synonym guessed would make two
+    different titles equal, and this check refuses, it never guesses.
+    """
+    if not isinstance(title, str) or not title.strip():
+        raise ViewRefused("propose", "title_missing", "a new ticket needs a title")
+    return TITLE_SPACE.sub(" ", title.casefold()).strip()
+
+
+def propose(title, tracker_rows, *, ledger_rows=None):
+    """Refuse a new ticket whose normalised title equals an open ticket's.
+
+    The board is the tracker view's own reading: an open ticket is one whose
+    tracker state is not a closed state. The refusal names the ticket it found.
+    """
+    wanted = normalise_title(title)
+    if not isinstance(tracker_rows, list) or any(
+            not isinstance(one, dict) or not isinstance(one.get("ticket"), str)
+            or not isinstance(one.get("title"), str)
+            for one in tracker_rows):
+        raise ViewRefused("propose", "view_shape",
+                          "a tracker row is {ticket, title, state}")
+    for one in tracker_rows:
+        if str(one.get("state") or "").upper() in CLOSED_STATES:
+            continue
+        if normalise_title(one["title"]) == wanted:
+            raise ViewRefused("propose", "duplicate_title",
+                              "open ticket %s already carries this title"
+                              % one["ticket"])
+    return {"schema": SCHEMA, "proposed": wanted, "duplicate": None}
+
+
 def render_tracker(answer):
     if not isinstance(answer, dict) or not isinstance(answer.get("entries"), list):
         raise ViewRefused("render", "view_shape", "not a tracker answer")
@@ -471,6 +669,8 @@ def evidence(state_root, db_path=None):
                 body = {"unreadable": True}
             asks.append({"id": row["id"], "subject": row["entity_id"],
                          "at": row["at"], "text_hash": body.get("text_hash")})
+    except sqlite3.Error as exc:
+        raise ViewRefused("evidence", "store_unreadable", str(exc)) from None
     finally:
         conn.close()
     return {"schema": SCHEMA, "verb": "evidence", "receipts": receipts,
@@ -484,6 +684,9 @@ def main(argv=None):
     status_parser.add_argument("--state", required=True)
     status_parser.add_argument("--db")
     status_parser.add_argument("--now")
+    propose_parser = sub.add_parser("propose")
+    propose_parser.add_argument("--tracker", required=True)
+    propose_parser.add_argument("--title", required=True)
     tracker = sub.add_parser("tracker")
     tracker.add_argument("--ledger", required=True)
     tracker.add_argument("--tracker", required=True)
@@ -496,6 +699,16 @@ def main(argv=None):
     try:
         if args.verb == "status":
             print(render_status(status(args.state, args.now, args.db)), end="")
+        elif args.verb == "propose":
+            rows = json.loads(Path(args.tracker).read_text(encoding="utf-8"))
+            try:
+                answer = propose(args.title, rows)
+            except ViewRefused as exc:
+                print(json.dumps({"ok": False, "code": exc.code,
+                                  "detail": exc.detail}), flush=True)
+                return 1
+            print(json.dumps(dict(answer, ok=True)), flush=True)
+            return 0
         elif args.verb == "tracker":
             ledger = json.loads(Path(args.ledger).read_text(encoding="utf-8"))
             rows = json.loads(Path(args.tracker).read_text(encoding="utf-8"))

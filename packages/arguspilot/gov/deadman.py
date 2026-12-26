@@ -18,6 +18,18 @@ Two facts this module states and never hides:
   registered and probed by P6 (`scripts/install_governor.py`), and no test here
   claims a restart.
 
+The beat itself, and the rule that reads it, are here too: the governor writes
+one comment on its heartbeat issue at the end of a completed tick
+(`write_tracker_heartbeat`, at most once per `HEARTBEAT_EVERY_S`), and the
+tracker's own scheduled rule is `rule_definition` — its condition, its page, and
+`run_rule`, the logic it runs on its own clock. Before S7b-2 the governor wrote
+no beat at all and carried no rule: the off-machine dead-man had nothing to read.
+
+A second, local beat is here for the other reader: every completed tick appends
+one line to `state/heartbeat.jsonl` (`write_heartbeat`), which is what
+`read_heartbeat` reads on this machine. It is written last and best effort, and
+it never fails a tick that completed.
+
 The heartbeat reader is this module's own: the governor loads nothing from
 `harnesses/` (STO-1), and the dead-man's window (15 minutes) is not the
 delegate heartbeat's 60 seconds. A half last line is dropped by
@@ -26,13 +38,18 @@ still read. Python 3.10, stdlib only.
 """
 import hashlib
 import json
+import os
 import sys
+import time
 from pathlib import Path
 
 _CORE = Path(__file__).resolve().parents[2] / "core"
-if str(_CORE) not in sys.path:
-    sys.path.insert(0, str(_CORE))
+_HERE = Path(__file__).resolve().parent
+for _path in (_CORE, _HERE):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
 
+import clock  # noqa: E402
 import half_line  # noqa: E402
 import interfaces as ifc  # noqa: E402
 
@@ -43,6 +60,81 @@ PAGE_STALE = "governor_stale"
 PAGE_UNKNOWN = "governor_unknown"
 PAGE_KINDS = (PAGE_STALE, PAGE_UNKNOWN)
 DELIVERY = ("written", "read_back", "mismatch", "unknown")
+#: Where a completed tick leaves its local heartbeat, under the governor's state
+#: root. The one name: `write_heartbeat` and every reader of it use this.
+HEARTBEAT_NAME = "heartbeat.jsonl"
+#: Rotation bound for the local beat. A line is about 140 bytes and a tick is
+#: 30 s (a day is under half a megabyte); when the file would exceed this, the
+#: last half of the bound is kept and the new line appended. A kill during the
+#: rotation leaves either the old file or the new one (`os.replace`).
+MAX_HEARTBEAT_BYTES = 512 * 1024
+#: The heartbeat's own mark: the one word a heartbeat comment carries, so the
+#: rule reads the governor's beat out of an issue that also holds pages.
+HEARTBEAT_MARK = "bvh:heartbeat:"
+#: How often the beat is written while ticks complete (inside the 15 min
+#: window with room for the rule's own interval). A tick that completes sooner
+#: writes nothing: the heartbeat is a beat, not a log.
+HEARTBEAT_EVERY_S = 300.0
+#: The rule's own definition (V1 k): the shortest schedule the tracker offers,
+#: stated here so the rule and the code that judges it are one document.
+RULE_SCHEMA = "bvh.deadman.rule/1"
+
+
+def heartbeat_path(state_root):
+    """The local heartbeat file of one governor root, as `read_heartbeat` reads it."""
+    return Path(state_root) / HEARTBEAT_NAME
+
+
+def write_heartbeat(state_root, *, pid=None, stage="tick", tick=None, at=None,
+                    epoch=None):
+    """Append one completed tick's local heartbeat; the one writer of this file.
+
+    Written **last** in a tick: a tick that refused, was killed or never
+    finished leaves no line, so a stale file is what a hung or restart-looping
+    governor shows. The append is one `os.write` on a file opened for append, so
+    a kill between ticks cannot rewrite an earlier line, and a kill inside the
+    append leaves a half last line that `read_heartbeat` drops.
+    """
+    path = heartbeat_path(state_root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stamp = time.time() if epoch is None else float(epoch)
+    record = {"v": 1, "ts": at, "epoch": stamp,
+              "pid": os.getpid() if pid is None else int(pid),
+              "stage": str(stage), "tick": tick}
+    line = (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
+    try:
+        size = path.stat().st_size
+    except OSError:
+        size = 0
+    if size + len(line) > MAX_HEARTBEAT_BYTES:
+        _rotate(path, size)
+    descriptor = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    try:
+        os.write(descriptor, line)
+    finally:
+        os.close(descriptor)
+    return record
+
+
+def _rotate(path, size):
+    """Keep the last half of the file, written whole, then append the new line.
+
+    Best effort: a rotation that cannot run (a reader holding the file, a
+    volume that refuses the rename) leaves the file as it was and the append
+    still happens, so the bound is missed, never the heartbeat.
+    """
+    try:
+        with open(path, "rb") as stream:
+            stream.seek(max(0, size - MAX_HEARTBEAT_BYTES // 2))
+            tail = stream.read()
+        start = tail.find(b"\n")
+        body = b"" if start < 0 else tail[start + 1:]
+        temporary = path.with_name(path.name + ".new")
+        with open(temporary, "wb") as stream:
+            stream.write(body)
+        os.replace(str(temporary), str(path))
+    except OSError:
+        return
 
 
 class DeadmanRefused(RuntimeError):
@@ -88,6 +180,230 @@ def read_heartbeat(path):
             return record, "ok"
         bad += 1
     return None, "corrupt" if bad else "empty"
+
+
+# -- the beat on the tracker (the off-machine rule's only input) -----------
+def heartbeat_records(comments):
+    """Every heartbeat a ticket's comments carry, oldest first.
+
+    A comment is the heartbeat when its body starts with `HEARTBEAT_MARK` and the
+    rest is a number: `bvh:heartbeat:<epoch>`. Anything else on the issue — a
+    page, a note — is not a beat, and a body that carries the mark with no number
+    is a corrupt beat, never a fresh one.
+    """
+    beats, corrupt = [], 0
+    for comment in comments or ():
+        body = str(getattr(comment, "body", "") or "")
+        if not body.startswith(HEARTBEAT_MARK):
+            continue
+        text = body[len(HEARTBEAT_MARK):].split()[0] if \
+            body[len(HEARTBEAT_MARK):].strip() else ""
+        try:
+            epoch = float(text)
+        except ValueError:
+            corrupt += 1
+            continue
+        if epoch != epoch or epoch in (float("inf"), float("-inf")):
+            corrupt += 1
+            continue
+        beats.append({"epoch": epoch,
+                      "comment_id": getattr(comment, "comment_id", None),
+                      "at": getattr(comment, "at", None),
+                      "pid": None, "stage": "tick"})
+    return beats, corrupt
+
+
+def read_tracker_heartbeat(comments):
+    """`(record, status)` from a ticket's comments: `ok`, `absent`, `corrupt`."""
+    beats, corrupt = heartbeat_records(comments)
+    if beats:
+        return beats[-1], "ok"
+    return None, ("corrupt" if corrupt else "absent")
+
+
+def heartbeat_body(epoch, pid=None, stage="tick"):
+    """One beat's comment body: the mark and the number, nothing else."""
+    return "%s%.3f" % (HEARTBEAT_MARK, float(epoch))
+
+
+def last_beat_epoch(comments):
+    """The newest beat's epoch, or None: what the writer throttles itself with."""
+    beats, _corrupt = heartbeat_records(comments)
+    return float(beats[-1]["epoch"]) if beats else None
+
+
+def write_tracker_heartbeat(adapter, ticket, *, epoch, at=None, pid=None,
+                            every_s=HEARTBEAT_EVERY_S, intent=None,
+                            last_epoch=None):
+    """Write one beat on the ticket, unless one was written within `every_s`.
+
+    The adapter is the governor's gated tracker, so the body passes the outbound
+    scan like every other write. The intent key is the beat's own — one object
+    per beat, and a beat is idempotent by its comment id, never by its text.
+
+    `last_epoch` is what the governor's **own store** remembers of the last beat
+    it wrote (K5): when it says the window has not passed, the issue is not read
+    at all — otherwise every tick would read every comment of the issue to learn
+    that the beat is fresh. A store with no beat (a restart, a new store) passes
+    None and the tracker is read once, which is also how a beat another process
+    wrote is seen.
+    """
+    if adapter is None:
+        return {"state": "not_configured", "why": "no tracker"}
+    if last_epoch is not None and \
+            float(epoch) - float(last_epoch) < float(every_s):
+        return {"state": "not_due", "epoch": float(last_epoch),
+                "next_after_s": round(float(every_s) - (float(epoch) -
+                                                        float(last_epoch)), 3)}
+    try:
+        comments = adapter.read_comments(ticket)
+    except Exception as exc:                   # noqa: BLE001 - named, not raised
+        return {"state": "not_written", "why": "the issue cannot be read (%s)"
+                % type(exc).__name__}
+    newest = last_beat_epoch(comments)
+    if newest is not None and float(epoch) - newest < float(every_s):
+        return {"state": "fresh", "epoch": newest,
+                "next_after_s": round(float(every_s) - (float(epoch) - newest), 3)}
+    key = intent or ("bvh:heartbeat:%.3f" % float(epoch))
+    try:
+        delivery = adapter.comment(ticket, heartbeat_body(epoch, pid=pid), key)
+    except Exception as exc:                   # noqa: BLE001 - named, not raised
+        return {"state": "not_written", "why": "%s: %s"
+                % (getattr(exc, "code", type(exc).__name__), str(exc)[:200])}
+    return {"state": "written", "epoch": float(epoch),
+            "comment_id": getattr(delivery, "remote_id", None), "key": key}
+
+
+# -- the rule (the tracker's own scheduled rule, V1 k) ---------------------
+def rule_definition(*, heartbeat_ticket, page_ticket, interval_s=60,
+                    every_s=HEARTBEAT_EVERY_S, stale_after_s=STALE_AFTER_S,
+                    owner_mention="@owner"):
+    """The off-machine dead-man as a definition, not as a promise.
+
+    The shortest schedule the tracker's automation offers fires the rule; the
+    rule reads the newest beat comment on `heartbeat_ticket`, and when it is
+    older than `stale_after_s` (or cannot be read) it mentions the owner on
+    `page_ticket` once per episode. `restart` states what restarts the
+    governor: the scheduled task's own setting, never this rule.
+    """
+    for name, value in (("heartbeat_ticket", heartbeat_ticket),
+                        ("page_ticket", page_ticket)):
+        if not isinstance(value, str) or not value.strip():
+            raise DeadmanRefused("rule_definition", ifc.ARGUMENT_MISSING,
+                                 "no %s" % name)
+    return {
+        "schema": RULE_SCHEMA,
+        "name": "governor-dead-man",
+        "schedule": {"kind": "interval", "every_s": int(interval_s),
+                     "shortest_known_s": int(interval_s)},
+        "read": {"kind": "comment", "ticket": heartbeat_ticket,
+                 "mark": HEARTBEAT_MARK},
+        "condition": {"heartbeat_older_than_s": float(stale_after_s),
+                      "page_when_unreadable": True},
+        "page": {"kind": "comment", "ticket": page_ticket,
+                 "mention": owner_mention},
+        "dedupe": {"key": "condition", "one_page_per_episode": True},
+        "restart": "scheduled_task",
+        "every_s": float(every_s),
+    }
+
+
+def run_rule(rule, *, at, comments, deliver, read_back=None, state=None,
+             known=None):
+    """One run of the rule: what it saw, what it said, and the next state.
+
+    `at` is the rule's own clock (the tracker's, in the smoke), `comments` what
+    the heartbeat issue holds, `deliver`/`read_back` the page channel, `known`
+    the tracker's own look-up for a page key. Two memories stop a second page:
+    the rule's state (this episode was paged) and the tracker itself (`known`),
+    which still answers after the rule's own state is lost — a re-registered
+    rule, or a restart, does not page twice for one condition.
+    """
+    if not isinstance(rule, dict) or rule.get("schema") != RULE_SCHEMA:
+        raise DeadmanRefused("run_rule", ifc.REQUEST_INVALID,
+                             "not a %s definition" % RULE_SCHEMA)
+    state = dict(state or {})
+    epoch_now = at if isinstance(at, (int, float)) else None
+    if epoch_now is None:
+        raise DeadmanRefused("run_rule", ifc.ARGUMENT_MISSING,
+                             "the rule's clock is a number of seconds")
+    record, status = read_tracker_heartbeat(comments)
+    decision = decide(record, status, epoch_now,
+                      float((rule.get("condition") or {}).get(
+                          "heartbeat_older_than_s") or STALE_AFTER_S))
+    out = {"at": epoch_now, "status": status, "decision": decision,
+           "page": None, "state": state}
+    if decision.get("page") is None:
+        state["episode"] = None             # the condition cleared
+        state["stale_since"] = None
+        out["state"] = state
+        return out
+    if state.get("episode") is None:
+        state["episode"] = int(state.get("episodes") or 0) + 1
+        state["episodes"] = state["episode"]
+        state["stale_since"] = epoch_now
+    out["episode"] = state["episode"]
+    if state.get("paged_episode") == state["episode"]:
+        out["page"] = {"skipped": "this episode was paged"}
+        out["state"] = state
+        return out
+    stamp = _stamp(epoch_now)
+    body = body_for(decision, rule["page"]["ticket"], _stamp(epoch_now))
+    body = body + "\n\n" + (rule.get("page") or {}).get("mention", "@owner")
+    # K1: the key carries the episode — the epoch of the last beat the issue
+    # holds (for an absent or unreadable beat, the last one it knows; none at
+    # all is "none"). A beat that came back and stopped again is another
+    # episode and another page, and the same episode after the rule's state is
+    # lost still finds the page the tracker already holds.
+    beat = last_beat_epoch(comments)
+    episode = ("beat:%.3f" % float(beat)) if beat is not None else "none"
+    key = "%s%s" % (KEY_FOR, hashlib.sha256(
+        ("%s|%s|%s" % (rule.get("name"), decision.get("page"),
+                       episode)).encode("utf-8")
+    ).hexdigest()[:16])
+    if known is not None:
+        try:
+            already = known(key)
+        except Exception:                      # noqa: BLE001 - unknown is not absent
+            already = None
+        if already:
+            state["paged_episode"] = state["episode"]
+            out["page"] = {"skipped": "the tracker already holds this page's key",
+                          "key": key, "comment_id": (
+                              already.get("remote_id") if isinstance(already, dict)
+                              else None)}
+            out["state"] = state
+            return out
+    try:
+        sent = deliver({"kind": decision.get("page"),
+                        "ticket": rule["page"]["ticket"], "body": body,
+                        "at": stamp, "key": key}) or {}
+    except Exception as exc:                   # noqa: BLE001 - a rule that cannot page
+        out["page"] = {"state": "not_delivered", "why": "%s: %s"
+                       % (type(exc).__name__, str(exc)[:200]), "key": key}
+        out["state"] = state
+        return out
+    page = {"state": "written", "key": key, "comment_id": sent.get("comment_id"),
+            "delivery": "written"}
+    if read_back is not None and sent.get("comment_id"):
+        found = read_back(sent.get("comment_id")) or {}
+        page["delivery"] = ("read_back" if found.get("id") == sent.get("comment_id")
+                            else "unknown")
+    if page["delivery"] == "read_back":
+        state["paged_episode"] = state["episode"]
+    out["page"] = page
+    out["state"] = state
+    return out
+
+
+#: The rule's page keys start here, so a page it sent is found by this prefix.
+KEY_FOR = "bvh:page:"
+
+
+def _stamp(epoch):
+    """A stored time from seconds (the rule's clock, in the stores' one form)."""
+    from datetime import datetime, timezone
+    return clock.now(datetime.fromtimestamp(float(epoch), timezone.utc))
 
 
 def stale(record, now, stale_after_s=STALE_AFTER_S):
