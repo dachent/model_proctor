@@ -164,6 +164,7 @@ class TickReport:
     incidents: dict = field(default_factory=dict)
     turns: dict = field(default_factory=dict)
     probes: dict = field(default_factory=dict)
+    closure_drift: dict = field(default_factory=dict)
     conditions: list = field(default_factory=list)
     #: Every page's condition opened this tick: `clear_conditions` must keep it,
     #: or the next tick re-opens it at the next occurrence and a live condition
@@ -180,7 +181,7 @@ class TickReport:
         return {name: getattr(self, name) for name in
                 ("at", "tick", "adapters", "release", "schema", "env", "spool",
                  "hold", "cap", "backup", "wal", "dispatch", "sweep",
-                 "sessions", "pages", "incidents", "turns", "probes", "conditions", "drain",
+                 "sessions", "pages", "incidents", "turns", "probes", "closure_drift", "conditions", "drain",
                  "moved_aside", "named", "heartbeat", "asks", "elapsed_ns",
                  "refused")}
 
@@ -481,6 +482,7 @@ class Governor:
         report.dispatch = self._dispatch(comparison, report)
         report.turns = self._turns(report)
         report.probes = self._probe_channels(report)
+        report.closure_drift = self._closure_drift(report)
         seen.extend(report.dispatch.pop("_conditions", []))
         report.bar = self._bar(report)
         report.sweep = self._sweep()
@@ -617,6 +619,17 @@ class Governor:
                         or ifc.SPOOL_UNREADABLE,
                         detail="%s: %s" % (type(exc).__name__, str(exc)[:200]))
         return body
+
+    def _closure_drift(self, report):
+        """WIRE-A: CLO-4 — the board's Done drift, one read, one report."""
+        import dispatch
+        import wiring
+        ok, answer = dispatch._guarded("closure_drift", wiring.closure_drift,
+                                       self, report, at=report.at)
+        if ok:
+            return answer or {"state": "not_configured"}
+        report.named.append(answer.as_dict())
+        return {"state": "refused", "code": answer.code}
 
     def _turns(self, report):
         """WIRE-A: the lanes' finished turns, scanned for claims and language.

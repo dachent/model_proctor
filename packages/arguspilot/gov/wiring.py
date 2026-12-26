@@ -43,6 +43,8 @@ import interfaces as ifc  # noqa: E402
 INTERFACE = "Wiring"
 #: One readiness answer per project, per distinct board (the entity a view reads).
 READINESS_ENTITY = "readiness"
+#: CLO-4's one read per tick: the Done drift report, per project.
+CLOSURE_ENTITY = "closure_drift"
 
 BLOCKED = "blocked"
 EMPTY = "empty"
@@ -701,6 +703,59 @@ def _mutating(governor):
             "the attempt could not be read"
     return "possible", "the verb answered for a session nobody imported", \
         "the verb was accepted"
+
+
+def closure_drift(governor, report=None, at=None):
+    """CLO-4/LED-1 (5.1 row 30): the board's Done drift, read once in this tick.
+
+    The governor reads the tracker and the ledger for the tickets it holds and
+    reports, in the same tick: a ticket in a done word the ledger did not record,
+    a DONE the tracker moved away from, a ledger DONE the tracker reopened, and
+    a route asked for a ticket closed on either side. The done category is the
+    project's own words (`project_config.statuses`), never a built-in list.
+    A config that cannot be read refuses here — an unreadable input is not a
+    clean board.
+    """
+    wired = project_of(governor)
+    if wired is None:
+        return None
+    import closure_drift as drift
+    import project_config
+    source = governor.config.get("project")
+    path = source if isinstance(source, str) else \
+        "<project %s in the governor's configuration>" % wired.project_id
+    words = drift.done_words(
+        path, read=lambda _path: project_config.statuses(wired.config))
+    routes = []
+    for one in ((report.dispatch or {}).get("no_start") or ()) if report else ():
+        if not isinstance(one, dict):
+            continue
+        key = one.get("target")
+        ticket = _ticket_of(governor, key)
+        if ticket and ticket not in routes:
+            routes.append(ticket)
+    answer = drift.check(governor.store().connection(), governor.tracker, words,
+                         routes=routes)
+    body = answer.as_dict()
+    body["at"] = store_clock(governor, at)
+    store = governor.store()
+    conn = store.connection()
+    event_id = "closure_drift:%s" % (store.current_revision(
+        conn, CLOSURE_ENTITY, wired.project_id) + 1)
+    store.append(conn, ifc.Event(
+        event_id=event_id, kind="decision", entity_type=CLOSURE_ENTITY,
+        entity_id=wired.project_id, at=body["at"], actor="governor",
+        actor_role="governor", payload=body),
+        store.current_revision(conn, CLOSURE_ENTITY, wired.project_id))
+    body["event_id"] = event_id
+    return body
+
+
+def _ticket_of(governor, key):
+    for document in governor.targets or ():
+        if isinstance(document, dict) and document.get("key") == key:
+            return document.get("tracker_ticket")
+    return None
 
 
 def turn_effect(body, text):
