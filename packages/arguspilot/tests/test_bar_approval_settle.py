@@ -32,6 +32,7 @@ for _path in (_REPO / "core", _REPO / "core" / "tests", _PKG,
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
+import approval  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import lease_store  # noqa: E402
 import outbound_gate  # noqa: E402
@@ -137,6 +138,21 @@ class Bitbucket:
 
 
 class TheApprovalSettle(unittest.TestCase):
+
+    class Writer:
+        """A writer that performs the call and reports it landed."""
+
+        def send(self, host, call, **kwargs):
+            call(host, kwargs["key"])
+            result = type("R", (), {"outcome": "LANDED"})()
+            return type("D", (), {"result": result, "state": "LANDED"})()
+
+    def read(self, host):
+        view = host.pr_state(NUMBER)
+        return type("Read", (), {"pr": view})()
+
+    def verdict(self):
+        return type("Verdict", (), {"approved": True, "reasons": ()})()
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="bar-approve-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
@@ -165,6 +181,42 @@ class TheApprovalSettle(unittest.TestCase):
     def state(self, outcome):
         result = outcome.result
         return str(getattr(result, "outcome", "") or "")
+
+    # -- the governor's own check is the approval the read-back sees --------
+    def test_github_our_check_is_an_approval_at_that_head(self):
+        transport = Github()
+        host = hosts.GitHubHost(transport, "example/mission", principal=APP)
+        host.approve(NUMBER, HEAD, KEY)
+        view = host.pr_state(NUMBER)
+        self.assertIn("gh-app:%s" % APP, view.approvals, view.approvals)
+        found = host.lookup_by_key(KEY)
+        self.assertEqual(found.kind, "approval")
+
+    def test_github_a_revoke_ends_our_approval(self):
+        transport = Github()
+        host = hosts.GitHubHost(transport, "example/mission", principal=APP)
+        host.approve(NUMBER, HEAD, KEY)
+        host.revoke_approval(NUMBER, KEY)
+        self.assertNotIn("gh-app:%s" % APP, host.pr_state(NUMBER).approvals)
+
+    def test_github_our_approval_at_another_head_is_not_this_head(self):
+        transport = Github()
+        host = hosts.GitHubHost(transport, "example/mission", principal=APP)
+        host.approve(NUMBER, HEAD, KEY)
+        self.assertNotIn("gh-app:%s" % APP, host.approvals_at(NUMBER, OTHER))
+
+    def test_github_another_apps_check_is_not_ours(self):
+        transport = Github(app_slug="someone-else")
+        host = hosts.GitHubHost(transport, "example/mission", principal=APP)
+        host.approve(NUMBER, HEAD, KEY)
+        self.assertNotIn("gh-app:%s" % APP, host.pr_state(NUMBER).approvals)
+
+    def test_a_github_approve_one_settles_on_the_checks_surface(self):
+        transport = Github()
+        host = hosts.GitHubHost(transport, "example/mission", principal=APP)
+        one = approval.approve_one(host, self.read(host), self.verdict(),
+                                   writer=self.Writer(), account="gh-app:%s" % APP)
+        self.assertEqual(one.state, "approved", one.as_dict())
 
     # -- GitHub: the approval is the App's check ---------------------------
     def test_a_github_approval_confirms(self):

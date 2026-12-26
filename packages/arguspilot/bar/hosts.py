@@ -611,7 +611,15 @@ class GitHubHost(RestHost):
         return Account("gh:%s" % number, login)
 
     def approvals_at(self, number, head):
-        """The latest review per account, on this head only (`H2`)."""
+        """The latest review per account, on this head, **and our own check**.
+
+        GitHub's approval is the App's check, not a review (`approve` posts
+        `governor-bar` at the head). So the read-back reads the surface that was
+        written: the latest run of that name at this head, posted by our App and
+        green, is the governor's own approval — as its own account id
+        (`gh-app:<slug>`), so people's reviews stay people's and the governor's
+        vote is never counted twice or as a person.
+        """
         reviews = self.pages(self._path("/pulls/%d/reviews?per_page=100"
                                         % int(number)), call="approvals_at")
         latest = {}
@@ -634,7 +642,44 @@ class GitHubHost(RestHost):
             if commit and not (commit == head or _short_matches(head, commit)):
                 continue                     # an approval of another head
             out.append((account, head if commit else None))
+        ours = self._our_check_at(head)
+        if ours is not None:
+            out.append(ours)
         return tuple(out)
+
+    def _our_check_at(self, head):
+        """The governor's own approval at this head, or None.
+
+        The latest `governor-bar` run at the head decides: a green one of **our**
+        App is the approval, a `failure` (a revoke) ends it, another App's run is
+        not ours, and no stated App identity proves nothing.
+        """
+        mine = str(self.principal or "").strip()
+        if not mine or not head:
+            return None
+        try:
+            runs = self.pages(self._path("/commits/%s/check-runs?check_name=%s"
+                                         "&per_page=100"
+                                         % (quote(head), quote(CHECK_NAME))),
+                             call="approvals_at", key="check_runs")
+        except Exception:                          # noqa: BLE001 - not read
+            return None
+        latest = None
+        for one in runs:
+            if not isinstance(one, dict) or str(one.get("name") or "") != CHECK_NAME:
+                continue
+            slug = str(((one.get("app") or {}).get("slug")) or "")
+            if slug != mine:
+                continue
+            when = str(one.get("started_at") or one.get("completed_at") or "")
+            rank = (when, int(one.get("id") or 0))
+            if latest is None or rank > latest[0]:
+                latest = (rank, one)
+        if latest is None:
+            return None
+        if str(latest[1].get("conclusion") or "") not in GREEN:
+            return None
+        return (Account("gh-app:%s" % mine, mine), head)
 
     def check_authors(self, sha):
         """GitHub's check runs by app slug, and its commit statuses by creator."""

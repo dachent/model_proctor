@@ -472,13 +472,31 @@ class Bitbucket:
             return Answer(200, {"hash": sha, "message": one["message"]})
         if method == "GET" and tail.startswith("/src/"):
             rest = tail[len("/src/"):]
-            rev, _, rel = rest.partition("/")
-            sha = s.branches.get(rev, rev)
+            rel, sha = "", ""
+            for name in sorted(s.branches, key=len, reverse=True):
+                if rest.startswith(name + "/"):
+                    sha, rel = s.branches[name], rest[len(name) + 1:]
+                    break
+            else:
+                rev, _, rel = rest.partition("/")
+                sha = s.branches.get(rev, rev)
             tree = s.commits.get(sha, {}).get("tree")
             blob = s.trees.get(tree, {}).get(rel)
             if blob is None:
                 return Answer(404, {"type": "error", "error": {}})
             return Answer(200, s.blobs[blob])
+        if method == "GET" and tail.startswith("/diffstat/"):
+            pair = tail[len("/diffstat/"):]
+            left, _, right = pair.partition("..")
+            left_sha = s.branches.get(left, left)
+            right_sha = s.branches.get(right, right)
+            one = s.commits.get(left_sha, {}).get("tree")
+            other = s.commits.get(right_sha, {}).get("tree")
+            if one == other:
+                return Answer(200, {"values": [], "size": 0})
+            return Answer(200, {"size": 1, "values": [
+                {"status": "modified", "old": {"path": "README.md"},
+                 "new": {"path": "README.md"}}]})
         if method == "GET" and tail == "/commits":
             include = re.search(r"include=([^&]+)", parsed.query)
             exclude = re.search(r"exclude=([^&]+)", parsed.query)
