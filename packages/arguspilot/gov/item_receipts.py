@@ -115,6 +115,8 @@ REASONS = {
     "pr_unreadable": "the ticket's pull request could not be read",
     "pr_ambiguous": "more than one open pull request carries the branch",
     "pr_not_merged": "the ticket's own pull request is not merged",
+    "merge_commit_unstated": "the pull request is merged and no landed commit "
+                             "can be named for it",
     "not_in_base": "the merge is not in the base branch's present head",
     "head_unreadable": "the base branch's head could not be read",
     "landed_unknown": "no landed tree is recorded for the ticket's base",
@@ -514,20 +516,23 @@ def _merged_prs(governor, host, target, branch, recorded_head=None, start=None):
     except ifc.InterfaceRefused as exc:
         return None, _reason("pr_unreadable", str(branch), "%s: %s"
                              % (exc.code, exc.detail or ""))
-    kept, dropped = [], 0
+    kept, dropped = [], {"time_unstated": 0, "older": 0, "other": 0}
     for one in found:
         view = getattr(one, "view", None)
         if view is None or str(getattr(view, "head_ref", "")) != str(branch) \
                 or str(getattr(view, "base_ref", "")) != str(target.base_ref):
-            dropped += 1
+            dropped["other"] += 1
             continue
         merged_at = str(getattr(one, "merged_at", "") or "")
         if start:
             merge_moment, start_moment = _moment(merged_at), _moment(start)
-            if merge_moment is None or start_moment is None                     or merge_moment < start_moment:
+            if merge_moment is None or start_moment is None:
                 # a time nobody can read cannot prove the merge is this
-                # ticket's, and neither can one that is older than its start
-                dropped += 1
+                # ticket's: left out as that, never as "older"
+                dropped["time_unstated"] += 1
+                continue
+            if merge_moment < start_moment:
+                dropped["older"] += 1
                 continue
         merge = str(getattr(view, "merge_sha", "") or "")
         if recorded_head and merge:
@@ -540,7 +545,7 @@ def _merged_prs(governor, host, target, branch, recorded_head=None, start=None):
                 return None, _reason("pr_unreadable", str(one.number),
                                      "%s: %s" % (exc.code, exc.detail or ""))
             if getattr(compared, "ahead", None) != 0:
-                dropped += 1
+                dropped["other"] += 1
                 continue
         kept.append(one)
     return (kept, dropped), None
@@ -576,6 +581,65 @@ def _record(governor, ticket, number, at=None, replaced=False):
     return True, None
 
 
+def _page_unstated(governor, report, ticket, why, at=None):
+    """One page: the host says merged, and no landed commit can be named.
+
+    The condition is the ticket and the host's own words, so the same stall
+    keeps one page (read back by key, never posted twice) and a different answer
+    opens a new one.
+    """
+    import dispatch
+    detail = str(why.get("detail") or "")[:300]
+    text = ("%s stands still: %s. No item receipt can be issued for a landing "
+            "nobody can name, so the ticket waits until the host states a merge "
+            "commit or the base contains the pull request's head."
+            % (ticket, detail))
+    return dispatch.page_condition(
+        governor, report, "merge_commit_unstated",
+        [("ticket", str(ticket)), ("detail", detail[:120])], text, at)
+
+
+def _left_out(counts):
+    """The parenthetical of what the list left out, each by its own reason.
+
+    A merge whose time the host never stated is **not** "older than the ticket":
+    the reason is the one that applied, or the words would say something the
+    host did not.
+    """
+    parts = []
+    if counts.get("time_unstated"):
+        parts.append("%d not stating a merge time" % counts["time_unstated"])
+    if counts.get("older"):
+        parts.append("%d older than the ticket" % counts["older"])
+    if counts.get("other"):
+        parts.append("%d not carrying this ticket's head" % counts["other"])
+    total = sum(int(counts.get(key) or 0) for key in counts)
+    if not total:
+        return ""
+    return " (%d left out: %s)" % (total, ", ".join(parts))
+
+
+def _fast_forward(host, target, head_sha):
+    """`(sha, why)`: the pull request's head when the base's head contains it.
+
+    A fast-forward merge states no merge commit because the head **is** the
+    commit the base took; `compare(base, head).ahead == 0` is that containment.
+    A squash also states no merge commit, but its head is not in the base, so
+    this answers `(None, None)` and the caller names the landing as unstated.
+    """
+    head_sha = str(head_sha or "").strip()
+    if not head_sha:
+        return None, None
+    try:
+        compared = host.compare(str(target.base_ref), head_sha)
+    except ifc.InterfaceRefused as exc:
+        return None, _reason("pr_unreadable", head_sha,
+                             "%s: %s" % (exc.code, exc.detail or ""))
+    if getattr(compared, "ahead", None) != 0:
+        return None, None
+    return head_sha, None
+
+
 def _take_merged(governor, host, target, branch, ticket, *, recorded_head=None,
                  start=None, replaced=False, at=None):
     """`(number, why)`: the one merged PR of this branch that is this ticket's."""
@@ -588,9 +652,7 @@ def _take_merged(governor, host, target, branch, ticket, *, recorded_head=None,
         return None, _reason(
             "not_landed", str(branch),
             "no open PR carries it and no merged PR from it into the base is "
-            "this ticket's%s" % (" (%d left out: older than the ticket or not "
-                                 "containing its recorded head)" % dropped
-                                 if dropped else ""))
+            "this ticket's%s" % (_left_out(dropped),))
     if len(kept) > 1:
         return None, _reason("pr_ambiguous", str(branch),
                              "%d merged PRs from it are candidates" % len(kept))
@@ -601,8 +663,33 @@ def _take_merged(governor, host, target, branch, ticket, *, recorded_head=None,
     return number, None
 
 
-def landed(governor, ticket, at=None):
-    """`(answer, why)`: the ticket's branch is landed, and the merge it landed by."""
+def started_lanes(report):
+    """The lanes this very tick started; a lane started now has no completion.
+
+    The dispatch's own record names them. A lane that begins in this tick cannot
+    have landed anything yet, so the host is not asked for its pull requests:
+    that is one platform call per lane per tick spent on a question whose answer
+    is "nothing".
+
+    (The name is the lane the target names; a ticket with no target, or a tick
+    with no dispatch, yields the empty set and changes nothing.)
+    """
+    out = set()
+    for one in (getattr(report, "dispatch", None) or {}).get("started") or ():
+        lane = str(one.get("lane") or "") if isinstance(one, dict) else ""
+        if lane:
+            out.add(lane)
+    return out
+
+
+def landed(governor, ticket, at=None, started=None):
+    """`(answer, why)`: the ticket's branch is landed, and the merge it landed by.
+
+    `started` is the set of lanes this tick started (`started_lanes`): for one of
+    those, nothing of its own can have landed yet, so neither the open nor the
+    merged pull requests are asked for and the ticket is `not_landed` by that
+    fact alone, named as such.
+    """
     host = getattr(governor, "code_host", None)
     if host is None:
         return None, _reason("no_code_host", str(ticket))
@@ -618,6 +705,11 @@ def landed(governor, ticket, at=None):
         return None, why
     number = row["pr_number"]
     start = str(row["opened_at"] or "")
+    if number is None and started and str(getattr(target, "lane", "")) in started:
+        return None, _reason(
+            "not_landed", str(ticket),
+            "the lane started in this tick: nothing of it can have landed yet, "
+            "so its pull requests are asked for on a later tick")
     view = None
     if number is None:
         other, why = _open_pr(host, target, branch)
@@ -672,9 +764,26 @@ def landed(governor, ticket, at=None):
         return None, _reason("pr_not_merged", str(number),
                              pr_words.describe(view.state))
     merge = str(getattr(view, "merge_sha", "") or "")
+    contained = False
     if not merge:
-        return None, _reason("pr_not_merged", str(number),
-                             "the PR states no merge commit")
+        # Bitbucket states no merge commit for a fast-forward (the head is the
+        # commit the base took) and for a squash (a commit the pull request does
+        # not name). `closed_by` is an **account**, not a commit, and is never
+        # read as one: a head the base contains is the landed commit, and
+        # anything else has no nameable landing — said in those words, and
+        # paged to the owner (`stage`), because the ticket stands still.
+        head_sha = str(getattr(view, "head_sha", "") or "")
+        merge, why = _fast_forward(host, target, head_sha)
+        if why is not None:
+            return None, why
+        if merge is None:
+            return None, _reason(
+                "merge_commit_unstated", str(number),
+                "the host states pull request %s merged and states no merge "
+                "commit, and the base branch's head does not contain its head "
+                "(%s): the landed commit cannot be named"
+                % (number, head_sha[:12] or "not stated"))
+        contained = True
     # one spelling of one commit: Bitbucket states it in twelve characters, and
     # the host or the checkout must name the full one before anything is stored
     merge, why = _full_commit(host, governor, merge)
@@ -682,15 +791,16 @@ def landed(governor, ticket, at=None):
         return None, why
     # the merge is in the base branch's present head: a base moved back is not
     # landed, and neither is a merge the base no longer contains
-    try:
-        compared = host.compare(str(target.base_ref), merge)
-    except ifc.InterfaceRefused as exc:
-        return None, _reason("pr_unreadable", str(number),
-                             "%s: %s" % (exc.code, exc.detail or ""))
-    if getattr(compared, "ahead", None) != 0:
-        return None, _reason("not_in_base", merge,
-                             "the base's head does not contain the merge (%s ahead)"
-                             % (getattr(compared, "ahead", "?"),))
+    if not contained:
+        try:
+            compared = host.compare(str(target.base_ref), merge)
+        except ifc.InterfaceRefused as exc:
+            return None, _reason("pr_unreadable", str(number),
+                                 "%s: %s" % (exc.code, exc.detail or ""))
+        if getattr(compared, "ahead", None) != 0:
+            return None, _reason("not_in_base", merge,
+                                 "the base's head does not contain the merge (%s ahead)"
+                                 % (getattr(compared, "ahead", "?"),))
     # **the ticket's own merge commit**, not the base's present head: a later
     # merge of anybody else must not move this ticket's tree (CLO-1 R11, "the
     # landed SHA"), and a closure record bound to it stays current
@@ -922,18 +1032,19 @@ def _suites(governor, host, head, required=None):
 
 
 def issue(governor, ticket, at=None, after_item=None, rule=None,
-          budget=None):
+          budget=None, started=None):
     """One ticket's item receipts; `(answer, why)`.
 
     `after_item` is the kill seam: it runs after each write, so a kill there
     leaves the items written so far and the next tick covers them and writes the
     rest. `budget` is the tick's remaining writes; `answer["remaining"]` is what
-    is left of it.
+    is left of it. `started` is `started_lanes(report)`: a lane started in this
+    tick has nothing landed and no pull request is asked for.
     """
     host = getattr(governor, "code_host", None)
     if host is None:
         return None, _reason("no_code_host", str(ticket))
-    answer, why = landed(governor, str(ticket))
+    answer, why = landed(governor, str(ticket), at=at, started=started)
     if why is not None:
         return None, why
     body, why = _body(governor, str(ticket))
@@ -1048,17 +1159,22 @@ def stage(governor, report=None, at=None, after_item=None):
     body = {"state": "read", "code": None, "tickets": [], "issued": [],
             "covered": [], "named": [], "deferred": [], "items": 0}
     budget = MAX_PER_TICK
+    started = started_lanes(report)
     for row in rows:
         ticket = str(row["key"])
         entry = {"ticket": ticket, "state": None, "code": None,
                  "issued": [], "covered": [], "named": [], "deferred": []}
         body["tickets"].append(entry)
         answer, why = issue(governor, ticket, at=at, after_item=after_item,
-                            budget=budget)
+                            budget=budget, started=started)
         if why is not None:
             entry.update(state="not_landed", code=why["code"],
                          detail=why["detail"])
             body["named"].append(why)
+            if why.get("code") == "merge_commit_unstated":
+                # a landing nobody can name: the owner hears it once, on the
+                # same condition every tick (one page, then read back)
+                _page_unstated(governor, report, ticket, why, at)
             continue
         budget = answer.get("remaining", budget)
         for key in ("issued", "covered", "deferred"):

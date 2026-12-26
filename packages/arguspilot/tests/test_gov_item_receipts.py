@@ -158,14 +158,15 @@ class Base(gov_kit.GovCase):
         self.flush()
 
     def governor(self, platform_state, pairs=((TICKET, LANE),),
-                 dialect="github", checkout=None):
+                 dialect="github", checkout=None, **over):
         documents = [dict(gov_kit.TARGET, key="t-" + lane, lane=lane, repo=REPO,
                           tracker_ticket=ticket, base_ref=BASE,
                           selection={"keys": [ticket]})
                      for ticket, lane in pairs]
         governor_body = self.roots.config(targets=documents, roster=[], cap=None,
                                           project=None,
-                                          policy=gov_kit.TARGET["data_policy"])
+                                          policy=gov_kit.TARGET["data_policy"],
+                                          **over)
         if checkout is not None:
             governor_body["repo_checkout"] = str(checkout)
         raw = (hosts.GitHubHost(platform_double.github(platform_state), REPO,
@@ -193,6 +194,24 @@ class Base(gov_kit.GovCase):
                          "acceptance_item NOT LIKE 'the required%' AND "
                          "acceptance_item NOT LIKE 'AT-%' ORDER BY rowid",
                          (ticket,))
+
+    def git_commit(self):
+        """A real commit in a real checkout: Bitbucket states no tree, git proves it."""
+        checkout = Path(tempfile.mkdtemp(prefix="t7h-checkout-"))
+        self.addCleanup(shutil.rmtree, checkout, True)
+        run = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        subprocess.run(run + ["init", "-q", str(checkout)], check=True,
+                       capture_output=True, timeout=120)
+        (checkout / "one.txt").write_text("one", encoding="utf-8")
+        subprocess.run(["git", "add", "one.txt"], cwd=str(checkout),
+                       check=True, capture_output=True, timeout=120)
+        subprocess.run(run + ["commit", "-qm", "the landed commit"],
+                       cwd=str(checkout), check=True, capture_output=True,
+                       timeout=120)
+        sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(checkout),
+                             check=True, capture_output=True, text=True,
+                             timeout=120).stdout.strip()
+        return checkout, sha
 
 
 class Proven(Base):
@@ -583,24 +602,6 @@ class Read7(Base):
                       report.item_receipts)
         self.assertEqual(self.items(), [])
 
-    def git_commit(self):
-        """A real commit in a real checkout: Bitbucket states no tree, git proves it."""
-        checkout = Path(tempfile.mkdtemp(prefix="t7a-checkout-"))
-        self.addCleanup(shutil.rmtree, checkout, True)
-        run = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
-        subprocess.run(run + ["init", "-q", str(checkout)], check=True,
-                       capture_output=True, timeout=120)
-        (checkout / "one.txt").write_text("one", encoding="utf-8")
-        subprocess.run(["git", "add", "one.txt"], cwd=str(checkout),
-                       check=True, capture_output=True, timeout=120)
-        subprocess.run(run + ["commit", "-qm", "the landed commit"],
-                       cwd=str(checkout), check=True, capture_output=True,
-                       timeout=120)
-        sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(checkout),
-                             check=True, capture_output=True, text=True,
-                             timeout=120).stdout.strip()
-        return checkout, sha
-
     def _f10(self, dialect):
         self.ticket(number=None)
         checkout, head = (self.git_commit() if dialect == "bitbucket"
@@ -885,6 +886,90 @@ class Landing(Base):
         answer, why = module.landed(governor, TICKET)
         self.assertIsNone(answer)
         self.assertEqual(why["code"], "not_in_base")
+
+    def merged_without_a_merge_commit(self, base_has_head=True):
+        """Bitbucket, a merged PR that states no merge commit (a fast-forward or
+        a squash: the platform's own answer, `merge_commit: null`)."""
+        checkout, head = self.git_commit()
+        one, _ = platform(merged=(), opened=(), head=head)
+        one.branches["step/" + LANE] = head
+        number = one.add_pr("step/" + LANE, BASE, "the lane's change", "")
+        one.prs[number] = dict(one.prs[number], state="merged", merge_sha=None,
+                               merged_at=NOW)
+        if head in one.commits:
+            one.commits[head]["date"] = NOW
+        if base_has_head:
+            one.branches[BASE] = head       # a fast-forward: the head landed
+        else:
+            squash = "c" * 40               # a squash: a commit the PR never names
+            one.commits[squash] = {"tree": TREE, "message": "squashed",
+                                   "parents": [platform_double.BASE_SHA]}
+            one.branches[BASE] = squash
+        self.ticket(number=number)
+        governor = self.governor(one, dialect="bitbucket", checkout=checkout,
+                                 page_ticket=TICKET)
+        return one, governor, head, number
+
+    def test_a_merged_pr_without_a_merge_commit_is_the_head_the_base_holds(self):
+        """READ7-D F1's first shape: `closed_by` is an account, never a commit."""
+        one, governor, head, number = self.merged_without_a_merge_commit()
+        report = governor.run_tick()
+        self.assertEqual(report.item_receipts["named"], [], report.item_receipts)
+        self.assertEqual(len(report.item_receipts["issued"]), 2,
+                         report.item_receipts)
+        answer, why = module.landed(governor, TICKET)
+        self.assertIsNone(why)
+        # the landed commit is the pull request's own head, the one the base took
+        self.assertEqual(answer["merge"], head)
+        self.assertEqual(self.items()[0]["input_hash"], head)
+
+    def test_a_squash_states_no_landed_commit_and_pages_once(self):
+        """F1's second shape: merged, no merge commit, and the base lacks the
+        head. The reason says that, and the owner hears it once."""
+        one, governor, head, number = self.merged_without_a_merge_commit(
+            base_has_head=False)
+        first = governor.run_tick()
+        codes = [one["code"] for one in first.item_receipts["named"]]
+        self.assertIn("merge_commit_unstated", codes, first.item_receipts)
+        self.assertNotIn("pr_not_merged", codes, first.item_receipts)
+        detail = [one["detail"] for one in first.item_receipts["named"]
+                  if one["code"] == "merge_commit_unstated"][0]
+        self.assertIn("does not contain its head", detail)
+        self.assertEqual(self.items(), [])
+        paged = [one for one in first.pages
+                 if one.get("code") == "merge_commit_unstated"]
+        self.assertEqual(len(paged), 1, first.pages)
+        tracker = durable_tracker.JsonTracker(str(self.tracker_path))
+        posted = tracker.page_comments(TICKET)
+        self.assertEqual(len(posted), 1, posted)
+        self.assertIn("stands still", str(posted[0].get("body") or ""))
+        # the same stall on the next tick: named again, and still one page
+        second = governor.run_tick()
+        self.assertIn("merge_commit_unstated",
+                      [one["code"] for one in second.item_receipts["named"]])
+        again = durable_tracker.JsonTracker(str(self.tracker_path))
+        self.assertEqual(len(again.page_comments(TICKET)), 1)
+
+    def test_a_lane_started_in_this_tick_asks_no_pull_request(self):
+        """The start tick's one wasted call: nothing of a lane that began now
+        can have landed, so neither the open nor the merged list is read."""
+        one, _ = platform(merged=(), opened=())
+        self.ticket(number=None)
+        governor = self.governor(one)
+        before = len(one.calls)
+        answer, why = module.landed(governor, TICKET,
+                                    started=module.started_lanes(
+                                        type("R", (), {"dispatch": {"started": [
+                                            {"lane": LANE, "target": "t-" + LANE}]}})()))
+        self.assertIsNone(answer)
+        self.assertEqual(why["code"], "not_landed")
+        self.assertIn("started in this tick", why["detail"])
+        self.assertEqual(len(one.calls), before,
+                         "a started lane's landing question makes no call")
+        started = module.started_lanes(
+            type("R", (), {"dispatch": {"started": [{"lane": LANE}]}})())
+        self.assertEqual(started, {LANE})
+        self.assertEqual(module.started_lanes(None), set())
 
 
 class Nodes(Base):

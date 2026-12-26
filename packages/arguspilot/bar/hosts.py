@@ -1374,16 +1374,20 @@ class BitbucketHost(RestHost):
         return tuple(out)
 
     def _merge_time(self, view):
-        """The merge commit's own date, which is the merge's exact time.
+        """The landed commit's own date, which is the merge's exact time.
 
         Bitbucket states no merge time on the pull request; its `updated_on` is
         the last comment's and makes an old PR look young. The commit resource
-        states `date`, and the merge commit is the one that landed.
+        states `date`, and the merge commit is the one that landed — or, for a
+        fast-forward that states no merge commit, the pull request's own head,
+        which is the commit the base took. A squash names neither, and the
+        answer is no time at all rather than another PR's `updated_on`.
         """
-        merge = str(getattr(view, "merge_sha", "") or "")
-        if not merge:
+        rev = (str(getattr(view, "merge_sha", "") or "")
+               or str(getattr(view, "head_sha", "") or ""))
+        if not rev:
             return ""
-        body = self.json("GET", "%s/commit/%s" % (self.api, quote(merge)),
+        body = self.json("GET", "%s/commit/%s" % (self.api, quote(rev)),
                          call="_merge_time")
         return str(body.get("date") or "")
 

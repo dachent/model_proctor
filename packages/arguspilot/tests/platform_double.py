@@ -557,6 +557,18 @@ class Bitbucket:
                 source = re.search(r'source\.branch\.name="([^"]+)"', query_text)
                 dest = re.search(r'destination\.branch\.name="([^"]+)"', query_text)
                 want = re.search(r'state="([^"]+)"', query_text)
+                if not (source or dest or want):
+                    # a **word** search, which is all Bitbucket Cloud offers for
+                    # `lookup_by_key`: `description ~ "bvh:90"` asks for every
+                    # pull request whose words carry the key
+                    quoted = re.search(r'"([^"]+)"', query_text)
+                    key = quoted.group(1) if quoted else ""
+                    rows = [{"id": one["number"], "title": one["title"],
+                             "description": one["body"]}
+                            for one in s.prs.values()
+                            if key and key in ("%s\n%s" % (one["title"],
+                                                           one["body"]))]
+                    return Answer(200, {"values": rows})
                 rows = []
                 for one in s.prs.values():
                     if source and one["head_ref"] != source.group(1):
