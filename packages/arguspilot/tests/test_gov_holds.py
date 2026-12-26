@@ -26,6 +26,7 @@ import grant_register  # noqa: E402
 import hold_eval  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import ledger as ledger_module  # noqa: E402
+import receipt_store  # noqa: E402
 
 NOW = "2026-12-24T10:00:00"          # the register's own spelling, UTC
 LATE = "2026-12-24T10:00:00+00:00"   # the governor's zoned spelling
@@ -83,6 +84,86 @@ class Release(Base):
                                          [{"key": "PROJ-1"}])
         self.assertEqual(free, [])
         self.assertEqual(held[0]["hold_id"], hold.hold_id)
+
+
+class Recorded(Base):
+    """AUT-1: `at_green` is the governor's recorded pass, and the tick releases on it."""
+
+    AT = "AT-holdeval-1"
+
+    def setUp(self):
+        super().setUp()
+        self.gov = self.governor()
+        self.gov_ledger = self.gov.store()
+        self.assertIsNotNone(self.conn.execute(
+            "SELECT 1 FROM tickets WHERE key='PROJ-1'").fetchone(),
+            "the receipt names a ticket the store holds")
+        self.receipts = receipt_store.ReceiptStore(self.gov_ledger)
+
+    def receipt(self, status="passed", at=None):
+        passed = status == "passed"
+        return self.receipts.issue(ifc.Receipt(
+            receipt_id="R-AT-1", ticket_key="PROJ-1",
+            acceptance_item=self.AT, assignment_id="A-1",
+            provider_kind="command", provider_id="cmd-1", origin="governor",
+            input_hash="in", artifact_hash="art", tree_hash="t-1",
+            observed_tree_hash="t-1", terminal_status=status,
+            verified_tree="t-1" if passed else "t-0", issued_by="governor",
+            issued_at=NOW, usage_state="unknown", evidence_hash="ev"))
+
+    def hold(self, at_id=None):
+        return self.gov.register().place_hold(
+            "PROJ-1", "wait for the acceptance item", "github:comment:1",
+            (ifc.HoldPredicate("at_green", at_id=at_id or self.AT),))
+
+    def test_a_recorded_pass_releases_the_hold_in_one_tick(self):
+        """Red when the fact is NOT_IMPLEMENTED, or the release needs two ticks."""
+        hold = self.hold()
+        self.receipt("passed")
+        report = self.gov.run_tick()
+        released = [row["hold_id"] for row in report.hold["released"]]
+        self.assertIn(hold.hold_id, released, report.hold)
+        self.assertEqual([one.hold_id for one in
+                          self.gov.register().holds() if one.state == "held"], [])
+        free, held = hold_eval.lead_work(
+            hold_eval.active(self.gov.register()), [{"key": "PROJ-1"}])
+        self.assertEqual([row["key"] for row in free], ["PROJ-1"])
+
+    def test_no_receipt_is_not_green_and_the_hold_stays(self):
+        """A read store with no pass is False, not unknown: the hold is kept."""
+        hold = self.hold()
+        facts_map, unreadable = hold_eval.facts(
+            self.gov, hold_eval.active(self.gov.register()))
+        self.assertEqual(facts_map["at_green"], {self.AT: False})
+        self.assertEqual([one for one in unreadable
+                          if one.get("fact") == "at_green"], [])
+        body = hold_eval.evaluate(self.gov.register(), facts_map)
+        self.assertEqual(body["released"], [])
+        self.assertEqual([row["hold_id"] for row in body["still_held"]],
+                         [hold.hold_id])
+
+    def test_a_failed_receipt_is_not_green(self):
+        self.hold()
+        self.receipt("failed")
+        facts_map, unreadable = hold_eval.facts(
+            self.gov, hold_eval.active(self.gov.register()))
+        self.assertEqual(facts_map["at_green"], {self.AT: False})
+        self.assertEqual(unreadable, [])
+
+    def test_an_unreadable_store_keeps_the_hold_and_names_it(self):
+        hold = self.hold()
+        self.conn.execute("ALTER TABLE receipts RENAME TO receipts_gone")
+        self.conn.commit()
+        facts_map, unreadable = hold_eval.facts(
+            self.gov, hold_eval.active(self.gov.register()))
+        self.assertNotIn("at_green", facts_map)
+        named = [one for one in unreadable if one.get("fact") == "at_green"]
+        self.assertEqual(len(named), 1, unreadable)
+        self.assertEqual(named[0]["at"], self.AT)
+        body = hold_eval.evaluate(self.gov.register(), facts_map)
+        self.assertEqual(body["released"], [])
+        self.assertEqual([row["hold_id"] for row in body["still_held"]],
+                         [hold.hold_id])
 
 
 class Predicate(Base):

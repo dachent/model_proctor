@@ -8,9 +8,11 @@ the facts the holds themselves ask for:
   * `ticket_status`, read from the ledger's tickets;
   * `pr_merged`, read through the code host for each (repo, number) a hold names;
   * `ruling_present`, read from the register's own rulings;
-  * `at_green`, which needs a receipt the harness does not have yet (S-PLN's
-    mapping): it is **unreadable**, so the hold that needs it stays held and is
-    named, never released on a guess.
+  * `at_green`, read from the governor's own record of a run: a **passed receipt**
+    for that AT id in `control.db` (`at_green()` below; the reading is agreed in
+    `RECEIPT-q.md`). A receipt the governor issued, not a lane's word — a lane
+    cannot write the store. No receipt is not green; a store that cannot be read
+    is unreadable, so the hold stays held and is named, never released on a guess.
 
 A fact that cannot be read keeps its hold and is named in the answer. The scope
 rule is the shipped one (`StateCommands._scope_covers`): a hold on a lane covers
@@ -97,10 +99,14 @@ def facts(governor, holds, at=None):
                                                        type(exc).__name__)})
             elif kind == "at_green":
                 at_id = getattr(predicate, "at_id", "") or ""
-                unreadable.append({"fact": "at_green", "at": at_id,
-                                   "code": ifc.NOT_IMPLEMENTED,
-                                   "why": "no receipt links an AT to a green "
-                                          "row yet (S-PLN)"})
+                try:
+                    green[at_id] = at_green(conn, at_id)
+                except Exception as exc:       # noqa: BLE001 - held, named
+                    unreadable.append({"fact": "at_green", "at": at_id,
+                                       "code": getattr(exc, "code",
+                                                       type(exc).__name__),
+                                       "why": "the recorded receipts cannot be "
+                                              "read"})
     if merged:
         body["pr_merged"] = merged
     if rulings:
@@ -108,6 +114,29 @@ def facts(governor, holds, at=None):
     if green:
         body["at_green"] = green
     return body, unreadable
+
+
+def at_green(conn, at_id):
+    """Is this AT green, from the governor's own record of a run (AUT-1)?
+
+    The observation is a receipt the governor issued: `core/receipt_store.py`
+    writes the row, its CHECKs make a passed receipt's verified tree its own tree
+    and forbid a spool-supplied origin, and only the harness process can write
+    `control.db` (STO-1, STO-3). So a lane's word cannot make this True, and a
+    test cannot either: the fact is read from the store.
+
+    A store that cannot be read raises, and the caller keeps the hold and names
+    it (`unreadable`), never releasing on a guess. No receipt of the AT is not
+    green: the store was read and holds no pass.
+    """
+    at_id = str(at_id or "").strip()
+    if not at_id:
+        raise HoldRefused("at_green", ifc.ARGUMENT_MISSING,
+                          "the predicate names no AT id")
+    row = conn.execute(
+        "SELECT 1 FROM receipts WHERE acceptance_item=? AND "
+        "terminal_status='passed' LIMIT 1", (at_id,)).fetchone()
+    return row is not None
 
 
 def evaluate(register, facts_map):
