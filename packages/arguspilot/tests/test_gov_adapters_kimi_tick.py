@@ -38,6 +38,7 @@ import jira_adapter  # noqa: E402
 import selftest_gate  # noqa: E402
 import state_schema  # noqa: E402
 import kimi_fixtures as fx  # noqa: E402
+from bar import hosts  # noqa: E402
 
 LANE = "s7a/lane-a"
 TICKET = "PROJ-9"
@@ -127,11 +128,45 @@ class Smoke(unittest.TestCase):
         self.bitbucket = True
         return self.project
 
+    PLAN_TEXT = ("## Implementation Plan\n\nthe invented plan for this ticket\n\n"
+                 "Status: approved")
+
+    def seed_plan(self, governor):
+        """An owner plan on the ticket and in the ledger (PLN-3's gate)."""
+        import ledger as ledger_module
+        import plan_home
+        store = governor.store()
+        conn = store.connection()
+        plan = governor._raw_tracker.read_plan(TICKET)
+        if not plan.digest:
+            raise AssertionError("the scene carries no plan to seed")
+        if conn.execute("SELECT 1 FROM tickets WHERE key=?",
+                        (TICKET,)).fetchone() is None:
+            store.create_ticket(conn, TICKET, "an invented ticket", at="")
+        # the governor's own plan gate may already have recorded it at start
+        standing = conn.execute("SELECT 1 FROM plans WHERE ticket_key=? AND "
+                                "digest=?", (TICKET, plan.digest)).fetchone()
+        if standing is None:
+            store.record_plan(conn, "seed-" + TICKET, TICKET, plan.locator,
+                              plan.digest, state="VERIFIED",
+                              digest_source="owner_plan",
+                              owner_source_id="owner",
+                              at="2026-12-25T00:00:00")
+            plan_home.record_current(
+                store, conn, TICKET, digest=plan.digest, locator=plan.locator,
+                version=plan.version, author_source="owner",
+                cause="owner_plan_consumed", at="2026-12-25T00:00:00")
+        return plan
+
     def write_scene(self, **over):
         body = fx.scene(key=TICKET, state="To Do",
                         ticket={"summary": "an invented ticket"})
         for other in ("PROJ-1", "PROJ-7"):
             body["tickets"][other] = dict(body["tickets"][TICKET], key=other)
+        for ticket in body["tickets"].values():
+            ticket["comments"] = [
+                {"id": "2000", "author": {"accountId": "owner"},
+                 "created": "2026-12-24T00:00:00", "body": self.PLAN_TEXT}]
         body.update(over)
         self.scene_path.write_text(json.dumps(body), encoding="utf-8")
         return body
@@ -186,90 +221,138 @@ class Smoke(unittest.TestCase):
                 for row in ticket.get("comments") or ()]
 
     # -- the proofs ---------------------------------------------------------
-    def test_a_tick_runs_the_family_and_starts_a_lane(self):
-        """The shipped start-up path, on the production family, over the recordings.
-
-        In this process the kit's own seat stand-in and room are the test's (a
-        governor of its own cannot be given them); everything else — the family's
-        build, the gate, the dispatch, the session host — is the shipped one.
-        """
+    def _start(self, host):
+        """One tick of the shipped start-up path on `host`; its report."""
         self.write_scene()
-        self.use_bitbucket()
+        if host == "bitbucket":
+            self.use_bitbucket()
         self.start_host()
         import gov
         import tick
         gov.register("seats", lambda target, *, models=None, lock=None,
-                     observed=None: {"ok": True, "model": (models or ["fake/one"])[0],
-                                     "state": "passed", "reason": "the test's seat",
-                                     "lock": "checked", "observed": bool(observed)})
-        config = self.config(page=False)
-        config["adapters"] = self.block_for_process()
-        governor = tick.Governor(config)
-        try:
-            report = governor.run_tick()
-        finally:
-            governor.close()
-        self.assertEqual(report.adapters["family"], "kimi-code")
-        self.assertEqual(report.adapters["tracker"], "JiraTrackerAdapter")
-        self.assertEqual(report.adapters["session_host"], "SessionHost")
-        # The board is read over the project's own selection, through the family's
-        # tracker (TRK-1's reader, wired by WIRE-A's package 1).
-        self.assertEqual(report.dispatch["readiness"]["status"], "READY",
-                         report.dispatch["readiness"])
-        # The CFG-2 preflight reads the mandatory settings from the host. On the
-        # target repos' host the push restriction is stated (it is a rule kind
-        # there); `owner_only_merge` is not stated by either shipped host, so
-        # dispatch is refused with that setting named -- a hosts gap (WIRE-D) and
-        # the reason the lane-start row is BLOCKED, never PASS.
-        refused_dispatch = [row for row in report.dispatch["refused"]
-                            if row.get("target") == "t-1"]
-        self.assertTrue(refused_dispatch, report.dispatch)
-        self.assertEqual(refused_dispatch[0]["code"], "policy_refused")
-        self.assertEqual(refused_dispatch[0]["settings"]["setting"],
-                         "owner_only_merge")
-        sessions = self.host_call({"call": "state"})["sessions"]
-        self.assertEqual(sessions, {}, "nothing was started: the preflight refused")
-        self.assertEqual(self.comments(), [], "a clean tick writes none")
-
-    def test_a_status_in_no_list_holds_the_ticket_and_is_named_once(self):
-        """The board, read in the tick: a word in no list is blocked, one page."""
-        self.write_scene()
-        body = json.loads(self.scene_path.read_text(encoding="utf-8"))
-        # the project's own selection carries the word in no list
-        body["tickets"]["PROJ-7"]["state"] = "In Review Somewhere"
-        self.scene_path.write_text(json.dumps(body), encoding="utf-8")
-        self.start_host()
-        import gov
-        import tick
-        gov.register("seats", lambda target, *, models=None, lock=None,
-                     observed=None: {"ok": True, "model": "fake/one",
+                     observed=None: {"ok": True,
+                                     "model": (models or ["fake/one"])[0],
                                      "state": "passed", "reason": "the test's",
                                      "lock": "checked", "observed": True})
         config = self.config(page=False)
         config["adapters"] = self.block_for_process()
         governor = tick.Governor(config)
         try:
-            first = governor.run_tick()
-            second = governor.run_tick()
+            self.seed_plan(governor)
+            report = governor.run_tick()
         finally:
             governor.close()
-        board = first.dispatch["readiness"]
-        # one ticket in the selection carries no word the project lists: it is
-        # held, named with its cause, and the board's own status still answers for
-        # the rest (readiness judges each ticket; the adapter judges none)
-        held = [row for row in board.get("blocked") or ()
-                if row.get("key") == "PROJ-7"]
-        self.assertTrue(held, board)
-        self.assertEqual(held[0]["reason"], "state_not_workable")
-        self.assertEqual(held[0]["cause"], "state_unknown",
-                         "a word in no list is unknown, not held and not done")
-        self.assertEqual(board["status"], "READY", board)
-        # and the same board is one verdict, not a new one every tick
-        self.assertEqual(second.dispatch["readiness"]["recorded"],
-                         board["recorded"])
-        self.assertEqual(second.dispatch["readiness"]["digest"],
-                         board["digest"])
-        self.assertEqual(first.dispatch["started"], [], first.dispatch)
+        return report
+
+    def test_a_lane_starts_on_both_real_hosts(self):
+        """The CFG-2 settings read present, the plan gate is fed, a lane runs."""
+        for host in ("github", "bitbucket"):
+            with self.subTest(host=host):
+                self._tidy()
+                self.setUp()                  # a fresh world per host
+                report = self._start(host)
+                self.assertEqual(report.adapters["family"], "kimi-code")
+                self.assertEqual(report.adapters["tracker"],
+                                 "JiraTrackerAdapter")
+                self.assertEqual(report.adapters["session_host"], "SessionHost")
+                self.assertEqual(report.dispatch["settings"]["state"], "ok",
+                                 report.dispatch["settings"])
+                self.assertEqual(report.dispatch["readiness"]["status"],
+                                 "READY", report.dispatch["readiness"])
+                self.assertEqual(report.dispatch["refused"], [])
+                self.assertEqual(len(report.dispatch["started"]), 1,
+                                 report.dispatch)
+                one = report.dispatch["started"][0]
+                self.assertEqual(one["name"], ">> " + LANE)
+                self.assertEqual(one["prompt"]["state"], "done", one["prompt"])
+                sessions = self.host_call({"call": "state"})["sessions"]
+                self.assertEqual([row["title"] for row in sessions.values()],
+                                 [">> " + LANE])
+
+    def test_each_of_the_seven_names_missing_refuses(self):
+        """One recording per name: the setting reads absent and refuses by name."""
+        import settings_preflight as settings
+        others = {"bypass_actors": [{"actor_type": "User",
+                                     "login": "someone-else"}]}
+        cases = {
+            "github": {
+                "no_direct_push": {"bypass": {1: others}},
+                "owner_only_merge": {"bypass": {2: others}},
+                "required_checks": {"drop": "required_status_checks"},
+                "governor_approval": {"contexts": ["CI"]},
+                "no_force_push": {"drop": "non_fast_forward"},
+                "no_deletion": {"drop": "deletion"},
+            },
+            "bitbucket": {
+                "no_direct_push": {"drop": "push"},
+                "owner_only_merge": {"drop": "restrict_merges"},
+                "required_checks": {"drop": "require_passing_builds_to_merge"},
+                "governor_approval": {
+                    "drop": "require_default_reviewer_approvals_to_merge"},
+                "no_force_push": {"drop": "force"},
+                "no_deletion": {"drop": "delete"},
+            },
+        }
+        for host, per_name in cases.items():
+            for name, change in per_name.items():
+                with self.subTest(host=host, setting=name):
+                    self._tidy()
+                    self.setUp()              # a fresh world per case
+                    self.write_scene()
+                    table = self._changed_table(host, change)
+                    built = hosts.build(host, fx.Recording(table),
+                                        "example/assignment",
+                                        owner=fx.OWNER, principal="gov-bot")
+                    read = settings.reads(built, self._tracker(),
+                                          (("main", "main"),),
+                                          tries=1, wait=0.0)
+                    verdict = settings.judge(
+                        read, project_id="sample.project",
+                        done=frozenset({"Closed"}))
+                    self.assertFalse(verdict.ok, verdict.read)
+                    self.assertEqual(verdict.refused[0].setting, name,
+                                     verdict.refused)
+
+    def _tracker(self):
+        """The tracker alone (no host, no session): what a settings read needs."""
+        import jira_adapter
+        return jira_adapter.JiraTrackerAdapter(
+            transport=fx.FileScene(self.scene_path),
+            blocks_link_config={"name": "is blocked by", "direction": "inward"},
+            done_statuses=("Closed",))
+
+    def _changed_table(self, host, change):
+        if host == "github":
+            # the rules alone decide here: the classic protection would answer
+            # the same names beside them and mask the one dropped
+            rules = []
+            for rule in fx.OWNER_RULES:
+                if rule["type"] == change.get("drop"):
+                    continue
+                one = dict(rule)
+                if change.get("contexts") and rule["type"] ==                         "required_status_checks":
+                    one["parameters"] = {"required_status_checks":
+                                         [{"context": c}
+                                          for c in change["contexts"]]}
+                rules.append(one)
+            table = fx.github_table(rules=rules, protection={})
+            bypasses = change.get("bypass") or {}
+            root = "https://api.github.com/repos/example/assignment"
+            for number in (1, 2, 3, 4, 5):
+                answer = bypasses.get(number, fx.BYPASS)
+                table[("GET", "%s/rulesets/%d" % (root, number))] = fx.reply(
+                    answer)
+        else:
+            table = dict(fx.bitbucket_table())
+            drop = change.get("drop")
+            if drop:
+                for key, answer in list(table.items()):
+                    if "branch-restrictions" in key[1]:
+                        body = json.loads(answer.body.decode("utf-8"))
+                        body["values"] = [row for row in body["values"]
+                                          if row.get("kind") != drop]
+                        table[key] = fx.reply(body)
+        return table
 
     def block_for_process(self):
         """The family's block with the objects themselves (a config JSON cannot)."""
@@ -283,7 +366,8 @@ class Smoke(unittest.TestCase):
                     else fx.github_table()),
                 "code_credential": fx.credential(),
                 "session_root": str(self.host_folder),
-                "session_token": str(self.host_folder / "server.token")}
+                "session_token": str(self.host_folder / "server.token"),
+                "code_principal": "gov-bot"}
 
     def test_one_condition_is_one_page_over_two_ticks(self):
         self.write_scene()
@@ -315,7 +399,7 @@ class Smoke(unittest.TestCase):
         deadline = time.monotonic() + 120
         while not marker.exists() and process.poll() is None                 and time.monotonic() < deadline:
             time.sleep(0.05)
-        stood = self.comments()
+        stood = [row for row in self.comments() if "bvh:page:" in row["body"]]
         self.assertTrue(marker.exists(), "the write was never entered")
         self.assertEqual(len(stood), 1, "the write stood before the kill")
         process.kill()

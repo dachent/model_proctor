@@ -102,7 +102,8 @@ class World(unittest.TestCase):
                 "code_transport": fx.Recording(fx.github_table()),
                 "code_credential": fx.credential(),
                 "session_root": str(self.host_folder),
-                "session_token": str(self.host_folder / "server.token")}
+                "session_token": str(self.host_folder / "server.token"),
+                "code_principal": "gov-bot"}
         body.update(over)
         return body
 
@@ -409,32 +410,6 @@ class Answers(World):
             {("GET", url): answer(200, b"not json")}), "example/assignment")
         exc = refused(self, host.read_head, "main")
         self.assertEqual(exc.code, ifc.ADAPTER_UNKNOWN)
-
-
-class FakeFamily(World):
-    """The `fake` family's two file-backed doubles: the tracker and the host."""
-
-    def test_a_fake_code_host_is_kept_in_a_file_beside_the_tracker(self):
-        import durable_code_host
-        path = self.tmp / "code-host.json"
-        family = adapters.build("fake", config={
-            "fake_tracker": str(self.tmp / "tracker.json"),
-            "fake_code_host": str(path)})
-        self.assertIsInstance(family.code_host, durable_code_host.JsonCodeHost)
-        self.assertTrue(path.is_file(), "the store is made, empty, at start")
-        family.code_host.seed(base_ref="integration/s1")
-        again = adapters.build("fake", config={"fake_code_host": str(path)})
-        self.assertEqual(again.code_host.read_head("integration/s1"),
-                         family.code_host.read_head("integration/s1"),
-                         "a second start reads what the first one wrote")
-        try:
-            family.session_host.fake.stop()
-        except Exception:                      # noqa: BLE001 - a stopped host
-            pass
-        try:
-            again.session_host.fake.stop()
-        except Exception:                      # noqa: BLE001 - a stopped host
-            pass
 
 
 class PageWrites(World):

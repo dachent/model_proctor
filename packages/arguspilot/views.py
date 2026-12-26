@@ -53,24 +53,32 @@ SCHEMA = "bvh.views/1"
 CLOSED_STATES = ("DONE", "CLOSED", "CANCELLED", "CANCELED", "REJECTED")
 OK, STALE, UNREADABLE, NOT_RECORDED, UNKNOWN = (
     "OK", "STALE", "UNREADABLE", "NOT_RECORDED", "UNKNOWN")
-#: name, label, staleness bound (None: a count), and the step that records it.
+#: name, label, staleness bound (None: a count), the step that records it, and
+#: the module that owes it when nothing records it yet.
 SOURCES = (
-    ("last_tick", "last completed tick", 60, "S7a"),
-    ("tickets", "tickets in the ledger", None, "S2"),
-    ("open_holds", "holds still held", None, "S2"),
-    ("open_incidents", "open incidents", None, "S1b"),
-    ("outcome_unknown", "open OUTCOME_UNKNOWN rows", None, "S2"),
-    ("leases_held", "leases held", None, "S2"),
-    ("backup", "last backup", 90000, "S2"),
-    ("spool_oldest", "oldest spool request", 300, "S2"),
-    ("wal_bytes", "WAL bytes", None, "S2"),
-    ("usage", "last usage reported", 3600, "S2"),
-    ("tracker_read", "last tracker read", 120, "S5"),
-    ("restriction_read", "last restriction read", 900, "S5"),
-    ("governor_restarts", "governor restarts", None, "S7b"),
-    ("code_host_requests", "code-host requests (last hour)", 3600, "S5"),
-    ("code_host_429", "code-host 429 replies (last hour)", 3600, "S5"),
+    ("last_tick", "last completed tick", 60, "S7a", "gov/tick.py"),
+    ("tickets", "tickets in the ledger", None, "S2", "core/state_commands.py"),
+    ("open_holds", "holds still held", None, "S2", "core/grant_register.py"),
+    ("open_incidents", "open incidents", None, "S1b", "core/incidents_store.py"),
+    ("outcome_unknown", "open OUTCOME_UNKNOWN rows", None, "S2",
+     "core/remote_writes.py"),
+    ("leases_held", "leases held", None, "S2", "core/lease_store.py"),
+    ("backup", "last backup", 90000, "S2", "gov/backups.py"),
+    ("spool_oldest", "oldest spool request", 300, "S2",
+     "core/state_service.py"),
+    ("wal_bytes", "WAL bytes", None, "S2", "gov/wal.py"),
+    ("usage", "last usage reported", 3600, "S2", "core/usage_log.py"),
+    ("tracker_read", "last tracker read", 120, "S5", "core/readiness.py"),
+    ("restriction_read", "last restriction read", 900, "S5",
+     "core/settings_preflight.py"),
+    ("governor_restarts", "governor restarts", None, "S7b", "gov/tick.py"),
+    ("code_host_requests", "code-host requests (last hour)", 3600, "S5",
+     "core/remote_writes.py"),
+    ("code_host_429", "code-host 429 replies (last hour)", 3600, "S5",
+     "gov/retry.py"),
 )
+#: The states that are neither green nor red (s2-lessons1 point 5).
+NOT_A_VERDICT = ("NOT_RECORDED", "UNKNOWN")
 TIME_SHAPES = ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M:%S.%f",
                "%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S.%f%z")
 
@@ -108,9 +116,10 @@ def _now(value=None):
     return parsed
 
 
-def _row(name, label, state, *, value=None, at=None, why=None, step=None):
+def _row(name, label, state, *, value=None, at=None, why=None, step=None,
+         module=None):
     return {"name": name, "label": label, "state": state, "value": value,
-            "at": at, "why": why, "step": step}
+            "at": at, "why": why, "step": step, "module": module}
 
 
 def _aged(row, bound, now):
@@ -243,15 +252,20 @@ def _status_body(conn, now):
     return rows
 
 
-def _status_rows(root, db, now, spool_root=None):
+def _status_rows(root, db, now, spool_root=None, published=None):
     """The status rows: one bounded read of the store, then the files beside it.
 
     M3: the store is read through `wal.reader`, one snapshot inside one
     transaction, which is interrupted at its bound. A reading that ran past the
     bound is a void reading, and a void reading is an unreadable status for
     every source, never half a status.
+
+    `published` is the governor's own snapshot payload: the tracker and
+    restriction reads are figures only the governor can observe, and it states
+    them there (`tracker_read_at`, `restriction_read_at`).
     """
     rows = []
+    published = published if isinstance(published, dict) else {}
     conn = _open(db)
     wal_module = _wal_module()
     try:
@@ -264,6 +278,19 @@ def _status_rows(root, db, now, spool_root=None):
         raise
     finally:
         conn.close()
+    for name, bound in (("tracker_read", 120), ("restriction_read", 900)):
+        label = "last tracker read" if name == "tracker_read" \
+            else "last restriction read"
+        stamp = published.get(name + "_at")
+        if not isinstance(stamp, str) or not stamp.strip():
+            rows.append(_row(name, label, NOT_RECORDED,
+                             why="the governor states no such read in its "
+                                 "snapshot", step="S5",
+                             module="core/readiness.py" if name == "tracker_read"
+                             else "core/settings_preflight.py"))
+        else:
+            rows.append(_aged(_row(name, label, OK, value="read", at=stamp),
+                              bound, now))
     spool = Path(spool_root) if spool_root else Path(root) / "spool"
     if spool.is_dir():
         stamps = []
@@ -299,15 +326,23 @@ def _status_rows(root, db, now, spool_root=None):
                              why="no WAL file (nothing uncheckpointed)"))
     except OSError as exc:
         rows.append(_row("wal_bytes", "WAL bytes", UNREADABLE, why=str(exc)))
-    missing = {"tracker_read": "S5", "restriction_read": "S5"}
     present = {row["name"] for row in rows}
-    for name, label, bound, step in SOURCES:
+    for name, label, bound, step, module in SOURCES:
         if name in present:
             continue
         rows.append(_row(name, label, NOT_RECORDED,
-                         why="no step records it yet", step=missing.get(name, step)))
+                         why="no step records it yet", step=step,
+                         module=module))
     order = [one[0] for one in SOURCES]
     rows.sort(key=lambda one: order.index(one["name"]))
+    index = {one[0]: one for one in SOURCES}
+    read_at = now.strftime("%Y-%m-%dT%H:%M:%S")
+    for row in rows:
+        row["read_at"] = read_at
+        source = index.get(row["name"])
+        if source is not None:
+            row["step"] = row.get("step") or source[3]
+            row["module"] = row.get("module") or source[4]
     return rows
 
 
@@ -316,17 +351,20 @@ def status(state_root, now=None, db_path=None, spool_root=None):
     reference = _now(now)
     root = Path(state_root)
     db = Path(db_path) if db_path else root / "control.db"
+    snapshot = state_service.read_snapshot(
+        root, now=reference.replace(tzinfo=None).strftime("%Y-%m-%dT%H:%M:%S"))
     try:
-        rows = _status_rows(root, db, reference, spool_root=spool_root)
-        snapshot = state_service.read_snapshot(
-            root, now=reference.replace(tzinfo=None).strftime("%Y-%m-%dT%H:%M:%S"))
+        rows = _status_rows(root, db, reference, spool_root=spool_root,
+                            published=snapshot.payload)
         snap = {"stale": bool(snapshot.stale), "reason": snapshot.reason,
                 "tick": snapshot.tick, "tick_at": snapshot.tick_at}
     except ViewRefused as exc:
         return {"schema": SCHEMA, "snapshot": {"stale": True,
                                                "reason": exc.code},
                 "rows": [_row(name, label, UNREADABLE, why=exc.detail,
-                              step=step) for name, label, _b, step in SOURCES]}
+                              step=step, module=module)
+                         for name, label, _b, step, module in SOURCES],
+                "read_at": reference.strftime("%Y-%m-%dT%H:%M:%S")}
     return {"schema": SCHEMA, "snapshot": snap, "rows": rows,
             "read_at": reference.strftime("%Y-%m-%dT%H:%M:%S")}
 
@@ -341,25 +379,28 @@ def render_status(answer):
     else:
         lines.append("SNAPSHOT: OK tick %s at %s"
                      % (snap.get("tick"), snap.get("tick_at")))
-    read_at = answer.get("read_at") or "unread"
     for row in answer["rows"]:
-        when = row.get("at") or read_at
+        when = row.get("at") or "(no stamp)"
+        read = row.get("read_at") or answer.get("read_at") or "unread"
         if row["state"] == OK:
             age = row.get("age")
-            lines.append("%s: %s (read %s%s)"
+            lines.append("%s: %s (at %s%s; read %s)"
                          % (row["label"], row.get("value"), when,
-                            "; age %ds" % int(age) if age is not None else ""))
+                            "; age %ds" % int(age) if age is not None else "",
+                            read))
         elif row["state"] == STALE:
-            lines.append("%s: STALE %s (%s; read %s)"
-                         % (row["label"], row.get("value"), row.get("why"),
-                            when))
+            lines.append("%s: STALE %s (at %s; %s; read %s)"
+                         % (row["label"], row.get("value"), when,
+                            row.get("why"), read))
         elif row["state"] == NOT_RECORDED:
-            lines.append("%s: NOT_RECORDED (no step records it yet; seam %s; "
-                         "read %s)" % (row["label"], row.get("step"), when))
+            lines.append("%s: NOT_RECORDED (no step records it yet; owed by "
+                         "%s, plan step %s; read %s)"
+                         % (row["label"], row.get("module"),
+                            row.get("step"), read))
         else:
-            lines.append("%s: %s (%s; read %s)"
-                         % (row["label"], row["state"],
-                            row.get("why") or "unreadable", when))
+            lines.append("%s: %s (at %s; %s; read %s)"
+                         % (row["label"], row["state"], when,
+                            row.get("why") or "unreadable", read))
     return "\n".join(lines) + "\n"
 
 
@@ -547,6 +588,8 @@ def evidence(state_root, db_path=None):
                 body = {"unreadable": True}
             asks.append({"id": row["id"], "subject": row["entity_id"],
                          "at": row["at"], "text_hash": body.get("text_hash")})
+    except sqlite3.Error as exc:
+        raise ViewRefused("evidence", "store_unreadable", str(exc)) from None
     finally:
         conn.close()
     return {"schema": SCHEMA, "verb": "evidence", "receipts": receipts,

@@ -68,7 +68,7 @@ TOP_KEYS = ("schema", "project_id", "tracker", "code", "selection", "plan_home",
 OWNER_SHELLS = ("powershell", "cmd")
 TRACKER_KEYS = ("kind", "url", "project", "statuses", "blocks_link",
                 "blocker_wait")
-CODE_KEYS = ("host", "repo", "default_branch")
+CODE_KEYS = ("host", "repo", "default_branch", "owner")
 SELECTION_KEYS = ("keys", "epic", "milestone")
 PLAN_HOME_KEYS = ("kind", "allowed_authors")
 PLAN_HOME_KINDS = ("comment",)
@@ -474,6 +474,12 @@ def _code(config):
         if any(char.isspace() for char in code["default_branch"]):
             # git allows no such ref name (G5)
             _shape("code.default_branch", "a branch name carries no space")
+    if "owner" in code:
+        # the account the project names as the only one that may merge: a host
+        # reads its rules against it, and nothing here guesses one
+        _text(code["owner"], "code.owner")
+        if not _full(AUTHOR_PATTERN, code["owner"]):
+            _shape("code.owner", "is not a platform account name")
     return code
 
 

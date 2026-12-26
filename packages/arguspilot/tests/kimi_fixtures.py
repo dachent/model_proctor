@@ -49,7 +49,7 @@ PROJECT = {
                              "done": ["Closed"],
                              "held": ["Waiting"]}},
     "code": {"host": "github", "repo": "example/assignment",
-             "default_branch": "main"},
+             "default_branch": "main", "owner": "owner-account-1"},
     "selection": {"keys": ["PROJ-7"]},
     "plan_home": {"kind": "comment", "allowed_authors": ["owner"]},
     "verification": {"trusted_commands": [["python", "-m", "unittest"]]},
@@ -99,7 +99,10 @@ def scene(key=TICKET, state="In Progress", **over):
             # done category named status by status, each one owner-only
             "settings": [
                 {"name": "done_statuses", "state": "present", "value": "Closed"},
-                {"name": "owner_only:Closed", "state": "present", "value": ""}]}
+                {"name": "owner_only:Closed", "state": "present", "value": ""},
+                {"name": "transition_automations_off", "state": "present",
+                 "value": ""},
+                {"name": "smart_commits_off", "state": "present", "value": ""}]}
     body.update(over)
     return body
 
@@ -283,7 +286,36 @@ def reply_file(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-def github_table(repo="example/assignment", main=None):
+#: The account the invented project names as the only one that may merge.
+OWNER = "owner-account-1"
+
+#: A classic protection document, for the tests that read that shape instead.
+PROTECTION = {"enforce_admins": {"enabled": True},
+              "required_status_checks": {"strict": True,
+                                         "contexts": ["CI", "governor-bar"]},
+              "required_pull_request_reviews":
+                  {"required_approving_review_count": 1},
+              "restrictions": {"users": [OWNER], "teams": []},
+              "allow_force_pushes": {"enabled": False},
+              "allow_deletions": {"enabled": False}}
+
+#: The rules a project whose owner is `owner-account-1` relies on, invented: the
+#: only bypass on push and merge is the owner, the governor's check is required.
+OWNER_RULES = [
+    {"type": "pull_request", "ruleset_id": 1,
+     "parameters": {"required_approving_review_count": 1}},
+    {"type": "update", "ruleset_id": 2},
+    {"type": "required_status_checks", "ruleset_id": 3,
+     "parameters": {"required_status_checks": [{"context": "CI"},
+                                               {"context": "governor-bar"}]}},
+    {"type": "deletion", "ruleset_id": 4},
+    {"type": "non_fast_forward", "ruleset_id": 5}]
+BYPASS = {"bypass_actors": [{"actor_type": "User", "login": OWNER,
+                             "bypass_mode": "always"}]}
+
+
+def github_table(repo="example/assignment", main=None, rules=None,
+                 bypass=None, protection=None):
     """What one tick of the governor reads from the bar's host, invented.
 
     `main` is the recorded head of every ref; a ref the table does not hold is
@@ -292,7 +324,10 @@ def github_table(repo="example/assignment", main=None):
     root = "https://api.github.com/repos/%s" % repo
     main = main or ("a" * 40)
     integration = "https://api.github.com/repos/%s" % repo
-    return {
+    rules = OWNER_RULES if rules is None else rules
+    bypass = BYPASS if bypass is None else bypass
+    protection = (PROTECTION if protection is None else protection)
+    table = {
         ("GET", "%s/git/ref/heads/main" % root): reply({"object": {"sha": main}}),
         ("GET", "%s/git/ref/heads/integration/s1" % root):
             reply({"object": {"sha": main}}),
@@ -355,17 +390,10 @@ def github_table(repo="example/assignment", main=None):
         ("GET", "%s/branches/refs%%2Fheads%%2Fno-such-ref/protection" % root):
             reply({"message": "not found"}, 404),
         ("GET", "%s/rules/branches/integration%%2Fs1?per_page=100" % root):
-            reply([]),
+            reply(rules),
         ("GET", "%s/rules/branches/main?per_page=100" % root):
-            reply([]),
-        ("GET", "%s/branches/main/protection" % root):
-            reply({"enforce_admins": {"enabled": True},
-                   "required_status_checks": {"strict": True,
-                                              "contexts": ["CI"]},
-                   "required_pull_request_reviews":
-                       {"required_approving_review_count": 1},
-                   "allow_force_pushes": {"enabled": False},
-                   "allow_deletions": {"enabled": False}}),
+            reply(rules),
+        ("GET", "%s/branches/main/protection" % root): reply(protection),
         ("GET", "%s/rules/branches/refs%%2Fheads%%2Fno-such-ref?per_page=100"
          % root): reply({"message": "not found"}, 404),
         ("POST", "%s/git/refs" % root):
@@ -388,16 +416,12 @@ def github_table(repo="example/assignment", main=None):
                  "conclusion": "success", "head_sha": main}]}),
         ("GET", "%s/commits/%s/status" % (root, main)):
             reply({"state": "success", "statuses": []}),
-        ("GET", "%s/branches/main/protection" % root):
-            reply({"enforce_admins": {"enabled": True},
-                   "required_status_checks": {"strict": True,
-                                              "contexts": ["CI"]},
-                   "required_pull_request_reviews":
-                       {"required_approving_review_count": 1},
-                   "allow_force_pushes": {"enabled": False},
-                   "allow_deletions": {"enabled": False}}),
+        ("GET", "%s/branches/main/protection" % root): reply(protection),
         ("GET", "%s/actions/permissions" % root): reply({"enabled": True}),
     }
+    for number in (1, 2, 3, 4, 5):
+        table[("GET", "%s/rulesets/%d" % (root, number))] = reply(bypass)
+    return table
 
 
 def bitbucket_table(repo="example/assignment"):
@@ -411,9 +435,13 @@ def bitbucket_table(repo="example/assignment"):
     sha = "b" * 40
     restrictions = {"values": [
         {"kind": "push", "pattern": "", "branch_match_kind": "glob",
-         "users": [], "groups": []},
+         "users": [{"nickname": OWNER}], "groups": []},
         {"kind": "delete", "pattern": "", "branch_match_kind": "glob"},
         {"kind": "force", "pattern": "", "branch_match_kind": "glob"},
+        {"kind": "restrict_merges", "pattern": "", "branch_match_kind": "glob",
+         "users": [{"nickname": OWNER}], "groups": []},
+        {"kind": "require_default_reviewer_approvals_to_merge", "value": 1,
+         "pattern": "", "branch_match_kind": "glob"},
         {"kind": "require_passing_builds_to_merge", "value": 1,
          "pattern": "", "branch_match_kind": "glob"},
         {"kind": "require_approvals_to_merge", "value": 1,
@@ -430,6 +458,8 @@ def bitbucket_table(repo="example/assignment"):
     table[("GET", "%s/branch-restrictions?pagelen=50" % api)] = reply(
         restrictions)
     table[("GET", "%s/pipelines?target.commit.hash=%s&pagelen=20" % (api, sha))] =         reply({"values": []})
+    table[("GET", "%s/default-reviewers?pagelen=100" % api)] = reply(
+        {"values": [{"account_id": "gov-bot", "nickname": "gov-bot"}]})
     return table
 
 

@@ -203,6 +203,9 @@ def _fake(*, conn=None, leases=None, config=None, wait=None):
       so comments and intent keys survive a governor's exit and a page is looked
       up before it is written twice.
 
+    The code host is the strict fake in this process; a mission that needs a host
+    across exits runs on the platform double the E2E lane owns.
+
     `host_ttl_seconds` (optional) is the session lease a start takes; a smoke
     that suspends a governor for longer than its lease sets it short. With the
     three keys absent the family is exactly what it was: a host in this process
@@ -255,16 +258,7 @@ def _fake(*, conn=None, leases=None, config=None, wait=None):
         tracker = durable_tracker.JsonTracker(os.path.abspath(str(tracker_path)))
     else:
         tracker = adapter_doubles.StrictTracker()
-    # S-E2Ea's mission lane keeps its host in a file the same way its tracker is
-    # kept, so a governor that exits leaves the PRs, checks and approvals behind
-    host_path = config.get("fake_code_host")
-    if host_path:
-        import durable_code_host
-        code_host = durable_code_host.JsonCodeHost(
-            os.path.abspath(str(host_path)))
-    else:
-        code_host = adapter_doubles.StrictCodeHost()
-    return Adapters("fake", tracker, code_host, adapter)
+    return Adapters("fake", tracker, adapter_doubles.StrictCodeHost(), adapter)
 
 
 def _kimi_code(*, conn=None, leases=None, config=None, wait=None, options=None):
@@ -453,9 +447,15 @@ def _code_host(project, options):
                              "not a value")
     credential = _credential(options)
     transport = _observe(transport, credential)
+    # The project names the account that alone may merge; the host reads its
+    # rules against it. A project that names none passes "" and the host answers
+    # the setting unknown -- dispatch then refuses it by name, never a guess.
+    owner = project["code"].get("owner")
+    owner = owner.strip() if isinstance(owner, str) else ""
     try:
         return hosts.build(name, transport, repo.strip(), credential=credential,
-                           principal=str(options.get("code_principal") or ""))
+                           principal=str(options.get("code_principal") or ""),
+                           owner=owner)
     except hosts.TransportRefused as exc:
         raise AdapterRefused("build", ifc.ADAPTER_UNKNOWN, str(exc)) from None
 

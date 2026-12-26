@@ -3591,6 +3591,28 @@
       ],
       "acceptance_test": "packages/arguspilot/tests/test_pend_bar_views.py::Propose::test_a_title_that_normalises_to_an_open_one_is_refused",
       "reason": "moved back from live: the rule is built (views.propose refuses duplicate_title after normalising) but no shipped path creates a ticket, so nothing calls it. The frozen TrackerAdapter has comment, transition, publish_plan and set_field only, and core/ledger.create_ticket writes the harness's own ticket, not the tracker's. Plan line 422 (S6, the ported tracker module) is where a creation is added; until then the row is pending"
+    },
+    {
+      "id": "ctl-6-calibration-input-missing",
+      "requirement": "CTL-6",
+      "module": "core/gate_calibration.py",
+      "owner_step": "S11f",
+      "codes": [
+        "records_none"
+      ],
+      "acceptance_test": "core/tests/test_gate_calibration.py::Blocking::test_a_gate_with_no_record_is_refused",
+      "reason": "the missing input: the calibration record the checker reads (a JSON array of {gate, blocking, samples}, core/gate_calibration.py load/evaluate_all) is shipped by no step, so core/control_registry.py --check has nothing to read and no blocking gate it could refuse; plan row CTL-6 says Registry rule. S11f ships docs/controls/calibration.json and the three-line wire in control_registry --check"
+    },
+    {
+      "id": "pub-1a-count-corpus-missing",
+      "requirement": "PUB-1a",
+      "module": "packages/arguspilot/counts.py",
+      "owner_step": "S11f",
+      "codes": [
+        "count_corpus_unfit"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_counts.py::Contract::test_the_corpus_must_hold_a_duplicate_a_contrary_and_an_unclassifiable_row",
+      "reason": "the missing input: the control corpus counts.registration/check_record read (expected.json, rows.jsonl, classes.json) is shipped by no step, so the publish gate has no count row to judge; plan row PUB-1a says Publish gate. S11f ships the corpus and the wire that has publish_gate.decide call counts.check_record before publishing"
     }
   ]
 }
