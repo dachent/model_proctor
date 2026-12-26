@@ -172,3 +172,28 @@ folder.
 | an order refused after the bind: closed and given back | `Start.test_an_order_refused_after_the_bind_closes_the_session_and_gives_back` |
 | no checkout = no start, by name | `NoFolder.test_a_start_without_a_checkout_is_refused_by_name` |
 | a folder with forward slashes confirms | `ForwardSlashes.test_a_folder_sent_with_forward_slashes_confirms` |
+
+## The tick's stage order (the join's one decision, train 7)
+
+The lanes that build stages each brought their own place in `gov/tick.py`'s
+`_tick`. The join keeps **one** order, written here once; a later lane adds its
+stage to this list rather than choosing a new place.
+
+| # | stage | why here |
+|---|---|---|
+| 1 | store, host, drain, release, spool | the tick's own opening; a changed release stops every later stage's work from starting |
+| 2 | **the landed-tree record** (`at_receipts.stage`) | it reads each target's base head and its runs; the holds and the item receipts read what it recorded, so it runs **before the holds** |
+| 3 | stops, holds, cap, incidents | a hold and the cap decide whether anything may start this tick; they run after the landed tree is known and before any start |
+| 4 | the owner channel (`owner_channel.stage`) | the owner's own act is read before any closing decision, so a close this tick can obey it |
+| 5 | standing rules, turns, dispatch | a turn's own record decides the wake, and the dispatch answers it |
+| 6 | planner, alarm, closure drift | reads over what the dispatch left |
+| 7 | **receipts** (`receipts.stage`), then **item receipts** (`item_receipts.stage`) | the plan and lane receipts are judged first, then the items they cover |
+| 8 | **bar** (`_bar`) | the bar's checks read the receipts above; receipts run **before the bar** |
+| 9 | sweep, sessions, asks, backup, wal, anchor, figures, record | the tick's own bookkeeping and closing record |
+| 10 | **closing** (CLOSING, when it lands) | **after the item receipts**: a close settles what the receipts recorded, never before them |
+
+The two rules the lead named that the table enforces: **receipts before bar**
+(row 7 before row 8), and **the landed-tree record before holds and item
+receipts** (row 2 before rows 3 and 7). **The owner channel before closing**
+(row 4 before row 10) and **closing after item receipts** (row 10 after row 7)
+hold as the CLOSING lane lands.

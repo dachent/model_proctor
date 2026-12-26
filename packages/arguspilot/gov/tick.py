@@ -488,6 +488,11 @@ class Governor:
         else:
             report.conditions.append({"state": "clear", "code": "release_changed"})
         report.spool = self._spool(report)
+        # the landed-tree record, before the holds: what the base branch holds
+        # now is a fact the hold and the item receipts both read (TICK-B's and
+        # RECEIPT's stages, one order -- see docs/steps/WIRE-C.md)
+        import at_receipts as at_receipts_module
+        report.at_receipts = at_receipts_module.stage(self, report, at=report.at)
         report.stops = self._stops(report)
         report.hold = self._holds(report)
         seen.extend(report.hold.pop("_conditions", []))
@@ -508,8 +513,6 @@ class Governor:
         seen.extend(report.dispatch.pop("_conditions", []))
         import receipts as receipts_module
         report.receipts = receipts_module.stage(self, report, at=report.at)
-        import at_receipts as at_receipts_module
-        report.at_receipts = at_receipts_module.stage(self, report, at=report.at)
         import item_receipts as item_receipts_module
         report.item_receipts = item_receipts_module.stage(self, report,
                                                           at=report.at)
