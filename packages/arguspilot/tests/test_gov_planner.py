@@ -207,6 +207,20 @@ class Kills(Generated):
         self.assertEqual(self.facts()[-1]["code"], "planner_no_draft")
 
 
+class Broken(Generated):
+    def test_one_broken_request_does_not_stop_the_tick(self):
+        planner = self.scripts(worker="import sys
+sys.exit(0)
+")
+        planner["command"] = ["{not_a_placeholder", "{brief}"]  # a brace no argv has
+        governor = self.governor(planner=planner)
+        report = self.tick(governor)
+        worked = report.planner.get("worked") or []
+        self.assertTrue(worked, report.planner)
+        self.assertIn(worked[0]["state"], ("draft_started", "refused"), worked)
+        self.assertEqual(report.refused, {}, "the tick went on")
+
+
 class Once(Generated):
     def test_a_finished_request_is_not_worked_again(self):
         governor = self.governor(planner=self.scripts())

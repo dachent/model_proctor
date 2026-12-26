@@ -166,7 +166,14 @@ def _start(command, folder_path, at, timeout_s):
 
 
 def _command(command, **fields):
-    return [str(one).format(**fields) for one in command]
+    """The argv with its placeholders filled: a literal brace stays a brace."""
+    out = []
+    for one in command:
+        text = str(one)
+        for name, value in fields.items():
+            text = text.replace("{" + name + "}", str(value))
+        out.append(text)
+    return out
 
 
 def _page(governor, ticket, digest, code, detail, at=None):
@@ -281,6 +288,11 @@ def run(governor, report, at=None):
         except PlannerRefused as exc:
             worked.append({"ticket": ticket, "state": "refused",
                            "code": exc.code, "detail": exc.detail})
+        except Exception as exc:                   # noqa: BLE001 - one request, named
+            worked.append({"ticket": ticket, "state": "refused",
+                           "code": getattr(exc, "code", "planner_error"),
+                           "detail": "%s: %s" % (type(exc).__name__,
+                                                    str(exc)[:300])})
     return {"state": "worked", "worked": worked}
 
 
