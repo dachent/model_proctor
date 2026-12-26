@@ -365,7 +365,7 @@ class Revoked(unittest.TestCase):
     def test_the_withdrawal_has_its_own_intent_row(self):
         bed = Bed(self)
         approve(bed)
-        key = approval.revoke_key_for(1, HEAD)
+        key = approval.revoke_key_for(1, HEAD) + ":2"   # one withdrawal so far
         one = approval.revoke(bed.gated, 1, HEAD,
                               reason=refusal.make("grant_expired", "1", ""),
                               writer=bed.writer, settle=30)
@@ -380,7 +380,7 @@ class Revoked(unittest.TestCase):
         # the approval's own row is untouched: one key per write
         approval_row = bed.conn.execute(
             "SELECT kind FROM remote_write_intents WHERE key=?",
-            (approval.key_for(1, HEAD),)).fetchone()
+            (approval.key_for(1, HEAD) + ":1",)).fetchone()
         self.assertEqual(approval_row["kind"], "approval", dict(approval_row))
 
     def test_a_lost_reply_is_settled_by_the_look_up_never_guessed(self):
@@ -403,7 +403,7 @@ class Revoked(unittest.TestCase):
         self.assertEqual(one.state, "revoked", one.as_dict())
         row = bed.conn.execute(
             "SELECT state FROM remote_write_intents WHERE key=?",
-            (key,)).fetchone()
+            (key + ":2",)).fetchone()
         self.assertEqual(row["state"], "CONFIRMED", dict(row))
 
     def test_a_lost_reply_with_nothing_under_the_key_is_not_a_withdrawal(self):
@@ -420,6 +420,54 @@ class Revoked(unittest.TestCase):
                               writer=bed.writer, settle=30)
         self.assertEqual(one.state, "revoke_failed", one.as_dict())
         self.assertTrue(bed.host.approvals, "an unproven revoke was called done")
+
+
+class TwoTurns(unittest.TestCase):
+    """LED-4 on the conformance fake: two full turns of one head's vote.
+
+    The acts are the hook's own two calls (`approval.approve_one`,
+    `approval.revoke`) with the real writer: approve, a repeat that sends
+    nothing, withdraw, approve again under a new grant's occasion, withdraw
+    again -- and after each step the platform's state is the record's.
+    """
+
+    def state(self, bed):
+        return {number: tuple(sorted(heads)) for number, heads in
+                bed.host.approvals.items() if heads}
+
+    def test_each_act_is_sent_once_and_the_platform_follows(self):
+        bed = Bed(self)
+        verdict = bed.verdict()
+        first = approve(bed, verdict=verdict)
+        self.assertEqual(first.state, "approved", first.as_dict())
+        self.assertEqual(len(bed.host.writes), 1, bed.host.writes)
+        self.assertTrue(self.state(bed), "the platform has no approval")
+
+        again = approve(bed, verdict=verdict)
+        self.assertEqual(again.state, "already", again.as_dict())
+        self.assertEqual(len(bed.host.writes), 1, "a repeat wrote again")
+
+        one = approval.revoke(bed.gated, 1, HEAD,
+                              reason=refusal.make("grant_expired", "1", ""),
+                              writer=bed.writer, settle=30)
+        self.assertEqual(one.state, "revoked", one.as_dict())
+        self.assertEqual(self.state(bed), {}, "the platform kept the approval")
+
+        second = approve(bed, verdict=verdict)
+        self.assertEqual(second.state, "approved", second.as_dict())
+        self.assertTrue(self.state(bed), "the platform took no second approval")
+        two = approval.revoke(bed.gated, 1, HEAD,
+                              reason=refusal.make("grant_expired", "1", ""),
+                              writer=bed.writer, settle=30)
+        self.assertEqual(two.state, "revoked", two.as_dict())
+        self.assertEqual(self.state(bed), {})
+
+        # four acts, four keys; a second tick of the same act is the same key
+        keys = sorted(one.key for one in bed.writer.intents("CONFIRMED"))
+        self.assertEqual(len(keys), 4, keys)
+        self.assertNotEqual(first.key, second.key, "the second approval reused "
+                                                   "the withdrawn one's key")
+        self.assertNotEqual(one.key, two.key)
 
 
 if __name__ == "__main__":

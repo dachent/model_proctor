@@ -135,7 +135,8 @@ def approve_one(host, read, verdict, *, writer=None, outcome_path=None,
                                              "no read to approve from"),)))
     pr = read.pr
     head = pr.head_sha
-    key = key_for(pr.number, head)
+    key = _occasion_key(writer, key_for(pr.number, head),
+                        revoke_key_for(pr.number, head))
     if verdict is None or not getattr(verdict, "approved", False):
         reasons = tuple(getattr(verdict, "reasons", ()) or ()) or (
             refusal.make("approval_refused", "PR %s" % pr.number,
@@ -284,6 +285,32 @@ def revoke_key_for(number, head):
 REVOKE_BODY = "the bar withdrew its verdict %s"
 
 
+def _occasion_key(writer, base, opposite):
+    """The key of **this act** at one PR and head: `base:<occasion>`.
+
+    One key is one act, and the two acts at a head are the approval and its
+    withdrawal. The approval's occasion is 1 + the withdrawals the store has
+    confirmed at that head, the withdrawal's is 1 + the approvals; so a repeat of
+    the same act (the same occasion) reuses its key -- the writer answers a
+    CONFIRMED key with the stored result and sends nothing, and an unsettled one
+    is settled by the key's look-up -- while an act after the opposite one is a
+    new key, sent exactly once. Nothing frozen: the row's own key carries it.
+
+    A scene with no store (`writer=None` or a stand-in without a connection)
+    keeps the bare base; it has no rows to count and no store to lie to.
+    """
+    listing = getattr(writer, "intents", None) if writer is not None else None
+    if not callable(listing):
+        return base
+    try:
+        confirmed = [one for one in listing("CONFIRMED")
+                     if str(getattr(one, "key", "")) == opposite
+                     or str(getattr(one, "key", "")).startswith(opposite + ":")]
+    except Exception:                              # noqa: BLE001 - no count, base
+        return base
+    return "%s:%d" % (base, len(confirmed) + 1)
+
+
 def revoke(host, number, head, *, reason, writer=None, settle=None):
     """Withdraw the governor's approval at a head, through the one writer.
 
@@ -293,7 +320,8 @@ def revoke(host, number, head, *, reason, writer=None, settle=None):
     (`RemoteWriter.settle`), never guessed. Without a writer (a scene with no
     store) the call is the host's own and no row is claimed.
     """
-    key = revoke_key_for(number, head)
+    base = revoke_key_for(number, head)
+    key = _occasion_key(writer, base, key_for(number, head))
     if writer is None:
         delivery, why = _revoke(host, number, key)
         if delivery is None:

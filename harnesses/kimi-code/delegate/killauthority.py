@@ -122,6 +122,68 @@ KILL_SITES = [
                 "implicit stdlib kill of the direct child only.",
     },
     {
+        "site": "ab git: the git process it started",
+        "file": "core/ab_git.py",
+        "classification": "own_child_cleanup",
+        "expected": {"proc_kill": 1},
+        "note": "the A/B's own git process is ended when it runs past its bound "
+                "(core/ab_git.py:120); a child of this process, no worker tree.",
+    },
+    {
+        "site": "definitional: the measurement child",
+        "file": "core/definitional.py",
+        "classification": "own_child_cleanup",
+        "expected": {"proc_kill": 1, "taskkill": 1},
+        "note": "a measurement script runs in a job object and is ended with "
+                "/T /F and its handle (core/definitional.py:1043, :1048).",
+    },
+    {
+        "site": "hooks check: the job's child",
+        "file": "core/hooks_check.py",
+        "classification": "own_child_cleanup",
+        "expected": {"proc_kill": 1, "taskkill": 3},
+        "note": "`_join_job` puts a spawned child in a job and ends it with "
+                "/T /F and the handle (core/hooks_check.py:160, :163); the other "
+                "two matches are the module's own comments about /T.",
+    },
+    {
+        "site": "lease store: a liveness rule, not a kill",
+        "file": "core/lease_store.py",
+        "classification": "policy_pure",
+        "expected": {"os_kill": 1},
+        "note": "the only match is a docstring line saying the store never uses "
+                "`os.kill(pid, 0)` (core/lease_store.py:752); it touches no "
+                "process.",
+    },
+    {
+        "site": "merge train: its own children",
+        "file": "core/merge_train.py",
+        "classification": "own_child_cleanup",
+        "expected": {"proc_kill": 3, "taskkill": 2, "os_kill": 1},
+        "note": "the train ends the git processes it started (proc.kill at :373, "
+                ":549, :1496; /T /F at :495, and the comment at :822) and reads "
+                "a pid's liveness with `os.kill(pid, 0)` at :465 -- a probe, not "
+                "a kill. No worker tree.",
+    },
+    {
+        "site": "timeout stack: the sequence, as text",
+        "file": "core/timeout_stack.py",
+        "classification": "policy_pure",
+        "expected": {"taskkill": 2},
+        "note": "both matches are the module's comment naming the kill sequence "
+                "(core/timeout_stack.py:37); it sizes timeouts and touches no "
+                "process.",
+    },
+    {
+        "site": "governor probes: the child it ends to learn",
+        "file": "packages/arguspilot/gov/probes.py",
+        "classification": "own_child_cleanup",
+        "expected": {"proc_kill": 2, "terminate_process": 2},
+        "note": "the probe spawns a child of its own, tries TerminateProcess on "
+                "it and ends it (packages/arguspilot/gov/probes.py:196, :207, "
+                ":228) -- the probe is the point, and the child is its own.",
+    },
+    {
         "site": "core decision modules",
         "file": "core/decisions.py",
         "classification": "policy_pure",

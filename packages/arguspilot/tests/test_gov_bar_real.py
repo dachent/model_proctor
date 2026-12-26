@@ -159,6 +159,7 @@ class FakeHost:
         if self.check.get("revoke"):
             raise ifc.InterfaceRefused("CodeHost", "revoke_approval",
                                        ifc.ADAPTER_UNKNOWN, "down")
+        self.writes.append(("revoke", int(number), intent_key))
         for key, value in list(self.approved.items()):
             if int(value[0]) == int(number):
                 self.approved.pop(key, None)

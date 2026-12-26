@@ -72,6 +72,33 @@ class TestKillSiteRegistry(unittest.TestCase):
                         f"and justify in KILL_SITES")
 
 
+    def test_every_kill_site_in_the_source_has_a_row(self):
+        """The other direction: a kill site in a file with no row is red.
+
+        The registry's own walk counts only the files it names, so a new kill
+        site in a file nobody surveyed stayed invisible (a launcher's child kill
+        was found that way). Every source file -- no `tests` directory, no test
+        module -- that carries one of the patterns must have its row, with its
+        classification and its counts.
+        """
+        registered = {entry["file"] for entry in killauthority.KILL_SITES}
+        unregistered = []
+        for path in sorted(REPO_ROOT.rglob("*.py")):
+            parts = set(path.parts)
+            if ".git" in parts or "__pycache__" in parts or "tests" in parts:
+                continue
+            if path.name.startswith("test_") or path.name == "conftest.py":
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            found = sorted(name for name, pattern in FORBIDDEN.items()
+                           if re.search(pattern, text))
+            rel = path.relative_to(REPO_ROOT).as_posix()
+            if found and rel not in registered:
+                unregistered.append("%s: %s" % (rel, ", ".join(found)))
+        self.assertEqual(unregistered, [],
+                         "a kill site in a file with no registry row: survey it "
+                         "and justify it in KILL_SITES")
+
     def test_no_custody_violations_remain(self):
         """TOOL-036 tier-b: no external actor may hold a kill site."""
         bad = [e["site"] for e in killauthority.KILL_SITES
