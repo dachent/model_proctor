@@ -72,6 +72,9 @@ PATH_CALLERS = (
     # the delegate seeds the child home from the shared pins
     ("harnesses/kimi-code/delegate/delegate.py", "core/skill_pins.py",
      'pin_record = _core_module("skill_pins").seed('),
+    # PLN-2's planner starts the council against the shipped file itself
+    ("packages/arguspilot/gov/planner.py", "packages/arguspilot/council.py",
+     'str(Path(council.__file__)), "run",'),
 )
 NAMED = {
     "packages/arguspilot/run_lease.py": (
@@ -92,15 +95,10 @@ NAMED = {
         SKILL, "retroactive_audit.py --records <records.json>"),
 }
 
-#: module -> (lane, the place that lane calls it from); it must be in STEP_DOC
-OWED = {
-    "core/usage_log.py": ("WIRE-A", "gov/tick.py"),
-    "packages/arguspilot/bar/train.py": ("WIRE-A", "gov/tick.py"),
-    "packages/arguspilot/council.py": ("WIRE-A", "the councils runner"),
-    "packages/arguspilot/gov/alarm.py": ("WIRE-A", "gov/tick.py"),
-    "packages/arguspilot/gov/probes.py": ("WIRE-A", "gov/tick.py"),
-    "packages/arguspilot/gov/worker.py": ("WIRE-A", "gov/dispatch.py"),
-}
+#: module -> (lane, the place that lane calls it from); it must be in STEP_DOC.
+#: Empty at this merge: `usage_log` and `bar/train` are reached by the tick's own
+#: upkeep, and the council is started by the planner by path (PLN-2).
+OWED = {}
 
 #: The ported step's own modules, without a data source in this build. Their
 #: removal is the **owner's** decision, so they are parked, by name, with the

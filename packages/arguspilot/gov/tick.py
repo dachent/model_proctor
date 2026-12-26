@@ -187,9 +187,9 @@ class TickReport:
         return {name: getattr(self, name) for name in
                 ("at", "tick", "adapters", "release", "schema", "env", "spool",
                  "hold", "cap", "backup", "wal", "anchor", "dispatch",
-                 "sweep", "figures", "stops", "planner", "alarm",
-                 "sessions", "pages", "incidents", "turns", "closure_drift",
-                 "conditions", "drain",
+                 "sweep", "figures", "stops",
+                 "sessions", "pages", "incidents", "turns",
+                 "closure_drift", "planner", "alarm", "conditions", "drain",
                  "moved_aside", "named", "heartbeat", "asks", "elapsed_ns",
                  "refused")}
 

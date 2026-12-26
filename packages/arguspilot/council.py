@@ -51,7 +51,9 @@ from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
 _REPO = _HERE.parents[1]
-for _path in (str(_REPO / "core"), str(_HERE)):
+#: `_worker_call` imports `worker` from the governor's own folder: the CLI runs
+#: this file as a script, where that folder is not on the path by default.
+for _path in (str(_REPO / "core"), str(_HERE), str(_HERE / "gov")):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
