@@ -31,8 +31,10 @@ when it refuses. Prove it with the shipped check; exit 0 is the pass:
 python core/hooks_check.py --repo <repo-root> --hook pre-push
 ```
 
-`hooks_path_unset`, `hook_missing`, `hook_empty`, `hook_did_not_refuse` and
-`probe_flag_missing` are its refusals, each naming what is missing. CI repeats the
+`hooks_path_unset`, `hooks_dir_missing`, `hook_missing`, `hook_empty`,
+`hook_did_not_refuse` and `probe_flag_missing` are its refusals, each naming
+what is missing; a hook that exits non-zero passes, and the check prints the
+two answers (`good_hook_passes`, `empty_hook_refused`). CI repeats the
 same check on a scratch repository, so a hook that works only on your machine is
 caught there:
 
@@ -121,6 +123,7 @@ invented.
 | `tracker.kind` | yes | Exactly one provider, from `jira`, `bitbucket`, `github`, `fixture`; it also fixes the shape of a ticket key. This build has an adapter for `jira` only, and the governor refuses any other kind at start by name. |
 | `tracker.url` | no | The tracker's address, as `https`, with no credentials in it. |
 | `tracker.project` | no | The project the tickets live in, in the tracker's own words. On a `jira` tracker every selected key must begin with it. |
+| `tracker.owner` | no | The tracker account whose comment is your word (AUT-2): a Jira account id, not a name. Without it a tracker comment cannot be matched to you, so nothing on the tracker answers; `code.owner` is the code host's account beside it. |
 | `tracker.statuses.workable` | yes | The statuses that let work begin or go on, compared exactly. At least one. |
 | `tracker.statuses.done` | yes | The statuses that mean finished, and must be exactly the platform's done-category list. At least one. |
 | `tracker.statuses.held` | yes | The statuses that cannot start work. May be empty, and no text may appear in two lists. |
@@ -156,7 +159,7 @@ invented.
 | `data_policy.pattern_sets` | no | The pattern sets to run. `default` is the one set this build has. |
 | `data_policy.publish.surfaces` | no | What may be published: `plan`, `comment`, `status`, `anchor`, `export`. Absent opens nothing. |
 | `data_policy.publish.targets` | no | Where those surfaces may go, in your words. |
-| `path_classes` | no | Tier rows the project appends for its own paths, as `{"extend": {...}}`; the one rule is `tier.path_classes`, and a path the table does not name keeps its own tier. |
+| `path_classes.extend` | no | Tier rows your project appends to the one path table the bar and the planner share: `{"extend": {"<path>": "<tier>"}}`. The table may only grow or stay equal — a `replace`, or a row that shortens or lowers it, is refused. |
 | `owner_shell` | no | The shell your own commands are written for: `powershell` or `cmd`. |
 | `agent_tools` | no | What the agent can do itself. A step one of these covers is never put to you as a question. |
 | `owner_only_steps` | no | Steps only you can take. It adds to your mandate and never narrows it. |
@@ -400,8 +403,11 @@ python packages/arguspilot/gov/deadman.py --config <gov-config>
 ```
 
 Exit 0 is "the heartbeat is fresh, nothing to page"; a stale heartbeat is one page
-on the off-machine channel and exit 0 with `"state": "paged"`. `--now` fixes the
-clock for a drill; `--state` reads another state root than the config's.
+on the off-machine channel and exit 0 with `"state": "paged"`. `--now` fixes the clock for a drill and takes **epoch seconds** (a date
+string is not accepted); `--state` reads another state root than the config's.
+The page itself goes through the outbound gate, so a project with no
+`data_policy` gets a page with `"state": "not_delivered"` and the gate's own
+reason — the dead-man runs and says it could not write.
 
 **The owner's `PLAN` line.** When a run's plan digest moves while the run is open,
 the tick pauses the lane and pages you with the exact line it takes:
