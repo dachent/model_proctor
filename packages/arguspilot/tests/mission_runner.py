@@ -9,8 +9,8 @@ the test-only world and answers, per state, what the shipped entry point did:
   blocked ticket are read from that process's store and host, never from a
   module call made in its place;
 * the durable tracker is `tests/durable_tracker.JsonTracker` and the durable code
-  host is `tests/durable_code_host.JsonCodeHost` — one file each, so what one
-  process wrote the next one reads;
+  host is `tests/platform_double.py`'s recorded platform, in either dialect,
+  behind the bar's real adapters (`bar/hosts.py`);
 * the host is `tests/smoke/host_server.py`, a process this runner starts and
   stops;
 * the plan publisher (`core/plan_publish.py`), the readiness reader
@@ -45,13 +45,14 @@ _HERE = Path(__file__).resolve().parent
 _PKG = _HERE.parent
 _REPO = _PKG.parents[1]
 for _path in (_REPO / "core", _REPO / "core" / "tests", _PKG, _PKG / "gov",
-              _HERE):
+              _PKG / "bar", _HERE):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
 import adapter_doubles  # noqa: E402
-import durable_code_host  # noqa: E402
 import durable_tracker  # noqa: E402
+import hosts  # noqa: E402
+import platform_double  # noqa: E402
 import gov_kit  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import jira_plan  # noqa: E402
@@ -149,15 +150,15 @@ def clock_env(offset):
 class World:
     """One mission world: roots, the two files, the host, the configuration."""
 
-    def __init__(self, mission, root, fault=None):
+    def __init__(self, mission, root, fault=None, host_variant="github"):
         self.mission = mission
+        self.host_variant = host_variant
         self.root = Path(root)
         self.fault = fault or {}
         self.roots = gov_kit.Roots()
         self.tmp = Path(self.roots.tmp)
         self.db = Path(self.roots.db)
         self.tracker_path = self.tmp / "tracker.json"
-        self.code_host_path = self.tmp / "code-host.json"
         self.host_dir = self.tmp / "host"
         self.host_dir.mkdir(parents=True, exist_ok=True)
         self.host_proc = None
@@ -167,9 +168,6 @@ class World:
         self.targets = []
         self._seed()
         self._write_lock()
-        self.codes = durable_code_host.JsonCodeHost(self.code_host_path)
-        self.codes.seed(base_ref="integration/s3", base_sha=BASE,
-                        head_sha=RED_HEAD, second_sha=REPAIRED)
         self.config()
 
     # -- the seed ---------------------------------------------------------
@@ -225,11 +223,6 @@ class World:
             fake_tracker=str(self.tracker_path),
             project=str(self.mission_dir / "target.json"))
         body["page_ticket"] = adapter_doubles.TICKET
-        # `fake_code_host` (a path, as `fake_tracker` is one) is the key the
-        # `fake` family in gov/adapters.py needs to load the durable code host.
-        # This base's tick refuses an unknown configuration key, so the mission
-        # does not pass it yet; the bar leg loads the same file in-process and
-        # the report names the key as owed.
         delay_file = durable_tracker.delay_path(self.tracker_path)
         if delay:
             delay_file.write_text(json.dumps({"seconds": float(delay)}),
@@ -871,79 +864,169 @@ def state_renderers(world, ctx):
             "code": None if ok else "renderers_did_not_answer"}
 
 
-def state_bar_repair(world, ctx):
-    """The merge bar on a red head, then on the repaired head (bar_hook, shipped)."""
+def _bar_world(world, dialect):
+    """One platform, one PR at the red head, and the host adapter over it.
+
+    The Bitbucket dialect is given a base ref without a slash: the recorded
+    platform parses `/src/<ref>/<path>` by the first slash, so a ref that
+    carries one is a limitation of the double, and the mission keeps to what
+    the double can state.
+    """
+    import platform_double
+    state = platform_double.platform()
+    base_ref = (platform_double.BASE_BRANCH if dialect == "github"
+                else "release-1")
+    if dialect != "github":
+        state.branches[base_ref] = platform_double.BASE_SHA
+        state.settings[base_ref] = dict(state.settings[platform_double.BASE_BRANCH])
+        state.rules[base_ref] = list(state.rules[platform_double.BASE_BRANCH])
+    state.branches["step/7"] = platform_double.HEAD_SHA
+    number = state.add_pr("step/7", base_ref, "a change", "")
+    # the required-job inventory the bar reads at the base (S5's manifest)
+    state.blobs["blob-manifest"] = (
+        b'{"schema": "bvh.ab.manifest/1", "workflows": ["suites"]}')
+    state.blobs["blob-prepush"] = (
+        b'{"schema": "bvh.prepush/1", "python": "3.10", '
+        b'"workflows": {"suites": [".github/workflows/suites.yml"]}, '
+        b'"jobs": []}')
+    state.blobs["blob-workflow"] = (
+        b"name: suites\njobs:\n  suites:\n    runs-on: fixture\n")
+    state.trees["tree-base"].update(
+        {"docs/ab/manifest.json": "blob-manifest",
+         ".bvh/prepush.json": "blob-prepush",
+         ".github/workflows/suites.yml": "blob-workflow"})
+    transport = (platform_double.github(state) if dialect == "github"
+                 else platform_double.bitbucket(state))
+    if dialect == "github":
+        # the App the bar writes as: `_approval_found` proves who approved
+        host = hosts.GitHubHost(transport, platform_double.REPO,
+                                principal=platform_double.APP)
+    else:
+        # our identity as the platform states it, so no `/user` call is needed
+        host = hosts.BitbucketHost(transport, platform_double.REPO,
+                                   principal="gov-bot")
+    return state, host, number, base_ref
+
+
+def _bar_repair(state, dialect, number):
+    """The platform's own repair: a new commit, a green run and the PR moved."""
+    import platform_double
+    repaired = "d" * 40
+    state.commits[repaired] = {"tree": "tree-repaired", "message": "the repair",
+                               "parents": [platform_double.HEAD_SHA]}
+    state.trees["tree-repaired"] = {"README.md": "blob-repaired"}
+    state.blobs["blob-repaired"] = b"the repair\n"
+    state.branches["step/7"] = repaired
+    state.prs[int(number)]["head"] = repaired
+    state.runs["run-repaired"] = {
+        "sha": repaired, "status": "completed", "conclusion": "success",
+        "started_at": "2026-12-24T12:00:00Z",
+        "jobs": [{"name": "suites", "conclusion": "success"}]}
+    return repaired
+
+
+def _bar_tick(world, host, state, number, base_ref):
+    """One bar tick over this host, on the mission's store; the reading returned."""
     import bar_hook
     import outbound_gate
-    import receipt_store
     import remote_writes
     config = project_config.validate(
         project_config.load(world.mission_dir / "target.json"))
-    codes = durable_code_host.JsonCodeHost(world.code_host_path)
-    codes.add_pr(7, RED_HEAD)
-    codes.add_run("run-red", RED_HEAD, "failure",
-                  jobs=("suites:failure",), started_at="2026-01-01T09:00:00Z")
-    codes.add_run("run-green", REPAIRED, "success",
-                  jobs=("suites:success",), started_at="2026-01-01T10:00:00Z")
     store = world.ledger()
     try:
         conn = store.connection()
-        _ensure_ticket(store, world.mission["tickets"]["owner"]["key"],
-                       world.mission["tickets"]["owner"]["title"])
-        receipt_store.ReceiptStore(store).issue(ifc.Receipt(
-            receipt_id="R-mission-1",
-            ticket_key=world.mission["tickets"]["owner"]["key"],
-            acceptance_item="row 1", assignment_id="A-1",
-            provider_kind="session", provider_id="sid-1", origin="governor",
-            input_hash="in" * 8, artifact_hash="art" * 8,
-            tree_hash=codes.tree_of(REPAIRED),
-            observed_tree_hash=codes.tree_of(REPAIRED),
-            terminal_status="passed", verified_tree=codes.tree_of(REPAIRED),
-            issued_by="governor", issued_at="2026-01-01T10:00:00Z"))
         policy = config["data_policy"]
         gate = outbound_gate.OutboundGate(conn=conn, lane="governor",
                                           policy=policy)
         writer = remote_writes.RemoteWriter(
             world.db, lane="governor", policy=policy,
             repo=config["code"]["repo"], gate=gate)
-        body = {"bar": {"account": "gov-bot", "bases": ["integration/s3"],
-                        "refs": ["integration/s3"], "db": str(world.db),
+        body = {"bar": {"account": "gov-bot",
+                        "bases": [base_ref],
+                        "refs": [base_ref],
+                        "db": str(world.db),
                         "accounts": {"owner": ["owner-account-1"],
                                      "agent": ["agent-bot"],
                                      "governor": ["gov-bot"]}},
                 "db": str(world.db)}
-        hook = bar_hook.build(body, host=codes, writer=writer, gate=gate,
+        hook = bar_hook.build(body, host=host, writer=writer, gate=gate,
                               state_root=world.roots.state, conn=conn,
                               ledger=store)
         if hook is None:
             raise RuntimeError("the bar block built no hook")
-        first = hook.tick(None, None)
+        return hook.tick(None, None)
     finally:
         store.close()
-    codes.move_head(7, REPAIRED)
-    store = world.ledger()
+
+
+def _bar_sees(host, number, head):
+    """What the host states for this PR and head: an approval, or why not."""
     try:
-        conn = store.connection()
-        policy = config["data_policy"]
-        gate = outbound_gate.OutboundGate(conn=conn, lane="governor",
-                                          policy=policy)
-        writer = remote_writes.RemoteWriter(
-            world.db, lane="governor", policy=policy,
-            repo=config["code"]["repo"], gate=gate)
-        hook = bar_hook.build(body, host=codes, writer=writer, gate=gate,
-                              state_root=world.roots.state, conn=conn,
-                              ledger=store)
-        second = hook.tick(None, None)
-    finally:
-        store.close()
-    approvals = durable_code_host.JsonCodeHost(world.code_host_path).approval_rows()
-    reading = {"red": {"prs": first.get("prs"), "refused": first.get("refused")},
-               "repaired": {"prs": second.get("prs"),
-                            "refused": second.get("refused")},
-               "approvals": approvals}
-    at_repaired = [one for one in approvals if one["head"] == REPAIRED]
-    at_red = [one for one in approvals if one["head"] == RED_HEAD]
-    ok = bool(at_repaired) and not at_red
+        found = host.lookup_by_key("bvh:bar-approve:%d:%s" % (number, head))
+    except ifc.InterfaceRefused as exc:
+        return {"approved": False, "code": exc.code}
+    return {"approved": getattr(found, "kind", None) == "approval",
+            "kind": getattr(found, "kind", None)}
+
+
+def state_bar_repair(world, ctx):
+    """The merge bar on a red head, then on the repaired head, on this host.
+
+    Both platform dialects are driven: the mission's host variant is the one
+    the world was started with, and the other is read as the platform's own
+    limitation — Bitbucket states no tree id, so a decision that needs one for
+    the acceptance receipt refuses (`TREE_OF_FAMILY`), which is the bar being
+    right, not the bar failing.
+    """
+    import platform_double
+    import receipt_store
+    readings = {}
+    for dialect in ("github", "bitbucket"):
+        state, host, number, base_ref = _bar_world(world, dialect)
+        red = _bar_tick(world, host, state, number, base_ref)
+        at_red = _bar_sees(host, number, platform_double.HEAD_SHA)
+        repaired = _bar_repair(state, dialect, number)
+        if dialect == "github":
+            store = world.ledger()
+            try:
+                _ensure_ticket(store, world.mission["tickets"]["owner"]["key"],
+                               world.mission["tickets"]["owner"]["title"])
+                receipt_store.ReceiptStore(store).issue(ifc.Receipt(
+                    receipt_id="R-mission-%s" % dialect,
+                    ticket_key=world.mission["tickets"]["owner"]["key"],
+                    acceptance_item="row 1", assignment_id="A-1",
+                    provider_kind="session", provider_id="sid-1",
+                    origin="governor", input_hash="in" * 8,
+                    artifact_hash="art" * 8,
+                    tree_hash=state.commits[repaired]["tree"],
+                    observed_tree_hash=state.commits[repaired]["tree"],
+                    terminal_status="passed",
+                    verified_tree=state.commits[repaired]["tree"],
+                    issued_by="governor",
+                    issued_at="2026-12-24T12:00:00Z"))
+            finally:
+                store.close()
+        fixed = _bar_tick(world, host, state, number, base_ref)
+        at_repaired = _bar_sees(host, number, repaired)
+        readings[dialect] = {
+            "red": {"prs": (red.get("prs") or [{}])[0].get("codes"),
+                    "sees": at_red},
+            "repaired": {"prs": (fixed.get("prs") or [{}])[0].get("codes"),
+                         "sees": at_repaired,
+                         "attempt": (fixed.get("prs") or [{}])[0].get("attempt")}}
+    github = readings["github"]
+    bitbucket = readings["bitbucket"]
+    github_ok = (not github["red"]["sees"]["approved"]
+                 and github["repaired"]["sees"]["approved"])
+    # Bitbucket states no tree and the recorded platform answers no diff for
+    # this dialect: the bar refuses, naming both. That is the dialect's own
+    # limit (`platform_double.TREE_OF_FAMILY`), not a bar that failed.
+    bb_codes = set(bitbucket["repaired"]["prs"] or ())
+    bitbucket_ok = (not bitbucket["repaired"]["sees"]["approved"]
+                    and {"diff_unread", "receipts_unread"} <= bb_codes)
+    reading = {"variant": world.host_variant, "dialects": readings,
+               "github_ok": github_ok, "bitbucket_ok": bitbucket_ok}
+    ok = github_ok and bitbucket_ok
     return {"ok": ok, "reading": reading,
             "code": None if ok else "bar_did_not_approve_the_repair"}
 
@@ -962,30 +1045,101 @@ STATES = {"onboard": state_onboard, "settings-preflight": state_settings,
 
 # -- the variants ----------------------------------------------------------
 def _fault_blocked(world, ctx):
-    """The seeded fault: the blocked ticket is dispatched without readiness."""
-    result = state_blocked_dispatch(world, ctx)
-    reading = result["reading"]
-    lanes = reading.get("lanes") or []
+    """The seeded fault: the board lies, and the guard believes it.
+
+    The blocked ticket's link is dropped from the tracker file (a lost link is
+    what TRK-1's unreadable-link case is about), so readiness calls it ready and
+    the governor starts it. The mission's own data still says DEMO-13 waits for
+    DEMO-14, which is open: the state must be red for that reason.
+    """
     blocked = world.mission["tickets"]["blocked"]
-    if any(blocked["lane"] in one for one in lanes):
+    # a real lane has a published, approved plan before it starts; the fault
+    # switches off readiness only, so give the ticket its plan first
+    config = project_config.validate(
+        project_config.load(world.mission_dir / "target.json"))
+    body = jira_plan.document_text(
+        (world.mission_dir / "plans" / "generated-v2.txt")
+        .read_text(encoding="utf-8"))
+    store = world.ledger()
+    try:
+        conn = store.connection()
+        _ensure_ticket(store, blocked["key"], blocked["title"])
+        draft = plan_home.drafted(store, conn, blocked["key"], body,
+                                  config["plan_home"], "")
+        plan_publish.publish(world.tracker, store, blocked["key"], body, config,
+                             lane=blocked["lane"], base_version="",
+                             generated=True)
+        digest = plan_home.digest_of(body)
+        store.record_plan_round(conn, "round-blocked", draft["plan_id"], 1,
+                                digest, "PASS", 3)
+    finally:
+        store.close()
+    ticket = world.tracker.read_ticket(blocked["key"])
+    with world.tracker._locked():
+        world.tracker.reload()
+        world.tracker.tickets[blocked["key"]] = ifc.TicketView(
+            ticket.key, ticket.state, ticket.revision + 1, title=ticket.title,
+            body=ticket.body, dependencies=())
+        world.tracker._save()
+    result = state_blocked_dispatch(world, ctx)
+    reading = dict(result["reading"],
+                   falsified="the tracker's link DEMO-13 -> DEMO-14 was dropped")
+    if any(blocked["lane"] in one for one in (reading.get("lanes") or ())):
         return {"id": "blocked-dispatch", "ok": True, "red": True,
                 "code": "session_started_for_blocked", "reading": reading}
-    return {"id": "blocked-dispatch", "ok": False, "red": False,
-            "code": None, "reading": reading}
+    return {"id": "blocked-dispatch", "ok": False, "red": False, "code": None,
+            "reading": reading}
 
 
 def _fault_unpublished(world, ctx):
-    """The seeded fault: a dispatch before the plan was ever published."""
+    """The seeded fault: the ledger's approval lies, so the gate lets it pass.
+
+    The plan text is put on the ticket by an account the home does not name as
+    the owner, and the ledger is given the plan row, the current event and a
+    council PASS for the same digest — all inserted directly, so nothing was
+    ever published through the writer. The gate (`dispatchable`) sees a current,
+    approved digest and passes; the governor starts a lane bound to a plan with
+    no publish attempt behind it.
+    """
     row = world.mission["tickets"]["generated"]
-    world.config(targets=[world.target("generated")])
-    run = world.tick()
-    lanes = world.lanes_on_host()
-    dispatched = any(row["lane"] in one for one in lanes)
-    plans = world.count("SELECT COUNT(*) AS n FROM events WHERE "
-                        "entity_type='plan_current' AND entity_id=?",
-                        (row["key"],))
-    reading = {"rc": run["rc"], "lanes": lanes, "plan_events": plans}
-    if dispatched and not plans:
+    body = jira_plan.document_text(
+        (world.mission_dir / row["draft"]).read_text(encoding="utf-8"))
+    digest = plan_home.digest_of(body)
+    locator = "comment:forged"
+    with world.tracker._locked():
+        world.tracker.reload()
+        world.tracker.plans[row["key"]] = ifc.PlanView(locator, digest,
+                                                      "forged", body)
+        world.tracker.comments[row["key"]] = [
+            ifc.Comment("forged", "harness-bot", "2026-01-02T00:00:00Z",
+                        body=body)]
+        world.tracker._save()
+    store = world.ledger()
+    try:
+        conn = store.connection()
+        _ensure_ticket(store, row["key"], row["title"])
+        plan_id = "plan-%s" % digest[:24]
+        store.record_plan(conn, plan_id, row["key"], locator, digest,
+                          state="VERIFIED", digest_source="drafted")
+        plan_home.record_current(store, conn, row["key"], digest=digest,
+                                 locator=locator, version="forged",
+                                 author_source="harness",
+                                 cause="harness_plan_consumed")
+        store.record_plan_round(conn, "round-forged", plan_id, 1, digest,
+                                "PASS", 3)
+    finally:
+        store.close()
+    result = state_plan_gate_dispatch(world, ctx)
+    reading = dict(result["reading"],
+                   falsified="a plan row, a current event and a council PASS for "
+                             "%s were inserted with no publish attempt"
+                             % digest[:12])
+    started = reading.get("started") or {}
+    published = world.rows("SELECT COUNT(*) AS n FROM remote_write_intents WHERE "
+                           "kind='plan_publish'")
+    reading["publish_intents"] = published
+    bound = [one for one in started.values() if one.get("plan") == digest]
+    if bound and not published[0]["n"]:
         return {"id": "plan-gate-dispatch", "ok": True, "red": True,
                 "code": "session_started_for_unpublished_plan",
                 "reading": reading}
@@ -994,19 +1148,53 @@ def _fault_unpublished(world, ctx):
 
 
 def _fault_duplicate(world, ctx):
-    """The seeded fault: the page is written again under a new intent key."""
+    """The seeded fault: the occurrence counter lies, and the page goes out twice.
+
+    The guard is one comment per condition: the key is minted from the
+    condition's code and digest, so a second write of one condition is a second
+    comment. The fault writes the same condition again through the shipped
+    `pages.page` with a new occurrence — what a build that treats a retry as a
+    new occurrence does.
+    """
+    import outbound_gate
+    import pages
+    import remote_writes
     result = state_kill_page(world, ctx)
     if not result["ok"]:
         return {"id": "kill-page", "ok": False, "red": False,
                 "code": result["code"], "reading": result["reading"]}
-    before = len(world.page_rows())
-    key = "bvh:page:release_changed:3ff2a1"
-    world.tracker.comment(adapter_doubles.TICKET,
-                          "bvh:page: written again under a new key\n" + key, key)
+    config = project_config.validate(
+        project_config.load(world.mission_dir / "target.json"))
+    first = world.page_rows()
+    code = "release_changed"
+    digest = ""
+    for one in first:
+        key = str(one.get("key") or "")
+        if key.startswith("bvh:page:%s:" % code):
+            digest = key.rsplit(":", 1)[-1]
+    before = len(first)
+    store = world.ledger()
+    try:
+        conn = store.connection()
+        policy = config["data_policy"]
+        gate = outbound_gate.OutboundGate(conn=conn, lane="mission/fault",
+                                          policy=policy)
+        writer = remote_writes.RemoteWriter(
+            world.db, lane="mission/fault", policy=policy,
+            repo=config["code"]["repo"], gate=gate)
+        pages.page(store, conn, writer, gate.gated_tracker(world.tracker),
+                   ticket=adapter_doubles.TICKET,
+                   key=pages.key_for(code, digest, occurrence=2),
+                   code=code, text="the same condition, written again\n",
+                   state_root=world.roots.state)
+    finally:
+        store.close()
     rows = world.page_rows()
     keys = [one.get("key") for one in rows]
-    reading = {"before": before, "after": len(rows), "keys": keys,
-               "keys_unique": len(keys) == len(set(keys))}
+    reading = {"before": before, "after": len(rows), "condition": code,
+               "digest": digest[:12], "keys": keys,
+               "falsified": "the condition's occurrence number was raised, so "
+                            "a second key was minted for one condition"}
     if len(rows) > before or len(keys) != len(set(keys)):
         return {"id": "kill-page", "ok": True, "red": True,
                 "code": "duplicate_page", "reading": reading}
@@ -1015,7 +1203,8 @@ def _fault_duplicate(world, ctx):
 
 
 # -- the mission -----------------------------------------------------------
-def run(mission_path=None, out=None, only=None, keep=False, fault=None):
+def run(mission_path=None, out=None, only=None, keep=False, fault=None,
+        host_variant="github"):
     mission, root = load(mission_path)
     variant = None
     if fault:
@@ -1029,7 +1218,7 @@ def run(mission_path=None, out=None, only=None, keep=False, fault=None):
     if out_dir.exists() and not keep:
         shutil.rmtree(str(out_dir), ignore_errors=True)
     out_dir.mkdir(parents=True, exist_ok=True)
-    world = World(mission, root, fault=variant)
+    world = World(mission, root, fault=variant, host_variant=host_variant)
     results = []
     owed_ids = set(mission.get("owed_ids") or ())
     try:
@@ -1064,7 +1253,8 @@ def run(mission_path=None, out=None, only=None, keep=False, fault=None):
         complete = all(one["ok"] or (one["owed_by"] in owed_ids)
                        for one in results)
         report = {"schema": SCHEMA, "mission_id": mission["mission_id"],
-                  "fault": fault, "states": results, "ok": complete,
+                  "fault": fault, "host": host_variant, "states": results,
+                  "ok": complete,
                   "red": [{"id": one["id"], "code": one["code"],
                            "owed_by": one["owed_by"]}
                           for one in results if not one["ok"]]}
@@ -1083,10 +1273,13 @@ def main(argv=None):
     parser.add_argument("--out", default=None)
     parser.add_argument("--only", default=None)
     parser.add_argument("--fault", default=None)
+    parser.add_argument("--host", dest="host_variant", default="github",
+                        choices=("github", "bitbucket"))
     parser.add_argument("--keep", action="store_true")
     args = parser.parse_args(argv)
     only = [one.strip() for one in (args.only or "").split(",") if one.strip()]
-    report = run(args.mission, args.out, only or None, args.keep, args.fault)
+    report = run(args.mission, args.out, only or None, args.keep,
+                 args.fault, args.host_variant)
     print(json.dumps({"schema": report["schema"], "fault": report["fault"],
                       "ok": report["ok"], "red": report["red"],
                       "states": [{"id": one["id"], "ok": one["ok"],

@@ -35,9 +35,9 @@ MISSION_KEYS = ("schema", "mission_id", "note", "project_config", "tickets",
                 "kill_states", "faults", "owed")
 TICKET_KEYS = ("key", "state", "title", "lane")
 STATE_KEYS = ("id", "expect", "caller", "claim")
-FAULT_KEYS = ("id", "variant", "red_code", "clean_twin")
+FAULT_KEYS = ("id", "variant", "red_code", "clean_twin", "falsifies")
 OWED_KEYS = ("id", "owes", "why")
-VARIANT_KEYS = ("schema", "fault", "note", "red_code")
+VARIANT_KEYS = ("schema", "fault", "note", "red_code", "falsifies")
 EXPECT = ("green", "owed")
 
 

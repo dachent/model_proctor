@@ -127,8 +127,6 @@
     }
   ],
   "owed_ids": [
-    "WIRE-A",
-    "S7a-B",
     "bar-code-host"
   ],
   "kill_states": [
@@ -148,36 +146,29 @@
       "id": "blocked-dispatched",
       "variant": "variants/blocked-dispatched.json",
       "red_code": "session_started_for_blocked",
-      "clean_twin": "blocked-dispatch"
+      "clean_twin": "blocked-dispatch",
+      "falsifies": "the readiness board: the blocked ticket's link is dropped, so the board offers it"
     },
     {
       "id": "duplicate-write",
       "variant": "variants/duplicate-write.json",
       "red_code": "duplicate_page",
-      "clean_twin": "kill-page"
+      "clean_twin": "kill-page",
+      "falsifies": "the occurrence number the page's key is minted from: the same condition gets a second key"
     },
     {
       "id": "unpublished-plan",
       "variant": "variants/unpublished-plan.json",
       "red_code": "session_started_for_unpublished_plan",
-      "clean_twin": "plan-gate-dispatch"
+      "clean_twin": "plan-gate-dispatch",
+      "falsifies": "the plan gate's approval: a plan row, a current event and a council PASS are inserted with no publish attempt"
     }
   ],
   "owed": [
     {
-      "id": "WIRE-A",
-      "owes": "lane WIRE-A",
-      "why": "settings reading, published plan, readiness, the plan binding and the page settle have no caller in gov/ yet"
-    },
-    {
-      "id": "S7a-B",
-      "owes": "S7a-B (the reconcile on start)",
-      "why": "RemoteWriter.reconcile has no production caller; the page-settle state names WIRE-A for the same act"
-    },
-    {
       "id": "bar-code-host",
-      "owes": "S7b-2 counterpart",
-      "why": "gov/adapters.py's fake family builds StrictCodeHost, which lives in memory and has no bar reads; it needs the key fake_code_host, a path, as fake_tracker is one"
+      "owes": "S5/WIRE-D",
+      "why": "the GitHub host's approvals_at reads reviews while approve posts a check, so approve_one's re-read answers approval_unread although lookup_by_key finds the approval"
     }
   ]
 }
