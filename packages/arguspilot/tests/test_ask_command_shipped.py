@@ -58,7 +58,11 @@ class Base(unittest.TestCase):
         store.close()
         self.config = self.tmp / "config.json"
         self.config.write_text(json.dumps({
-            "owner_shell": "powershell", "folder": FOLDER}),
+            "owner_shell": "powershell", "folder": FOLDER,
+            # the step questions read these two: what the owner takes, and what
+            # the agent's own tools hold (ask.py's `_step_check`)
+            "owner_only_steps": ["publish the plan"],
+            "agent_tools": ["run_tests"]}),
             encoding="utf-8", newline="\n")
 
     def ask(self, template, tokens=None, shell="powershell"):

@@ -406,11 +406,12 @@ def _written_by_owner(register, row):
 
 
 def _ticket_key(ticket):
-    """The ledger's key shape, exactly: a spelling it does not have is no ticket."""
-    if not isinstance(ticket, str) or not re.fullmatch(
-            r"[A-Z][A-Za-z0-9_]*-[1-9][0-9]*", ticket):
+    """The ledger's key shape, exactly: the one rule, `core/ticket_key.py`."""
+    import ticket_key
+    if not ticket_key.is_key(ticket):
         raise ScopeRefused("dispatch", CHANGE_UNKNOWN,
-                           "%r is not a ticket key as the ledger writes it" % (ticket,))
+                           "%r is not a ticket key as the ledger writes it"
+                           % (ticket,))
     return ticket
 
 

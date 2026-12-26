@@ -46,7 +46,9 @@ Exit codes, so a refusal cannot be mistaken for a child's own failure:
   * 0 — the child exited 0 **and** the lease was released;
   * 4 — refused, nothing started (`started: false` in the JSON);
   * 5 — the run started and did not end cleanly: `child_failed` (with
-    `child_exit`), `lease_not_released`, `lease_ended_elsewhere`;
+    `child_exit`), `lease_not_released`, `lease_ended_elsewhere`, and
+    `run_interrupted` when the launcher's own wait was interrupted and the
+    child was killed;
   * `status`: 0 no page row, 1 a page row.
 
 CLI:
@@ -599,6 +601,11 @@ def _start(argv, *, kind, owner, ttl_seconds, config, db, tree, out, brief_text,
                               report={"lease": report["lease"],
                                       "child": report["child"],
                                       "scope": scope_key})
+        if started and isinstance(exc, KeyboardInterrupt):
+            # The launcher's own wait was interrupted: the run started and did
+            # not end cleanly, the child was killed above, and the code says so
+            # (exit 5) rather than reporting the child's own failure.
+            refusal.code = "run_interrupted"
         if started and not recorded and not isinstance(exc, RunRefused):
             # A child that ran and could not be recorded is its own refusal.
             refusal.code = "child_unrecorded"

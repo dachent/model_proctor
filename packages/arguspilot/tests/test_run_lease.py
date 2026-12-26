@@ -1293,6 +1293,25 @@ class Refusals(unittest.TestCase):
                 finally:
                     store.close()
 
+    def test_a_store_that_is_never_named_is_refused(self):
+        """No --db and a launch config that names no store: `store_not_named`.
+
+        The config is the run's own file here, with every other key intact and
+        the store's name empty, so the refusal is the missing name and not a
+        malformed config. Nothing is opened: the store is the thing not named.
+        """
+        with _temp(prefix="lease-noname-") as tmp:
+            work = Harness(tmp)
+            path = work.root / "no-store.json"
+            path.write_text(json.dumps({
+                "schema": launch_gate.SCHEMA, "lock": "versions.lock.json",
+                "control_db": "", "credentials": {}, "surfaces": {}}),
+                encoding="utf-8")
+            with self.assertRaises(run_lease.RunRefused) as caught:
+                run_lease.start(**work.settings(db=None, config=path))
+            self.assertEqual(caught.exception.code, "store_not_named")
+            self.assertFalse(caught.exception.started)
+
     def test_a_bad_config_or_readings_file_is_typed_with_json(self):
         with _temp(prefix="lease-config-") as tmp:
             work = Harness(tmp)
@@ -1423,6 +1442,69 @@ class Overdue(unittest.TestCase):
             import state_schema
             with self.assertRaises(state_schema.SchemaRefused):
                 run_lease.status(str(folder))
+
+
+class Interrupted(unittest.TestCase):
+    """The launcher's own wait interrupted after the child started: its own code.
+
+    The registry names `run_interrupted` for a run that started and did not end
+    cleanly; no code was raised for it. The child here is a stand-in (its wait
+    raises the interruption the launcher would see from a console), and the
+    kill/wait steps are replaced, because the point is the code the launcher
+    reports and the child it then ends -- not a kill of a real process.
+    """
+
+    def test_an_interrupted_wait_is_run_interrupted_and_the_child_is_ended(self):
+        with _temp(prefix="lease-interrupt-") as tmp:
+            work = Harness(tmp)
+            ended = []
+
+            class Child:
+                # the test's own pid: a real creation time, and the kill is
+                # replaced below so nothing is actually terminated
+                pid = os.getpid()
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    return False
+
+                def kill(self):
+                    raise AssertionError("the launcher called kill(), not the "
+                                         "recorded tree's end")
+
+                def wait(self):
+                    raise KeyboardInterrupt()
+
+            # the launcher's own spawn is the stand-in; every other subprocess
+            # call (git, the kill) keeps the real module
+            real_module = run_lease.subprocess
+
+            class Shaped:
+                def __getattr__(self, name):
+                    return getattr(real_module, name)
+
+                @staticmethod
+                def Popen(*args, **options):
+                    return Child()
+
+            real_kill = run_lease._kill_tree
+            real_wait = run_lease._wait_bounded
+            run_lease.subprocess = Shaped()
+            run_lease._kill_tree = lambda pid: (ended.append(pid), (True, ""))[1]
+            run_lease._wait_bounded = lambda child: (True, 1)
+            try:
+                with self.assertRaises(run_lease.RunRefused) as caught:
+                    run_lease.start(**work.settings())
+            finally:
+                run_lease.subprocess = real_module
+                run_lease._kill_tree = real_kill
+                run_lease._wait_bounded = real_wait
+            self.assertEqual(caught.exception.code, "run_interrupted")
+            self.assertTrue(caught.exception.started)
+            self.assertEqual(ended, [Child.pid],
+                             "the interrupted child was not ended")
 
 
 if __name__ == "__main__":

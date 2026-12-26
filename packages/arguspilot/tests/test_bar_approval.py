@@ -30,6 +30,7 @@ import remote_writes  # noqa: E402
 import state_schema as schema  # noqa: E402
 import lease_store as leases_module  # noqa: E402
 import approval  # noqa: E402
+import refusal  # noqa: E402
 import bar_evaluator as evaluator  # noqa: E402
 import evidence  # noqa: E402
 import inventory  # noqa: E402
@@ -349,6 +350,76 @@ class Findings(unittest.TestCase):
                                    settle=30)
         self.assertEqual(one.state, "refused")
         self.assertEqual(bed.host.approvals, {})
+
+
+class Revoked(unittest.TestCase):
+    """LED-4: the withdrawal is a remote write with its own intent row.
+
+    The approval went through the writer; the revoke did not, so a kill between
+    the host's withdrawal and the ledger left nothing to settle. It has its own
+    key now (`approval.revoke_key_for` -- never the approval's, which would
+    settle as the approval), its row is written before the call, and a reply
+    lost to a kill is settled by the look-up of that key.
+    """
+
+    def test_the_withdrawal_has_its_own_intent_row(self):
+        bed = Bed(self)
+        approve(bed)
+        key = approval.revoke_key_for(1, HEAD)
+        one = approval.revoke(bed.gated, 1, HEAD,
+                              reason=refusal.make("grant_expired", "1", ""),
+                              writer=bed.writer, settle=30)
+        self.assertEqual(one.state, "revoked", one.as_dict())
+        self.assertEqual(one.key, key)
+        row = bed.conn.execute(
+            "SELECT key, kind, state FROM remote_write_intents WHERE key=?",
+            (key,)).fetchone()
+        self.assertIsNotNone(row, "the revoke wrote no intent row")
+        self.assertEqual(row["kind"], "status_write", dict(row))
+        self.assertEqual(row["state"], "CONFIRMED", dict(row))
+        # the approval's own row is untouched: one key per write
+        approval_row = bed.conn.execute(
+            "SELECT kind FROM remote_write_intents WHERE key=?",
+            (approval.key_for(1, HEAD),)).fetchone()
+        self.assertEqual(approval_row["kind"], "approval", dict(approval_row))
+
+    def test_a_lost_reply_is_settled_by_the_look_up_never_guessed(self):
+        bed = Bed(self)
+        approve(bed)
+        key = approval.revoke_key_for(1, HEAD)
+        real = bed.host.revoke_approval
+
+        def lost(number, intent_key):
+            real(number, intent_key)        # the host did withdraw it
+            raise ifc.InterfaceRefused("CodeHost", "revoke_approval",
+                                       ifc.ADAPTER_UNKNOWN, "the reply was lost")
+
+        bed.host.revoke_approval = lost
+        one = approval.revoke(bed.gated, 1, HEAD,
+                              reason=refusal.make("base_moved", "1", ""),
+                              writer=bed.writer, settle=30)
+        # the reply was lost and the writer settled it from the host's own
+        # object under the revoke's key, not from the silence
+        self.assertEqual(one.state, "revoked", one.as_dict())
+        row = bed.conn.execute(
+            "SELECT state FROM remote_write_intents WHERE key=?",
+            (key,)).fetchone()
+        self.assertEqual(row["state"], "CONFIRMED", dict(row))
+
+    def test_a_lost_reply_with_nothing_under_the_key_is_not_a_withdrawal(self):
+        bed = Bed(self)
+        approve(bed)
+
+        def lost(number, intent_key):
+            raise ifc.InterfaceRefused("CodeHost", "revoke_approval",
+                                       ifc.ADAPTER_UNKNOWN, "the reply was lost")
+
+        bed.host.revoke_approval = lost
+        one = approval.revoke(bed.gated, 1, HEAD,
+                              reason=refusal.make("base_moved", "1", ""),
+                              writer=bed.writer, settle=30)
+        self.assertEqual(one.state, "revoke_failed", one.as_dict())
+        self.assertTrue(bed.host.approvals, "an unproven revoke was called done")
 
 
 if __name__ == "__main__":
