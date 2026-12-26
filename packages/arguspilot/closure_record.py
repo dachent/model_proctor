@@ -460,7 +460,7 @@ def _describe(row):
 # ---------------------------------------------------------------------------
 
 def is_current(record, body, verdict, rule=None, allow_whole_text=False,
-               conn=None):
+               *, conn):
     """(True, "") or (False, why): the three hashes CLO-1 R24 names, re-read.
 
     `body` is the ticket's text as the tracker holds it now, `verdict` the
@@ -477,6 +477,9 @@ def is_current(record, body, verdict, rule=None, allow_whole_text=False,
     """
     if record is None:
         return False, "no record"
+    if conn is None:
+        raise ValueError("is_current needs the store (conn=): a record is not "
+                         "current on a Proof nobody re-read")
     wanted = record.acceptance_text_hash
     given = closure_store.item_text_hash(
         acceptance_text(body, rule, allow_whole_text=allow_whole_text))
@@ -504,14 +507,17 @@ def is_current(record, body, verdict, rule=None, allow_whole_text=False,
         if found is None:
             return False, ("the record binds an item the ticket no longer states "
                            "(%s)" % (field("item", "?"),))
-        if conn is None:
-            continue
         try:
             row = conn.execute("SELECT origin, artifact_hash FROM receipts "
                                "WHERE id=?", (field("receipt_id"),)).fetchone()
-        except sqlite3.Error:
-            continue
-        if row is None or str(row["origin"]) != "code_host_run":
+        except sqlite3.Error as exc:
+            return False, ("the receipts cannot be read (%s), so the record is "
+                           "not current" % (type(exc).__name__,))
+        if row is None:
+            return False, ("the record binds receipt %r that the store no "
+                           "longer holds: not current"
+                           % (field("receipt_id"),))
+        if str(row["origin"]) != "code_host_run":
             continue
         nodes = item_receipts.nodes_for(found, proof)
         if str(row["artifact_hash"]) != item_receipts.proof_hash(nodes):

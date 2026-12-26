@@ -690,7 +690,8 @@ def _fresh(governor, record, body, rule):
     if (not verdict.usable or latest is None
             or latest["id"] != record.verdict_id):
         return False, "the record's verdict no longer closes"
-    return closure_record.is_current(record, body, verdict, rule=rule)
+    return closure_record.is_current(record, body, verdict, rule=rule,
+                                     conn=governor.store().connection())
 
 
 def _page(governor, ticket, record):

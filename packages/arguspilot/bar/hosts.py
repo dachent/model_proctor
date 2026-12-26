@@ -1370,8 +1370,22 @@ class BitbucketHost(RestHost):
             if (pr_words.is_merged(view.state) and view.head_ref == head_ref
                     and view.base_ref == base_ref):
                 out.append(_merged(number, view,
-                                   one.get("updated_on") or one.get("created_on")))
+                                   self._merge_time(view)))
         return tuple(out)
+
+    def _merge_time(self, view):
+        """The merge commit's own date, which is the merge's exact time.
+
+        Bitbucket states no merge time on the pull request; its `updated_on` is
+        the last comment's and makes an old PR look young. The commit resource
+        states `date`, and the merge commit is the one that landed.
+        """
+        merge = str(getattr(view, "merge_sha", "") or "")
+        if not merge:
+            return ""
+        body = self.json("GET", "%s/commit/%s" % (self.api, quote(merge)),
+                         call="_merge_time")
+        return str(body.get("date") or "")
 
     def commit_of(self, rev):
         """The **full** commit a short hash names, as Bitbucket states it."""

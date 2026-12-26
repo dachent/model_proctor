@@ -82,6 +82,7 @@ import json
 import os
 import re
 import sys
+from datetime import datetime, timezone
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
@@ -521,9 +522,13 @@ def _merged_prs(governor, host, target, branch, recorded_head=None, start=None):
             dropped += 1
             continue
         merged_at = str(getattr(one, "merged_at", "") or "")
-        if start and merged_at and merged_at < str(start):
-            dropped += 1
-            continue
+        if start:
+            merge_moment, start_moment = _moment(merged_at), _moment(start)
+            if merge_moment is None or start_moment is None                     or merge_moment < start_moment:
+                # a time nobody can read cannot prove the merge is this
+                # ticket's, and neither can one that is older than its start
+                dropped += 1
+                continue
         merge = str(getattr(view, "merge_sha", "") or "")
         if recorded_head and merge:
             full, why = _full_commit(host, governor, merge)
@@ -539,6 +544,23 @@ def _merged_prs(governor, host, target, branch, recorded_head=None, start=None):
                 continue
         kept.append(one)
     return (kept, dropped), None
+
+
+def _moment(text):
+    """An ISO-8601 stamp as one aware datetime, or None; times, never strings.
+
+    A host states a zoned stamp, an offset or a fraction; comparing the text
+    would put a `+02:00` stamp on the wrong side of a `Z` one.
+    """
+    value = str(text or "").strip()
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(
+        tzinfo=timezone.utc)
 
 
 def _record(governor, ticket, number, at=None, replaced=False):
@@ -815,8 +837,8 @@ def _rule_of(governor, items):
         import definitional
         conn = governor.store().connection()
         rows = conn.execute(
-            "SELECT d.ruling_id AS id, d.owner_verbatim AS words "
-            "FROM definitional_rulings d JOIN rulings r ON r.id=d.ruling_id "
+            "SELECT d.id AS id, d.owner_verbatim AS words "
+            "FROM definitional_rulings d JOIN rulings r ON r.id=d.id "
             "WHERE r.author_kind='owner' ORDER BY d.rowid DESC").fetchall()
     except Exception:                              # noqa: BLE001 - no rule
         return None

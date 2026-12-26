@@ -499,8 +499,8 @@ def done_page(governor, ticket, record):
     if not verdict.usable or latest is None or latest["id"] != record.verdict_id:
         return ""
     try:
-        fresh, _why = closure_record.is_current(record, body, verdict,
-                                                rule=rule)
+        fresh, _why = closure_record.is_current(record, body, verdict, rule=rule,
+                                                conn=governor.store().connection())
     except Exception:                          # noqa: BLE001 - unreadable
         return ""
     if not fresh:

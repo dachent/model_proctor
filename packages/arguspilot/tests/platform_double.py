@@ -212,6 +212,10 @@ class Platform:
         pr = self.prs[int(number)]
         self.prs[int(number)] = dict(pr, state="merged", merge_sha=pr["head"],
                                      merged_at=merged_at)
+        # the merge commit is the head (a fast-forward): its **own** date is the
+        # merge's exact time, which Bitbucket states on the commit resource
+        if pr["head"] in self.commits:
+            self.commits[pr["head"]]["date"] = merged_at
         self.branches[pr["base_ref"]] = pr["head"]
         return pr["head"]
 
@@ -504,7 +508,8 @@ class Bitbucket:
             one = s.commits.get(sha)
             if one is None:
                 return Answer(404, {"type": "error", "error": {}})
-            return Answer(200, {"hash": sha, "message": one["message"]})
+            return Answer(200, {"hash": sha, "message": one["message"],
+                                "date": one.get("date") or CREATED_AT})
         if method == "GET" and tail.startswith("/src/"):
             rest = tail[len("/src/"):]
             rel, sha = "", ""
@@ -561,7 +566,8 @@ class Bitbucket:
                     if want and one["state"].upper() != want.group(1).upper():
                         continue
                     rows.append({"id": one["number"],
-                                 "updated_on": one.get("merged_at")
+                                 "updated_on": one.get("touched_on")
+                                 or one.get("merged_at")
                                  or one.get("created_on"),
                                  "destination": {"branch": {"name": one["base_ref"]}},
                                  "source": {"branch": {"name": one["head_ref"]}}})
@@ -608,7 +614,9 @@ class Bitbucket:
                                 "commit": {"hash": one["base"]}},
                 "participants": participants,
                 "created_on": one.get("created_on"),
-                "updated_on": one.get("merged_at") or one.get("created_on"),
+                "updated_on": (one.get("touched_on")
+                               or one.get("merged_at")
+                               or one.get("created_on")),
                 "merge_commit": ({"hash": one["merge_sha"][:12]}
                                  if one["merge_sha"] else None)})
         if method == "GET" and re.fullmatch(r"/pullrequests/\d+/merge", tail):

@@ -406,6 +406,10 @@ class OwnerChannel(GovCase):
                     {"item": "A1", "number": 1, "text": "the suite passes",
                      "proof": ["tests/test_alpha.py::test_one"],
                      "receipt": "R-1", "problem": None, "detail": None}]}, None)
+            # the page reads the record's verdict first; this test is the layout's
+            closure_verdict.assess = lambda conn, verdict_id: type(
+                "Usable", (), {"usable": True, "verdict_id": verdict_id,
+                               "codes": (), "sprint": "s2"})()
             import owner_channel
             page = owner_channel.done_page(governor, TICKET, self.Rec())
         finally:
@@ -430,6 +434,9 @@ class OwnerChannel(GovCase):
         try:
             self._verdict_reads(closure_verdict, owner_rule)
             import owner_channel
+            closure_verdict.assess = lambda conn, verdict_id: type(
+                "Usable", (), {"usable": True, "verdict_id": verdict_id,
+                               "codes": (), "sprint": "s2"})()
             closure_record.is_current = lambda *a, **k: (False, "text")
             self.assertEqual(owner_channel.done_page(governor, TICKET,
                                                      self.Rec()), "")

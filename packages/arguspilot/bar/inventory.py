@@ -400,6 +400,7 @@ def parse(manifest_body, prepush_body=None, source=PATH,
             problems.append(refusal.make(
                 "inventory_unreadable", path,
                 "a workflow file the manifest does not carry"))
+    hooks = None
     if prepush_body is not None:
         body, why = _load(prepush_body, prepush_source)
         if why is not None:
@@ -424,7 +425,6 @@ def parse(manifest_body, prepush_body=None, source=PATH,
         except ValueError as exc:
             problems.append(refusal.make("inventory_unreadable", prepush_source,
                                          str(exc)))
-        hooks = None
         asked = body.get("hooks")
         if asked is not None:
             if not isinstance(asked, dict):

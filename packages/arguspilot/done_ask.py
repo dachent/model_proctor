@@ -812,7 +812,7 @@ class DoneGate:
                 rule = ("" if ruling_id is owner_rule.NONE
                         else self._records.verbatim_rule(ruling_id)[0])
                 current, why = closure_record.is_current(record, body, verdict,
-                                                         rule)
+                                                         rule, conn=self._conn)
                 if not current:
                     raise DoneRefused(
                         "ask", RECORD_STALE,
@@ -1016,7 +1016,8 @@ class DoneGate:
         rule = ("" if ruling_id is owner_rule.NONE
                 else self._records.verbatim_rule(ruling_id)[0])
         body = self._adapter.read_ticket(ticket).body
-        current, why = closure_record.is_current(record, body, verdict, rule)
+        current, why = closure_record.is_current(record, body, verdict, rule,
+                                                  conn=self._conn)
         if not current:
             raise DoneRefused("close", RECORD_STALE,
                               "%s: the record is not current" % why)
@@ -1294,7 +1295,8 @@ class DoneGate:
             rule = ("" if ruling_id is owner_rule.NONE
                     else self._records.verbatim_rule(ruling_id)[0])
             body = self._adapter.read_ticket(ticket).body
-            ok, why = closure_record.is_current(record, body, verdict, rule)
+            ok, why = closure_record.is_current(record, body, verdict, rule,
+                                                conn=self._conn)
             if not ok:
                 moved.append("the record's facts (%s)" % why)
         for one in self._records._store.open_findings(self._conn, ticket):
