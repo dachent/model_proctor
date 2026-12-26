@@ -67,6 +67,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from typing import NamedTuple, Optional
 
@@ -576,19 +577,76 @@ def _reader(name, argv):
     return _Profile(name, argv)
 
 
-def _observe(transport, *readers):
-    """The transport a 401 passes through: the answer drops the kept credential.
+#: Every 429 the code host answered, as this process's transport saw it. The
+#: tick drains it (`take_rate_limits`) and writes one event per reply: OPS-1's
+#: figure, fed by the platform's own status and never by a provider's failure.
+_RATE_LIMITS = []
+_RATE_LIMITS_LOCK = threading.Lock()
+#: Where a platform states the wait in its body (no header reaches `Answer`).
+RETRY_AFTER_KEYS = ("retry_after", "retry-after", "retry_after_s",
+                    "rate_limit_reset", "x-ratelimit-reset")
+_HEADER_RETRY_AFTER = "retry-after"
 
-    Nothing is guessed from the body: the status is the platform's own word, and
-    the next call fetches the credential again.
+
+def take_rate_limits():
+    """The 429 replies since the last call, oldest first (the tick's figure)."""
+    with _RATE_LIMITS_LOCK:
+        taken = list(_RATE_LIMITS)
+        del _RATE_LIMITS[:]
+    return taken
+
+
+def _retry_after(answer):
+    """The wait the platform stated, from its body; None when it stated none.
+
+    `session_host.Answer` carries the status and the parsed body, not the
+    headers, so a `Retry-After` header is not readable here and the body's own
+    field is what is recorded — with the source named, so nobody reads a
+    missing number as a zero.
+    """
+    import time as _time
+    body = getattr(answer, "body", None)
+    value = None
+    if isinstance(body, dict):
+        for key in RETRY_AFTER_KEYS:
+            if key in body:
+                value = body.get(key)
+                break
+    number = None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        try:
+            number = float(value) if value is not None else None
+        except (TypeError, ValueError):
+            number = None
+    else:
+        number = float(value)
+    return {"retry_after_s": number,
+            "retry_after_source": "the body" if number is not None
+            else "not stated (the answer carries no headers)",
+            "at": _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime())}
+
+
+def _observe(transport, *readers):
+    """The transport a 401 and a 429 pass through.
+
+    A 401 drops the kept credential; nothing is guessed from the body — the
+    status is the platform's own word, and the next call fetches the credential
+    again. A 429 is remembered with the wait the platform stated, for the
+    tick's own figure.
     """
     def call(method, url, headers, body=None):
         answer = transport(method, url, headers, body)
-        if int(getattr(answer, "status", 0) or 0) == 401:
+        status = int(getattr(answer, "status", 0) or 0)
+        if status == 401:
             for reader in readers:
                 drop = getattr(reader, "invalidate", None)
                 if callable(drop):
                     drop()
+        elif status == 429:
+            entry = _retry_after(answer)
+            entry["url"] = str(url)[:200]
+            with _RATE_LIMITS_LOCK:
+                _RATE_LIMITS.append(entry)
         return answer
     call.inner = transport
     return call
