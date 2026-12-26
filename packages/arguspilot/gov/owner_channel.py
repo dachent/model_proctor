@@ -124,44 +124,31 @@ def accounts(governor):
 def own_account(governor, channel="tracker"):
     """The account the governor itself writes as, on this channel, or "".
 
-    Told by the adapter where it can tell: the code host states its principal
-    (the family block's `code_principal`, or the platform's own `/user`), and the
-    tracker states one only when the family block names `tracker_principal` —
-    the shipped Jira port states none. "" is `unknown`, and an unknown account
-    approves nothing on that channel: under one login the governor and a lane
-    cannot be told apart, so the owner's word could be the governor's own.
+    Stated by the platform, not by us: the governor wrote a page, the store holds
+    its remote id, and the thread states that comment's `author_id` — that is the
+    governor's account. The code host's PR comments state theirs the same way.
+    Nothing readable yet is `unknown`, and an unknown account takes no owner act
+    (under one login the governor and a lane cannot be told apart). A declared
+    name never stands alone: it may only confirm what the platform answers.
     """
-    block = (governor.config or {}).get("adapters")
-    block = block if isinstance(block, Mapping) else {}
-    name = "code_principal" if channel == "code_host" else "tracker_principal"
-    stated = block.get(name)
-    if isinstance(stated, str) and stated.strip():
-        return stated.strip()
-    if channel == "code_host":
-        adapters = (getattr(governor, "code_host", None),
-                    getattr(governor, "_raw_code_host", None))
-    else:
-        adapters = (getattr(governor, "tracker", None),
-                    getattr(governor, "_raw_tracker", None))
-    for one in adapters:
-        value = getattr(one, "principal", None)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
+    ids = _own_comments(governor)
+    if not ids:
+        return ""
+    for item in items_of(governor):
+        if (item.get("channel") or "tracker") != channel:
+            continue
+        if item.get("floor") not in ids:
+            continue
+        try:
+            thread = _thread(governor, item)
+        except Exception:                      # noqa: BLE001 - unknown, not a guess
+            continue
+        for comment in thread or ():
+            if str(getattr(comment, "comment_id", "")) in ids:
+                author = str(getattr(comment, "author_id", "") or "")
+                if author:
+                    return author
     return ""
-
-
-def channel_state(governor, channel="tracker"):
-    """`ok`, `owner_account_shared` or `owner_account_unknown` for one channel."""
-    tracker_owner, code_owner, _tk, _ch = accounts(governor)
-    owner = tracker_owner if channel == "tracker" else code_owner
-    if not owner:
-        return "not_configured"
-    mine = own_account(governor, channel)
-    if not mine:
-        return "owner_account_unknown"
-    if mine.lower() == owner.lower():
-        return "owner_account_shared"
-    return "ok"
 
 
 def _own_comments(governor):
@@ -186,6 +173,20 @@ def _is_ours(comment, own_ids):
     if str(getattr(comment, "comment_id", "")) in own_ids:
         return True
     return MARKER in (getattr(comment, "body", "") or "")
+
+
+def channel_state(governor, channel="tracker"):
+    """`ok`, `owner_account_shared` or `owner_account_unknown` for one channel."""
+    tracker_owner, code_owner, _tk, _ch = accounts(governor)
+    owner = tracker_owner if channel == "tracker" else code_owner
+    if not owner:
+        return "not_configured"
+    mine = own_account(governor, channel)
+    if not mine:
+        return "owner_account_unknown"
+    if mine.lower() == owner.lower():
+        return "owner_account_shared"
+    return "ok"
 
 
 def source_of(governor, comment_id, channel="tracker"):
@@ -369,19 +370,37 @@ def _open_asks(governor):
                                  ("pr", "landed", "branch", "repo",
                                   "acceptance_hash")},
                     "question": question, "code": "ask",
-                    "record_hash": str(body.get("acceptance_hash") or ""),
+                    "record_hash": record_hash_of(governor, ticket),
                     "channel": "tracker"})
     return out
+
+
+def record_hash_of(governor, ticket):
+    """The closure record's own hash for this ticket, or "" when none."""
+    try:
+        import closure_record
+        record = closure_record.ClosureRecord(
+            governor.store(), governor.tracker, governor.register()
+        ).current(str(ticket))
+    except Exception:                      # noqa: BLE001 - no record
+        return ""
+    return str(getattr(record, "record_hash", "") or "") if record else ""
 
 
 def _ask_text(item):
     """What the page tells the owner: the one line, and what saying no is."""
     import done_ask
     ticket = item["subject"]
-    record = item.get("record_hash") or "<the record's hash>"
     evidence = ", ".join("%s %s" % (one, item["evidence"].get(one))
                          for one in ("pr", "landed", "branch")
                          if item["evidence"].get(one)) or "none stated"
+    record = item.get("record_hash") or ""
+    if not record:
+        return ("May %s be marked done? The evidence: %s.\n\n"
+                "No closure record is issued for this ticket yet, so no line "
+                "would be accepted; nothing is offered until one is.\n\n"
+                "To say no, write nothing: the ask stays open."
+                % (ticket, evidence))
     return ("May %s be marked done? The evidence: %s.\n\n"
             "To accept, answer with exactly one line:\n%s\n\n"
             "That line marks the ticket done. To say no, write nothing: the ask "
@@ -589,8 +608,9 @@ def _answer_ask(governor, item, comment, at):
 def _lines_for(item):
     """Exactly the lines this item will take — what its page may offer."""
     if item["kind"] == "ask":
-        return ["DONE " + str(item.get("subject") or "<ticket>")
-                + " <record hash>"]
+        return (["DONE " + str(item.get("subject") or "<ticket>") + " "
+                 + str(item.get("record_hash"))]
+                if item.get("record_hash") else [])
     if item["kind"] == "incident":
         return ["CLOSE " + str(item.get("subject") or "<incident id>")]
     return ["GO " + str(item.get("subject") or "<ticket>")]

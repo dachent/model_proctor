@@ -52,15 +52,29 @@ class OwnerChannel(GovCase):
         return body
 
     def _governor(self, owner=JIRA_OWNER, mine="svc-agent"):
-        """The governor, with the tracker stating the account it writes as.
+        """The governor; the platform states its account on the comments it wrote.
 
-        The shipped Jira port states none (so the channel reads `unknown`), and
-        the platform double answers what the real service answers: here it says
-        `mine`, which is not the owner's.
+        The channel learns the governor's account from the `author_id` the
+        platform gives its own page — nothing declared counts. The double states
+        `mine` there, which is not the owner's.
         """
         governor = self.governor(project=self._project(owner))
-        governor._raw_tracker.principal = mine
+        governor._mine = mine
         return governor
+
+    def _state_account(self, governor, account=None):
+        """What the platform states as the author of the comments it wrote."""
+        account = account or getattr(governor, "_mine", "svc-agent")
+        comments = governor._raw_tracker.comments.get(TICKET) or []
+        rewritten = []
+        for one in comments:
+            body = getattr(one, "body", "") or ""
+            if "bvh:" in body:                 # the governor's own comment
+                one = ifc.Comment(one.comment_id, account, one.at, body=body,
+                                  key=getattr(one, "key", None))
+            rewritten.append(one)
+        if rewritten:
+            governor._raw_tracker.comments[TICKET] = rewritten
 
     def _register(self):
         import ledger as ledger_module
@@ -116,6 +130,7 @@ class OwnerChannel(GovCase):
         self._answer(governor, "GO " + TICKET, comment_id=1000)
         self._hold()
         self._paged(governor)
+        self._state_account(governor)
         self.tick(governor)
         self.assertEqual(self._state().state, "held")
 
@@ -123,6 +138,7 @@ class OwnerChannel(GovCase):
         governor = self._governor()
         self._hold()
         self._paged(governor)
+        self._state_account(governor)
         self._answer(governor, "GO " + TICKET)
         self.tick(governor)
         released = self._state()
@@ -161,6 +177,7 @@ class OwnerChannel(GovCase):
         governor = self._governor(owner="")
         self._hold()
         self._paged(governor)
+        self._state_account(governor)
         self._answer(governor, "GO " + TICKET)
         self.tick(governor)
         self.assertEqual(self._state().state, "held")
@@ -175,6 +192,7 @@ class OwnerChannel(GovCase):
         governor = self._governor()
         self._hold()
         self._paged(governor)
+        self._state_account(governor)
         self._answer(governor, "GO " + TICKET)
         real = grant_register.AuthorityRegister.release_hold
         calls = {"n": 0}
@@ -216,6 +234,7 @@ class OwnerChannel(GovCase):
         governor = self._governor()
         self._hold()
         self._paged(governor)
+        self._state_account(governor)
         self._answer(governor, "GO " + TICKET)
         self.tick(governor)
         comments = [one for one in governor._raw_tracker.comments[TICKET]
@@ -244,7 +263,9 @@ class OwnerChannel(GovCase):
         """The governor writes as the owner: one page, no grant, ever."""
         governor = self._governor(mine=JIRA_OWNER)
         self._hold()
-        for _ in range(3):
+        self.tick(governor)
+        self._state_account(governor, JIRA_OWNER)
+        for _ in range(2):
             self.tick(governor)
         conn = governor.store().connection()
         body = json.loads(conn.execute(
@@ -257,9 +278,9 @@ class OwnerChannel(GovCase):
         self.assertEqual(len(written), 1, [one.comment_id for one in written])
 
     def test_12_an_unknown_account_takes_nothing(self):
-        governor = self._governor(mine="")
+        governor = self._governor()
         self._hold()
-        self.tick(governor)
+        self.tick(governor)          # the page: the account is still unknown
         self._answer(governor, "GO " + TICKET)
         self.tick(governor)
         self.assertEqual(self._state().state, "held")
