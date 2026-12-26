@@ -7,11 +7,12 @@ body (so the digests agree), the URL-route case needs `_REVIEWER_FIELDS` to keep
 `endpoint`/`key_env` for `_route` to refuse by name, and the T2 pool case needs
 its message read. Nothing here is proof until it is green.
 """
-fake worker (`council_fake_worker.py`) started through `gov.worker.launch`, over
-a control store with a plan written by `plan_home.drafted`. No network, no key,
+import unittest
+import json
+import os
+import shutil
 import sys
 import tempfile
-import unittest
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
