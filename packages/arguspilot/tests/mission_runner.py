@@ -1137,8 +1137,11 @@ def state_turn_question(world, ctx):
         text = str(one["payload"] or "").replace(" ", "")
         if '"reason_id":"turn:' in text and '"kind":"turn_ended"' in text:
             turn_wakes.append(one["payload"])
+    # the prompts of THIS lane's session, and no other: the host carries the
+    # sessions of the states before this one, and their starts are asserted in
+    # their own states (onboard, preflight); a start read here would be theirs
     prompt_texts = []
-    for one in (state.get("sessions") or {}).values():
+    for one in [((state.get("sessions") or {}).get(sid) or {})]:
         turns = list(one.get("turns") or ())
         if isinstance(one.get("running"), dict):
             turns.append(one["running"])
@@ -1150,7 +1153,7 @@ def state_turn_question(world, ctx):
                     prompt_texts.append(text[:48])
     # GOV-2's order is recorded as the wake's text; does the lane ever read it?
     delivered = []
-    for one in (state.get("sessions") or {}).values():
+    for one in [((state.get("sessions") or {}).get(sid) or {})]:
         turns = list(one.get("turns") or ())
         if isinstance(one.get("running"), dict):
             turns.append(one["running"])
