@@ -72,7 +72,7 @@ class Github:
                    "head_sha": body.get("head_sha"),
                    "status": "completed", "conclusion": body.get("conclusion"),
                    "output": body.get("output") or {},
-                   "app": {"slug": self.app},
+                   "app": ({"slug": self.app} if self.app else {}),
                    "started_at": "2026-12-24T10:00:0%dZ" % (len(self.checks) + 1)}
             self.checks.append(run)
             return Answer(201, run)
@@ -169,6 +169,21 @@ class TheApprovalSettle(unittest.TestCase):
         outcome = self.send(host)
         self.assertEqual(self.state(outcome), "OUTCOME_UNKNOWN",
                          getattr(outcome, "why", ""))
+
+    def test_a_github_host_without_an_app_identity_refuses(self):
+        transport = Github()
+        host = hosts.GitHubHost(transport, "example/mission")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            host.lookup_by_key(KEY)
+        self.assertEqual(caught.exception.code, ifc.ADAPTER_UNKNOWN)
+
+    def test_a_github_check_without_an_app_slug_is_not_ours(self):
+        transport = Github(app_slug="")
+        host = hosts.GitHubHost(transport, "example/mission", principal=APP)
+        host.approve(NUMBER, HEAD, KEY)
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            host.lookup_by_key(KEY)
+        self.assertEqual(caught.exception.code, ifc.KEY_LOOKUP_MISSING)
 
     def test_a_github_approval_that_was_withdrawn_is_not_ours(self):
         transport = Github()

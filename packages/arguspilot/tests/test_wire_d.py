@@ -15,7 +15,9 @@ import json
 import os
 import subprocess
 import sys
+import shutil
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -37,6 +39,8 @@ import approval  # noqa: E402
 import bar_hook  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import refusal  # noqa: E402
+import stop as stop_module  # noqa: E402
+import train as t  # noqa: E402
 
 PYTHON = sys.executable
 
@@ -234,6 +238,116 @@ class TrainTick(gov_kit.GovCase):
         self.assertEqual(first["train"]["base_ref"], "integration/t")
         self.assertEqual(second["train"]["state"], "started")
         self.wait(hook)
+
+
+class Child(unittest.TestCase):
+    """The train's child: stderr apart, one run at a time, a kill that reaches
+    the run command's children, an exit code that decides done from failed."""
+
+    SCRIPT = ("import json, os, subprocess, sys, time\n"
+              "child = subprocess.Popen([sys.executable, '-c',\n"
+              "    'import time; time.sleep(30)'])\n"
+              "handle = open(os.path.join(os.path.dirname(__file__), 'pids.json'), 'w')\n"
+              "handle.write(json.dumps([os.getpid(), child.pid]))\n"
+              "handle.close()\n"
+              "sys.stderr.write('warning: a child is running\\n')\n"
+              "time.sleep(30)\n")
+
+    def body(self, folder, run_cmd="python -c pass"):
+        return {"branch": "integration/t", "app": "svc-bvh-gov",
+                "remote": os.path.join(folder, "remote.git"),
+                "work": folder, "run_cmd": run_cmd, "land": False}
+
+    def test_a_warning_on_stderr_does_not_spoil_the_report(self):
+        import sys as _sys
+        folder = tempfile.mkdtemp(prefix="wire-child-")
+        self.addCleanup(shutil.rmtree, folder, True)
+
+        def starter(argv, **kwargs):
+            return subprocess.Popen(
+                [_sys.executable, "-c",
+                 "import json, sys; sys.stderr.write('warning: noisy\\n'); "
+                 "print(json.dumps({'base_ref': 'integration/t'}))"],
+                **kwargs)
+
+        proc = t.start_script(self.body(folder), os.path.join(folder, "q.json"),
+                              folder, starter=starter)
+        proc.wait(timeout=60)
+        state, report, why, code = t.read_script(
+            folder, alive=lambda identity: False, exit_code=proc.returncode)
+        self.assertEqual(state, "done", why)
+        self.assertEqual(report["base_ref"], "integration/t")
+        with open(os.path.join(folder, t.STDERR_NAME), encoding="utf-8") as one:
+            self.assertIn("warning: noisy", one.readline())
+
+    def test_one_train_at_a_time_across_a_restart(self):
+        folder = tempfile.mkdtemp(prefix="wire-one-")
+        self.addCleanup(shutil.rmtree, folder, True)
+        remote, sha = bare_repo(folder)
+        work = os.path.join(folder, "work")
+        path = os.path.join(work, "slow.py")
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write("import time\ntime.sleep(6)\n")
+        body = self.body(folder, run_cmd="python " + path)
+        body.update(remote=remote, work=work)
+        first = t.start_script(body, os.path.join(folder, "q.json"), folder,
+                               timeout_s=60)
+        marker = os.path.join(folder, t.RUN_NAME)
+        with open(marker, encoding="utf-8") as handle:
+            seen = json.load(handle)
+        # a restarted governor: a new reader, no handle on the child
+        state, _report, why, _code = t.read_script(
+            folder, alive=self.alive_with(stop_module.alive))
+        self.assertIn(state, ("running", "timeout"), why)
+        self.assertTrue(os.path.isfile(marker), "the marker stays while it lives")
+        with open(marker, encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["pid"], seen["pid"])
+        first.wait(timeout=60)
+
+    def test_a_reused_pid_is_not_ours(self):
+        import os as _os
+        import sys as _sys
+        folder = tempfile.mkdtemp(prefix="wire-pid-")
+        self.addCleanup(shutil.rmtree, folder, True)
+        marker = os.path.join(folder, t.RUN_NAME)
+        with open(marker, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps({"pid": _os.getpid(), "created_at": "1",
+                                     "started_at": 0, "timeout_s": 60,
+                                     "report": "", "stderr": ""}))
+        state, _report, _why, _code = t.read_script(
+            folder, alive=stop_module.alive)
+        self.assertNotEqual(state, "running",
+                            "a pid with another creation time is not ours")
+
+    def test_the_kill_reaches_the_run_commands_children(self):
+        import sys as _sys
+        folder = tempfile.mkdtemp(prefix="wire-tree-")
+        self.addCleanup(shutil.rmtree, folder, True)
+        script = os.path.join(folder, "hang.py")
+        with open(script, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(self.SCRIPT)
+        proc = stop_module.start(
+            [_sys.executable, script], cwd=folder,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: stop_module.kill_tree(proc))
+        pids_file = os.path.join(folder, "pids.json")
+        for _ in range(100):
+            if os.path.isfile(pids_file) and os.path.getsize(pids_file):
+                break
+            time.sleep(0.1)
+        with open(pids_file, encoding="utf-8") as handle:
+            pids = json.load(handle)
+        self.assertEqual(len(pids), 2)
+        self.assertTrue(stop_module.kill_tree(proc))
+        time.sleep(0.5)
+        for pid in pids:
+            self.assertFalse(stop_module.alive(
+                ifc.ProcessIdentity(pid, ifc.process_creation_time(pid))),
+                "pid %d outlived the kill" % pid)
+
+    @staticmethod
+    def alive_with(rule):
+        return rule
 
 
 if __name__ == "__main__":

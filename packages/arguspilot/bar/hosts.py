@@ -684,15 +684,20 @@ class GitHubHost(RestHost):
 
         GitHub's approval is the App's check, not a review: `approve` posts
         `governor-bar` as `success` at the head and a revoke posts the same name
-        as `failure`. The latest run of that name at this head whose summary
-        carries the key decides — a withdrawn verdict, another head and another
-        App are not this key's object.
+        as `failure`. Who approved must be **proven**: the host states the App it
+        writes as (`principal`), and only a run whose `app.slug` is that name is
+        ours. No principal is `ADAPTER_UNKNOWN` (a green check of any App is not
+        evidence), and a run that states no slug is not ours at all.
         """
+        mine = str(self.principal or "").strip()
+        if not mine:
+            _refuse("lookup_by_key", ifc.ADAPTER_UNKNOWN,
+                    "%r: the host states no App identity, so who approved "
+                    "cannot be told" % key)
         runs = self.pages(self._path("/commits/%s/check-runs?check_name=%s"
                                      "&per_page=100"
                                      % (quote(head), quote(CHECK_NAME))),
                           call="lookup_by_key", key="check_runs")
-        mine = str(self.principal or "")
         latest = None
         for one in runs:
             if not isinstance(one, dict) or str(one.get("name") or "") != CHECK_NAME:
@@ -701,19 +706,15 @@ class GitHubHost(RestHost):
             if key not in str(summary):
                 continue
             slug = str(((one.get("app") or {}).get("slug")) or "")
-            if mine and slug and slug != mine:
+            if slug != mine:
                 continue
             when = str(one.get("started_at") or one.get("completed_at") or "")
             rank = (when, int(one.get("id") or 0))
             if latest is None or rank > latest[0]:
-                latest = (rank, one, slug)
+                latest = (rank, one)
         if latest is None:
             _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
                     "%r: no verdict of ours stands at that head" % key)
-        if not mine and not latest[2]:
-            _refuse("lookup_by_key", ifc.ADAPTER_UNKNOWN,
-                    "%r: the check states no app, so who approved cannot be "
-                    "told" % key)
         conclusion = str(latest[1].get("conclusion") or "")
         if conclusion not in GREEN:
             _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,

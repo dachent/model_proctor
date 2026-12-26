@@ -227,94 +227,115 @@ def _parsed(code, stdout, why):
 
 RUN_NAME = "train-run.json"
 REPORT_NAME = "train-report.json"
+STDERR_NAME = "train-report.err"
+STDERR_PEEK = 300
 
 
 def start_script(body, queue_path, state_root, *, now=None, timeout_s=300,
-                 python=None):
+                 python=None, starter=None):
     """Start the shipped script and remember it; the tick goes on.
 
-    The process writes its report beside the marker file. Nothing here waits:
-    the next tick reads `read_script`, so a train that takes a minute does not
-    hold the governor's tick, and a run that outlives its limit is named.
+    stdout is the report and stderr is its **own** file: one warning line on
+    stderr must not turn a report into rubbish. The child's identity is its pid
+    *and its creation time* — a reused pid is another process. The hook passes
+    `gov/stop.start`, which joins the child to the kill-on-close job so a kill
+    reaches the run command's children too.
     """
+    import interfaces as ifc
     report_path = os.path.join(state_root, REPORT_NAME)
+    stderr_path = os.path.join(state_root, STDERR_NAME)
     argv = command(body, queue_path, python=python)
-    with open(report_path, "wb") as sink:
-        proc = subprocess.Popen(argv, cwd=_REPO, stdout=sink,
-                                stderr=subprocess.STDOUT)
-    _write_json(os.path.join(state_root, RUN_NAME),
-                {"pid": int(proc.pid), "started_at": float(now or time.time()),
-                 "timeout_s": float(timeout_s), "report": report_path})
+    with open(report_path, "wb") as out, open(stderr_path, "wb") as err:
+        if starter is not None:
+            proc = starter(argv, cwd=_REPO, stdout=out, stderr=err)
+        else:
+            proc = subprocess.Popen(argv, cwd=_REPO, stdout=out, stderr=err)
+    _write_json(os.path.join(state_root, RUN_NAME), {
+        "pid": int(proc.pid),
+        "created_at": ifc.process_creation_time(int(proc.pid)),
+        "started_at": float(now if now is not None else time.time()),
+        "timeout_s": float(timeout_s),
+        "report": report_path, "stderr": stderr_path})
     return proc
 
 
-def read_script(state_root, *, now=None, kill=None):
-    """`(state, report, why)`: `none`, `running`, `done`, `timeout`, `unreadable`.
+def _stderr_peek(path):
+    """The first line of a run's stderr, bounded: enough to name the fault."""
+    if not path:
+        return ""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return handle.readline().strip()[:STDERR_PEEK]
+    except OSError:
+        return ""
 
-    A run that outlived its limit is `timeout`; it is killed only when this
-    process holds its handle (`kill(pid)`), because a pid from a marker file may
-    be a process this governor did not start.
+
+def read_script(state_root, *, now=None, alive, kill=None, exit_code=None):
+    """`(state, report, why, code)`; the marker stays while the process lives.
+
+    `alive(identity)` is the governor's own rule (`gov/stop.alive`: the creation
+    time must match and the process must still be running), and `kill(identity)`
+    is its job-object kill — one rule, not a copy here. A run past its limit is
+    `timeout` and its **marker stays**: a restarted governor holds no handle, so
+    it neither kills what it did not start nor starts a second train beside it.
+    A report is `done` only from exit 0; another code is `failed`, with the
+    stderr's first line in the reason.
     """
+    import interfaces as ifc
     marker = os.path.join(state_root, RUN_NAME)
     if not os.path.isfile(marker):
-        return "none", None, ""
+        return "none", None, "", None
     try:
         with open(marker, encoding="utf-8-sig") as handle:
             body = json.load(handle)
     except (OSError, ValueError):
-        return "unreadable", None, "the train's marker cannot be read"
-    pid = int(body.get("pid") or 0)
+        return "unreadable", None, "the train's marker cannot be read", None
+    identity = ifc.ProcessIdentity(int(body.get("pid") or 0),
+                                   body.get("created_at"))
     started = float(body.get("started_at") or 0)
     limit = float(body.get("timeout_s") or 0)
-    report_path = str(body.get("report") or "")
-    alive = _alive(pid)
-    moment = float(now or time.time())
-    if alive and limit and moment - started > limit:
-        if kill is not None:
-            kill(pid)
+    moment = float(now if now is not None else time.time())
+    running = bool(alive(identity))
+    timed_out = bool(body.get("timed_out")) or bool(
+        running and limit and moment - started > limit)
+    if timed_out and running and kill is not None:
+        kill(identity)
+        running = bool(alive(identity))
+    peek = _stderr_peek(str(body.get("stderr") or ""))
+    if timed_out:
+        body["timed_out"] = True
+        _write_json(marker, body)
+        if running:
+            return ("timeout", None,
+                    "the train ran past %ss and is still running: no second "
+                    "train starts beside it" % int(limit), None)
         _drop(marker)
-        return "timeout", None, "the train ran past %ss" % int(limit)
-    if alive:
-        return "running", None, ""
+        return ("timeout", None,
+                "the train ran past %ss and has ended%s"
+                % (int(limit), ("; stderr: %s" % peek) if peek else ""), None)
+    if running:
+        return "running", None, "", None
+    code = exit_code if exit_code is not None else body.get("exit_code")
     _drop(marker)
-    if not report_path or not os.path.isfile(report_path):
-        return "unreadable", None, "the train ended without a report"
+    if code is None:
+        return ("unreadable", None,
+                "the train ended and its exit code was not recorded, so its "
+                "report is not read as done%s" % (("; stderr: %s" % peek)
+                                                  if peek else ""), None)
+    report_path = str(body.get("report") or "")
     try:
         with open(report_path, encoding="utf-8-sig") as handle:
             text = handle.read()
     except OSError:
-        return "unreadable", None, "the train's report cannot be read"
-    report, why = _parsed(0, text, "")
-    return ("done", report, "") if report is not None else ("unreadable", None, why)
-
-
-def _alive(pid):
-    """Is this pid a running process? Windows needs its own answer.
-
-    `os.kill(pid, 0)` reports a dead pid as alive on Windows, so the platform's
-    own `GetExitCodeProcess` decides there; a POSIX host uses the signal-0
-    probe. A pid we may not open is not a process we can call ours.
-    """
-    if not pid:
-        return False
-    if os.name == "nt":
-        import ctypes
-        kernel = ctypes.windll.kernel32
-        handle = kernel.OpenProcess(0x1000, False, int(pid))
-        if not handle:
-            return False
-        try:
-            code = ctypes.c_ulong()
-            if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)):
-                return False
-            return code.value == 259          # STILL_ACTIVE
-        finally:
-            kernel.CloseHandle(handle)
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        return False
-    return True
+        text = ""
+    report, why = _parsed(int(code), text, peek)
+    if report is None:
+        return "unreadable", None, why, int(code)
+    if int(code) != 0:
+        return ("failed", report,
+                "the train ended %s%s" % (code, ("; stderr: %s" % peek)
+                                          if peek else ""), int(code))
+    return "done", report, "", int(code)
 
 
 def _drop(path):

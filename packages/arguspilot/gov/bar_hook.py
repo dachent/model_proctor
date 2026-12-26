@@ -274,6 +274,7 @@ class Hook:
         rule.
         """
         import refusal
+        import stop as stop_module
         import train as train_module
         body = self.train if isinstance(self.train, dict) else {}
         branch = str(body.get("branch") or "")
@@ -285,17 +286,22 @@ class Hook:
             self._page(reason, "train:no_state")
             return {"refused": reason.as_dict(), "batches": [], "landed": [],
                     "pages": [reason.as_dict()]}, (reason,)
-        state, report, why = train_module.read_script(
-            folder, kill=self._stop_train)
+        state, report, why, code = train_module.read_script(
+            folder, alive=stop_module.alive, kill=self._stop_train,
+            exit_code=self._train_exit())
         if state == "running":
             return {"state": "running", "branch": branch, "batches": [],
                     "landed": []}, ()
-        if state in ("timeout", "unreadable"):
-            code = "train_timeout" if state == "timeout" else "adapter_unknown"
-            reason = refusal.make(code, branch, why)
-            self._page(reason, "train:%s" % code)
-            return {"refused": reason.as_dict(), "batches": [], "landed": [],
-                    "pages": [reason.as_dict()]}, (reason,)
+        if state in ("timeout", "unreadable", "failed"):
+            name = {"timeout": "train_timeout", "failed": "train_failed"}.get(
+                state, "adapter_unknown")
+            reason = refusal.make(name, branch, why)
+            self._page(reason, "train:%s" % name)
+            answer = {"refused": reason.as_dict(), "batches": [], "landed": [],
+                      "pages": [reason.as_dict()], "exit": code}
+            if isinstance(report, dict):
+                answer["report"] = report
+            return answer, (reason,)
         if state == "done" and isinstance(report, dict):
             outside = self._outside(report)
             if outside:
@@ -344,21 +350,34 @@ class Hook:
         _write_json(queue_path, document)
         started = train_module.start_script(
             body, queue_path, folder,
-            timeout_s=float(body.get("timeout_s") or 300))
+            timeout_s=float(body.get("timeout_s") or 300),
+            starter=stop_module.start)
         self._train_proc = started
         return {"state": "started", "branch": branch, "pid": started.pid,
                 "batches": [], "landed": []}, ()
 
-    def _stop_train(self, pid):
-        """Kill the script only when this process started it."""
+    def _stop_train(self, identity):
+        """Kill this script **and its children** when this process started it.
+
+        `gov/stop.kill_tree` is the job-object kill: the run command's children
+        go with it. A pid whose creation time is not the one we started is
+        another process, and is neither called ours nor killed.
+        """
+        import stop as stop_module
         proc = getattr(self, "_train_proc", None)
-        if proc is None or int(getattr(proc, "pid", 0)) != int(pid):
+        if proc is None or int(getattr(proc, "pid", 0)) != int(identity.pid):
+            return None
+        return stop_module.kill_tree(proc)
+
+    def _train_exit(self):
+        """The exit code of the run this process started, once it has one."""
+        proc = getattr(self, "_train_proc", None)
+        if proc is None:
             return None
         try:
-            proc.terminate()
-        except Exception:                          # noqa: BLE001 - already gone
+            return proc.poll()
+        except Exception:                          # noqa: BLE001 - unknown
             return None
-        return True
 
     def _outside(self, report):
         branch = str((self.train or {}).get("branch") or "")

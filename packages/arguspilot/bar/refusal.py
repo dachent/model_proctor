@@ -70,6 +70,8 @@ MEANINGS = {
                               "directory or run command"),
     "train_timeout": ("rule", "the train's run outlived its limit, so nothing it "
                               "composed is read as landed"),
+    "train_failed": ("rule", "the train's script ended non-zero, so its report is "
+                             "not read as done"),
     "setting_changed": ("rule", "a setting's value differs from the one the "
                                 "project was onboarded with"),
     "setting_unonboarded": ("rule", "a ref the project relies on has no "
