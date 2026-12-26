@@ -158,6 +158,9 @@ MEANINGS = {
     "push_in_window": ("write", "a push landed between the evaluation and the "
                                 "approval, so no approval stands"),
     "manifest_missing": ("read", "the pre-push manifest is absent"),
+    "manifest_missing_job": ("rule", "a required CI job has no step in the "
+                                     "pre-push manifest, so a push would skip "
+                                     "the job that judges it (MRG-2)"),
     "environment_failure": ("read", "the tool version differs from the "
                                     "manifest's: an environment failure, not a "
                                     "code finding"),

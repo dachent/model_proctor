@@ -166,6 +166,24 @@ class Inventory(NamedTuple):
         out.add(PATH)
         return frozenset(path for path in out if path)
 
+    def uncovered(self):
+        """The required jobs no pre-push step stands for (MRG-2's R9).
+
+        A step covers a job when it names the job id or the workflow the job is
+        in: the pre-push file adds facts about jobs the workflow states, so the
+        list of jobs is the workflows' own and a missing one is a refusal, never
+        a job a push silently does not run.
+        """
+        covered = set()
+        for step in self.steps:
+            covered.add(str(step.job))
+        out = []
+        for job in self.jobs:
+            if job.name in covered or job.workflow in covered:
+                continue
+            out.append(job)
+        return tuple(out)
+
 
 def _text(value, what):
     if not isinstance(value, str) or not value.strip():

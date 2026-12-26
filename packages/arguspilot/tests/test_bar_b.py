@@ -150,5 +150,55 @@ class Pipeline(Base):
         self.assertEqual(one["attempt"]["state"], "approved")
 
 
+class MissingJob(unittest.TestCase):
+    """Hole 3 (MRG-2): a required CI job with no manifest step is red, not skipped."""
+
+    FILES = ("docs/ab/manifest.json", ".bvh/prepush.json",
+             ".github/workflows/ci.yml", ".github/workflows/pinned-check.yml")
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="bar-b-prepush-"))
+        self.addCleanup(__import__("shutil").rmtree, str(self.tmp),
+                        ignore_errors=True)
+        self.paths = self.tmp / "paths.json"
+        self.paths.write_text(json.dumps(["docs/ONBOARDING.md"]),
+                              encoding="utf-8", newline="\n")
+
+    def root(self, drop=None):
+        """The repository's own pipeline files, with one pre-push job removed."""
+        for rel in self.FILES:
+            target = self.tmp / "tree" / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            body = (REPO / rel).read_text(encoding="utf-8")
+            if drop and rel == ".bvh/prepush.json":
+                one = json.loads(body)
+                one["jobs"] = [row for row in one["jobs"]
+                               if row["job"] != drop]
+                body = json.dumps(one, indent=2) + "\n"
+            target.write_text(body, encoding="utf-8", newline="\n")
+        return self.tmp / "tree"
+
+    def prepush(self, root):
+        import contextlib
+        import io
+        import cli
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = cli.main(["prepush", "--root", str(root), "--paths",
+                             str(self.paths)])
+        return code, json.loads(buffer.getvalue())
+
+    def test_a_required_job_with_no_step_turns_the_check_red(self):
+        code, report = self.prepush(self.root(drop="Pinned check"))
+        self.assertEqual(code, 1, report)
+        self.assertEqual(report["code"], "manifest_missing_job", report)
+        self.assertIn("pinned", json.dumps(report), report)
+
+    def test_the_repository_s_own_pipeline_has_every_job(self):
+        code, report = self.prepush(REPO)
+        self.assertEqual(code, 0, report)
+        self.assertTrue(report["ok"], report)
+
+
 if __name__ == "__main__":
     unittest.main()

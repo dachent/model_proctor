@@ -58,6 +58,17 @@
         "bash",
         "scripts/scope_gate.sh"
       ]
+    },
+    {
+      "job": "Pinned check",
+      "name": "baseline",
+      "cost_s": 5,
+      "command": [
+        "python",
+        "scripts/check_baseline.py",
+        "--baseline",
+        "docs/baseline/baseline.json"
+      ]
     }
   ]
 }
