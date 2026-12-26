@@ -494,3 +494,50 @@ class OwnSprint(Base):
         row = self.row(report)
         self.assertEqual(row["state"], "verdict_waiting", row)
         self.assertIn("the ticket's sprint", row["missing"])
+class BranchGone(Base):
+    """Point 1: the branch goes with the merge; a stated 404 is landed."""
+
+    def test_a_deleted_branch_after_the_merge_still_closes(self):
+        governor = self.prepare(merged=False)
+        self.completion(governor)
+        self.merge()
+        first = self.tick(governor)
+        asked = self.row(first)
+        self.assertEqual(asked["state"], "asked", asked)
+        # the platform deletes the source branch when the PR merges
+        self.one.branches.pop("step/" + LANE, None)
+        import hosts
+        gov_kit.refused(self, governor.code_host.read_head, "adapter_unknown",
+                        "step/" + LANE)
+        self.answer(governor, done_ask.done_line(TICKET, asked["record"]))
+        second = self.tick(governor)
+        self.assertEqual(self.row(second)["state"], "done", second.closing)
+        self.assertEqual(self.ticket_state(), "DONE")
+
+    def test_a_branch_that_cannot_be_read_is_not_landed(self):
+        governor = self.prepare(merged=False)
+        self.completion(governor)
+        self.merge()
+        first = self.tick(governor)
+        self.assertEqual(self.row(first)["state"], "asked", first.closing)
+        # a failed read that is not the platform's stated absence: unreadable
+        self.one.branches.pop("step/" + LANE, None)
+        inner = governor._raw_code_host
+
+        class Blind:
+            repo = inner.repo
+
+            def __getattr__(self, name):
+                return getattr(inner, name)
+
+            def read_head(self, branch):
+                raise ifc.InterfaceRefused("CodeHost", "read_head",
+                                           ifc.ADAPTER_UNKNOWN,
+                                           "the network did not answer")
+        governor._raw_code_host = Blind()
+        self.answer(governor, done_ask.done_line(TICKET, self.row(first)["record"]))
+        second = self.tick(governor)
+        row = self.row(second)
+        self.assertIn(row["state"], ("named", "record_refused", "withdrawn"),
+                      second.closing)
+        self.assertEqual(self.ticket_state(), "INTEGRATE")

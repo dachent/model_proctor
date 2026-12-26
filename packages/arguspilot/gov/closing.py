@@ -26,6 +26,7 @@ after the ask makes the record stale (`done_ask`'s own `is_current`).
 
 Stdlib only, Python 3.10.
 """
+import os
 import sys
 from pathlib import Path
 
@@ -257,6 +258,11 @@ def _state(governor, ticket, landed, at):
         return {"ticket": ticket, "state": "record_refused", "code": exc.code,
                 "missing": [getattr(exc, "detail", "") or exc.code],
                 "owed_by": "the record's own inputs"}
+    except Exception as exc:                   # noqa: BLE001 - this ticket's row
+        return {"ticket": ticket, "state": "record_refused",
+                "code": getattr(exc, "code", None) or type(exc).__name__,
+                "missing": [str(getattr(exc, "detail", "") or exc)[:300]],
+                "owed_by": "the record's own inputs"}
     record = _gate(governor).record(ticket) or issued.record
     stale = _withdraw(governor, ticket, record,
                       "the ticket's record moved: a new record asks again")
@@ -315,10 +321,20 @@ def _state(governor, ticket, landed, at):
                             "facts: no page"], "owed_by": "the record's facts",
                 "withdrawn": stale}
     git, options = _residual_options(governor, ticket, record.landed_commit)
-    asked = _gate(governor).ask(
-        [ticket], ruling_id=ruling_id, git=git,
-        residual_options=dict(options, landed_commit=record.landed_commit),
-        text=page)
+    try:
+        asked = _gate(governor).ask(
+            [ticket], ruling_id=ruling_id, git=git,
+            residual_options=dict(options, landed_commit=record.landed_commit),
+            text=page)
+    except done_ask.DoneRefused as exc:
+        return {"ticket": ticket, "state": "record_refused", "code": exc.code,
+                "missing": [str(exc.detail or "")[:300]],
+                "owed_by": "the ask's own facts"}
+    except Exception as exc:                   # noqa: BLE001 - this ticket's row
+        return {"ticket": ticket, "state": "record_refused",
+                "code": getattr(exc, "code", None) or type(exc).__name__,
+                "missing": [str(getattr(exc, "detail", "") or exc)[:300]],
+                "owed_by": "the ask's own facts"}
     return {"ticket": ticket, "state": "asked", "record": record.record_hash,
             "ask": getattr(asked, "state", None),
             "missing": ["the owner's DONE line"], "owed_by": "the owner"}
@@ -347,18 +363,23 @@ def _residual(governor, landed_commit):
     conn = governor.store().connection()
     path = _store_path(conn) or str(getattr(governor.store(), "path", "") or "")
     host = getattr(governor, "code_host", None)
-    target = _any_target(governor)
-    repo = str(target.get("repo") or "")
 
-    def read_runs():
-        return _read_runs(closure_residual, host, repo, landed_commit)
+    def read_runs(ticket):
+        return _read_runs(closure_residual, host, _repo_of(governor, ticket),
+                          landed_commit)
 
     def source(conn_one, ticket):
+        try:
+            _target_of(governor, ticket)
+        except _TargetRefused as exc:
+            raise closure_residual.ResidualRefused(
+                "check", exc.code or "sources_not_given", exc.detail) from None
         answer = checker(
-            conn_one, ticket, path, landed_commit, host=host, run_repo=repo,
+            conn_one, ticket, path, landed_commit, host=host,
+            run_repo=_repo_of(governor, ticket),
             read_branch=lambda: _branch_state(
                 closure_residual, conn, host, governor, ticket),
-            read_runs=read_runs)
+            read_runs=lambda: read_runs(ticket))
         # P03 answers with its own Result; `ClosureRecord.issue` reads rows, so
         # the residuals travel as rows and the counts travel beside them
         return {"ok": True,
@@ -368,6 +389,71 @@ def _residual(governor, landed_commit):
                           "detail": one.detail}
                          for one in getattr(answer, "residuals", ())]}
     return source
+
+
+def _stated_absent(exc):
+    """Is this refusal the platform's own "there is no such branch"?
+
+    The same class is reachable as `bar.hosts` and as `hosts` (the adapters and
+    the fixtures import it by different names), and one module object's
+    `NotThere` is not the other's: both names are checked, whichever the host
+    was built from.
+    """
+    if getattr(exc, "code", None) == ifc.BRANCH_MISSING:
+        return True
+    for name in ("bar.hosts", "hosts"):
+        module = sys.modules.get(name)
+        if module is None:
+            continue
+        klass = getattr(module, "NotThere", None)
+        if klass is not None and isinstance(exc, klass):
+            return True
+    return False
+
+
+def _target_of(governor, ticket):
+    """The ticket's own target, by name; no target is a refusal, never the first."""
+    import at_receipts
+    target, why = at_receipts.target_for(governor, str(ticket))
+    if why is not None:
+        raise _TargetRefused(str(why.get("code") or "sources_not_given"),
+                             str(why.get("detail") or why.get("text") or ""))
+    return target
+
+
+class _TargetRefused(RuntimeError):
+    """The ticket has no one target of its own (a named refusal)."""
+
+    def __init__(self, code, detail=""):
+        self.code = str(code)
+        self.detail = str(detail)
+        super().__init__("%s: %s" % (self.code, self.detail))
+
+
+def _local_state(governor, target):
+    """`(head, dirty)` from the lane's own folder, or `(None, False)` without one."""
+    lane = str(getattr(target, "lane", "") or "")
+    if not lane:
+        return None, False
+    try:
+        import lane_workspace
+        path = lane_workspace.folder_of(governor, lane).get("path")
+    except Exception:                          # noqa: BLE001 - no workspace
+        return None, False
+    if not path or not os.path.isdir(str(path)):
+        return None, False
+    try:
+        head = lane_workspace.git(["rev-parse", "HEAD"], path)
+        status = lane_workspace.git(["status", "--porcelain"], path)
+    except Exception:                          # noqa: BLE001 - not readable
+        return None, False
+    if getattr(head, "returncode", 1) != 0:
+        return None, False
+    text = str(getattr(head, "stdout", "") or "").strip()
+    if not text:
+        return None, False
+    dirty = bool(str(getattr(status, "stdout", "") or "").strip())
+    return text, dirty
 
 
 def _read_runs(module, host, repo, landed_commit):
@@ -388,27 +474,68 @@ def _read_runs(module, host, repo, landed_commit):
 
 
 def _branch_state(module, conn, host, governor, ticket):
-    """The branch question as the platform answers it (no worktree in this build)."""
+    """The branch question, with a branch the platform deleted after the merge.
+
+    A merged PR states its own head; a branch the host says is *absent* (a
+    stated 404, never another failure) therefore answers the branch question
+    for a merged PR: everything landed. Where the branch stands, the landed
+    commit containing it is the test -- and a squash merge leaves the branch at
+    the PR's head with `compare` ahead, so "the branch head is the merged PR's
+    head" is contained too. A commit pushed to the branch after the merge is
+    the residual neither test covers. The lane's own folder, where it stands,
+    gives the local head and the dirt.
+    """
     row = conn.execute("SELECT branch FROM tickets WHERE key=?",
                        (str(ticket),)).fetchone()
     branch = str(row["branch"] or "") if row is not None else ""
-    base = str(_any_target(governor).get("base_ref") or "")
+    target = _target_of(governor, ticket)
+    base = str(getattr(target, "base_ref", "") or "")
     if not branch or host is None:
         raise module.ResidualRefused(
             "check", "sources_not_given",
             "no branch or no code host: the branch is not read")
-    head = host.read_head(branch)
+    pr = _merged_pr(governor, ticket)
+    merged = (pr is not None and str(getattr(pr, "state", "") or "")
+              .lower() == "merged")
+    local, dirty = _local_state(governor, target)
+    try:
+        remote = host.read_head(branch)
+    except ifc.InterfaceRefused as exc:
+        if not _stated_absent(exc) or not merged:
+            raise module.ResidualRefused(
+                "check", "sources_not_given" if _stated_absent(exc)
+                else "sources_incomplete",
+                "the branch %r is %s and the pull request is %s"
+                % (branch, getattr(exc, "code", "unreadable"),
+                   "merged" if merged else "not merged")) from None
+        # the branch went with the merge; the PR's own head is what landed
+        head = local or str(getattr(pr, "head_sha", "") or "")
+        return module.BranchState(head=str(head), remote="", dirty=bool(dirty),
+                                  local_landed=True, remote_landed=True)
+    heard = str(remote)
     contained = getattr(host.compare(base, branch), "ahead", None) == 0
-    return module.BranchState(head=str(head), remote=str(head), dirty=False,
-                              local_landed=contained, remote_landed=contained)
+    if not contained and merged and heard == str(getattr(pr, "head_sha", "")
+                                                 or ""):
+        contained = True                   # a squash or a rebase: the PR head
+    if local and local != heard:
+        local_contained = (getattr(host.compare(base, local), "ahead", None)
+                           == 0)
+    else:
+        local_contained = contained
+    return module.BranchState(head=str(local or heard), remote=heard,
+                              dirty=bool(dirty), local_landed=local_contained,
+                              remote_landed=contained)
 
 
 def _residual_options(governor, ticket, landed_commit):
     """The reads P03 asks of a close: the branch and the landed commit's runs."""
     import closure_residual
     host = getattr(governor, "code_host", None)
-    repo = str(_any_target(governor).get("repo") or "")
     conn = governor.store().connection()
+    try:
+        repo = _repo_of(governor, ticket)
+    except _TargetRefused:
+        repo = ""
 
     def git():
         return _branch_state(closure_residual, conn, host, governor, ticket)
@@ -418,11 +545,9 @@ def _residual_options(governor, ticket, landed_commit):
     return git, {"host": host, "run_repo": repo, "read_runs": read_runs}
 
 
-def _any_target(governor):
-    for document in getattr(governor, "targets", ()) or ():
-        if isinstance(document, dict):
-            return document
-    return {}
+def _repo_of(governor, ticket):
+    """The ticket's own target's repository (`owner/name`), or a named refusal."""
+    return str(_target_of(governor, ticket).repo)
 
 
 def _merged_pr(governor, ticket):
