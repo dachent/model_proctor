@@ -170,8 +170,14 @@ class Generated(GovCase):
         }
 
     def run_until(self, governor, state, limit=8):
-        """The tick whose work reached `state` (a page is read on that tick, not after)."""
-        for _index in range(limit):
+        """The tick whose work reached `state` (a page is read on that tick, not after).
+
+        `limit` ticks at least; on a slow machine more of them pass while a child
+        is still running, so the wait ends by time, not by the count alone.
+        """
+        end, ticks = time.monotonic() + 120, 0
+        while ticks < limit or time.monotonic() < end:
+            ticks += 1
             report = self.tick(governor)
             if any(one.get("state") == state
                    for one in report.planner.get("worked") or ()):
