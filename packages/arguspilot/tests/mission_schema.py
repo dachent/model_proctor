@@ -137,9 +137,9 @@ def validate(mission_path=None, repo=None):
         problem = _caller_problem(repo, row.get("caller"), where + ".caller")
         if problem is not None:
             problems.append(problem)
-    owed_ids = mission.get("owed_ids") or []
-    if not isinstance(owed_ids, list) or not owed_ids:
-        problems.append(_problem("owed_ids", "shape", "a non-empty list"))
+    owed_ids = mission.get("owed_ids")
+    if not isinstance(owed_ids, list):
+        problems.append(_problem("owed_ids", "shape", "a list, empty when none"))
     for row in mission.get("owed") or ():
         if not isinstance(row, dict):
             problems.append(_problem("owed", "shape", "an object"))
@@ -147,7 +147,7 @@ def validate(mission_path=None, repo=None):
         unknown = sorted(set(row) - set(OWED_KEYS))
         if unknown:
             problems.append(_problem("owed", "unknown_key", str(unknown)))
-        if row.get("id") not in owed_ids:
+        if row.get("id") not in (owed_ids or ()):
             problems.append(_problem("owed.%s" % row.get("id"), "unlisted",
                                      "not in owed_ids"))
         if not str(row.get("why") or "").strip():

@@ -529,6 +529,9 @@ def state_plan_gate_dispatch(world, ctx):
         "SELECT entity_id, payload FROM events WHERE entity_type='run' "
         "ORDER BY seq")
     reading = {"rc": run["rc"],
+               "dispatch_state": dispatch.get("state"),
+               "refused": [one for one in (dispatch.get("refused") or ())
+                           if one.get("target") in ("t-owner", "t-generated")],
                "generated_home": {"digest": generated_plan.digest,
                                   "version": generated_plan.version},
                "plan_events": world.count(
@@ -882,8 +885,8 @@ def _bar_world(world, dialect):
                 else "release-1")
     if dialect != "github":
         state.branches[base_ref] = platform_double.BASE_SHA
-        state.settings[base_ref] = dict(state.settings[platform_double.BASE_BRANCH])
-        state.rules[base_ref] = list(state.rules[platform_double.BASE_BRANCH])
+        state.present[base_ref] = set(
+            state.present[platform_double.BASE_BRANCH])
     state.branches["step/7"] = platform_double.HEAD_SHA
     number = state.add_pr("step/7", base_ref, "a change", "")
     # the required-job inventory the bar reads at the base (S5's manifest)
@@ -929,7 +932,7 @@ def _bar_repair(state, dialect, number):
     return repaired
 
 
-def _bar_tick(world, host, state, number, base_ref):
+def _bar_tick(world, host, state, number, base_ref, account):
     """One bar tick over this host, on the mission's store; the reading returned."""
     import bar_hook
     import outbound_gate
@@ -945,13 +948,13 @@ def _bar_tick(world, host, state, number, base_ref):
         writer = remote_writes.RemoteWriter(
             world.db, lane="governor", policy=policy,
             repo=config["code"]["repo"], gate=gate)
-        body = {"bar": {"account": "gov-bot",
+        body = {"bar": {"account": account,
                         "bases": [base_ref],
                         "refs": [base_ref],
                         "db": str(world.db),
                         "accounts": {"owner": ["owner-account-1"],
                                      "agent": ["agent-bot"],
-                                     "governor": ["gov-bot"]}},
+                                     "governor": [account]}},
                 "db": str(world.db)}
         hook = bar_hook.build(body, host=host, writer=writer, gate=gate,
                               state_root=world.roots.state, conn=conn,
@@ -987,7 +990,9 @@ def state_bar_repair(world, ctx):
     readings = {}
     for dialect in ("github", "bitbucket"):
         state, host, number, base_ref = _bar_world(world, dialect)
-        red = _bar_tick(world, host, state, number, base_ref)
+        account = ("gh-app:%s" % platform_double.APP
+                   if dialect == "github" else "gov-bot")
+        red = _bar_tick(world, host, state, number, base_ref, account)
         at_red = _bar_sees(host, number, platform_double.HEAD_SHA)
         repaired = _bar_repair(state, dialect, number)
         if dialect == "github":
@@ -1010,7 +1015,7 @@ def state_bar_repair(world, ctx):
                     issued_at="2026-12-24T12:00:00Z"))
             finally:
                 store.close()
-        fixed = _bar_tick(world, host, state, number, base_ref)
+        fixed = _bar_tick(world, host, state, number, base_ref, account)
         at_repaired = _bar_sees(host, number, repaired)
         readings[dialect] = {
             "red": {"prs": (red.get("prs") or [{}])[0].get("codes"),
@@ -1027,12 +1032,147 @@ def state_bar_repair(world, ctx):
     # limit (`platform_double.TREE_OF_FAMILY`), not a bar that failed.
     bb_codes = set(bitbucket["repaired"]["prs"] or ())
     bitbucket_ok = (not bitbucket["repaired"]["sees"]["approved"]
-                    and {"diff_unread", "receipts_unread"} <= bb_codes)
+                    and "receipts_unread" in bb_codes
+                    and bool(bb_codes & {"rule_unread", "diff_unread"}))
     reading = {"variant": world.host_variant, "dialects": readings,
                "github_ok": github_ok, "bitbucket_ok": bitbucket_ok}
     ok = github_ok and bitbucket_ok
     return {"ok": ok, "reading": reading,
             "code": None if ok else "bar_did_not_approve_the_repair"}
+
+
+def state_turn_question(world, ctx):
+    """A lane whose turns end on a question: two wakes, then held, paged once.
+
+    The turn's text is the prompt the session was given, and a question turn is
+    one whose last line ends on "?". Two such turns are resumed with the
+    standing answer (one wake each, its own reason id); the third is past
+    GOV-3's limit, so the lane is held and paged once — and a fourth turn adds
+    no wake and no second page.
+    """
+    import reasons
+    row = world.mission["tickets"]["asking"]
+    config = project_config.validate(
+        project_config.load(world.mission_dir / "target.json"))
+    body = jira_plan.document_text(
+        (world.mission_dir / "plans" / "generated-v2.txt")
+        .read_text(encoding="utf-8"))
+    digest = plan_home.digest_of(body)
+    store = world.ledger()
+    try:
+        conn = store.connection()
+        _ensure_ticket(store, row["key"], row["title"])
+        draft = plan_home.drafted(store, conn, row["key"], body,
+                                  config["plan_home"], "")
+        plan_publish.publish(world.tracker, store, row["key"], body, config,
+                             lane=row["lane"], base_version="", generated=True)
+        store.record_plan_round(conn, "round-asking", draft["plan_id"], 1,
+                                digest, "PASS", 3)
+    finally:
+        store.close()
+    world.config(targets=[world.target("asking")])
+    start = world.tick()
+    dispatch = (start.get("json") or {}).get("dispatch") or {}
+    started = [one for one in (dispatch.get("started") or ())
+               if one.get("target") == "t-asking"]
+    if not started:
+        return {"ok": False, "code": "lane_did_not_start",
+                "reading": {"start_rc": start["rc"], "lanes":
+                            world.lanes_on_host()}}
+    sid = str(started[0].get("session_id") or "")
+    world.ask({"call": "finish", "session": sid, "outcome": "completed"})
+    world.tick()
+    for number in (1, 2, 3):
+        world.ask({"call": "prompt", "session": sid,
+                   "text": "Question %d: which file should the check read?"
+                           % number})
+        world.ask({"call": "finish", "session": sid, "outcome": "completed"})
+        world.ask({"call": "finish", "session": sid, "outcome": "completed"})
+        world.tick()
+    def snapshot():
+        rows = world.rows("SELECT payload FROM events WHERE "
+                          "entity_type='wake_reason' ORDER BY seq")
+        wakes = []
+        for one in rows:
+            try:
+                body_one = json.loads(one["payload"] or "{}")
+            except ValueError:
+                body_one = {}
+            # one wake is the record (`kind` turn_ended) and one is the prompt
+            # the wake asked for (no kind): only the record counts, once
+            if (str(body_one.get("kind")) == "turn_ended"
+                    and str(body_one.get("reason_id") or "")
+                    .startswith("question:")):
+                wakes.append(body_one["reason_id"])
+        pages = [one for one in world.page_rows()
+                 if "turn_question_limit" in str(one.get("body"))]
+        store = world.ledger()
+        try:
+            holds = reasons.held(store.connection(), row["lane"])
+        finally:
+            store.close()
+        return {"wakes": wakes, "pages": len(pages), "held": bool(holds),
+                "hold_state": [one.get("state") for one in holds]}
+
+    after_three = snapshot()
+    # a fourth, clean turn: no new wake, no second page (the hold is released by
+    # a turn that ends well, so `held` is read before it, not after)
+    world.ask({"call": "finish", "session": sid, "outcome": "completed"})
+    world.tick()
+    after_extra = snapshot()
+    turns = world.rows("SELECT payload FROM events WHERE "
+                       "entity_type='turn_check' ORDER BY seq")
+    effects = []
+    for one in turns:
+        try:
+            body_one = json.loads(one["payload"] or "{}")
+        except ValueError:
+            body_one = {}
+        effects.append((body_one.get("turn_id"),
+                        (body_one.get("effect") or {}).get("kind")))
+    state = world.ask({"call": "state"})
+    turn_wakes = []
+    for one in world.rows("SELECT payload FROM events WHERE "
+                          "entity_type='wake_reason' ORDER BY seq"):
+        text = str(one["payload"] or "").replace(" ", "")
+        if '"reason_id":"turn:' in text and '"kind":"turn_ended"' in text:
+            turn_wakes.append(one["payload"])
+    prompt_texts = []
+    for one in (state.get("sessions") or {}).values():
+        turns = list(one.get("turns") or ())
+        if isinstance(one.get("running"), dict):
+            turns.append(one["running"])
+        turns.extend(one.get("queued") or ())
+        for turn in turns:
+            for item in turn.get("items") or ():
+                text = str(item.get("text") or "")
+                if text:
+                    prompt_texts.append(text[:48])
+    # GOV-2's order is recorded as the wake's text; does the lane ever read it?
+    delivered = []
+    for one in (state.get("sessions") or {}).values():
+        turns = list(one.get("turns") or ())
+        if isinstance(one.get("running"), dict):
+            turns.append(one["running"])
+        for turn in turns:
+            for item in turn.get("items") or ():
+                text = str(item.get("text") or "")
+                if "Decide inside your order" in text:
+                    delivered.append(text[:40])
+    reading = {"start_rc": start["rc"], "sid": sid,
+               "turn_effects": effects,
+               "prompt_route_calls": (state.get("routes") or {}).get("prompt"),
+               "turn_wakes": turn_wakes,
+               "standing_answer_delivered": delivered,
+               "prompt_texts": prompt_texts,
+               "after_three": after_three, "after_extra": after_extra}
+    ok = (len([one for one in effects if one[1] == "resume"]) == 3
+          and len(after_three["wakes"]) == 2 and after_three["held"]
+          and after_three["pages"] == 1
+          and after_extra["wakes"] == after_three["wakes"]
+          and after_extra["pages"] == 1)
+    return {"ok": ok, "reading": reading,
+            "code": None if ok else "question_streak_not_held_once"}
 
 
 STATES = {"onboard": state_onboard, "settings-preflight": state_settings,
@@ -1043,7 +1183,8 @@ STATES = {"onboard": state_onboard, "settings-preflight": state_settings,
           "blocked-dispatch": state_blocked_dispatch,
           "kill-page": state_kill_page, "page-settle": state_page_settle,
           "kill-spool": state_kill_spool,
-          "closure-done": state_closure_done, "renderers": state_renderers,
+          "closure-done": state_closure_done,
+          "turn-question": state_turn_question, "renderers": state_renderers,
           "bar-repair": state_bar_repair}
 
 

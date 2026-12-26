@@ -32,6 +32,12 @@
       "state": "To Do",
       "title": "the ticket that stays open",
       "lane": "mission/blocker"
+    },
+    "asking": {
+      "key": "DEMO-15",
+      "state": "To Do",
+      "title": "the lane whose turns end on a question",
+      "lane": "mission/asking"
     }
   },
   "council": {
@@ -114,6 +120,12 @@
       "claim": "the record carries its A/B verdict and the Done ask reads it back"
     },
     {
+      "id": "turn-question",
+      "expect": "green",
+      "caller": "packages/arguspilot/gov/turns.py:70",
+      "claim": "two question turns are woken, the third is held and paged once"
+    },
+    {
       "id": "renderers",
       "expect": "green",
       "caller": "packages/arguspilot/ops.py:270",
@@ -126,9 +138,7 @@
       "claim": "no approval at the red head; exactly one at the repaired head"
     }
   ],
-  "owed_ids": [
-    "bar-code-host"
-  ],
+  "owed_ids": [],
   "kill_states": [
     {
       "id": "K1",
@@ -164,11 +174,5 @@
       "falsifies": "the plan gate's approval: a plan row, a current event and a council PASS are inserted with no publish attempt"
     }
   ],
-  "owed": [
-    {
-      "id": "bar-code-host",
-      "owes": "S5/WIRE-D",
-      "why": "the GitHub host's approvals_at reads reviews while approve posts a check, so approve_one's re-read answers approval_unread although lookup_by_key finds the approval"
-    }
-  ]
+  "owed": []
 }
