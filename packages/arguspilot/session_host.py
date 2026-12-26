@@ -116,6 +116,9 @@ class SessionRecord:
     metadata: dict = None
     last_turn_outcome: str = None
     busy: bool = None
+    #: The host's own last-change time for the session, epoch milliseconds: the
+    #: one progress counter a running turn moves (GOV-2's missed-progress fact).
+    updated_at: float = None
 
     @property
     def lease_id(self):
@@ -739,11 +742,14 @@ class SessionHost:
             raise _refuse("session", ifc.ADAPTER_REFUSED,
                           "the answer names another session")
         metadata = body.get("metadata")
+        updated = body.get("updated_at")
         return SessionRecord(
             session_id=got, title=body.get("title") or "",
             activity=body.get("activity") or "",
             metadata=metadata if isinstance(metadata, dict) else {},
-            last_turn_outcome=body.get("last_turn_outcome"))
+            last_turn_outcome=body.get("last_turn_outcome"),
+            updated_at=updated if isinstance(updated, (int, float))
+            and not isinstance(updated, bool) else None)
 
     def list_sessions(self, *, instance=None, has_prompt=None, archived=None,
                       page_size=100, all_pages=True, limit_pages=200):

@@ -159,11 +159,16 @@ def pause(reading, caps=None, floor=quota.DISK_FLOOR, at=None):
                              floor=floor, at=at)
 
 
-def release_idle(leases, read_activity, keep=()):
+def release_idle(leases, read_activity, keep=(), window_seconds=None, now=None):
     """Free the slot of an idle retained session; keep an unreadable one's.
 
     `keep` names the sessions this tick will wake: their slot is not freed (a
     wake reuses the session's own slot), and the release never races the wake.
+
+    N3: the K4 benefit of the doubt — an idle session whose turn is not shown
+    yet — lasts only while its slot is **younger than the meter's window**
+    (`window_seconds`, with `now`). After that an idle session with no turn is
+    idle, or a session the governor never prompted would hold a slot for ever.
     """
     released, kept, named = [], [], []
     keep = {str(one).casefold() for one in keep or ()}
@@ -191,6 +196,16 @@ def release_idle(leases, read_activity, keep=()):
                          "session_id": slot.session_id,
                          "why": view["state"] or "unknown"})
             continue
+        if view["state"] == "idle" and view.get("reports_end") \
+                and view.get("ended") is None and \
+                slot_is_young(slot, now, window_seconds):
+            # K4, while the window lasts: a session created or prompted whose
+            # turn the host does not show yet is running, so its slot is not
+            # idle's to give back
+            kept.append({"slot": slot.slot_id, "lane": slot.lane,
+                         "session_id": slot.session_id,
+                         "why": "its turn is not shown yet"})
+            continue
         if view["queued"]:
             kept.append({"slot": slot.slot_id, "lane": slot.lane,
                          "session_id": slot.session_id, "why": "queued"})
@@ -207,18 +222,42 @@ def release_idle(leases, read_activity, keep=()):
     return {"released": released, "kept": kept, "named": named}
 
 
+def slot_is_young(slot, now, window_seconds):
+    """Is this slot younger than the meter's window at `now`? (K4, N3)
+
+    The one place the window is applied to a slot's `taken_at`; the reading
+    (`tick.reading_now`) and the release (`release_idle`) both come through it.
+    A window that is absent or zero means "no window", and every slot is young.
+    """
+    if window_seconds is None or not window_seconds > 0:
+        return True                        # no window named: keep the old rule
+    taken = getattr(slot, "taken_at", None)
+    try:
+        import host_log
+        moment = host_log.parse_time(str(taken or ""))
+        current = host_log.parse_time(str(now or ""))
+    except Exception:                      # noqa: BLE001 - unreadable is not young
+        return False
+    if moment is None or current is None:
+        return False
+    return (current - moment).total_seconds() < float(window_seconds)
+
+
 def _activity(value):
     """The adapter's `Activity`, or a mapping, as one small dict; else None."""
     if isinstance(value, dict):
         state = value.get("activity", value.get("state"))
         return {"state": str(state or "").strip().lower(),
-                "queued": bool(value.get("queued"))}
+                "queued": bool(value.get("queued")),
+                "ended": value.get("last_turn_outcome")}
     state = getattr(value, "activity", None)
     if state is None:
         return None
     return {"state": str(state).strip().lower(),
             "queued": bool(getattr(value, "queued", ())
-                           or getattr(value, "turn", None))}
+                           or getattr(value, "turn", None)),
+            "ended": getattr(value, "last_turn_outcome", None),
+            "reports_end": hasattr(value, "last_turn_outcome")}
 
 
 def free_dead(meter):

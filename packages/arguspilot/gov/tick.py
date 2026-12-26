@@ -70,9 +70,12 @@ EXIT_REFUSED = 2
 KEEP_TRASH_DAYS = 14
 CONFIG_REQUIRED = ("db", "spool", "state", "custody", "gov", "manifest",
                    "authorized", "adapters")
-CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap", "bar",
-                   "instance_id", "host_pages", "installed", "roster",
-                   "profile", "seats", "lock")
+CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
+                   "bar", "instance_id", "host_pages", "installed", "roster",
+                   "seats", "lock", "fake_host", "fake_tracker",
+                   "heartbeat_ticket", "retry", "host_ttl_seconds",
+                   "backups", "backup_interval_seconds", "wal_ceiling_bytes",
+                   "wal_read_bound_seconds")
 ERROR_ALREADY_EXISTS = 183
 MARKER_KEYS = ("sid", "log", "trace")
 #: A marker that cannot be read is paged after this many ticks (Z1).
@@ -151,12 +154,19 @@ class TickReport:
     spool: dict = field(default_factory=dict)
     hold: dict = field(default_factory=dict)
     cap: dict = field(default_factory=dict)
+    backup: dict = field(default_factory=dict)
+    wal: dict = field(default_factory=dict)
     dispatch: dict = field(default_factory=dict)
     sweep: dict = field(default_factory=dict)
     sessions: list = field(default_factory=list)
     asks: dict = field(default_factory=dict)
     pages: list = field(default_factory=list)
+    incidents: dict = field(default_factory=dict)
     conditions: list = field(default_factory=list)
+    #: Every page's condition opened this tick: `clear_conditions` must keep it,
+    #: or the next tick re-opens it at the next occurrence and a live condition
+    #: pages again (K1). Filled by `dispatch.page_condition`.
+    conditions_seen: list = field(default_factory=list)
     drain: dict = field(default_factory=dict)
     moved_aside: list = field(default_factory=list)
     named: list = field(default_factory=list)
@@ -167,9 +177,10 @@ class TickReport:
     def as_dict(self):
         return {name: getattr(self, name) for name in
                 ("at", "tick", "adapters", "release", "schema", "env", "spool",
-                 "hold", "cap", "dispatch", "sweep", "sessions", "pages",
-                 "conditions", "drain", "moved_aside", "named", "heartbeat",
-                 "asks", "elapsed_ns", "refused")}
+                 "hold", "cap", "backup", "wal", "dispatch", "sweep",
+                 "sessions", "pages", "incidents", "conditions", "drain",
+                 "moved_aside", "named", "heartbeat", "asks", "elapsed_ns",
+                 "refused")}
 
 
 def _path(config, name, required):
@@ -207,12 +218,29 @@ class Governor:
         self.authorized = _path(config, "authorized", True)
         self.sessions_root = _path(config, "sessions", False)
         self.page_ticket = config.get("page_ticket")
+        # the beat has its own issue: putting it on the page issue would make
+        # every "one page per condition" reading of that channel wrong
+        self.heartbeat_ticket = config.get("heartbeat_ticket")
+        self.retry_config = config.get("retry") if isinstance(
+            config.get("retry"), dict) else {}
         self.targets = config.get("targets") or ()
         self.cap_config = config.get("cap")
         self.policy = config.get("policy")
         self.seat_table = config.get("seats")
         self.lock_path = config.get("lock")
         self.installed = bool(config.get("installed"))
+        # S7b-3: the hour's backup and the log's ceiling are the configuration's
+        # numbers, read once at start so a bad one refuses the governor here and
+        # not on a tick that has already written
+        import backups as backups_module
+        import wal as wal_module
+        try:
+            self.backup_interval = backups_module.interval_of(config)
+            self.backups_folder = backups_module.folder_of(config, self.db)
+            self.wal_ceiling = wal_module.ceiling_of(config)
+            self.read_bound = wal_module.read_bound_of(config)
+        except (backups_module.BackupTickRefused, wal_module.WalRefused) as exc:
+            raise GovRefused("config", exc.code, exc.detail) from None
         self._clock = clock.Clock(at)
         self._wait = wait
         self._ledger = None
@@ -221,6 +249,8 @@ class Governor:
         self._register = None
         self._writer = None
         self._gate = None
+        #: Conditions opened in the current tick (K1): never closed by that tick.
+        self._conditions_seen = []
         self._raw_tracker = None
         self._raw_code_host = None
         self.lock = lock or GovernorLock(self.state, kernel=kernel)
@@ -291,8 +321,14 @@ class Governor:
 
     def meter(self):
         if self._meter is None and self.cap_config is not None:
-            self._meter = cap_meter.CapMeter(self.db, self.leases(),
-                                             self.cap_config, clock=self.now)
+            body = dict(self.cap_config)
+            # N1: no settle override. The meter's 300 s window is the ruling's,
+            # and it is what keeps a start that has not claimed its RAM yet out
+            # of the next reading's room; the reading itself counts only the
+            # slots older than that window in the provider term.
+            body.setdefault("max_reading_age_seconds", 60)
+            self._meter = cap_meter.CapMeter(self.db, self.leases(), body,
+                                             clock=self.now)
         return self._meter
 
     def writer(self):
@@ -385,6 +421,7 @@ class Governor:
 
     def _tick(self, report):
         report.env = self._environment()
+        self._conditions_seen = []
         try:
             self._store()
         except state_schema.SchemaRefused as exc:
@@ -412,12 +449,22 @@ class Governor:
         report.hold = self._holds(report)
         seen.extend(report.hold.pop("_conditions", []))
         report.cap = self._cap()
+        report.incidents = self._incidents(report)
         report.dispatch = self._dispatch(comparison, report)
         seen.extend(report.dispatch.pop("_conditions", []))
         report.bar = self._bar(report)
         report.sweep = self._sweep()
         report.sessions = self._sessions(report)
         report.asks = self._asks(report)
+        # J3: everything that writes has written; then the backup, the log's
+        # ceiling, the record that names them, the board, and the two beats
+        report.backup = self._backup(report)
+        report.wal = self._wal(report)
+        if report.wal.get("entity"):
+            seen.append(report.wal["entity"])
+        # K1: the conditions these last stages opened are kept for this tick too
+        seen.extend(report.conditions_seen)
+        seen.extend(self._conditions_seen)
         report.tick = self._tick_number()
         closed = pages.clear_conditions(self._store(), self._store().connection(),
                                         set(seen), at=report.at)
@@ -503,7 +550,9 @@ class Governor:
             return {"state": "not_configured"}
         try:
             reading = reading_now(self.state, self.leases(),
-                                  self.host, self.page_policy)
+                                  self.host, self.page_policy,
+                                  settle_seconds=meter.config["settle_seconds"],
+                                  now=self.now())
             meter.record_reading(reading, at=self.now())
             tick = meter.tick(now=self.now())
         except ifc.InterfaceRefused as exc:
@@ -579,6 +628,97 @@ class Governor:
             return {"state": "refused", "code": exc.code}
         return {"state": "swept", "removed": list(removed or ())}
 
+    # -- S7b-3: the hour's backup and the log's ceiling ---------------------
+    def _backup(self, report):
+        """The hour's backup (S7b): taken when due, named when it cannot be.
+
+        M2: a refused folder is not only a line in the record. When the newest
+        good backup (or, with none, the store's first tick) is older than two
+        intervals, the tick pages once through the condition path; the next
+        backup taken stops calling the page and the condition closes.
+        """
+        import backups
+        import dispatch
+        try:
+            body = backups.hour(self._store(), self._store().connection(),
+                                self.backups_folder, self.backup_interval,
+                                at=report.at)
+        except Exception as exc:                  # noqa: BLE001 - one named fault
+            body = {"state": backups.REFUSED, "at": report.at,
+                    "code": getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
+                    "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
+        # N2: both kinds of refusal — the answer and the raised fault — go
+        # through the same overdue check
+        if body.get("state") == backups.REFUSED:
+            age = self._evidence_age(report.at)
+            body["evidence_age_seconds"] = age
+            if age is not None and self.backup_interval and \
+                    age > 2 * self.backup_interval:
+                body["page"] = dispatch.page_condition(
+                    self, report, "backup_stale",
+                    [("interval", self.backup_interval)],
+                    "No backup has been taken for %d s (two intervals are %d s) "
+                    "and this tick's backup was refused (%s). The condition "
+                    "closes with the next backup taken."
+                    % (age, 2 * self.backup_interval, body.get("code")),
+                    report.at)
+        return body
+
+    def _evidence_age(self, at):
+        """Seconds since the newest good backup, or the store's first tick."""
+        import backups
+        import host_log
+        conn = self._store().connection()
+        newest = backups.last(conn)
+        stamp = newest["at"] if newest is not None else None
+        if not stamp:
+            row = conn.execute(
+                "SELECT MIN(at) AS at FROM events WHERE entity_type='tick'"
+            ).fetchone()
+            stamp = row["at"] if row is not None else None
+        now = host_log.parse_time(clock.now(at))
+        then = host_log.parse_time(stamp or "")
+        if now is None or then is None:
+            return None
+        return int((now - then).total_seconds())
+
+    def _wal(self, report):
+        """The log against its ceiling (S7b): cut, held, or named and paged.
+
+        M2: an answer of `refused` pages through the condition path, once per
+        ceiling; a readable answer stops calling it and the condition closes.
+        M1: the ceiling is always a number — the configuration's, or the default
+        the record names.
+        """
+        import dispatch
+        import wal as wal_module
+        try:
+            body = wal_module.check(self._store(), self.wal_ceiling,
+                                    at=report.at,
+                                    holders=wal_module.open_readers())
+        except Exception as exc:                  # noqa: BLE001 - one named fault
+            body = {"state": wal_module.REFUSED, "bytes": None,
+                    "ceiling": self.wal_ceiling,
+                    "code": getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
+                    "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
+        body["ceiling_source"] = wal_module.ceiling_source(self.config)
+        body["read_bound_seconds"] = self.read_bound
+        if body.get("state") == wal_module.REFUSED:
+            body["page"] = dispatch.page_condition(
+                self, report, wal_module.UNREADABLE_CODE,
+                [("ceiling", self.wal_ceiling)],
+                wal_module.UNREADABLE_TEXT % (body.get("code"),), report.at)
+        if body.get("state") in (wal_module.HELD, wal_module.OVER):
+            # one condition for one ceiling: no size, no count, no path in the key
+            digest = pages.digest_of([("ceiling", body["ceiling"])])
+            body["entity"] = "%s:%s" % (wal_module.PAGE_CODE, digest[:16])
+            body["page"] = dispatch.page_condition(
+                self, report, wal_module.PAGE_CODE,
+                [("ceiling", body["ceiling"])],
+                wal_module.PAGE_TEXT + _holder_line(body.get("holders")),
+                report.at)
+        return body
+
     # -- the pages ---------------------------------------------------------
     def _page(self, code, digest, body, report, *, at=None):
         """One page for one condition; the ledger and the spill are looked at first."""
@@ -587,6 +727,10 @@ class Governor:
             return {"state": "not_configured", "code": code}
         opened = pages.open_condition(self._store(), self._store().connection(),
                                       code, digest, at=at)
+        # K1: a condition opened in this tick must not be closed by this tick's
+        # own clear, whatever report the caller passed (the seat's page uses its
+        # own). The list is reset at the start of every tick.
+        self._conditions_seen.append(opened["entity"])
         entry = {"code": code, "key": opened["key"],
                  "entity": opened["entity"], "occurrence": opened["occurrence"]}
         try:
@@ -662,12 +806,24 @@ class Governor:
                    "hold": {key: report.hold.get(key)
                             for key in ("evaluated", "released", "still_held")},
                    "cap": report.cap.get("state"),
+                   "backup": {key: report.backup.get(key) for key in
+                              ("state", "interval_seconds", "path", "code",
+                               "evidence_age_seconds")},
+                   "wal": {key: report.wal.get(key) for key in
+                           ("state", "bytes", "ceiling", "ceiling_source",
+                            "cut", "code")},
                    "dispatch": report.dispatch.get("state"),
                    "sweep": report.sweep.get("state"),
                    "sessions": len(report.sessions),
                    "pages": len(report.pages),
                    "bytecode": report.env,
                    "refused": report.refused or None,
+                   "held": [{key: one.get(key) for key in
+                             ("lane", "reason_id", "reason_kind", "why",
+                              "failure", "detail")}
+                            for one in (report.dispatch.get("no_start") or ())
+                            if isinstance(one, dict)
+                            and one.get("state") == "held"],
                    "named": len(report.named)}
         self._store().append(self._store().connection(), ifc.Event(
             event_id="tick:%d:record" % number, kind="state",
@@ -686,15 +842,134 @@ class Governor:
             commands.close()
 
     def _heartbeat(self, report):
+        """The end of a completed tick: the local beat, then the tracker's.
+
+        Written last in `_tick`, in the order the join fixed: the local file
+        first (this machine's reader), then the tracker's comment (the
+        off-machine rule's). Both are best effort: a file that cannot be
+        appended (held, full disk) or a tracker that refuses the comment is
+        named in the record and **never** fails or refuses a tick that
+        completed. A registered seam still answers first and writes neither.
+        """
         try:
-            import gov
+            import deadman
         except ImportError:
             return {"state": "not_installed"}
+        import gov
         call = gov.hook("heartbeat")
-        if call is None:
-            return {"state": "not_installed"}
-        body = call(report)
-        return body if isinstance(body, dict) else {"state": "emitted"}
+        if call is not None:
+            body = call(report)
+            body = body if isinstance(body, dict) else {"state": "emitted"}
+            body.setdefault("local", {"state": "seam"})
+            return body
+        local = self._local_heartbeat(report, deadman)
+        tracker = self._tracker_heartbeat(report, deadman)
+        if local.get("state") != "written":
+            report.named.append({"heartbeat": "local",
+                                 "why": local.get("why") or local.get("state")})
+        if tracker.get("state") not in ("written", "not_due", "not_configured"):
+            report.named.append({"heartbeat": "tracker",
+                                 "why": tracker.get("why") or tracker.get("state")})
+        return dict(tracker, local=local)
+
+    def _local_heartbeat(self, report, deadman):
+        """One line in `state/heartbeat.jsonl`; a refusal is named, never raised."""
+        try:
+            record = deadman.write_heartbeat(
+                self.state, pid=os.getpid(), stage="tick_complete",
+                tick=report.tick, at=report.at)
+            return {"state": "written", "at": record.get("ts"),
+                    "tick": record.get("tick"),
+                    "path": str(deadman.heartbeat_path(self.state))}
+        except Exception as exc:               # noqa: BLE001 - named, never raised
+            return {"state": "not_written", "why": "%s: %s"
+                    % (type(exc).__name__, str(exc)[:200])}
+
+    def _tracker_heartbeat(self, report, deadman):
+        """The beat on the tracker's heartbeat issue; never raises (S7b-2).
+
+        K5: the store remembers the last beat this governor wrote, so a tick
+        whose window has not passed does not read the issue's comments at all.
+        """
+        ticket = self.heartbeat_ticket
+        if not ticket:
+            return {"state": "not_configured", "why": "no heartbeat_ticket"}
+        epoch = clock.epoch(report.at)
+        if epoch is None:
+            return {"state": "not_written", "why": "the tick's own time"}
+        try:
+            last = self._last_beat_epoch()
+            answer = deadman.write_tracker_heartbeat(
+                self.tracker, ticket, epoch=epoch, at=report.at,
+                pid=os.getpid(), last_epoch=last)
+        except Exception as exc:               # noqa: BLE001 - named, never raised
+            return {"state": "not_written", "why": "%s: %s"
+                    % (type(exc).__name__, str(exc)[:200])}
+        if answer.get("state") == "written":
+            self._record_beat(answer.get("epoch"), at=report.at)
+        return answer
+
+    def _last_beat_epoch(self):
+        """The epoch of the last beat this store recorded, or None."""
+        try:
+            row = self._store().connection().execute(
+                "SELECT payload FROM events WHERE entity_type='heartbeat' "
+                "ORDER BY seq DESC LIMIT 1").fetchone()
+        except Exception:                      # noqa: BLE001 - no store, no memory
+            return None
+        if row is None:
+            return None
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            return None
+        value = body.get("epoch") if isinstance(body, dict) else None
+        return float(value) if isinstance(value, (int, float)) else None
+
+    def _record_beat(self, epoch, *, at=None):
+        """One event: the beat this store wrote (K5's memory, best effort)."""
+        try:
+            conn = self._store().connection()
+            self._store().append(conn, ifc.Event(
+                event_id="heartbeat:%.3f" % float(epoch), kind="state",
+                entity_type="heartbeat", entity_id="governor", at=clock.now(at),
+                payload={"epoch": float(epoch), "at": clock.now(at)}),
+                self._store().current_revision(conn, "heartbeat", "governor"))
+        except Exception:                      # noqa: BLE001 - a memory, not the beat
+            return None
+        return {"epoch": float(epoch)}
+
+    def _incidents(self, report):
+        """One page per open incident (STO-4; 4.10's third page type).
+
+        An incident holds until the owner closes it, so the condition is the
+        incident itself: its own id is the digests' subject, and the ledger's
+        page record is what makes a repeat tick, and a restarted governor, say
+        nothing more. A store that cannot be read is UNKNOWN and pages nothing —
+        the gate refuses the writes, which is where the block is enforced.
+        """
+        import dispatch
+        try:
+            import incidents_store
+            rows = incidents_store.open_incidents(self._store().connection())
+        except Exception as exc:               # noqa: BLE001 - unknown, never "none"
+            return {"state": "unknown", "why": "%s: %s"
+                    % (type(exc).__name__, str(exc)[:200])}
+        paged = []
+        for row in rows or ():
+            incident = row.get("id") if isinstance(row, dict) else None
+            if not incident:
+                continue
+            lane = row.get("lane") if isinstance(row, dict) else None
+            entry = dispatch.page_condition(
+                self, report, "open_incident",
+                [("incident", str(incident))] + ([("lane", lane)] if lane else []),
+                "A scan incident is open and only the owner closes it. Dispatch "
+                "to its lane stays refused until the close is recorded.",
+                report.at)
+            paged.append({"incident": incident,
+                          "state": (entry or {}).get("state")})
+        return {"state": "read", "open": len(rows or ()), "paged": paged}
 
     def _recover(self, report, code):
         """After a fault: page where a page is possible, record where it can be."""
@@ -973,44 +1248,127 @@ class Governor:
             sleep(TICK_SECONDS)
 
 
-def reading_now(state_root, leases=None, host=None, policy=None):
+def reading_now(state_root, leases=None, host=None, policy=None,
+                settle_seconds=None, now=None):
     """The cap reading the tick takes itself: disk, RAM, the classes, the host.
 
     What the host can answer is measured: a session whose activity is `busy` is
-    one request in flight. What nothing can answer is named as unmeasured in
-    `provider_source` — the token count is not readable from here (GOV-5's
-    preflight owns it), so it is counted as zero **and said so**, rather than
-    stopping every dispatch on a term no lane can feed yet.
+    one request in flight. N1: only a busy session whose slot is **older than
+    the meter's settle window** (`settle_seconds`, the meter's own number) is
+    counted in `provider_in_flight`; a younger one is already counted by the
+    meter's `used`, and counting it here too would take its place away twice.
+    The younger ones are named in `provider_source`. What nothing can answer is
+    named as unmeasured there — the token count is not readable from here
+    (GOV-5's preflight owns it), so it is counted as zero **and said so**,
+    rather than stopping every dispatch on a term no lane can feed yet.
     """
     usage = shutil.disk_usage(state_root)
-    busy, seen = 0, 0
+    busy, seen, unreadable, young = 0, 0, 0, 0
+    stamp = clock.now(now)
     rows = []
     if leases is not None:
         try:
             rows = leases.held_slots()
         except Exception:                  # noqa: BLE001 - unreadable holds
             rows = []
-    if host is not None and hasattr(host, "activity"):
+    if host is not None:
         for slot in rows:
             seen += 1
-            try:
-                activity = host.activity(slot.session_id)
-            except Exception:              # noqa: BLE001 - unreadable is not busy
-                continue
-            state = getattr(activity, "activity", None)
-            if state is None and isinstance(activity, dict):
-                state = activity.get("state")
-            if str(state or "").lower() not in ("idle", ""):
+            view = _activity_of(host, slot.session_id)
+            if view is None:
+                # K3: an unreadable slot is BUSY (it may be running), and the
+                # source says how many of the slots could not be read
                 busy += 1
+                unreadable += 1
+                continue
+            state = str(view.get("state") or "").strip().lower()
+            running = state not in ("idle", "completed", "interrupted", "")
+            if state == "idle" and view.get("ended") is None:
+                # K4: its turn is not shown yet; N3: that lasts only while the
+                # slot is younger than the window — past it, an idle session
+                # with no turn is idle (a session never prompted is not busy)
+                if settle_seconds and \
+                        not _slot_is_young(slot, stamp, settle_seconds):
+                    continue
+                running = True
+            if not running:
+                continue
+            if settle_seconds and settle_seconds > 0 and \
+                    _slot_is_young(slot, stamp, settle_seconds):
+                young += 1
+                continue
+            busy += 1
+    source = "tick: %d busy of %d slots; tokens unmeasured (counted 0, " \
+             "GOV-5 owns them)" % (busy, seen)
+    if unreadable:
+        source += "; %d slot(s) unreadable, counted busy (K3)" % unreadable
+    if young:
+        source += "; %d young slot(s) counted by the meter" % young
     row = {"free_bytes": int(usage.free), "ram_bytes": _free_ram(),
            "wt_bytes": _folder_bytes(_root("wt")),
            "cache_bytes": _folder_bytes(_root("cache")),
            "session_bytes": _folder_bytes(_root("sessions")),
            "provider_in_flight": busy, "provider_input_tokens": 0,
            "provider_credit": None,
-           "provider_source": "tick: %d busy of %d slots; tokens unmeasured "
-                              "(counted 0, GOV-5 owns them)" % (busy, seen)}
+           "provider_source": source}
     return row
+
+
+def _slot_is_young(slot, now, window_seconds):
+    """Is this held slot newer than the meter's settle window at `now`?
+
+    The rule lives in `caps.slot_is_young`; this is the reading's door to it.
+    """
+    import caps
+    return caps.slot_is_young(slot, now, window_seconds)
+
+
+def _activity_of(host, session_id):
+    """One session's activity and whether a turn of it ended, through the adapter.
+
+    `SessionHost` answers both in its `session()` record (the activity word and
+    `last_turn_outcome`); an adapter with a bare `activity()` call answers the
+    word alone. A call that raises is None — unreadable, which is BUSY (K3), not
+    idle: the slot may be running.
+    """
+    try:
+        if hasattr(host, "activity"):
+            activity = host.activity(session_id)
+            state = getattr(activity, "activity", None)
+            if state is None and isinstance(activity, dict):
+                state = activity.get("state")
+            return {"state": state, "ended": "unknown"}
+        if hasattr(host, "session"):
+            record = host.session(session_id)
+            state = getattr(record, "activity", None)
+            ended = getattr(record, "last_turn_outcome", None)
+            if state:
+                return {"state": state, "ended": ended}
+            busy = getattr(record, "busy", None)
+            if busy is False:
+                return {"state": "idle", "ended": ended}
+            return {"state": "busy", "ended": ended}
+    except Exception:                  # noqa: BLE001 - an unreadable slot is busy
+        return None
+    return None
+
+
+def _holder_line(holders):
+    """Who holds the log, where this process can say: a pid, or that nobody can.
+
+    M4: the seconds are how long the reader has been open, not the bound it was
+    given.
+    """
+    names = [one for one in (holders or ()) if one.get("pid")]
+    if not names:
+        return (" The holder is outside this process: Windows names no process "
+                "holding a file, so it cannot be named here.")
+    now = time.time()
+    return " The holder is " + ", ".join(
+        "pid %s (%s, open %.1fs)" % (
+            one["pid"], one.get("what") or "a read",
+            max(0.0, now - float(one.get("opened_at") or now)))
+        for one in names) + "."
 
 
 def _root(name):

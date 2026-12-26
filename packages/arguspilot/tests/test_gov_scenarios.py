@@ -43,6 +43,28 @@ def a_world():
     return machine.World()
 
 
+class BrokenWorld(machine.World):
+    """A test double that cannot start a lane: every seat preflight refuses.
+
+    No invariant can fire when nothing starts, so this is the case a random run
+    must not call a pass: the ticks are drawn, and the counts say nothing
+    started, nothing was prompted, no ask was made (S7b-1's guard).
+    """
+
+    def _install_seats(self, governor):
+        import gov
+        gov.register("seats",
+                     lambda target, *, models=None, lock=None, observed=None: {
+                         "ok": False, "state": "refused", "model": None,
+                         "reason": "the broken double",
+                         "detail": "no lane starts under it"})
+        return None
+
+
+def a_broken_world():
+    return BrokenWorld()
+
+
 class Machine(unittest.TestCase):
     """The machine's invariants over random sequences, and its own cost."""
 
@@ -53,6 +75,20 @@ class Machine(unittest.TestCase):
             self.fail("sequence %(sequences)d of seed %(seed)d fails: "
                       "%(invariant)s (%(detail)s); shortest: %(shortest)r"
                       % summary)
+        self.assertGreater(summary["counts"]["lanes_started"], 0, summary)
+        self.assertGreater(summary["counts"]["prompts_landed"], 0, summary)
+
+    def test_a_double_that_starts_nothing_is_not_a_pass(self):
+        """The red case for the guard: no lane started, so the run must fail."""
+        summary = machine.run(12, SEED, LENGTH,
+                              world_factory=a_broken_world, quiet=True)
+        self.assertTrue(summary["failing"],
+                        "a run where no lane could start passed: %r"
+                        % (summary.get("counts"),))
+        self.assertGreater(summary["drawn"].get("tick", 0), 0, summary)
+        self.assertIn("lanes_started", summary.get("missing", []), summary)
+        self.assertIn("lanes_started", summary.get("invariant", ""), summary)
+        self.assertEqual(summary["counts"]["lanes_started"], 0, summary)
 
     def test_an_honest_sequence_ends_with_the_lane_closed_and_asked(self):
         """The end a good run reaches: closed by the pair, one Done ask."""

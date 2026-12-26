@@ -15,7 +15,7 @@ Stdlib only, Python 3.10.
 """
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
@@ -54,6 +54,29 @@ def now(at=None):
         raise ClockRefused(ifc.REQUEST_INVALID,
                            "the time %r cannot be read (write %s)" % (at, UTC))
     return parsed.astimezone(timezone.utc).strftime(UTC)
+
+
+def after(stamp, seconds):
+    """`stamp` plus `seconds` in the one stored form — a due time on a row.
+
+    A retry's wait is written into the ledger as this value, so the governor
+    that waits is never the only one that knows how long it waits.
+    """
+    base = datetime.strptime(now(stamp), UTC).replace(tzinfo=timezone.utc)
+    return (base + timedelta(seconds=float(seconds or 0))).strftime(UTC)
+
+
+def epoch(stamp):
+    """A stored time as seconds since the epoch, or None when it cannot be read.
+
+    The one place a stored stamp becomes a number again: a comparison between a
+    host's millisecond timestamp and the governor's own time goes through it.
+    """
+    try:
+        base = datetime.strptime(now(stamp), UTC).replace(tzinfo=timezone.utc)
+    except ClockRefused:
+        return None
+    return base.timestamp()
 
 
 def plain(at=None):

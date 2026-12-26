@@ -103,19 +103,23 @@ def digest_of(parts):
     return hashlib.sha256(material.encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def key_for(code, digest):
-    """The page’s key: the kind and the condition’s own digest (W7).
+def key_for(code, digest, occurrence=1):
+    """The page’s key: the kind, the condition’s digest, and its occurrence (W7, K1).
 
     The key is the **condition** — the kind plus its stable subject and cause —
-    and nothing else: no hour, no count, no path, no error text. A condition
-    that clears and comes back is the same condition, so it is the same page; a
-    condition whose subject moved (another revision, another lane) is another
-    digest and a new page. The occurrence stays a count in the record, never in
-    the key.
+    and the occurrence it stands at. The first occurrence keeps the old key; a
+    condition that closes and comes back is another occurrence, so it carries
+    its number and is a new page (K1: the tracker's own look-up would otherwise
+    answer with the first page for ever). A condition whose subject moved
+    (another revision, another lane) is another digest and a new page. No hour,
+    no count of ticks, no path and no error text is in the key.
     """
     _text(code, "key_for", "code")
     _text(digest, "key_for", "digest")
-    return "%s%s:%s" % (KEY_PREFIX, code, digest[:16])
+    base = "%s%s:%s" % (KEY_PREFIX, code, digest[:16])
+    if occurrence in (None, 1, "1"):
+        return base
+    return "%s:%s" % (base, occurrence)
 
 
 # -- the condition, as the ledger records it -------------------------------
@@ -151,7 +155,7 @@ def open_condition(store, conn, code, digest, *, at=None):
                 "key": last.get("key") or key_for(code, digest),
                 "new": False, "opened": False}
     occurrence = len(opens) + 1
-    key = key_for(code, digest)
+    key = key_for(code, digest, occurrence)
     stamp = clock.now(at)
     _record_event(store, conn, ifc.Event(
         event_id="condition:%s:%d:open" % (entity, occurrence), kind="state",
