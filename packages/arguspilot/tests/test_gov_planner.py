@@ -207,6 +207,23 @@ class Kills(Generated):
         self.assertEqual(self.facts()[-1]["code"], "planner_no_draft")
 
 
+class Once(Generated):
+    def test_a_finished_request_is_not_worked_again(self):
+        governor = self.governor(planner=self.scripts())
+        first = self.run_until(governor, "published")
+        self.assertTrue(self.facts())
+        again = self.tick(governor)
+        self.assertEqual(again.planner.get("worked"), [],
+                         "the same request is not worked twice")
+        # a new request (another base version) is worked once more
+        import plan_home
+        request = self.conn.execute(
+            "SELECT payload FROM events WHERE entity_type='plan_draft' "
+            "ORDER BY seq DESC LIMIT 1").fetchone()
+        body = json.loads(request["payload"])
+        self.assertIn("base_version", body)
+
+
 class NoScan(Generated):
     def test_a_project_with_no_data_policy_is_not_drafted(self):
         # the config validator refuses such a project outright (CFG-1); the

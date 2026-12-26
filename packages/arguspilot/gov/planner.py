@@ -180,7 +180,16 @@ def _page(governor, ticket, digest, code, detail, at=None):
 def _fact(governor, ticket, state, at=None, **extra):
     store = governor.store()
     conn = store.connection()
-    body = dict({"ticket_key": ticket, "state": state}, **extra)
+    row = conn.execute(
+        "SELECT id, payload FROM events WHERE entity_type=? AND entity_id=? "
+        "ORDER BY seq DESC LIMIT 1", (REQUEST_ENTITY, ticket)).fetchone()
+    request_id = row["id"] if row is not None else ""
+    try:
+        base = json.loads(row["payload"] or "{}").get("base_version", "")             if row is not None else ""
+    except ValueError:
+        base = ""
+    body = dict({"ticket_key": ticket, "state": state,
+                 "request_id": request_id, "base_version": base}, **extra)
     with store.unit(conn):
         revision = store.current_revision(conn, FACT_ENTITY, ticket)
         store.append(conn, ifc.Event(
@@ -202,16 +211,22 @@ def _finished(conn, ticket):
 
 
 def requests(conn):
-    """The newest draft request per ticket, as the ledger holds it."""
+    """The newest draft request per ticket, with the event that made it.
+
+    The event id and the base version are the request's own identity: a finished
+    request is not worked again unless one of them moved (a new request, or one
+    over a home that changed since).
+    """
     out = {}
     for row in conn.execute(
-            "SELECT entity_id, payload, at FROM events WHERE entity_type=? "
+            "SELECT id, entity_id, payload, at FROM events WHERE entity_type=? "
             "ORDER BY seq", (REQUEST_ENTITY,)):
         try:
             body = json.loads(row["payload"] or "{}")
         except ValueError:
             body = {}
-        out[row["entity_id"]] = body
+        out[row["entity_id"]] = {"id": row["id"], "at": row["at"],
+                                  "payload": body}
     return out
 
 
@@ -241,11 +256,17 @@ def run(governor, report, at=None):
         return {"state": "not_configured", "worked": worked}
     by_key = {one.key: one for one in governor.targets() or ()} \
         if callable(getattr(governor, "targets", None)) else {}
-    for ticket, request in sorted(requests(conn).items()):
+    for ticket, entry in sorted(requests(conn).items()):
+        request = entry["payload"]
         done = _finished(conn, ticket)
         if done is not None and done.get("state") in ("published", "paged",
                                                       "refused", "held"):
-            continue
+            if (done.get("request_id") == entry["id"]
+                    and done.get("base_version")
+                    == (request.get("base_version") or "")):
+                continue          # the same request: done is done
+            # the request changed: worked once more, from the start
+            os.unlink(marker(governor.config, ticket))                 if marker(governor.config, ticket).is_file() else None
         target = by_key.get(ticket) or _find(governor, ticket)
         if target is None:
             worked.append({"ticket": ticket, "state": "no_target"})
