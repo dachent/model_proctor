@@ -39,28 +39,31 @@
             "row": "row 3",
             "words": "`done_ask.py:468-472` `_closing_verdict` refuses an empty `record.verdict_id` with \"names no verdict\", so deleting it lets the hand-made no-verdict record close and write the tracker (`test_done_ask.py::Verdict::test_a_done_without_a_verdict_or_a_waiver_is_refused` red); `closure_record.py:475-486` ",
             "test_hash": [
-              "cb2a06796d87d10f9c89455e84d7fc98c01d32d97ea57e4cba88f6454ebe5543",
-              "a76b4fab0b4305ececb5132241d4e9ce9e5837231a524f6a28b3ef69f9882437"
+              "a1527c83b18979f360d49c246b6a9a137eed5aaaa926dc58c99f9d17524a01dd",
+              "0733a233badb6487e76931d089f2a10d628d127aabf156c232f611a2e7b1ed17"
             ]
-          }
+          },
+          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "R14 (sprint A/B): a stale A, a changed test file with no declaration, and a re-run after a FAIL give no PASS",
-          "remaining": "S11-inc",
-          "note": "two halves are shown (a stale A; an undeclared change); \"a re-run after a FAIL\" is the same-tree flip, CTL-5's node, and is not cited here"
+          "note": "S3-O6: the re-run after a FAIL is the same-tree flip (same_tree_flip)",
+          "test": [
+            "core/tests/test_ab_acceptance.py::Attempts.test_green_beside_red_on_one_head_is_a_flip"
+          ]
         },
         {
           "text": "R17: for sprint 1 the pinned-check summary and the host's run list stand beside the script's verdict",
           "test": [
             "core/tests/test_sprint_ab.py::Survivors.test_the_pinned_summary_must_name_the_attempt_the_host_has"
           ],
-          "note": "a pinned summary of another attempt is not believed (pinned_summary_foreign)",
+          "note": "a pinned summary of another attempt is not believed (pinned_summary_foreign); re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-s3a.md",
             "row": "reading AB-1#3",
             "words": "**AGREE with a limit.** `test_sprint_ab.py::Survivors::test_the_pinned_summary_must_name_the_attempt_the_host_has` sets the evidence's pinned summary to attempt 2 while the host's run is attempt 1, and the verdict is `NOT_MEASURED` with `pinned_summary_foreign` (`core/sprint_ab.py:714` — the product's own code, not a test stub). Red without the rule: let a foreign attempt's summary be believed and the verdict becomes a pass. **The limit:** the node shows the *pairing* is enforced (a summary of another attempt is foreign); the clause's positive half — the two standing *beside* the script's verdict — is the evidence document's shape, not separately asserted here.",
             "test_hash": [
-              "cf4f5f047386fedfa1fbed4a31b28e51c858764f5dce487598fd2723cbb88fb9"
+              "bce0d11c69a984581fb07ac1e77b914e536c11b20330345a7749b9b008f9f119"
             ]
           }
         },
@@ -70,7 +73,16 @@
           "test": [
             "core/tests/test_sprint_ab.py::PlantedCheck.test_one_of_two_paths_found_and_the_second_missed_is_not_measured",
             "core/tests/test_sprint_ab.py::PlantedCheck.test_a_second_declaration_that_hides_its_plant_is_not_measured"
-          ]
+          ],
+          "checked_by": {
+            "review": "second-s3c.md",
+            "row": "reading AB-1#4",
+            "words": "**AGREE with a limit.** `core/tests/test_sprint_ab.py::PlantedCheck::test_one_of_two_paths_found_and_the_second_missed_is_not_measured` hands `ab_files.plant` a comparison that walks only A's declared paths, so `replay/r2.json` is blind: `found` false, `untried == [\"replay/r2.json\"]` and the found path stays tried. `::test_a_second_declaration_that_hides_its_plant_is_not_measured` repeats it with the real comparison and a second declaration whose digest hides the plant, and the path is still untried. **The limit:** the node stops at the plant's answer. The clause's verdict word is the caller's (`core/sprint_ab.py:979-982`: `planted_checked` false → `_stop(result, NOT_MEASURED, \"planted_not_tried\", …)`), and no test asserts `planted_not_tried` — `git grep` finds it in the product only.",
+            "test_hash": [
+              "bce0d11c69a984581fb07ac1e77b914e536c11b20330345a7749b9b008f9f119",
+              "bce0d11c69a984581fb07ac1e77b914e536c11b20330345a7749b9b008f9f119"
+            ]
+          }
         },
         {
           "text": "no declared output change and B equal to A gives NO OUTPUT CHANGE",
@@ -134,7 +146,15 @@
           "test": [
             "packages/arguspilot/tests/test_ab_spec.py::LastRuns.test_last_runs_never_ended_well_is_named_before_the_sprint"
           ],
-          "note": "LastRuns names a project whose last runs never ended well before the sprint"
+          "note": "LastRuns names a project whose last runs never ended well before the sprint",
+          "checked_by": {
+            "review": "second-s3c.md",
+            "row": "reading AB-1#9",
+            "words": "**AGREE.** `packages/arguspilot/tests/test_ab_spec.py::LastRuns::test_last_runs_never_ended_well_is_named_before_the_sprint` drives the shipped `ab_spec.py --pre-sprint` CLI: one good report exits 0 and reports the project; a good report beside an `incomplete` one exits 1 with `ab_last_runs_bad` and `named == [\"orchard\"]`; `ab_spec.pre_sprint` gives the same for the incomplete and failed shapes. Red without the rule: the incomplete run is not named and the CLI exits 0.",
+            "test_hash": [
+              "10126a7d0ca13682605aa7699bbe683df0e72e297c72045b59cb2e6e7a410198"
+            ]
+          }
         },
         {
           "text": "Done without verdict or waiver refused",
@@ -147,10 +167,11 @@
             "row": "row 3",
             "words": "`done_ask.py:468-472` `_closing_verdict` refuses an empty `record.verdict_id` with \"names no verdict\", so deleting it lets the hand-made no-verdict record close and write the tracker (`test_done_ask.py::Verdict::test_a_done_without_a_verdict_or_a_waiver_is_refused` red); `closure_record.py:475-486` ",
             "test_hash": [
-              "cb2a06796d87d10f9c89455e84d7fc98c01d32d97ea57e4cba88f6454ebe5543",
-              "a76b4fab0b4305ececb5132241d4e9ce9e5837231a524f6a28b3ef69f9882437"
+              "a1527c83b18979f360d49c246b6a9a137eed5aaaa926dc58c99f9d17524a01dd",
+              "0733a233badb6487e76931d089f2a10d628d127aabf156c232f611a2e7b1ed17"
             ]
-          }
+          },
+          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "dirty run non-comparable",
@@ -182,8 +203,15 @@
         },
         {
           "text": "stand beside the script's verdict",
-          "remaining": "S2",
-          "note": "the reader's limit on row 3: the pairing is enforced (a summary of another attempt is foreign); the positive \"stand beside\" is the evidence document's shape, not asserted by a node"
+          "note": "S3-O6: the brief carries the trusted part, the pinned check's own summary, what the verdict takes on trust, and the script's verdict",
+          "test": [
+            "core/tests/test_sprint_ab.py::Brief.test_the_brief_carries_the_trusted_verdict_beside_the_scripts"
+          ]
+        },
+        {
+          "text": "gives NOT_MEASURED",
+          "remaining": "S11-inc",
+          "note": "the reader's limit on AB-1#4: the node stops at the plant's answer; the verdict word is the caller's (sprint_ab.py:979-982, planted_not_tried) and no test asserts it"
         }
       ]
     },
@@ -207,10 +235,11 @@
             "row": "row 4",
             "words": "`done_ask`'s close requires a grant whose scope is `grant_scope(ticket, record_hash)`: `world(grant=False)` gives `GRANT_MISSING`, no tracker write and state INTEGRATE, so removing the grant check closes; one grant lets TICKET close and the SECOND close is `GRANT_MISSING` without consuming it; `gran",
             "test_hash": [
-              "cb2a06796d87d10f9c89455e84d7fc98c01d32d97ea57e4cba88f6454ebe5543",
+              "a1527c83b18979f360d49c246b6a9a137eed5aaaa926dc58c99f9d17524a01dd",
               "b8e946c34ac96cdafed7b2f18f8a3cc668f6d65405e4b0c0620427cb2a304217"
             ]
-          }
+          },
+          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "R9 (was existence-only): a scoped, unexpired exception grant lets exactly the named merge through the hard hook, and the same grant does not pass a second merge",
@@ -223,10 +252,11 @@
             "row": "row 4",
             "words": "`done_ask`'s close requires a grant whose scope is `grant_scope(ticket, record_hash)`: `world(grant=False)` gives `GRANT_MISSING`, no tracker write and state INTEGRATE, so removing the grant check closes; one grant lets TICKET close and the SECOND close is `GRANT_MISSING` without consuming it; `gran",
             "test_hash": [
-              "cb2a06796d87d10f9c89455e84d7fc98c01d32d97ea57e4cba88f6454ebe5543",
+              "a1527c83b18979f360d49c246b6a9a137eed5aaaa926dc58c99f9d17524a01dd",
               "b8e946c34ac96cdafed7b2f18f8a3cc668f6d65405e4b0c0620427cb2a304217"
             ]
-          }
+          },
+          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "hold without release predicate refused",
@@ -267,13 +297,13 @@
           "test": [
             "core/tests/test_resume.py::Hold.test_lead_owned_work_is_dispatched_during_a_hold"
           ],
-          "note": "the held lane gets no action, the lead-owned lane's action is dispatched",
+          "note": "the held lane gets no action, the lead-owned lane's action is dispatched; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-s3a.md",
             "row": "reading AUT-1#4",
             "words": "**AGREE.** `test_resume.py::Hold::test_lead_owned_work_is_dispatched_during_a_hold` places a hold on `s1/a` for one ticket with an `at_green` predicate and writes two `next` requests through `state_commands.take()` — the tick's own spool reader: the held ticket's action is None with `gated_by_hold` in its named reason, the other ticket's action is dispensed with `gated` false, and the hold is still held. Red without the rule: drop the hold read in `take` and the held ticket's action is dispensed; drop the `gated` marking and the second assertion fails.",
             "test_hash": [
-              "19023a71b3ecfc72fb0017c9f3aca49729efd57b54aefd4514958a7758482109"
+              "46bc64824450781b39641760bd0aa1a9e8d76741912b3a6ecb41ba9bc41d9f66"
             ]
           }
         }
@@ -554,10 +584,11 @@
             "row": "row 18",
             "words": "`test_definitional.py::Measurement` — a caller-supplied row is stored and `decide_definitional` refuses \"caller supplied\"; a constant script and a name-keyed script are `MEASUREMENT_NOT_DISCRIMINATING` with \"all gave\"/\"cannot be told apart\" and store no row (the count is asserted 0); `Condition.test",
             "test_hash": [
-              "fac70f06dced14f4f643e0f0ff85c3af84c655dfa8ce50be908cb336e0547f21",
-              "fac70f06dced14f4f643e0f0ff85c3af84c655dfa8ce50be908cb336e0547f21"
+              "b6f4e88b7296e2b9cf59a7ccfd5bc75706e18036cc105cbbbd544c859a4c6bd4",
+              "b6f4e88b7296e2b9cf59a7ccfd5bc75706e18036cc105cbbbd544c859a4c6bd4"
             ]
-          }
+          },
+          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "self-comparing measurement refused",
@@ -584,9 +615,10 @@
             "row": "row 18",
             "words": "`test_definitional.py::Measurement` — a caller-supplied row is stored and `decide_definitional` refuses \"caller supplied\"; a constant script and a name-keyed script are `MEASUREMENT_NOT_DISCRIMINATING` with \"all gave\"/\"cannot be told apart\" and store no row (the count is asserted 0); `Condition.test",
             "test_hash": [
-              "fac70f06dced14f4f643e0f0ff85c3af84c655dfa8ce50be908cb336e0547f21"
+              "b6f4e88b7296e2b9cf59a7ccfd5bc75706e18036cc105cbbbd544c859a4c6bd4"
             ]
-          }
+          },
+          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "owner rule offered as an option refused",
@@ -613,10 +645,10 @@
             "row": "row 18",
             "words": "`test_definitional.py::Measurement` — a caller-supplied row is stored and `decide_definitional` refuses \"caller supplied\"; a constant script and a name-keyed script are `MEASUREMENT_NOT_DISCRIMINATING` with \"all gave\"/\"cannot be told apart\" and store no row (the count is asserted 0); `Condition.test",
             "test_hash": [
-              "a76b4fab0b4305ececb5132241d4e9ce9e5837231a524f6a28b3ef69f9882437"
+              "0733a233badb6487e76931d089f2a10d628d127aabf156c232f611a2e7b1ed17"
             ]
           },
-          "note": "the verbatim rule carried as the acceptance text"
+          "note": "the verbatim rule carried as the acceptance text; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "proxy close against the verbatim rule refused",
@@ -629,11 +661,11 @@
             "row": "row 5",
             "words": "`closure_record.issue` calls `verbatim_rule` (owner/verbatim check) and `acceptance_text(body, rule)`, binds a receipt to `VERBATIM_ITEM`, and hashes the notice's words appended (`\"- \" + GREEN + \"\\n\" + RULE`): the proxy-receipt case is `ITEM_UNBOUND` naming the owner's rule with nothing written, and",
             "test_hash": [
-              "a76b4fab0b4305ececb5132241d4e9ce9e5837231a524f6a28b3ef69f9882437",
-              "a76b4fab0b4305ececb5132241d4e9ce9e5837231a524f6a28b3ef69f9882437"
+              "0733a233badb6487e76931d089f2a10d628d127aabf156c232f611a2e7b1ed17",
+              "0733a233badb6487e76931d089f2a10d628d127aabf156c232f611a2e7b1ed17"
             ]
           },
-          "note": "the proxy receipt and the hash, through the record's scene"
+          "note": "the proxy receipt and the hash, through the record's scene; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         }
       ]
     },
@@ -715,10 +747,10 @@
             "row": "row 33",
             "words": "`packages/arguspilot/tests/mission_runner.py:404-409` now puts `reading[\"control_version\"] == state_schema.CONTROL_VERSION` into `ok` of the mission's onboard state, beside `rc == 0`, `init`, `db` and the config hash, and names `onboard_refused` otherwise; the reading is taken from the store the shi",
             "test_hash": [
-              "1df7e7ffb68ba4dc214cbfe1fdc7339519888ca86c737bb9ca061c55cfd9edb1"
+              "354592198627171652e2c791c5730836f09f603ea0eb248d1613bdec080e5482"
             ]
           },
-          "note": "the mission's onboard state now compares control_version; the reader's limit: this is the harness's own assertion, not the governor refusing a wrong version"
+          "note": "the mission's onboard state now compares control_version; the reader's limit: this is the harness's own assertion, not the governor refusing a wrong version; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         }
       ]
     },
@@ -737,7 +769,17 @@
             "packages/arguspilot/tests/test_gov_settings_gate.py::Reading.test_a_setting_whose_outcome_is_not_shown_is_unknown_and_refuses",
             "packages/arguspilot/tests/test_gov_settings_gate.py::Reading.test_a_drifted_done_set_refuses_the_dispatch"
           ],
-          "note": "the preflight and the dispatch run together at the tick: absent, unknown and drifted all refuse the start"
+          "note": "the preflight and the dispatch run together at the tick: absent, unknown and drifted all refuse the start",
+          "checked_by": {
+            "review": "second-s3c.md",
+            "row": "reading CFG-2#0",
+            "words": "**AGREE.** Three states of the same mandatory setting, each through the governor's tick (`packages/arguspilot/tests/test_gov_settings_gate.py::Reading`): `done_statuses` **absent** (`test_an_absent_setting_refuses_the_dispatch`), **readable with its outcome not shown** (`test_a_setting_whose_outcome_is_not_shown_is_unknown_and_refuses`), and **drifted** — the platform's done words are not the config's (`test_a_drifted_done_set_refuses_the_dispatch`). Each leaves `dispatch[\"started\"] == []`, the settings state `refused`, the setting named in the dispatch's own refused row and in the settings reason; the twin (`Twin::test_a_readable_project_starts_the_lane`) starts `t-1` with settings `ok`. The gate is the tick's own (`dispatch` asks `wiring.settings_verdict` → the preflight), which is the \"run together\" the clause states. Red without the gate: the lane starts under a refused reading.",
+            "test_hash": [
+              "91d27f3416ad8333e3a8a3c36baaf5cfc906507bdf2f18b0a8ab3b6ba0488eb5",
+              "91d27f3416ad8333e3a8a3c36baaf5cfc906507bdf2f18b0a8ab3b6ba0488eb5",
+              "91d27f3416ad8333e3a8a3c36baaf5cfc906507bdf2f18b0a8ab3b6ba0488eb5"
+            ]
+          }
         },
         {
           "text": "the governor's verdict is shown necessary against the approval rule as the repo has it, no count assumed (S5)",
@@ -766,10 +808,11 @@
             "row": "row 10",
             "words": "`test_gov_settings_gate.py` is tick-driven: `Reading::test_an_unreadable_mandatory_setting_refuses_the_dispatch` makes `read_settings(\"main\")` refuse and asserts `started == []`, `settings.state == \"refused\"` with the ref and the setting named, and the target's refusal carrying that code; `::test_a_",
             "test_hash": [
-              "4fb01923c21342853aa95324443ec1712bacb6d3eb9cc205214f1ce534f80c2e",
-              "4fb01923c21342853aa95324443ec1712bacb6d3eb9cc205214f1ce534f80c2e"
+              "91d27f3416ad8333e3a8a3c36baaf5cfc906507bdf2f18b0a8ab3b6ba0488eb5",
+              "91d27f3416ad8333e3a8a3c36baaf5cfc906507bdf2f18b0a8ab3b6ba0488eb5"
             ]
-          }
+          },
+          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "a mandatory setting that is absent, stated as not wanted, unreadable or drifted refuses dispatch with the setting named",
@@ -781,10 +824,10 @@
             "row": "row 21",
             "words": "the same seam as row 10: `test_gov_settings_gate.py` ticks a governor whose `main` reading is unreadable and asserts the target is undispatched with the setting, reason and ref named plus the page; `gov/dispatch.py:1110` is the `wiring.settings_gate` call. The row's own words (\"the dispatch seam thi",
             "test_hash": [
-              "4fb01923c21342853aa95324443ec1712bacb6d3eb9cc205214f1ce534f80c2e"
+              "91d27f3416ad8333e3a8a3c36baaf5cfc906507bdf2f18b0a8ab3b6ba0488eb5"
             ]
           },
-          "note": "the S-PLN leg of the same seam"
+          "note": "the S-PLN leg of the same seam; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "an optional setting stated as not wanted is reported with its observed state, not as enforced, and the project runs",
@@ -853,13 +896,13 @@
           "test": [
             "packages/arguspilot/tests/test_done_ask.py::Record.test_a_done_without_a_record_is_flagged"
           ],
-          "note": "a Done with no record is flagged done_without_record",
+          "note": "a Done with no record is flagged done_without_record; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-s3a.md",
             "row": "reading CLO-1#1",
             "words": "**AGREE.** `test_done_ask.py::Record::test_a_done_without_a_record_is_flagged` observes a tracker DONE with no closure record: `flagged == \"done_without_record\"` and `attribution == \"unattributed\"`, the Done gate's own observation (`done_ask.observe`), whose tick-side report is CLO-4's node. Red without the rule: the flag is empty and the attribution unset.",
             "test_hash": [
-              "cb2a06796d87d10f9c89455e84d7fc98c01d32d97ea57e4cba88f6454ebe5543"
+              "a1527c83b18979f360d49c246b6a9a137eed5aaaa926dc58c99f9d17524a01dd"
             ]
           }
         },
@@ -874,10 +917,11 @@
             "row": "row 6",
             "words": "`closure_invalidate.check` compares the record's acceptance hash, landed commit and verdict through `is_current` and, on a change, answers legs `(\"withdrawn\",\"paged\",\"cleared\")` and clears `store.current`; `done_ask` then refuses `RECORD_UNISSUED`, while the unreadable adapter is `DOUBT` (record kep",
             "test_hash": [
-              "bf609299017dabd232ff739a281dd5f957adbf973b4a0cab19258aaf8756a48f",
-              "bf609299017dabd232ff739a281dd5f957adbf973b4a0cab19258aaf8756a48f"
+              "813aa3808ed6c1e605968869c4f1e81f0e446459b514c490d65af6ae8b6b2f94",
+              "813aa3808ed6c1e605968869c4f1e81f0e446459b514c490d65af6ae8b6b2f94"
             ]
-          }
+          },
+          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "an acceptance text changed while the governor is down withdraws the ask at the next start",
@@ -890,11 +934,11 @@
             "row": "row 6",
             "words": "`closure_invalidate.check` compares the record's acceptance hash, landed commit and verdict through `is_current` and, on a change, answers legs `(\"withdrawn\",\"paged\",\"cleared\")` and clears `store.current`; `done_ask` then refuses `RECORD_UNISSUED`, while the unreadable adapter is `DOUBT` (record kep",
             "test_hash": [
-              "bf609299017dabd232ff739a281dd5f957adbf973b4a0cab19258aaf8756a48f",
-              "cb2a06796d87d10f9c89455e84d7fc98c01d32d97ea57e4cba88f6454ebe5543"
+              "813aa3808ed6c1e605968869c4f1e81f0e446459b514c490d65af6ae8b6b2f94",
+              "a1527c83b18979f360d49c246b6a9a137eed5aaaa926dc58c99f9d17524a01dd"
             ]
           },
-          "note": "the withdrawal is the start check's own CLI; the gate refuses the stale record (the reader's hole 12)"
+          "note": "the withdrawal is the start check's own CLI; the gate refuses the stale record (the reader's hole 12); re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         }
       ]
     },
@@ -955,9 +999,10 @@
             "row": "row 7",
             "words": "`closure_residual.check`'s `owned` rule over findings (and remote writes, incidents, leases, restores) is the only producer of `residual_unowned`, so removing it makes `Unowned::test_an_unowned_residual_refuses_close` usable; `closure_invalidate.refuse` compares the store's open findings with the cl",
             "test_hash": [
-              "1a64228c1f3c35e9458f8dae32d1a0e9b7937f40dd06077f142413c990c6f783"
+              "da18d3c4defd4ad809fc08e483bab27b960bf2970aceb792b400d36297c5d94f"
             ]
-          }
+          },
+          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "R11: a finding in the review record but absent from the close request refuses close",
@@ -969,9 +1014,10 @@
             "row": "row 7",
             "words": "`closure_residual.check`'s `owned` rule over findings (and remote writes, incidents, leases, restores) is the only producer of `residual_unowned`, so removing it makes `Unowned::test_an_unowned_residual_refuses_close` usable; `closure_invalidate.refuse` compares the store's open findings with the cl",
             "test_hash": [
-              "bf609299017dabd232ff739a281dd5f957adbf973b4a0cab19258aaf8756a48f"
+              "813aa3808ed6c1e605968869c4f1e81f0e446459b514c490d65af6ae8b6b2f94"
             ]
-          }
+          },
+          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         }
       ]
     },
@@ -1023,10 +1069,11 @@
             "row": "row 9",
             "words": "`closure_residual.check` reads the landed commit's runs: a red run is a `healed_check` residual, and only a **later** green of the same check on the same tree clears it (the `started_at`/check match), so an earlier green, another check's green, a null start or a claim on a green/not-run check leaves",
             "test_hash": [
-              "1a64228c1f3c35e9458f8dae32d1a0e9b7937f40dd06077f142413c990c6f783",
-              "1a64228c1f3c35e9458f8dae32d1a0e9b7937f40dd06077f142413c990c6f783"
+              "da18d3c4defd4ad809fc08e483bab27b960bf2970aceb792b400d36297c5d94f",
+              "da18d3c4defd4ad809fc08e483bab27b960bf2970aceb792b400d36297c5d94f"
             ]
-          }
+          },
+          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         }
       ]
     },
@@ -1139,14 +1186,14 @@
             "packages/arguspilot/tests/test_bar_approval.py::Findings.test_a_finding_is_listed_and_holds_nothing",
             "packages/arguspilot/tests/test_bar_approval.py::Findings.test_a_council_pass_on_a_red_pr_gives_nothing"
           ],
-          "note": "two of the three bar cases; the third is the import scan (COU-4#2) and \"in the S5 row\" is a placement, not a testable word",
+          "note": "two of the three bar cases; the third is the import scan (COU-4#2) and \"in the S5 row\" is a placement, not a testable word; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-s3a.md",
             "row": "reading COU-4#0",
             "words": "**AGREE.** `test_bar_approval.py::Findings::test_a_finding_is_listed_and_holds_nothing` posts a finding, asserts the finding check is listed and the approval still succeeds; `::test_a_council_pass_on_a_red_pr_gives_nothing` shows a red read refuses with no approval, because there is no input a council verdict could arrive through. The approval writer is the shipped path the bar's hook uses. Red without the rule: a finding read as a gate would refuse the first, and a council pass would approve the second.",
             "test_hash": [
-              "6dcd6bccc0607a7d6bb639a7d9927b2ff86cc2809290fffae9cd9d983cbd6b8f",
-              "6dcd6bccc0607a7d6bb639a7d9927b2ff86cc2809290fffae9cd9d983cbd6b8f"
+              "2f75eae24e5852272a5f894059602636a050aae220d7b96adb7982c7fc7e5a71",
+              "2f75eae24e5852272a5f894059602636a050aae220d7b96adb7982c7fc7e5a71"
             ]
           }
         },
@@ -1289,7 +1336,7 @@
         },
         {
           "text": "R11: a module reached but with its result unused is refused (no declared delta in the A/B)",
-          "remaining": "S4"
+          "test": "core/tests/test_shipped_callers.py::TheTree.test_a_module_reached_with_its_result_unused_declares_its_delta"
         },
         {
           "text": "test-only module",
@@ -1368,11 +1415,29 @@
         },
         {
           "text": "R14: before the governor exists, a PR that edits the pinned check is unmergeable without your review and a deleted baseline test fails the pinned check (S0)",
-          "remaining": "S0"
+          "receipt": {
+            "receipt": "the S0 pinned-check record: PR 136 (an edit to the pinned workflow) refused, run 50834863145; PR 137 (a deleted baseline test) refused, run 50835278926; both merges 405 naming the failing check",
+            "step": "S0",
+            "revision": "a30aa82",
+            "voided_by": [
+              ".github/workflows/pinned-check.yml",
+              "docs/baseline/baseline.json",
+              "scripts/count_tests.py"
+            ]
+          }
         },
         {
           "text": "R17: `main`'s copy of the suite run still fails a PR whose own `ci.yml` dropped the failing suite or check",
-          "remaining": "S0"
+          "receipt": {
+            "receipt": "the S0 dropped-suite record: PR 140 dropped a suite from its own ci.yml and its own baseline, its CI run 50835375923 was green, the pinned run 50835376904 red, merge 405",
+            "step": "S0",
+            "revision": "a30aa82",
+            "voided_by": [
+              ".github/workflows/ci.yml",
+              ".github/workflows/pinned-check.yml",
+              "scripts/count_tests.py"
+            ]
+          }
         }
       ]
     },
@@ -1545,13 +1610,13 @@
           "test": [
             "packages/arguspilot/tests/test_s11f_b.py::Calibration.test_a_gate_that_passes_what_the_platform_rejected_is_not_calibrated"
           ],
-          "note": "the S4 step row states the rule the 5 row abbreviates; train 8 built it; for a second reader",
+          "note": "the S4 step row states the rule the 5 row abbreviates; train 8 built it; for a second reader; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-t8.md",
             "row": "row 11",
             "words": "`test_s11f_b.py:268::Calibration::test_a_gate_that_passes_what_the_platform_rejected_is_not_calibrated` takes the shipped record, flips the one `platform: rejected` sample to `local: accepted`, and asserts the blocking gate is not calibrated with `calibration_missed_rejection` — the rule in `core/gate_calibration.py::evaluate` (the counts and the verdict), which is the function the shipped CLI and the registry run. Delete the missed-rejection counting and the gate stays calibrated — red.",
             "test_hash": [
-              "2055cbb5387a92273dd3e9d730b97c3b5e14c8f5e7e28027091ba6f130217152"
+              "527d91b8a3d15e81deea701c201dcf2c55601198ad93f794d7fe611e5ce13b7e"
             ]
           }
         }
@@ -1709,13 +1774,13 @@
           "test": [
             "packages/arguspilot/tests/test_gov_smoke_legs.py::Legs"
           ],
-          "note": "the smoke legs at CI size; train 8 built them; for a second reader",
+          "note": "the smoke legs at CI size; train 8 built them; for a second reader; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-t8.md",
             "row": "row 14",
             "words": "`test_gov_smoke_legs.py:39::Legs` runs the CI-sized twin of the long smoke: each case starts real governor processes through the kit's machine environment and asserts no faults, `integrity ok`, `chain ok`, no inconsistent and no duplicate revision (`_case`, `:53-62`), plus the `remote` kill, the `db` kill's store, a suspended tick that still holds its lease while a second governor refuses (`:75-80`), the pages case and the dead-man case. Delete the lease-taking or the chain verification and a case's own assertion falls. (The long soak stays a command, which the registry's note accepts.)",
             "test_hash": [
-              "abeb5fb2aa5ae43b5f346be5204ceb4b7c61a7ee2a238476b7389aa463f31d81"
+              "4fefcee696b801d44dbc6b1f9b8c2aa528f3f17e707cfbe064e17464833646bd"
             ]
           }
         },
@@ -1724,13 +1789,13 @@
           "test": [
             "packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_the_floor_case_meets_the_floor_each_tick"
           ],
-          "note": "second reading (row 15, DISAGREE): the cited pages case never runs the floor; this node does, at CI size; named",
+          "note": "second reading (row 15, DISAGREE): the cited pages case never runs the floor; this node does, at CI size; named; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-t8b.md",
             "row": "reading GOV-1#2",
             "words": "**AGREE with a limit.** `test_gov_smoke_legs.py::Legs::test_the_floor_case_meets_the_floor_each_tick` runs the s7b2 smoke's own floor case (`smoke_s7b2.CASES[\"floor\"]`) with real governor processes, six injected items and five ticks, and asserts cap 3, five per-tick rows, at least three lanes started and `longest_idle_run <= 2` — the plan's own acceptance line (\"no idle > 2 ticks\") with fewer items. Red without the rule: the cap meter's floor/recompute is what makes `cap == 3` and bounds the idle run. **The limit:** the plan's S7b row says \"12 injected items\"; the CI twin uses 6 (the long command keeps 12). The part's clause is cut at \"floor met each tick\", so the 12 is outside it, but a reader should not take the twin as the 12-item run.",
             "test_hash": [
-              "abeb5fb2aa5ae43b5f346be5204ceb4b7c61a7ee2a238476b7389aa463f31d81"
+              "4fefcee696b801d44dbc6b1f9b8c2aa528f3f17e707cfbe064e17464833646bd"
             ]
           }
         }
@@ -1957,10 +2022,11 @@
             "row": "row 17",
             "words": "`test_cap_meter.py` — `Readings.test_injected_readings_change_the_cap_in_one_tick` follows 1→2→1 with `reading_id` recorded per decision; `Slots.test_a_slot_request_above_the_cap_is_refused` raises `CAP_EXCEEDED`, `::test_a_dead_tree_frees_its_slot` runs three real processes and frees it, `::test_an",
             "test_hash": [
-              "02e5fcb62d9e2a3d5a65c1e957463e08516ae1538458aa94034e2d42ab592768",
-              "02e5fcb62d9e2a3d5a65c1e957463e08516ae1538458aa94034e2d42ab592768"
+              "e2856f5f51d10796b45a4526b3a11229084c4d6f687c7541f9c99f06f1d2a3ee",
+              "e2856f5f51d10796b45a4526b3a11229084c4d6f687c7541f9c99f06f1d2a3ee"
             ]
-          }
+          },
+          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "over-cap dispatch refused",
@@ -1973,10 +2039,11 @@
             "row": "row 17",
             "words": "`test_cap_meter.py` — `Readings.test_injected_readings_change_the_cap_in_one_tick` follows 1→2→1 with `reading_id` recorded per decision; `Slots.test_a_slot_request_above_the_cap_is_refused` raises `CAP_EXCEEDED`, `::test_a_dead_tree_frees_its_slot` runs three real processes and frees it, `::test_an",
             "test_hash": [
-              "02e5fcb62d9e2a3d5a65c1e957463e08516ae1538458aa94034e2d42ab592768",
+              "e2856f5f51d10796b45a4526b3a11229084c4d6f687c7541f9c99f06f1d2a3ee",
               "89c6d64ea69d3f5e510f06b717608999a1954f4e57207b685fab67a60b398198"
             ]
-          }
+          },
+          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "dead tree frees slot",
@@ -1988,9 +2055,10 @@
             "row": "row 17",
             "words": "`test_cap_meter.py` — `Readings.test_injected_readings_change_the_cap_in_one_tick` follows 1→2→1 with `reading_id` recorded per decision; `Slots.test_a_slot_request_above_the_cap_is_refused` raises `CAP_EXCEEDED`, `::test_a_dead_tree_frees_its_slot` runs three real processes and frees it, `::test_an",
             "test_hash": [
-              "02e5fcb62d9e2a3d5a65c1e957463e08516ae1538458aa94034e2d42ab592768"
+              "e2856f5f51d10796b45a4526b3a11229084c4d6f687c7541f9c99f06f1d2a3ee"
             ]
-          }
+          },
+          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "cap follows injected readings",
@@ -2003,11 +2071,11 @@
             "row": "row 28",
             "words": "`test_cap_meter.py::Readings` (1→2→1 with `reading_id`), `::test_the_disk_floor_pauses_in_one_tick`, `Slots.test_a_dead_tree_frees_its_slot`; `test_gov_join.py::K4CapAfterStart` shows 3 starts, `provider_in_flight == 3` for just-started sessions with no turn, and 0 starts on the next tick; `test_gov",
             "test_hash": [
-              "02e5fcb62d9e2a3d5a65c1e957463e08516ae1538458aa94034e2d42ab592768",
-              "02e5fcb62d9e2a3d5a65c1e957463e08516ae1538458aa94034e2d42ab592768"
+              "e2856f5f51d10796b45a4526b3a11229084c4d6f687c7541f9c99f06f1d2a3ee",
+              "e2856f5f51d10796b45a4526b3a11229084c4d6f687c7541f9c99f06f1d2a3ee"
             ]
           },
-          "note": "the S7a leg: the same arithmetic, plus the disk floor in one tick"
+          "note": "the S7a leg: the same arithmetic, plus the disk floor in one tick; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "over-cap dispatch refused",
@@ -2122,14 +2190,14 @@
             "core/tests/test_remote_writes.py::Crash.test_one_remote_object_and_one_completed_row",
             "core/tests/test_sprint_ab.py::Survivors.test_a_merge_no_pull_request_names_is_unattributed"
           ],
-          "note": "real children killed at each point leave one object and one row; a merge no PR names is unattributed",
+          "note": "real children killed at each point leave one object and one row; a merge no PR names is unattributed; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-s3b.md",
             "row": "reading LED-2#0",
             "words": "two nodes. `core/tests/test_remote_writes.py:1045::Crash::test_one_remote_object_and_one_completed_row` forks a child for each of five kill points (before the intent, after `begin`, after `claim`, after the gated call, after `_returned`), kills it (`os._exit(9)`, child returncode 9), then reconciles in the parent and asserts one intent, state `CONFIRMED`, result `LANDED`, and exactly one object on the remote — a real kill, the shipped writer. `core/tests/test_sprint_ab.py:259::Survivors::test_a_merge_no_pull_request_names_is_unattributed` shows the attribution rule from its refusal side: a home-made merge no pull request names is `unattributed_commit` and `NOT_MEASURED`. Limit: the five points are the **stages** of one kind (a comment), not each kind; the kinds are `test_remote_writes.py::KillAfterTheWrite` (\"each kind killed after its write\", cited by `LED-4#4`), and the attribution half is shown only as the refusal of an unattributable commit.",
             "test_hash": [
-              "feb67d535d9ec8b41cf004a6895046c2a205b1b10706c03561a1d2554881e56c",
-              "cf4f5f047386fedfa1fbed4a31b28e51c858764f5dce487598fd2723cbb88fb9"
+              "295361ae1a48e1798b69cd45073412eb6fd7d3f5776d944e66e0d5d9418f9f74",
+              "bce0d11c69a984581fb07ac1e77b914e536c11b20330345a7749b9b008f9f119"
             ]
           }
         },
@@ -2157,9 +2225,10 @@
             "row": "row 30",
             "words": "`test_state_commands.py::Revisions.test_a_change_on_ticket_a_leaves_b_valid` — a P-A advance leaves a P-B request at the carried revision `ok` with its own action; `test_backup_recipe.py::SchemaChange.test_the_old_file_stays_after_a_failed_migration` — byte-identical old file, no `upgrade` copy left",
             "test_hash": [
-              "27b76687976cd5a9bf6669b41b816155a7afc13a0cddd5b0048bdc9b23843877"
+              "031405262af31487a299603f20b9ffc16c5562e79ec3897a47273b8a52350a29"
             ]
-          }
+          },
+          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "a copied prompt id with other text is unattributed",
@@ -2178,8 +2247,11 @@
         },
         {
           "text": "the governor is killed after each kind of remote write",
-          "remaining": "S2",
-          "note": "the reader's limit on row 5: the five points are the stages of one kind; the kinds are KillAfterTheWrite's, cited by LED-4#4"
+          "note": "S3-O6: the writer's own table, every kind killed as a process or named with its owner; the tick kinds measured",
+          "test": [
+            "packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_every_writer_kind_is_killed_as_a_process_or_named",
+            "core/tests/test_remote_writes.py::KillAfterTheWrite.test_each_kind_killed_after_its_write_leaves_one_object_and_one_row"
+          ]
         }
       ]
     },
@@ -2268,13 +2340,13 @@
           "test": [
             "core/tests/test_remote_writes.py::Drift.test_an_unattributed_write_is_flagged"
           ],
-          "note": "a raw-tool write is flagged, the writer's own is not (the M07 stub)",
+          "note": "a raw-tool write is flagged, the writer's own is not (the M07 stub); re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-s3b.md",
             "row": "reading LED-4#0",
             "words": "`core/tests/test_remote_writes.py:894::Drift::test_an_unattributed_write_is_flagged` sends one honest write through the writer, then places a keyed comment on the remote by hand (the stub outside the writer), and asserts `writer.drift(...)` names the hand-made key and **not** the honest intent's. `RemoteWriter.drift` (`core/remote_writes.py:1533-1570`) is called by the state service (`core/state_commands.py:908`, `:1448`), so the rule is on a shipped path. Delete the \"remote object with no intent row\" comparison and nothing is flagged — red.",
             "test_hash": [
-              "feb67d535d9ec8b41cf004a6895046c2a205b1b10706c03561a1d2554881e56c"
+              "295361ae1a48e1798b69cd45073412eb6fd7d3f5776d944e66e0d5d9418f9f74"
             ]
           }
         },
@@ -2288,10 +2360,10 @@
             "row": "row 19",
             "words": "`test_remote_writes.py::Crash.test_one_remote_object_and_one_completed_row` — five real children killed with `os._exit(9)` at points 0-4, then reconcile: one intent, `CONFIRMED`, one `LANDED` result, one remote object per case; `::Drift.test_an_unattributed_write_is_flagged` and `::KindTableTest.tes",
             "test_hash": [
-              "feb67d535d9ec8b41cf004a6895046c2a205b1b10706c03561a1d2554881e56c"
+              "295361ae1a48e1798b69cd45073412eb6fd7d3f5776d944e66e0d5d9418f9f74"
             ]
           },
-          "note": "re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged"
+          "note": "re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "the governor is killed after each kind of remote write and before its result row: after the restart one remote object and one completed row exist, and a landed batch is attributed",
@@ -2303,10 +2375,10 @@
             "row": "row 19",
             "words": "`test_remote_writes.py::Crash.test_one_remote_object_and_one_completed_row` — five real children killed with `os._exit(9)` at points 0-4, then reconcile: one intent, `CONFIRMED`, one `LANDED` result, one remote object per case; `::Drift.test_an_unattributed_write_is_flagged` and `::KindTableTest.tes",
             "test_hash": [
-              "feb67d535d9ec8b41cf004a6895046c2a205b1b10706c03561a1d2554881e56c"
+              "295361ae1a48e1798b69cd45073412eb6fd7d3f5776d944e66e0d5d9418f9f74"
             ]
           },
-          "note": "re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged"
+          "note": "re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "the governor is killed after each kind of remote write and before its result row",
@@ -2314,20 +2386,20 @@
             "core/tests/test_remote_writes.py::KillAfterTheWrite.test_each_kind_killed_after_its_write_leaves_one_object_and_one_row",
             "core/tests/test_remote_writes.py::KillAfterTheWrite.test_the_trackers_status_kind_confirms_on_its_transition"
           ],
-          "note": "row 18: twelve kinds walked from the writer's own table; a kind without a case is red",
+          "note": "row 18: twelve kinds walked from the writer's own table; a kind without a case is red; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-t8b.md",
             "row": "reading LED-4#3",
             "words": "**AGREE with a limit.** `core/tests/test_remote_writes.py::KillAfterTheWrite::test_each_kind_killed_after_its_write_leaves_one_object_and_one_row` walks every kind of the writer's closed table: begin, claim, the write through the gate, then no return mark — the row is `OUTCOME_UNKNOWN`, exactly one object exists, the restart's reconcile confirms one row, one object, and sends nothing; `::test_the_trackers_status_kind_confirms_on_its_transition` carries the status kind's own method. Red without the rule: the \"no mark is OUTCOME_UNKNOWN, never LANDED\" and the reconcile's lookup are the writer's (`core/remote_writes.py`); removing either turns the row or the object count wrong. **The limit:** the kill is in-process, at the writer (`test_remote_writes.py:540-551` says so and argues that a separate process adds only the dead-lease rule, which has its own nodes); the *governor process* killed during a remote write is shown at CI size for one kind by `test_gov_smoke_legs.py::Legs::test_the_remote_kill_leaves_one_comment_and_the_lookup_settles_it` and for every kind only by the long smoke command. The clause says \"the governor is killed\"; the cited node kills the writer it runs.",
             "test_hash": [
-              "feb67d535d9ec8b41cf004a6895046c2a205b1b10706c03561a1d2554881e56c",
-              "feb67d535d9ec8b41cf004a6895046c2a205b1b10706c03561a1d2554881e56c"
+              "295361ae1a48e1798b69cd45073412eb6fd7d3f5776d944e66e0d5d9418f9f74",
+              "295361ae1a48e1798b69cd45073412eb6fd7d3f5776d944e66e0d5d9418f9f74"
             ]
           }
         },
         {
           "text": "after the restart one remote object and one completed row exist",
-          "note": "the killed write leaves exactly one object and one confirmed row",
+          "note": "the killed write leaves exactly one object and one confirmed row; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged",
           "test": [
             "core/tests/test_remote_writes.py::Crash.test_one_remote_object_and_one_completed_row"
           ],
@@ -2336,7 +2408,7 @@
             "row": "reading LED-4#4",
             "words": "the same `Crash` node as row 5, and this part is exactly its assertion: after the killed child and the parent's reconcile, one intent row `CONFIRMED` with result `LANDED`, and one object on the remote (the parent's reconcile loop in that node). Delete the settle-by-lookup (a second object or an unfinished row) and either `len(intents) == 1`, `state == \"CONFIRMED\"` or `len(objects) == 1` fails.",
             "test_hash": [
-              "feb67d535d9ec8b41cf004a6895046c2a205b1b10706c03561a1d2554881e56c"
+              "295361ae1a48e1798b69cd45073412eb6fd7d3f5776d944e66e0d5d9418f9f74"
             ]
           }
         },
@@ -2345,20 +2417,23 @@
           "test": [
             "core/tests/test_remote_writes.py::KillAfterTheWrite.test_each_kind_killed_after_its_write_leaves_one_object_and_one_row"
           ],
-          "note": "the merge's row and its remote object both name the batch's PR",
+          "note": "the merge's row and its remote object both name the batch's PR; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-t8b.md",
             "row": "reading LED-4#5",
             "words": "**AGREE with a limit.** The cited node's `pr_merge` branch (`test_remote_writes.py`, the `if kind == \"pr_merge\"` block) asserts that the completed row and its remote object name the PR the batch merges — the intent's target, the result's remote id, and the platform's own merged state — so the write is attributed to the batch's entry. Red without the rule: the merge kind's target/remote-id pairing is what the block reads. **The limit:** the plan's own parenthetical (`design/HARNESS_V3_PLAN.md` line 133) states the consequence — \"a landed batch is not reported as merged outside the train\" — and that consequence is the `MergedSide` node's (read below), not this one's. The clause fragment itself is the attribution, which this node shows.",
             "test_hash": [
-              "feb67d535d9ec8b41cf004a6895046c2a205b1b10706c03561a1d2554881e56c"
+              "295361ae1a48e1798b69cd45073412eb6fd7d3f5776d944e66e0d5d9418f9f74"
             ]
           }
         },
         {
           "text": "the governor is killed after each kind of remote write",
-          "remaining": "S2",
-          "note": "the reader's limit: the cited node kills the writer in-process; the governor PROCESS killed for every kind is only the long smoke (one kind at CI size is the smoke legs), so this half is owed"
+          "note": "S3-O6: the same node; the three sets partition remote_writes.KIND_TABLE",
+          "test": [
+            "packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_every_writer_kind_is_killed_as_a_process_or_named",
+            "core/tests/test_remote_writes.py::KillAfterTheWrite.test_each_kind_killed_after_its_write_leaves_one_object_and_one_row"
+          ]
         }
       ]
     },
@@ -2473,7 +2548,15 @@
         },
         {
           "text": "harness repo seeded PR refused (S0)",
-          "remaining": "S0"
+          "receipt": {
+            "receipt": "the S0 seeded-PR record: PR 141 (a failing test) refused by the main ruleset, runs 50834839248 and 50834839578, merge 405 '2 of 2 required status checks are failing'",
+            "step": "S0",
+            "revision": "a30aa82",
+            "voided_by": [
+              ".github/workflows/pinned-check.yml",
+              ".github/workflows/ci.yml"
+            ]
+          }
         },
         {
           "text": "R14: red PR and green twin both with your approval, the governor's refusal reason asserted per test PR",
@@ -2774,11 +2857,27 @@
       "parts": [
         {
           "text": "agent-bot push to `main` and to `integration/*` refused by the platform",
-          "remaining": "S0"
+          "receipt": {
+            "receipt": "the one-account push record on a30aa82: a push to main and a push creating an integration ref were both refused (GH013: changes must be made through a pull request; 2 of 2 required status checks are expected); the acting account is the only account, and no agent identity has a route to the repository, so the record names the account and not the person (3.1)",
+            "step": "S0",
+            "revision": "a30aa82",
+            "voided_by": [
+              "setting:rulesets",
+              "setting:identities"
+            ]
+          }
         },
         {
           "text": "step PR with red CI not merged",
-          "remaining": "S5"
+          "receipt": {
+            "receipt": "the S0 red-PR record: PRs 136 (into the batch ref) and 140 (into main) had a failing required check and their merges were refused 405, the failing check named in the answer",
+            "step": "S0",
+            "revision": "a30aa82",
+            "voided_by": [
+              ".github/workflows/pinned-check.yml",
+              ".github/workflows/ci.yml"
+            ]
+          }
         },
         {
           "text": "admission PR without a sprint A/B verdict gets no governor check (R14: no waiver in place of the run)",
@@ -2815,7 +2914,14 @@
         },
         {
           "text": "R14: the pinned check that runs is `main`'s, not the PR's (S0)",
-          "remaining": "S0"
+          "receipt": {
+            "receipt": "the S0 pinned-copy record: PR 142 renamed the workflow and the job in its own copy, and run 50835440054 ran main's 'Pinned check' (pull_request_target, path from main); G0's probe run 50373992852 is the same shape",
+            "step": "S0",
+            "revision": "a30aa82",
+            "voided_by": [
+              ".github/workflows/pinned-check.yml"
+            ]
+          }
         }
       ]
     },
@@ -2864,15 +2970,40 @@
     },
     "P0-a": {
       "step": "S0",
-      "status": "pending"
+      "status": "pending",
+      "receipt": {
+        "receipt": "the AT-ISO record and its classifier controls, read by hand on 2026-12-21 from tree a30aa82: three statements per channel (probes.json), and the classifier's three verdicts on live controls (a ref create 201, the same call unauthenticated 401, a red merge 405)",
+        "step": "S0",
+        "revision": "a30aa82",
+        "voided_by": [
+          "setting:identities",
+          "setting:rulesets"
+        ]
+      }
     },
     "P0-b": {
       "step": "V1, S0, S5",
-      "status": "pending"
+      "status": "pending",
+      "receipt": {
+        "receipt": "the S0 restriction set read back on a30aa82: both rulesets active with no bypass actor, both required checks, no force-push or deletion, up to date required on the batch ref, and a red PR refused by the rule rather than by an account",
+        "step": "S0",
+        "revision": "a30aa82",
+        "voided_by": [
+          "setting:rulesets"
+        ]
+      }
     },
     "P0-c": {
       "step": "S0, S6",
-      "status": "pending"
+      "status": "pending",
+      "receipt": {
+        "receipt": "the S0/V1 tracker conditions read back on a30aa82: the one done-category transition restricted to the owner's role, an owner-authored #done commit with no transition, no closure-record field, and the only automation flow a draft",
+        "step": "S0",
+        "revision": "a30aa82",
+        "voided_by": [
+          "setting:tracker"
+        ]
+      }
     },
     "PLN-1": {
       "step": "S-PLN, S-E2Eb",
@@ -2891,7 +3022,15 @@
           "test": [
             "packages/arguspilot/tests/test_mission_e2e.py::GeneratedPlan.test_the_sent_back_plan_is_not_dispatched_and_the_revision_is"
           ],
-          "note": "the generated plan is challenged, sent back once, and the revision is what dispatches"
+          "note": "the generated plan is challenged, sent back once, and the revision is what dispatches",
+          "checked_by": {
+            "review": "second-s3c.md",
+            "row": "reading PLN-1#1",
+            "words": "**AGREE.** `packages/arguspilot/tests/test_mission_e2e.py::GeneratedPlan::test_the_sent_back_plan_is_not_dispatched_and_the_revision_is` runs the mission's `plan-publish` state through the shipped `plan_publish.publish` and the council CLI over recorded outputs, and asserts: the challenge ran (`challenge_rc` 0, verdict FAIL or NOT CONVERGED); of the two texts the ticket ever published, every non-PASS round is on the **draft** and only the draft (sent back exactly once); exactly one PASS and it is at the revision; the sent-back text does not dispatch (`challenged_dispatch` refused `plan_publish_refused`) and the dispatchable digest is the revision. A note, not a limit: this is one sentence of the S-E2Eb row, and the registry enters it under three AT ids (`PLN-1#1`, `PLN-2#1`, `PLN-4#1`) with the same node.",
+            "test_hash": [
+              "354592198627171652e2c791c5730836f09f603ea0eb248d1613bdec080e5482"
+            ]
+          }
         },
         {
           "text": "a challenge by a live provider is first seen on the live sprint)",
@@ -2909,8 +3048,11 @@
       "parts": [
         {
           "text": "covered boundaries: governor kill during a write, hang, kills at fixed fixture states (R16",
-          "remaining": "S7b",
-          "note": "the cited node judges replay output shapes; the kill and hang fixtures are its class's setup, and no node asserts the governor killed during a write or hung"
+          "note": "S3-O6: killed after the page comment lands with the completed row, and a suspended tick holding its lease while a second governor is refused",
+          "test": [
+            "packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_the_remote_kill_leaves_one_comment_and_the_lookup_settles_it",
+            "packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_the_hang_holds_its_lease_and_a_second_governor_refuses"
+          ]
         },
         {
           "text": "owner-chosen states on the first live sprint), stale restore, plan edit race, CI failure (repair), compaction resume, classified retry",
@@ -2937,11 +3079,11 @@
             "row": "row 46",
             "words": "`test_plan_publish.py::Publish.test_a_home_that_moved_since_the_plan_was_made_is_conflict` — `CONFLICT`, nothing sent, no plan row, no remote-write intent, the owner's text untouched; `::test_a_base_version_that_is_no_longer_the_home_is_conflict` (the home unchanged), `::test_a_b_a_makes_a_current_a",
             "test_hash": [
-              "362507a954777d0d96fa22f5acda107a11daf72c182c8e7077ef9597acb3aa6e",
-              "362507a954777d0d96fa22f5acda107a11daf72c182c8e7077ef9597acb3aa6e"
+              "94cfc8bb7d5301aefcd3179824a23e5dc77f0eeb7ed9e5ece0a43d72ad1323a5",
+              "94cfc8bb7d5301aefcd3179824a23e5dc77f0eeb7ed9e5ece0a43d72ad1323a5"
             ]
           },
-          "note": "the publish side of the plan edit race"
+          "note": "the publish side of the plan edit race; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "not every state boundary: the remainder is listed as deferred in the per-id table (R20: except R096's cost-limit case, which is superseded 2026-12-04, not deferred, 3.8)",
@@ -2963,13 +3105,13 @@
           "test": [
             "packages/arguspilot/tests/test_s11f_b.py::PublishCount"
           ],
-          "note": "train 8 made the gate judge the typed count; for a second reader",
+          "note": "train 8 made the gate judge the typed count; for a second reader; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-t8.md",
             "row": "row 21",
             "words": "`test_s11f_b.py:168::PublishCount` builds a real shop (config at a commit, a count corpus) and drives the publish gate's own `decide`: a config that names a count and a run with no count is refused `publish_count_unchecked` (`:181`); a typed count on the named corpus publishes with `count.total == 3` and `rows == 8` (`:186`); a count measured on another corpus is refused with the corpus named; totals the script disagrees with are refused with `count_mis_total`; a count that is not a record is `publish_invalid` through `validate_run` (`:213`); a config that names no count publishes without one (`:218`). `decide`/`validate_run` are the CLI's own (`publish_gate.py:511`, `:269`, `:672`). Delete the count ask in `decide` and the first test publishes — red.",
             "test_hash": [
-              "2055cbb5387a92273dd3e9d730b97c3b5e14c8f5e7e28027091ba6f130217152"
+              "527d91b8a3d15e81deea701c201dcf2c55601198ad93f794d7fe611e5ce13b7e"
             ]
           }
         },
@@ -2978,13 +3120,13 @@
           "test": [
             "packages/arguspilot/tests/test_s11f_b.py::Corpus"
           ],
-          "note": "train 8 registered the shipped counting script; for a second reader",
+          "note": "train 8 registered the shipped counting script; for a second reader; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-t8.md",
             "row": "row 22",
             "words": "`test_s11f_b.py:61::Corpus` drives the shipped counts CLI (`counts.main`, `run_counts`): the committed corpus and the shipped `scripts/count_rows.py` register with exactly `(rows 8, duplicate 2, contrary 1, unclassifiable 2, total 3)` and write a row (`:70`); a corpus whose expected file disagrees with its rows is `count_corpus_unfit` (`:81`); a script that returns totals other than the corpus's is `count_mis_total` and no row is written (`:92`). Delete the comparison and a mis-totalling script registers — red.",
             "test_hash": [
-              "2055cbb5387a92273dd3e9d730b97c3b5e14c8f5e7e28027091ba6f130217152"
+              "527d91b8a3d15e81deea701c201dcf2c55601198ad93f794d7fe611e5ce13b7e"
             ]
           }
         }
@@ -3004,14 +3146,14 @@
             "packages/arguspilot/tests/test_run_lease.py::Perf.test_the_run_reads_its_measurement_with_perf_claim",
             "packages/arguspilot/tests/test_run_lease.py::PerfPairing"
           ],
-          "note": "train 8 feeds the claim from the run's own measurement row, not a test helper's store; for a second reader; second reading (row 23, DISAGREE): the pairing rules on the launcher's path and the reader's CLI; named",
+          "note": "train 8 feeds the claim from the run's own measurement row, not a test helper's store; for a second reader; second reading (row 23, DISAGREE): the pairing rules on the launcher's path and the reader's CLI; named; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-t8b.md",
             "row": "reading PUB-1d#0",
             "words": "**AGREE.** `test_run_lease.py::Perf::test_the_run_reads_its_measurement_with_perf_claim` drives the launcher's own CLI (`run_lease.py start --perf-claim … --perf-statement …`) and reads the `perf_claim` from its JSON, over a store row the runner writes. `::PerfPairing` drives the shipped reader's CLI for the pairing refusals — one attempt, equal results, a single candidate — over a real committed script whose digest is a blob, so the script check cannot answer first. Red without the pairing rules (`packages/arguspilot/perf_claim.py`): the unpaired claim stands and the test's refusal code is absent.",
             "test_hash": [
-              "a5a0554ce3373d4212805424d67a091eecffd2222c9d5ae9a43b91912b2795b7",
-              "a5a0554ce3373d4212805424d67a091eecffd2222c9d5ae9a43b91912b2795b7"
+              "702698d8145bf8a45f2b99852528d7841f3863182795773e2c00f8437dfd138c",
+              "702698d8145bf8a45f2b99852528d7841f3863182795773e2c00f8437dfd138c"
             ]
           }
         }
@@ -3193,14 +3335,14 @@
             "core/tests/test_skill_pins.py::SeedTest",
             "packages/arguspilot/tests/test_run_lease.py::Pins.test_the_launcher_seeds_the_child_home_and_the_report_says_so"
           ],
-          "note": "train 8 passes the pins from the launcher's own path; for a second reader",
+          "note": "train 8 passes the pins from the launcher's own path; for a second reader; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-t8.md",
             "row": "row 24",
             "words": "the pair of nodes carries it: `core/tests/test_skill_pins.py:90::SeedTest` seeds a worker home and a verifier home and asserts each gets exactly its role's pins, the record names the source hashes, and what landed is the same bytes (`:91-115`); `test_run_lease.py:293::Pins::test_the_launcher_seeds_the_child_home_and_the_report_says_so` runs the launcher's CLI and asserts the child's home is `seeded`, the report names `skills_pinned`, `skills.pins.json` in the home names role `worker` with the same list, and the child ran with its own home in the environment. Delete the seed call on the launcher's path and `home.state == \"seeded\"` fails — red. (The per-role quantifier is the module node's; the shipped path shows one role end to end.)",
             "test_hash": [
               "7c6f459fd67c59ceae4da8a0b536e9df002d9ef3ea4f0fde0c6070c29eedebc2",
-              "a5a0554ce3373d4212805424d67a091eecffd2222c9d5ae9a43b91912b2795b7"
+              "702698d8145bf8a45f2b99852528d7841f3863182795773e2c00f8437dfd138c"
             ]
           }
         },
@@ -3255,13 +3397,13 @@
           "test": [
             "packages/arguspilot/tests/test_session_host.py::Bind.test_every_start_records_instance_session_and_name"
           ],
-          "note": "a start records instance, session id and name",
+          "note": "a start records instance, session id and name; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-s3b.md",
             "row": "reading SES-1#0",
             "words": "`packages/arguspilot/tests/test_session_host.py:176::Bind::test_every_start_records_instance_session_and_name` binds a lane through the shipped `session_host.SessionHost` adapter over a fake host into a real `control.db`: the row carries sid, name, lane, host instance id, host session id, lease id, import stamp, read-back and state; the lane is the full name; the read-back is `>> s1/lane`; the lease id is looked up in the host's listing **before** the create (two `list` calls first); and the intent is written before the call (`creating`, `created`). The clause names this adapter; delete the row write or the pre-create look-up and the assertions fall.",
             "test_hash": [
-              "146f74557fdb587af34629a52787dc2f048656139d0e0cc1a83eba287b877d88"
+              "930cc3166b01ec66eadc62455e52e8b6520c50e6e7a7cb09541c3253d7fccea7"
             ]
           }
         },
@@ -3270,13 +3412,13 @@
           "test": [
             "packages/arguspilot/tests/test_session_host.py::Titles.test_a_child_names_its_parent_by_id_and_title"
           ],
-          "note": "the child's title is '>> ' plus the parent's, with the parent's sid",
+          "note": "the child's title is '>> ' plus the parent's, with the parent's sid; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-s3b.md",
             "row": "reading SES-1#1",
             "words": "`packages/arguspilot/tests/test_session_host.py:163::Titles::test_a_child_names_its_parent_by_id_and_title` binds a parent and a child through the same adapter and asserts the child's title is `>> >> s1/lane` and its row's `parent_sid` is the parent's session id; `:156` shows the title made in one place (`title_for`). Delete the prefix rule in `session_host.title_for` and the title assertion is red.",
             "test_hash": [
-              "146f74557fdb587af34629a52787dc2f048656139d0e0cc1a83eba287b877d88"
+              "930cc3166b01ec66eadc62455e52e8b6520c50e6e7a7cb09541c3253d7fccea7"
             ]
           }
         }
@@ -3355,7 +3497,15 @@
           "test": [
             "packages/arguspilot/tests/test_gov_bytecode.py::Planted"
           ],
-          "note": "the interpreter is told to read no planted bytecode; a planted pyc is never imported and the manifest stands"
+          "note": "the interpreter is told to read no planted bytecode; a planted pyc is never imported and the manifest stands",
+          "checked_by": {
+            "review": "second-s3c.md",
+            "row": "reading STO-1#4",
+            "words": "**AGREE with a limit.** `packages/arguspilot/tests/test_gov_bytecode.py::Planted` is the strongest kind of node: its bed is a real release built by the smoke, its `definition` **is** `install_release.task_definition(release)`, and `case.tick()` runs the definition's own `argv` in its own process. `test_the_interpreter_is_told_to_read_no_planted_bytecode` asserts exactly one `pycache_prefix=`, the `-X` beside it, `bytecode_off`, and no `PYTHONPYCACHEPREFIX` in the environment; `test_a_planted_pyc_is_never_imported_and_the_manifest_stands` plants a pyc on `gov/clock.py` with a forged header (magic, mtime, size) and a payload that writes a marker and raises, and asserts the marker is absent, the tick exits 0 with a report, and the release manifest is unchanged. Red without the flag: the tick dies at import with no report and the marker on disk (the test's own docstring shows the mutant run). **The limit is the whole bytecode question below:** the rule is in the task's *flags*, and the process itself refuses only a *bad* prefix, never a missing one.",
+            "test_hash": [
+              "acc30145a5ab97b283d90ed20b4eabcc28388c01dfb0473ec403949e14413ff9"
+            ]
+          }
         },
         {
           "text": "agent global install denied (OM1-08)",
@@ -3434,11 +3584,16 @@
             "words": "`test_gov_caps.py:39 Pause` is the decision object (`caps.pause`: floor, class quota, no reading), but the row's claim \"the dispatch is paused, not only the decision object\" is carried by `test_gov_accept.py:426 Guards::test_the_pause_guard` — the dispatch stage over an over-floor reading answers `s",
             "test_hash": [
               "148ec80b8652a799b816b2a468f44c69bab365383d0461ff404fdae32ccad9ce",
-              "39c77be678648cbd5cdb7945130a5d9cf053131ed7aa8ef3e36a2115937f79ce",
+              "04c3d908127fe6f5bfcc20a6ef1d1e11c998bd84a2d439fe7bf99f6efc887d83",
               "89c6d64ea69d3f5e510f06b717608999a1954f4e57207b685fab67a60b398198"
             ]
           },
-          "note": "the dispatch is paused, not only the decision object"
+          "note": "the dispatch is paused, not only the decision object; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
+        },
+        {
+          "text": "never imported by the governor",
+          "remaining": "S1a",
+          "note": "the reader's limit on STO-1#4: the task's start and its restart are covered; the train child (bar/train.py:226-237 builds no -X/-B) and the dead-man command (no task definition) still read a __pycache__, the long smoke starts with -B only, and a start naming no prefix passes"
         }
       ]
     },
@@ -3463,23 +3618,23 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "a5a0554ce3373d4212805424d67a091eecffd2222c9d5ae9a43b91912b2795b7"
+              "702698d8145bf8a45f2b99852528d7841f3863182795773e2c00f8437dfd138c"
             ]
           },
-          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged"
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "an expired lease with a living or unreadable child is held and with none is reclaimed",
           "test": [
             "core/tests/test_lease_store.py::Reclaim.test_a_living_or_unreadable_child_holds"
           ],
-          "note": "a living and an unreadable child both refuse reclaim; a dead one reclaims",
+          "note": "a living and an unreadable child both refuse reclaim; a dead one reclaims; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-s3b.md",
             "row": "reading STO-2#1",
             "words": "`core/tests/test_lease_store.py:410::Reclaim::test_a_living_or_unreadable_child_holds` takes a lease with a live child recorded, and `reclaim` refuses `LEASE_CHILD_ALIVE` both when asked with no processes and when asked with the live one; a child whose creation time cannot be read refuses `LEASE_CHILD_UNREADABLE`; after the child dies, the same lease is `reclaimed` and the lane holds nothing. The rule is `core/lease_store.py`'s reclaim walk (and `:427`'s N2 re-read inside the transaction is the neighbour). Delete the child check and a live tree's lease is reclaimed — red.",
             "test_hash": [
-              "42c11a9dc1e6a1a28f2e15cf6d8a90ed8bd0c7acc9f04aa90ea276232103a700"
+              "69b6a8f9ad972746074ee40b353f03bd5cfcc014843e613ebe4c963245efebf2"
             ]
           }
         },
@@ -3494,11 +3649,11 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "a5a0554ce3373d4212805424d67a091eecffd2222c9d5ae9a43b91912b2795b7",
-              "a5a0554ce3373d4212805424d67a091eecffd2222c9d5ae9a43b91912b2795b7"
+              "702698d8145bf8a45f2b99852528d7841f3863182795773e2c00f8437dfd138c",
+              "702698d8145bf8a45f2b99852528d7841f3863182795773e2c00f8437dfd138c"
             ]
           },
-          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged"
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "R24: a process that got the number of a dead one does not hold the lease",
@@ -3510,10 +3665,10 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "a5a0554ce3373d4212805424d67a091eecffd2222c9d5ae9a43b91912b2795b7"
+              "702698d8145bf8a45f2b99852528d7841f3863182795773e2c00f8437dfd138c"
             ]
           },
-          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged"
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "a lease past its end time pages",
@@ -3525,10 +3680,10 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "a5a0554ce3373d4212805424d67a091eecffd2222c9d5ae9a43b91912b2795b7"
+              "702698d8145bf8a45f2b99852528d7841f3863182795773e2c00f8437dfd138c"
             ]
           },
-          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged"
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "second remote-write lease refused",
@@ -3540,10 +3695,10 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "a5a0554ce3373d4212805424d67a091eecffd2222c9d5ae9a43b91912b2795b7"
+              "702698d8145bf8a45f2b99852528d7841f3863182795773e2c00f8437dfd138c"
             ]
           },
-          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged"
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "second lease refused",
@@ -3555,10 +3710,10 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "a5a0554ce3373d4212805424d67a091eecffd2222c9d5ae9a43b91912b2795b7"
+              "702698d8145bf8a45f2b99852528d7841f3863182795773e2c00f8437dfd138c"
             ]
           },
-          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged"
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "leftover worktree fails close",
@@ -3772,7 +3927,15 @@
           "test": [
             "core/tests/test_scan_engine.py::FixtureOutputTest"
           ],
-          "note": "a walk with a closed header list: no fixture carries a tool output block, and a planted one is named"
+          "note": "a walk with a closed header list: no fixture carries a tool output block, and a planted one is named",
+          "checked_by": {
+            "review": "second-s3c.md",
+            "row": "reading STO-6#3",
+            "words": "**AGREE.** `core/tests/test_scan_engine.py::FixtureOutputTest` walks the fixture roots with the scan engine's own `fixture_scan` (more than 20 files seen, no hits), plants one block under each of the closed headers and gets the one named while a binary file is not counted as a fixture body, and refuses a header list emptied to go green or widened to sweep in this repository's own `tool.result` events. CI runs `core/tests`, so the walk is the red. Red without the rule: a pasted tool transcript in a fixture is not named.",
+            "test_hash": [
+              "ec001d65763b1e379f6752cb7f209ee0599f23fdc0e8f68a8714baec4828d3a8"
+            ]
+          }
         }
       ]
     },
@@ -3910,10 +4073,10 @@
             "row": "row 32",
             "words": "`test_mission_e2e.py` — all 14 `GREEN_TODAY` states `ok` with `owed_by is None` twice per host variant from empty folders; `test_each_seeded_fault_is_red_for_its_own_reason` maps each fault to its state and code; `test_an_empty_profile_refuses_every_dispatch` requires `code == \"check_refused\"` on ev",
             "test_hash": [
-              "1df7e7ffb68ba4dc214cbfe1fdc7339519888ca86c737bb9ca061c55cfd9edb1"
+              "354592198627171652e2c791c5730836f09f603ea0eb248d1613bdec080e5482"
             ]
           },
-          "note": "the fixture mission's states and its seeded faults; the mission's live legs are the deferral the cell names"
+          "note": "the fixture mission's states and its seeded faults; the mission's live legs are the deferral the cell names; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         }
       ]
     },
@@ -3930,13 +4093,13 @@
           "test": [
             "core/tests/test_traceability_report.py::CommittedData.test_dispositions_cover_the_id_index_exactly_once"
           ],
-          "note": "already registered before this work",
+          "note": "already registered before this work; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-t8.md",
             "row": "row 29",
             "words": "`core/tests/test_traceability_report.py:1202::CommittedData::test_dispositions_cover_the_id_index_exactly_once` reads the **committed** id index and the committed dispositions through the product's own loader (`tr.load_dispositions`) and asserts the two sets are equal (no id left, none invented), with 116 requirements and 28 acceptance rows. A dropped or duplicated disposition makes the set difference non-empty — red. It is data over the shipped reader, not a planted fixture.",
             "test_hash": [
-              "f00c482e6c0fec0159c53d1daade8325a63930e31ac9802e96d35c1cf3d2c1a2"
+              "322efc8b350cbe069ee737e15007472cdad9b177759ef830e0397d85146e4695"
             ]
           }
         },
@@ -3946,14 +4109,14 @@
             "core/tests/test_traceability_report.py::CommittedData.test_a_committed_gap_is_named_and_never_counts_as_coverage",
             "core/tests/test_traceability_report.py::CommittedData.test_the_four_former_gaps_are_receipts_void_until_one_is_valid"
           ],
-          "note": "train 8 made a committed gap named and never coverage, and ran the report over the committed files; for a second reader",
+          "note": "train 8 made a committed gap named and never coverage, and ran the report over the committed files; for a second reader; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-t8.md",
             "row": "row 30",
             "words": "`:1213::test_a_committed_gap_is_named_and_never_counts_as_coverage` reads the committed table, asserts it holds no `gap` kind now, then plants one and asserts the report is not ok, the gap is named with its own words and its row's state is `gap` (never `covered`); `:1237::test_the_four_former_gaps_are_receipts_void_until_one_is_valid` asserts the four former gaps are `receipt` rows, that each is void against the tree's own `changed_since`, and that a report over one of them is `receipt_void`, counted as a receipt and never as coverage. Both go through `report()`/`check`, the CLI's own (`core/traceability_report.py:1197`).",
             "test_hash": [
-              "f00c482e6c0fec0159c53d1daade8325a63930e31ac9802e96d35c1cf3d2c1a2",
-              "f00c482e6c0fec0159c53d1daade8325a63930e31ac9802e96d35c1cf3d2c1a2"
+              "322efc8b350cbe069ee737e15007472cdad9b177759ef830e0397d85146e4695",
+              "322efc8b350cbe069ee737e15007472cdad9b177759ef830e0397d85146e4695"
             ]
           }
         },
@@ -3962,13 +4125,13 @@
           "test": [
             "core/tests/test_traceability_report.py::Issue121.test_an_id_with_no_disposition_is_reported_and_fails"
           ],
-          "note": "already registered before this work",
+          "note": "already registered before this work; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-t8.md",
             "row": "row 31",
             "words": "`:693::Issue121::test_an_id_with_no_disposition_is_reported_and_fails` plants dispositions covering R001-R002 and AC01-AC02 only and asserts the report is not ok and names \"R003 has no disposition\"; the same class refuses an unknown id (`disposition_unknown_id`) and a duplicate one. The report builder is the shipped `check`; delete the missing-id gap and the report comes back ok — red.",
             "test_hash": [
-              "f00c482e6c0fec0159c53d1daade8325a63930e31ac9802e96d35c1cf3d2c1a2"
+              "322efc8b350cbe069ee737e15007472cdad9b177759ef830e0397d85146e4695"
             ]
           }
         }
@@ -3991,7 +4154,15 @@
           "test": [
             "packages/arguspilot/tests/test_mission_e2e.py::GeneratedPlan.test_the_sent_back_plan_is_not_dispatched_and_the_revision_is"
           ],
-          "note": "the same node: the sent-back plan is not dispatched, the revision is"
+          "note": "the same node: the sent-back plan is not dispatched, the revision is",
+          "checked_by": {
+            "review": "second-s3c.md",
+            "row": "reading PLN-2#1",
+            "words": "**AGREE**, the same node and grounds as PLN-1#1 (one plan sentence, entered once per AT). Red without the rule: an unchallenged draft would dispatch and the `challenged_dispatch` assertion fails.",
+            "test_hash": [
+              "354592198627171652e2c791c5730836f09f603ea0eb248d1613bdec080e5482"
+            ]
+          }
         }
       ]
     },
@@ -4012,7 +4183,15 @@
           "test": [
             "packages/arguspilot/tests/test_mission_e2e.py::GeneratedPlan.test_the_sent_back_plan_is_not_dispatched_and_the_revision_is"
           ],
-          "note": "the same node: the revision is what the plan gate binds"
+          "note": "the same node: the revision is what the plan gate binds",
+          "checked_by": {
+            "review": "second-s3c.md",
+            "row": "reading PLN-4#1",
+            "words": "**AGREE**, the same node and grounds; the AT's own subject (the managed assignment) is another part's, not this clause's.",
+            "test_hash": [
+              "354592198627171652e2c791c5730836f09f603ea0eb248d1613bdec080e5482"
+            ]
+          }
         }
       ]
     },
