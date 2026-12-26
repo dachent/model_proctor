@@ -716,3 +716,97 @@ class GitTree(Base):
         self.assertTrue(named, report.receipts["named"])
         self.assertIn("fetch", named[0]["detail"], named[0])
         self.assertFalse(self.bar_pr(report)["approved"])
+
+
+class AtGreen(Base):
+    """Point 8: the land condition asks the one landed record, not a second tree.
+
+    The AT receipts are written at the **landed tree** the base's record keeps
+    (`gov/at_receipts.py`), and `hold_eval.facts` answers `at_green` from that
+    same record. `gov/land_facts.py` used to read the hold's PR head tree from
+    the host instead, so on a host without tree ids an `at_green` hold could
+    never end. It now asks the record; this class drives it on the Bitbucket
+    double with a real checkout, and the twin where no receipt stands at the
+    landed tree.
+    """
+
+    AT = "AT-receipt-1"
+    BASE = "release-1"
+
+    def world(self):
+        state, number = green_platform(branch=BRANCH, base=self.BASE)
+        work, head, tree = git_repo(self.roots.tmp / "git")
+        base = git_run("rev-parse", "HEAD", where=work)
+        base_tree = git_run("rev-parse", "HEAD^{tree}", where=work)
+        state.branches[BRANCH] = head
+        state.prs[number]["head"] = head
+        state.commits[head] = {"tree": tree, "message": "the change",
+                               "parents": [base]}
+        governor = self.governor(state, number, dialect="bitbucket",
+                                 base=self.BASE, repo_checkout=str(work))
+        return governor, host_for(state, "bitbucket"), work, base, base_tree
+
+    def landed(self, governor, tree, head="a" * 40):
+        import at_receipts
+        ledger = governor.store()
+        return at_receipts.record_landed(
+            ledger, ledger.connection(), platform_double.REPO, self.BASE,
+            head=head, tree=tree, digest="d-base", verdict="passed",
+            complete=True, run="run-base", at=NOW)
+
+    def receipt(self, governor, tree):
+        import at_receipts
+        store = receipt_store.ReceiptStore(governor.store())
+        return at_receipts.write_one(
+            store, governor.store().connection(), at_id=self.AT, ticket=TICKET,
+            tree=tree, head="a" * 40, status="passed", run_id="run-base",
+            artifact="a" * 64, at=NOW)
+
+    def hold(self, governor):
+        return governor.register().place_hold(
+            TICKET, "wait for the acceptance item", "github:comment:1",
+            (ifc.HoldPredicate("at_green", at_id=self.AT),))
+
+    def test_the_landed_record_is_the_fact_on_a_no_tree_host(self):
+        import land_facts
+        governor, host, work, base, base_tree = self.world()
+        # the host cannot state a tree; git's object proves it
+        gov_kit.refused(self, host.tree_of, ifc.NOT_IMPLEMENTED, base)
+        answer = receipts_module.tree_of(host, base, str(work))
+        self.assertEqual((answer.tree, answer.source), (base_tree, "git object"))
+        self.landed(governor, answer.tree, head=base)
+        self.hold(governor)
+        self.assertEqual(self.receipt(governor, answer.tree)[0], "issued")
+        facts, unreadable = land_facts.read(governor, TICKET)
+        self.assertTrue(facts.get("at_green", {}).get(self.AT),
+                        (facts, unreadable))
+        self.assertEqual([one for one in unreadable
+                          if one.get("fact") == "at_green"], [])
+        # the same record the tick's own hold reading uses
+        import hold_eval
+        held, _ = hold_eval.facts(governor, hold_eval.active(governor.register()))
+        self.assertEqual(held.get("at_green"), {self.AT: True})
+
+    def test_no_receipt_at_the_landed_tree_is_false_and_named(self):
+        import land_facts
+        governor, host, work, base, base_tree = self.world()
+        answer = receipts_module.tree_of(host, base, str(work))
+        self.landed(governor, answer.tree, head=base)
+        self.hold(governor)
+        facts, unreadable = land_facts.read(governor, TICKET)
+        self.assertIs(facts["at_green"][self.AT], False)
+        entries = [one for one in unreadable if one.get("fact") == "at_green"]
+        self.assertEqual(len(entries), 1, unreadable)
+        self.assertFalse(entries[0]["unreadable"], entries[0])
+        self.assertEqual(entries[0]["tree"], base_tree, entries[0])
+
+    def test_no_landed_record_is_unreadable_and_names_why(self):
+        import land_facts
+        governor, host, work, base, base_tree = self.world()
+        self.hold(governor)
+        facts, unreadable = land_facts.read(governor, TICKET)
+        self.assertNotIn("at_green", facts)
+        entries = [one for one in unreadable if one.get("fact") == "at_green"]
+        self.assertEqual(len(entries), 1, unreadable)
+        self.assertTrue(entries[0]["unreadable"], entries[0])
+        self.assertEqual(entries[0]["code"], ifc.ADAPTER_UNKNOWN, entries[0])
