@@ -171,6 +171,7 @@ class Case:
         self.faults = []
         self.tracker = durable_tracker.JsonTracker(self.tracker_path)
         self.roots.migrated_store().close()
+        gov_kit.seed_plans(str(self.db), self.tracker, [self.target()])
         self._write_lock()
 
     def _write_lock(self):
@@ -230,11 +231,17 @@ class Case:
 
     # -- the configuration -------------------------------------------------
     def config(self, reply_delay=0.0):
+        # a start places its lane's folder from a real clone (Q13): the kit's
+        # one helper makes it, and the doubled host answers its HEAD as the base
+        checkout, _sha = self.roots.checkout()
+        targets = [self.target()]
         body = self.roots.config(
-            targets=[self.target()], roster=["fake/one"], lock=str(self.lock_file),
+            targets=targets, roster=["fake/one"], lock=str(self.lock_file),
             seats=SEAT, host_ttl_seconds=5,
             fake_host=str(self.host_dir),
-            fake_tracker=str(self.tracker_path))
+            fake_tracker=str(self.tracker_path),
+            repo_checkout=str(checkout),
+            project=gov_kit.project_for_board(targets, prefix="PROJ"))
         body["page_ticket"] = adapter_doubles.TICKET
         delay = durable_tracker.delay_path(self.tracker_path)
         if reply_delay:
@@ -278,6 +285,9 @@ def child_env(tmp, clock_offset=None, extra=()):
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["TEMP"] = str(tmp)
     env["TMP"] = str(tmp)
+    # the case's own worktree root: a case that reuses a lane name must not find
+    # another case's (or a killed run's) folder standing in the machine's root
+    env["BVH_PATH_WT"] = str(Path(tmp) / "wt")
     env.pop("PYTHONPYCACHEPREFIX", None)
     parts = [str(p) for p in extra if p] + [str(LOW_DISK_DIR)] + \
         [one for one in (os.environ.get("PYTHONPATH") or "").split(os.pathsep)
@@ -655,7 +665,10 @@ def run_hang(args):
         case.start_host()
         case.config()
         run(case.config_path, case.tmp)
-        run(case.config_path, case.tmp)
+        setup = run(case.config_path, case.tmp)
+        # what this machine's seat read said: a runner with no components cannot
+        # start a lane, and the leg names that instead of measuring nothing
+        measured["seat_read"] = ((setup.get("report") or {}).get("seat_read"))
         sessions = case.host_state()
         measured["started_lane"] = len(sessions)
         # a slow page write: the process is inside the tracker's reply delay
