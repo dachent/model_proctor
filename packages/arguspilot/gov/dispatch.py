@@ -51,6 +51,7 @@ import interfaces as ifc  # noqa: E402
 import pages as pages_module  # noqa: E402
 import reasons  # noqa: E402
 import targets as targets_module  # noqa: E402
+import wiring  # noqa: E402
 
 INTERFACE = "Dispatch"
 ENTITY_PREFLIGHT = "preflight"
@@ -656,6 +657,22 @@ def tick(governor, report, comparison, at=None):
                            repo=target.repo, base_ref=target.base_ref, at=stamp)
         body["red_main"].append(red if ok else red.as_dict())
     cache = {}
+    board = _board(governor, report, stamp)
+    body["readiness"] = board
+    cache["readiness"] = board
+    if board is not None and wiring.no_ready_work(board):
+        # TRK-1: no ready work is BLOCKED, named, and paged once for this board;
+        # the loop below still answers each target with its own reason, so no
+        # ready work never becomes a silent tick and never a model loop.
+        page_condition(governor, report, "readiness_no_ready_work",
+                       [("status", board.get("status")),
+                        ("reason", board.get("reason")),
+                        ("digest", board.get("digest"))],
+                       "The board has no ready work (%s%s). The governor starts "
+                       "nothing and keeps no loop on it."
+                       % (board.get("status"),
+                          (": " + str(board.get("reason")))
+                          if board.get("reason") else ""), stamp)
     for target in good:
         one = _decide(governor, target, views, active_now, stamp,
                       models=body["models"], cache=cache, report=report)
@@ -675,6 +692,10 @@ def tick(governor, report, comparison, at=None):
         body["seat_read"] = cache["seat"].as_dict()
     if body["refused"] and not (body["started"] or body["woken"]):
         body["state"] = "refused"
+    elif board is not None and wiring.no_ready_work(board) \
+            and not (body["started"] or body["woken"]):
+        # TRK-1's word for a tick whose board offered nothing: not "ok"
+        body["state"] = "blocked"
     elif not (body["started"] or body["woken"]) and _said_something(body):
         # a tick that met a failure names it, even when nothing refused: a bare
         # "ok" beside a leaked lease is the fault the lead's run found once
@@ -792,6 +813,24 @@ def _decide(governor, target, views, active_holds, stamp, models=None,
 
 
 # -- one target's decision -------------------------------------------------
+def _board(governor, report, at):
+    """The tick's one readiness answer (TRK-1); None when no project is wired.
+
+    It is taken once per tick, before any target decides, and its failure is
+    named: a board the governor could not read starts nothing, and the reason is
+    that failure — never "ok".
+    """
+    ok, board = _guarded("readiness", wiring.readiness_verdict, governor, at)
+    if ok:
+        return board
+    body = {"status": "BLOCKED", "reason": "readiness_unreadable",
+            "code": board.code, "detail": board.detail[:400], "ready": [],
+            "blocked": [], "digest": None}
+    if report is not None:
+        report.named.append(dict(body, call=board.call))
+    return body
+
+
 def _one_target(governor, target, views, active_holds, stamp, models=None,
                 cache=None, report=None):
     """One target end to end, from the lane view; every fault is that target's."""
@@ -805,6 +844,11 @@ def _one_target(governor, target, views, active_holds, stamp, models=None,
         return {"target": target.key, "state": "ended", "lane": target.lane,
                 "detail": "the session-end pair closed this lane; it is never "
                           "woken or started again under the same attempt (W5)"}
+    # TRK-1: the board's own word for this ticket, before anything starts
+    board = (cache or {}).get("readiness")
+    verdict = wiring.target_verdict(governor, target, board)
+    if verdict is not None:
+        return verdict
     # W6: the ticket's own state decides before anything else starts
     state, why = reasons.quiet_ticket(governor.tracker, target.tracker_ticket)
     if why is not None:
