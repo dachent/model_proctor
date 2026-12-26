@@ -411,13 +411,11 @@ def _ticket_row(conn, ticket):
         return None
 
 
-def _find_pr(governor, host, target, branch, ticket, at=None):
-    """`(number, why)`: the ticket's PR, found through the host when not recorded.
+def _open_pr(host, target, branch):
+    """`(pr, why)`: the one **open** PR carrying the branch, or None.
 
-    `list_prs` lists the **open** pull requests on both hosts, so the moment the PR
-    is open is the moment to record its number on the ticket — `ledger.record_pr`
-    is the one writer of `tickets.pr_number`. No open PR and none on the record is
-    `not_landed`; two open PRs from one branch cannot be told apart
+    `list_prs` lists the open pull requests on both hosts, so an open PR is the
+    only PR this stage can find by branch; two of them cannot be told apart
     (`pr_ambiguous`), and neither is guessed at.
     """
     try:
@@ -428,8 +426,7 @@ def _find_pr(governor, host, target, branch, ticket, at=None):
     mine = [one for one in listed
             if str(getattr(one, "head_ref", "")) == str(branch)]
     if not mine:
-        return None, _reason("not_landed", str(branch),
-                             "no open PR carries it and the ticket records none")
+        return None, None
     if len(mine) > 1:
         return None, _reason("pr_ambiguous", str(branch),
                              "open PRs %s carry it"
@@ -438,18 +435,33 @@ def _find_pr(governor, host, target, branch, ticket, at=None):
     if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
         return None, _reason("pr_unreadable", str(branch),
                              "an open PR states no number")
+    return mine[0], None
+
+
+def _view(host, number):
+    """`(PrView, why)` for one pull request."""
+    try:
+        return host.pr_state(int(number)), None
+    except ifc.InterfaceRefused as exc:
+        return None, _reason("pr_unreadable", str(number), "%s: %s"
+                             % (exc.code, exc.detail or ""))
+
+
+def _record(governor, ticket, number, at=None, replaced=False):
+    """Write the number through the ledger's one writer; `(ok, why)`."""
     try:
         governor.store().record_pr(governor.store().connection(), str(ticket),
-                                   number, at=clock.now(at))
+                                   int(number), at=clock.now(at),
+                                   was_closed_unmerged=bool(replaced))
     except ifc.InterfaceRefused as exc:
-        return None, _reason("pr_unreadable", str(ticket),
-                             "the ticket's record refused the number: %s"
-                             % (exc.code,))
-    return number, None
+        return False, _reason("pr_unreadable", str(ticket),
+                              "the ticket's record refused the number: %s"
+                              % (exc.code,))
+    return True, None
 
 
 def landed(governor, ticket, at=None):
-    """`(answer, why)`: the ticket's branch is landed, and the tree it landed on."""
+    """`(answer, why)`: the ticket's branch is landed, and the merge it landed by."""
     host = getattr(governor, "code_host", None)
     if host is None:
         return None, _reason("no_code_host", str(ticket))
@@ -465,14 +477,43 @@ def landed(governor, ticket, at=None):
         return None, why
     number = row["pr_number"]
     if number is None:
-        number, why = _find_pr(governor, host, target, branch, str(ticket), at=at)
+        other, why = _open_pr(host, target, branch)
         if why is not None:
             return None, why
-    try:
-        view = host.pr_state(int(number))
-    except ifc.InterfaceRefused as exc:
-        return None, _reason("pr_unreadable", str(number),
-                             "%s: %s" % (exc.code, exc.detail or ""))
+        if other is None:
+            return None, _reason("not_landed", branch,
+                                 "no open PR carries it and the ticket records "
+                                 "none")
+        number = int(other.number)
+        ok, why = _record(governor, ticket, number, at=at, replaced=False)
+        if not ok:
+            return None, why
+        view, why = _view(host, number)
+    else:
+        view, why = _view(host, number)
+        if why is not None:
+            return None, why
+        if str(getattr(view, "head_ref", "")) != branch:
+            return None, _reason("not_landed", str(ticket),
+                                 "PR %s is not the branch %s" % (number, branch))
+        if str(getattr(view, "state", "") or "").lower() == "closed":
+            # the recorded PR is closed and not merged: exactly one other open PR
+            # from the same branch replaces it, with the host's own proof
+            other, why = _open_pr(host, target, branch)
+            if why is not None:
+                return None, why
+            if other is None:
+                return None, _reason(
+                    "not_landed", branch,
+                    "the recorded PR is closed and not merged, and no other "
+                    "open PR carries the branch")
+            number = int(other.number)
+            ok, why = _record(governor, ticket, number, at=at, replaced=True)
+            if not ok:
+                return None, why
+            view, why = _view(host, number)
+    if why is not None:
+        return None, why
     if str(getattr(view, "head_ref", "")) != branch:
         return None, _reason("not_landed", str(ticket),
                              "PR %s is not the branch %s" % (number, branch))
