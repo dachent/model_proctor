@@ -268,8 +268,22 @@ def command_problems(text):
         if code != 0:
             problems.append("%s does not answer --help" % script)
             continue
-        nouns = [one for one in rest
-                 if not one.startswith("-") and not re.fullmatch(PLACEHOLDER, one)]
+        nouns, skip = [], False
+        for one in rest:
+            if skip:
+                skip = False
+                continue
+            if one.startswith("-"):
+                skip = one in ("--repo", "--hook", "--config", "--state",
+                               "--out", "--path", "--backup", "--lookup",
+                               "--sid", "--tickets", "--issue", "--when",
+                               "--now", "--interval", "--scope", "--actor",
+                               "--reason", "--gov-root", "--release",
+                               "--revision", "--db", "--name")
+                continue
+            if re.fullmatch(PLACEHOLDER, one):
+                continue
+            nouns.append(one)
         search = body
         if nouns and "{" in body and "}" in body:
             if not _is_a_verb(body, nouns[0]):
@@ -296,6 +310,11 @@ def project_key_problems(text):
     """The project config's keys: the schema's leaves, and exactly those."""
     stated = {token for row in table_rows(text, "### Every key the owner decides")
               for token in tokens(row[0])}
+    # a section's own row (`policy`) stands beside its keys; the leaves are what
+    # the schema has, so a token that is another token's prefix is dropped
+    stated = {one for one in stated
+              if not any(other != one and other.startswith(one + ".")
+                         for other in stated)}
     real = schema_leaf_paths()
     problems = ["project key %s is in the schema and not in the document" % path
                 for path in sorted(real - stated)]
@@ -405,6 +424,37 @@ class OnboardingDocument(unittest.TestCase):
 
     def test_no_plan_id_arrives_without_its_meaning(self):
         self.assertEqual(id_problems(document()), [])
+
+    def test_every_required_config_key_has_a_line(self):
+        """A key `project_config` requires but the guide never names is red.
+
+        The required set is the module's own (`TOP_KEYS` minus the keys it
+        accepts as optional); a required *section* whose keys are all optional
+        (`selection`, `policy`) is stated by its own row with "yes".
+        """
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "_guide_project_config", str(CORE / "project_config.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        optional = {"publish", "owner_shell", "agent_tools", "owner_only_steps",
+                    "path_classes"}
+        required = set(module.TOP_KEYS) - optional
+        rows = table_rows(document(), "### Every key the owner decides")
+        for key in sorted(required):
+            stated = [one for one in rows
+                      if one[0] == "`%s`" % key or one[0].startswith("`%s." % key)]
+            self.assertTrue(stated, "the guide has no line for %r" % key)
+            if [one for one in stated if one[0] == "`%s`" % key]:
+                own = [one for one in stated if one[0] == "`%s`" % key][0]
+                self.assertEqual(own[1].strip(), "yes",
+                                 "%r is required and its own row does not say so"
+                                 % key)
+            else:
+                # a section whose keys are alternatives or floors: no row says
+                # "yes", and none says "no" either
+                self.assertFalse(all(one[1].strip() == "no" for one in stated),
+                                 "%r is required and every line says no" % key)
 
     def test_it_carries_no_machine_specific_text(self):
         text = document()

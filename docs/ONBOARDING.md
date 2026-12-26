@@ -10,6 +10,36 @@ in it is done by an agent that you could not check.
 Everything below is a command, a setting or a file you can check for yourself: a
 command that does not exist is written as absent and names the step that adds it.
 
+## 0. Before the first launch: the hooks
+
+Since train 7 every launch and every pre-push refuses in a clone whose git
+`core.hooksPath` is unset or whose `pre-push` hook is missing or inert (CTL-4): a
+hook that was disabled once stayed inert for fourteen hours. Do this in the clone
+before the first launch.
+
+Set the path and write the hook — your act, there is no shipped command that does
+it (`core/hooks_check.py` checks, and nothing writes the setting):
+
+```powershell
+git -C <repo-root> config core.hooksPath .githooks
+```
+
+then put a `pre-push` file in `.githooks` that runs your gate and exits non-zero
+when it refuses. Prove it with the shipped check; exit 0 is the pass:
+
+```powershell
+python core/hooks_check.py --repo <repo-root> --hook pre-push
+```
+
+`hooks_path_unset`, `hook_missing`, `hook_empty`, `hook_did_not_refuse` and
+`probe_flag_missing` are its refusals, each naming what is missing. CI repeats the
+same check on a scratch repository, so a hook that works only on your machine is
+caught there:
+
+```powershell
+python scripts/ci_hooks_check.py
+```
+
 ## 1. The project config
 
 The one name to type is `arguspilot`. In a working checkout it is
@@ -115,6 +145,7 @@ invented.
 | `publish.auto_publish_generated` | no | Whether a generated plan is published without asking. False when absent; true needs `credential_profile` and an open `plan` surface. |
 | `publish.credential_profile` | no | The credential profile that holds the issue-edit scope. |
 | `settings.release_refs` | yes | The release branches the settings preflight reads, as full `refs/heads/...` names with at most one trailing star. May be empty. |
+| `policy` | yes | The floors, restated for a policy block; the section is required and may be `{}`, and a value that weakens a floor is refused. |
 | `policy.verify_timeout_s` | no | The same floor restated; a value that weakens one is refused. |
 | `policy.stagnation_threshold` | no | The same floor restated; a value that weakens one is refused. |
 | `policy.max_dispatches` | no | The same floor restated; a value that weakens one is refused. |
@@ -125,6 +156,7 @@ invented.
 | `data_policy.pattern_sets` | no | The pattern sets to run. `default` is the one set this build has. |
 | `data_policy.publish.surfaces` | no | What may be published: `plan`, `comment`, `status`, `anchor`, `export`. Absent opens nothing. |
 | `data_policy.publish.targets` | no | Where those surfaces may go, in your words. |
+| `path_classes` | no | Tier rows the project appends for its own paths, as `{"extend": {...}}`; the one rule is `tier.path_classes`, and a path the table does not name keeps its own tier. |
 | `owner_shell` | no | The shell your own commands are written for: `powershell` or `cmd`. |
 | `agent_tools` | no | What the agent can do itself. A step one of these covers is never put to you as a question. |
 | `owner_only_steps` | no | Steps only you can take. It adds to your mandate and never narrows it. |
@@ -158,6 +190,7 @@ path in it is absolute, and the installer creates the folders.
 | `anchor_issue` | no | The ticket the chain head is posted to. |
 | `anchor_author` | no | The account the chain head is posted as. |
 | `planner` | no | The planner block, below. |
+| `repo_checkout` | no | The checkout the governor reads for a tree the code host does not state (git), and for its own item receipts. |
 | `targets` | no | The lanes to dispatch, one `bvh.target/v1` document each: `key`, `lane`, `repo`, `tracker_ticket`, `base_ref`, `data_policy`. |
 | `cap` | no | The concurrency meter's own settings. |
 | `page_ticket` | no | The ticket a page is written to. |
@@ -354,6 +387,63 @@ the probe starts itself. The five remote channels — a push, a tracker transiti
 a spool write, a mutating verb, a prompt into a lane's session — are recorded
 `unknown` with the reason "needs the test repository": they are listed to you
 before the sprint as "by instruction only", never printed as healthy.
+
+## 5a. Three things train 8 added
+
+**The dead-man.** `packages/arguspilot/gov/deadman.py` is the check that runs when
+the governor does not: run it from a timer that is not the governor's own task, one
+run reads the store's heartbeat and pages once when it is more than fifteen minutes
+old.
+
+```powershell
+python packages/arguspilot/gov/deadman.py --config <gov-config>
+```
+
+Exit 0 is "the heartbeat is fresh, nothing to page"; a stale heartbeat is one page
+on the off-machine channel and exit 0 with `"state": "paged"`. `--now` fixes the
+clock for a drill; `--state` reads another state root than the config's.
+
+**The owner's `PLAN` line.** When a run's plan digest moves while the run is open,
+the tick pauses the lane and pages you with the exact line it takes:
+
+```
+PLAN <KEY> <digest>
+```
+
+One whole line on the ticket, written by the account `tracker.owner` names, and a
+comment the governor wrote is never read as it. It is recorded as your ruling with
+the platform's comment id as its source and ends the pause **for that digest only**
+— a line naming yesterday's plan is refused by the plan watcher and the pause stays.
+
+**The owner's `RULING` line.** A definitional question (one measurement, several
+candidates) is paged with one line per candidate:
+
+```
+RULING <ruling id> <candidate>
+```
+
+One whole line decides that ruling through the register's own writer
+(`definitional.decide_definitional`, which re-checks your source and the ruling's
+stored measurement); a candidate the question never named decides nothing, and a
+relayed or agent comment is data.
+
+## 5b. What works, and how you see it
+
+Every "works" in this file is one command and one answer. What only a live run can
+show is listed as not yet shown.
+
+| statement | the command | what it prints | shown |
+|---|---|---|---|
+| the config is valid and read as the harness reads it | `python core/project_config.py --config <config-file>` | the normalised config, exit 0 | yes, walked below |
+| the store is created and records the config's sha256 | `arguspilot init --state <state-root> --config <config-file>` | `init.json` with a 64-hex digest | yes |
+| a second init refuses | the same command again | `already_initialized`, exit 1 | yes |
+| the doctor reads its rows | `arguspilot doctor --state <state-root>` | one JSON line with `clean`, `not_clean`, `exempt` | yes |
+| the channels are probed | `arguspilot probes --state <state-root> --out <record-file>` | one row per channel with its `outcome` | yes |
+| the hooks are set and the gesture refuses | `python core/hooks_check.py --repo <repo-root>` | `{"ok": true, ...}`, exit 0 | yes |
+| the backup is taken and a restore drills | `arguspilot backup`, then `restore --replace` | `"state": "taken"`, `"outcome": "passed"` | yes |
+| the governor ticks, posts its page and takes your word | the governor's own task, one tick | the tick record and the page comment | **not yet shown**: needs an installed, locked release and a platform |
+| the dead-man pages you once | `python packages/arguspilot/gov/deadman.py --config <gov-config>` | `"state": "paged"` | **not yet shown**: needs the off-machine channel |
+| the whole mission, your merge and your Done | none | — | **not yet shown** (the deferred live rows, section 4) |
 
 ## 6. Recovery
 
