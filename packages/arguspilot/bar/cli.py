@@ -78,6 +78,8 @@ def cmd_check(args):
     one = suite.run_case(case)
     document = {"ok": one["ok"], "approved": one["approved"],
                 "codes": one["codes"], "name": one["name"],
+                "necessity": one.get("necessity", "unknown"),
+                "override": list(one.get("override") or ()),
                 "host": one["host"]}
     if one["codes"]:
         document["code"] = one["codes"][0]

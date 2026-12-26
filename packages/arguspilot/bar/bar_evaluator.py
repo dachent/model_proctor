@@ -69,7 +69,12 @@ JOB_STATES = ("success", "failure", "skipped", "cancelled", "canceled",
 
 
 class Verdict(NamedTuple):
-    """The answer, its reasons, what the rule says, and what is only listed."""
+    """The answer, its reasons, what the rule says, and what is only listed.
+
+    `override` names the counted accounts whose approvals met the rule without
+    the governor's vote: CFG-2's "override by <account>, actor unknown" — the
+    record names the account, never who used it.
+    """
 
     approved: bool
     reasons: tuple = ()
@@ -77,6 +82,7 @@ class Verdict(NamedTuple):
     read: object = None
     checks: tuple = ()
     notes: tuple = ()
+    override: tuple = ()
 
     @property
     def codes(self):
@@ -87,6 +93,7 @@ class Verdict(NamedTuple):
                 "reasons": [one.as_dict() for one in self.reasons],
                 "notes": [one.as_dict() for one in self.notes],
                 "necessity": self.necessity,
+                "override": list(self.override),
                 "checks": list(self.checks),
                 "read": None if self.read is None else self.read.as_dict()}
 
@@ -251,6 +258,8 @@ def evaluate(read, cfg=None):
     # -- the rule the repo states, and the approvals it counts ------------
     rule = read.rule
     count = None
+    necessity = "unknown"
+    override = ()
     if rule is None or rule.state != "read":
         log.add("rule_unread", pr.base_ref, "the rule at the base was not read")
     else:
@@ -304,12 +313,14 @@ def evaluate(read, cfg=None):
                     "rule asks for %d" % (len(counted), len(counted) + 1, count))
         governor_is_one = bool(cfg.get("governor_accounts")
                               and set(counted) & set(cfg["governor_accounts"]))
-        without = len([one for one in counted
-                       if one not in set(cfg.get("governor_accounts") or ())])
-        if without >= count:
+        without = [one for one in counted
+                   if one not in set(cfg.get("governor_accounts") or ())]
+        if len(without) >= count:
             necessity = "owner_override" if count >= 1 and \
                 len(owner_votes) >= count else "met_without"
-        elif governor_is_one or (without + 1 >= count):
+            # CFG-2: the accounts whose counted approvals met the rule alone
+            override = tuple(sorted(set(without)))
+        elif governor_is_one or (len(without) + 1 >= count):
             necessity = "governor_required"
         else:
             necessity = "unknown"
@@ -455,7 +466,7 @@ def evaluate(read, cfg=None):
 
     approved = not log.reasons
     return Verdict(approved, tuple(log.reasons), necessity, read, tuple(checks),
-                   tuple(notes))
+                   tuple(notes), tuple(override))
 
 
 if __name__ == "__main__":

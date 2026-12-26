@@ -317,5 +317,44 @@ class Admission(Base):
         self.assertEqual(host.writes, [])
 
 
+class Override(Base):
+    """Hole 8 (CFG-2): the owner override names the account in the record."""
+
+    def owner_approval(self, host, account="owner-acct", head=HEAD):
+        host.approved["k-ours"] = (1, head, account)
+
+    def test_the_outcome_row_names_the_override_and_its_account(self):
+        self.bed.receipt("tree-head")
+        host = host_for(("docs/ONBOARDING.md",))
+        self.owner_approval(host)
+        one = self.answer(self.tick(host))
+        self.assertTrue(one["approved"], one)
+        self.assertEqual(one["necessity"], "owner_override")
+        self.assertEqual(one["override"], ["owner-acct"])
+
+    def test_the_shipped_check_verb_prints_it(self):
+        import contextlib
+        import io
+        import cli
+        import suite
+        scene = suite.clean(approvals=["owner-acct"])
+        self.path = Path(tempfile.mkdtemp(prefix="bar-b-scene-")) / "scene.json"
+        self.path.write_text(json.dumps(scene), encoding="utf-8", newline="\n")
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = cli.main(["check", "--scene", str(self.path)])
+        document = json.loads(buffer.getvalue())
+        self.assertEqual(code, 0, document)
+        self.assertEqual(document["necessity"], "owner_override")
+        self.assertEqual(document["override"], ["owner-acct"])
+
+    def test_the_governor_s_own_vote_names_no_override(self):
+        self.bed.receipt("tree-head")
+        host = host_for(("docs/ONBOARDING.md",))
+        one = self.answer(self.tick(host))
+        self.assertEqual(one["necessity"], "governor_required")
+        self.assertEqual(one["override"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

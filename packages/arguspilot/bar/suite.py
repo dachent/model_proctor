@@ -492,6 +492,10 @@ def run_case(case, injections=None):
     return {"name": case.name, "expect": list(case.expect), "codes": codes,
             "approved": approved,
             "ok": codes == list(case.expect) and approved == (not case.expect),
+            "necessity": getattr(getattr(answer, "verdict", None), "necessity",
+                                 "unknown"),
+            "override": list(getattr(getattr(answer, "verdict", None),
+                                     "override", ()) or ()),
             "host": {"head": getattr(answer.read, "head", ""),
                      "approvals": list(getattr(getattr(answer.read, "pr", None),
                                                "approvals", ()) or ())}}

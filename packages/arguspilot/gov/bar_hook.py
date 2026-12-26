@@ -497,6 +497,8 @@ class Hook:
             self.evaluated[number] = head
         entry = {"number": number, "approved": approved,
                  "codes": list(codes), "unread": list(unread),
+                 "necessity": getattr(verdict, "necessity", "unknown"),
+                 "override": list(getattr(verdict, "override", ()) or ()),
                  "attempt": None, "stale_revoked": []}
         if admission_row is not None:
             entry["admission"] = admission_row
