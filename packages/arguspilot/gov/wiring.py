@@ -853,4 +853,6 @@ def no_ready_work(board):
         return False
     return not (board.get("ready") or ())
 #: GOV-3's retry limit, as the governor reads it (one classified retry).
-GOV3_LIMIT = 1
+#: GOV-3 allows one classified retry; the second consecutive question turn
+#: is the hold (two wakes, then the lane is held and paged once).
+GOV3_LIMIT = 2

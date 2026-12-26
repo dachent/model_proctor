@@ -174,5 +174,76 @@ class TurnEffect(GovCase):
                           if row.get("effect")], [], report.turns)
 
 
+
+class QuestionLimit(GovCase):
+    """GOV-3's limit is counted from the ledger, so a restart does not reset it."""
+
+    def test_the_streak_is_counted_from_the_ledger_across_a_restart(self):
+        governor = self.governor()
+        report = self.tick(governor)
+        sid = report.dispatch["started"][0]["session_id"]
+        fake = governor.host.fake
+        one = fake.sessions[sid]
+        for index in range(3):
+            fake.finish(sid, "completed")
+            fake._prompt(one, "p-q%d" % index,
+                         {"content": [{"type": "text",
+                                       "text": "Which setting did you mean?"}]})
+            fake.finish(sid, "completed")
+            self.tick(governor)
+        # a fresh governor on the same store reads the count from the ledger
+        second = self.governor()
+        self.assertGreaterEqual(second._question_streak(self.conn, "s7a/lane-a"),
+                                1, "the count survives a restart")
+        reasons = [json.loads(row["payload"]) for row in
+                   gov_kit.events(self.conn, "wake_reason")]
+        mine = {row["reason_id"] for row in reasons
+                if str(row.get("reason_id") or "").startswith("question:")}
+        self.assertTrue(mine, reasons)
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class QuestionLimit(GovCase):
+    """GOV-3's limit is counted from the ledger, so a restart does not reset it."""
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class QuestionLimit(GovCase):
+    """GOV-3's limit is counted from the ledger, so a restart does not reset it."""
+
+    def test_the_streak_is_counted_from_the_ledger_across_a_restart(self):
+        governor = self.governor()
+        report = self.tick(governor)
+        sid = report.dispatch["started"][0]["session_id"]
+        fake = governor.host.fake
+        one = fake.sessions[sid]
+        for index in range(3):
+            fake.finish(sid, "completed")
+            fake._prompt(one, "p-q%d" % index,
+                         {"content": [{"type": "text",
+                                       "text": "Which setting did you mean?"}]})
+            fake.finish(sid, "completed")
+            self.tick(governor)
+        # a fresh governor on the same store reads the count from the ledger
+        second = self.governor()
+        self.assertGreaterEqual(second._question_streak(self.conn, "s7a/lane-a"),
+                                1, "the count survives a restart")
+        reasons = [json.loads(row["payload"]) for row in
+                   gov_kit.events(self.conn, "wake_reason")]
+        mine = {row["reason_id"] for row in reasons
+                if str(row.get("reason_id") or "").startswith("question:")}
+        self.assertTrue(mine, reasons)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class QuestionLimit(GovCase):
+    """GOV-3's limit is counted from the ledger, so a restart does not reset it."""
+
