@@ -385,9 +385,6 @@ def _open_asks(governor):
                                   "acceptance_hash")},
                     "question": question, "code": "ask",
                     "record_hash": record_hash_of(governor, ticket),
-                    "acceptance_text": ask_evidence(governor, ticket)["text"],
-                    "items": ask_evidence(governor, ticket)["items"],
-                    "text_state": ask_evidence(governor, ticket)["state"],
                     "channel": "tracker"})
     return out
 
@@ -404,80 +401,81 @@ def record_hash_of(governor, ticket):
     return str(getattr(record, "record_hash", "") or "") if record else ""
 
 
-def ask_evidence(governor, ticket):
-    """The record's hash, its items, and whether the text still is the one.
+def done_page(governor, ticket, record):
+    """The one question to the owner about `ticket`, or "" when none may be asked.
 
-    The page may print only the text the record's hash was made from: the ticket
-    read now is compared with the record's own `acceptance_text_hash`, and a text
-    that moved means the ask is withdrawn — no page, and the answer says so.
+    Pure: it reads and returns text, and writes nothing. The acceptance text is
+    `closure_record.acceptance_text` over the ticket's own section, checked with
+    `closure_record.is_current` — never a second hash — and every item is
+    `item_receipts.items_for`, so a line names the item's words, the test that
+    proves it (`proof`) and its receipt id. An item with no proof or no receipt
+    means no page at all: a question whose evidence is missing is not asked.
+    Silence is stated: the ask stays open and nothing is marked done.
     """
-    try:
-        import closure_record
-        record = closure_record.ClosureRecord(
-            governor.store(), governor.tracker, governor.register()
-        ).current(str(ticket))
-    except Exception:                          # noqa: BLE001 - no record, no page
-        return {"state": "record_missing", "record": None, "text": "",
-                "items": []}
-    if not record:
-        return {"state": "record_missing", "record": None, "text": "",
-                "items": []}
-    try:
-        body = governor.tracker.read_ticket(str(ticket)).body or ""
-    except Exception:                          # noqa: BLE001 - unreadable, no page
-        return {"state": "text_unreadable", "record": record, "text": "",
-                "items": list(getattr(record, "items", ()) or ())}
-    import closure_record as record_module
-    try:
-        text = record_module.canonical_text(body)
-    except Exception:                          # noqa: BLE001 - unreadable text
-        return {"state": "text_unreadable", "record": record, "text": "",
-                "items": list(getattr(record, "items", ()) or ())}
-    import hashlib
-    digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
-    if digest != str(getattr(record, "acceptance_text_hash", "")):
-        return {"state": "withdrawn_text", "record": record, "text": "",
-                "items": list(getattr(record, "items", ()) or ())}
-    return {"state": "ok", "record": record, "text": text,
-            "items": list(getattr(record, "items", ()) or ())}
-
-
-def _ask_text(item):
-    """What the page tells the owner: the text, each item, and the one line."""
+    import closure_record
     import done_ask
-    ticket = item["subject"]
-    record = item.get("record_hash") or ""
-    evidence = ", ".join("%s %s" % (one, item["evidence"].get(one))
-                         for one in ("pr", "landed", "branch")
-                         if item["evidence"].get(one)) or "none stated"
-    if not record:
-        return ("May %s be marked done? The evidence: %s." + NL + NL
-                + "No closure record is issued for this ticket yet, so no "
-                + "line would be accepted; nothing is offered until one is."
-                + NL + NL
-                + "To say no, write nothing: the ask stays open.")
-    lines = ["May %s be marked done? The evidence: %s."
-             % (ticket, evidence), ""]
-    text = item.get("acceptance_text") or ""
-    if text:
-        lines += ["The acceptance this record was issued for, in full:",
-                  "", text, ""]
-    for one in item.get("items") or ():
-        body = one if isinstance(one, str) else (
-            one.get("text") or one.get("item") or "")
-        at = "" if isinstance(one, str) else (
-            one.get("at_id") or one.get("proof") or "")
-        lines.append("- %s | proof: %s | receipt: owed by "
-                     "gov/item_receipts.py"
-                     % (body or "(an item with no text)",
-                        at or "not named"))
-    if item.get("items"):
-        lines.append("")
-    lines += ["To accept, answer with exactly one line:",
-              done_ask.done_line(ticket, record), "",
-              "That line marks the ticket done. To say no, write nothing: "
-              "the ask stays open."]
-    return NL.join(lines)
+    import item_receipts
+    ticket = str(ticket)
+    if record is None:
+        return ""
+    try:
+        body = governor.tracker.read_ticket(ticket).body or ""
+    except Exception:                          # noqa: BLE001 - unreadable
+        return ""
+    try:
+        rule = closure_record.ClosureRecord(
+            governor.store(), governor.tracker, governor.register()
+        )._definitional.acceptance_text(record.verdict_id)
+    except Exception:                          # noqa: BLE001 - no rule, none
+        rule = None
+    try:
+        fresh, _why = closure_record.is_current(record, body, None, rule=rule)
+    except Exception:                          # noqa: BLE001 - unreadable
+        return ""
+    if not fresh:
+        return ""
+    items, why = item_receipts.items_for(governor, ticket, rule=rule)
+    if why is not None or not items or not items.get("items"):
+        return ""
+    for one in items["items"]:
+        if not one.get("proof") or not one.get("receipt"):
+            return ""                     # an item nobody proved is not asked
+    try:
+        text = closure_record.acceptance_text(body, rule)
+    except Exception:                          # noqa: BLE001 - no text
+        return ""
+    rows = ["May %s be marked done?" % ticket, ""]
+    rows += ["The acceptance this record was issued for, in full:", "",
+             text, ""]
+    rows.append("What proves it:")
+    for one in items["items"]:
+        rows.append("- %s" % one["text"])
+        rows.append("  proven by: %s" % ", ".join(one["proof"]))
+        rows.append("  receipt: %s" % one["receipt"])
+    rows.append("")
+    rows.append("Landed commit: %s" % (record.landed_commit or "unknown"))
+    pr = _ask_pr(governor, ticket)
+    if pr:
+        rows.append("Pull request: %s" % pr)
+    rows += ["", "To accept, answer with exactly one line:",
+             done_ask.done_line(ticket, record.record_hash), "",
+             "That line marks the ticket done. Silence means no: the ask "
+             "stays open and nothing is marked done."]
+    return NL.join(rows)
+
+
+def _ask_pr(governor, ticket):
+    """The pull request the governor's own Done ask names, or ""."""
+    conn = governor.store().connection()
+    for row in conn.execute("SELECT payload FROM events WHERE "
+                            "entity_type='done_ask' AND entity_id=? ORDER BY "
+                            "seq DESC LIMIT 1", (str(ticket),)):
+        try:
+            body = json.loads(row[0] or "{}")
+        except ValueError:
+            return ""
+        return str((body or {}).get("pr") or "")
+    return ""
 
 
 def ask_items(governor):
@@ -787,19 +785,13 @@ def stage(governor, at=None):
                 answer["paged"].append(dict(paged, item=item["id"]))
             continue
         if item.get("floor") is None:
-            if item["kind"] == "ask" and item.get("text_state") not in (
-                    None, "ok"):
+            if item["kind"] == "ask":
+                # J-b owns the ask: `done_page` is the one question, and this
+                # stage writes no page for an ask at all
                 answer["waiting"].append(
-                    {"item": item["id"], "code": str(item.get("text_state")),
-                     "detail": "the record's text is not the ticket's now, so "
-                               "the ask is withdrawn"})
-                continue
-            if item["kind"] == "ask" and not item.get("record_hash"):
-                # not yet a question to the owner: no record, no page, no line
-                answer["waiting"].append(
-                    {"item": item["id"], "code": "record_missing",
-                     "detail": "no closure record is issued for this ticket, so "
-                               "there is nothing to ask yet"})
+                    {"item": item["id"], "code": "done_page_called_by_closing",
+                     "detail": "the ask's page is done_page, called by "
+                               "gov/closing.py"})
                 continue
             paged = _write_page(governor, item, at)
             answer["paged"].append(dict(paged, item=item["id"]))

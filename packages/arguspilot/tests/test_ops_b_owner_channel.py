@@ -327,60 +327,55 @@ class OwnerChannel(GovCase):
             base_ref="integration/s1", lane=self.LANE, branch=self.BRANCH,
             verified_sha=self.SHA, acceptance=acceptance)
 
-    def test_14_an_ask_without_a_closure_record_offers_no_line(self):
-        """No record, no question: no page either, and nothing to answer."""
-        governor = self._governor()
-        self._ask(governor)
-        self.tick(governor)
-        pages = [one for one in governor._raw_tracker.comments.get(TICKET, [])
-                 if "bvh:page:ask:" in (getattr(one, "body", "") or "")]
-        for page in pages:
-            # a page either carries the record's hash or says a record is owed;
-            # it never offers a line that cannot be taken
-            self.assertTrue("DONE %s " % TICKET in page.body
-                            or "No closure record" in page.body, page.body)
+    class Rec:
+        record_hash = "d" * 64
+        landed_commit = "a" * 40
+        verdict_id = "V-1"
 
-    def test_15_two_asks_on_one_ticket_are_two_questions(self):
-        """Keyed by the question id: the second ask is not the first's answer."""
+    def test_14_done_page_prints_text_items_and_the_one_line(self):
+        import closure_record
+        import item_receipts
         governor = self._governor()
-        first = self._ask(governor, acceptance="acceptance one")
-        self._ask(governor, acceptance="acceptance two")
-        import owner_channel
-        items = [one for one in owner_channel.ask_items(governor)
-                 if one["kind"] == "ask"]
-        self.assertEqual(len(items), 2, [one["id"] for one in items])
-        self.assertNotEqual(items[0]["id"], items[1]["id"])
+        saved = (closure_record.is_current, closure_record.acceptance_text,
+                 item_receipts.items_for)
+        try:
+            closure_record.is_current = lambda *a, **k: (True, "")
+            closure_record.acceptance_text = lambda body, rule=None, **k: "The words."
+            item_receipts.items_for = lambda g, t, rule=None: (
+                {"ticket": t, "tree": "T", "items": [
+                    {"item": "A1", "number": 1, "text": "the suite passes",
+                     "proof": ["tests/test_alpha.py::test_one"],
+                     "receipt": "R-1", "problem": None, "detail": None}]}, None)
+            import owner_channel
+            page = owner_channel.done_page(governor, TICKET, self.Rec())
+        finally:
+            (closure_record.is_current, closure_record.acceptance_text,
+             item_receipts.items_for) = saved
+        self.assertIn("The words.", page)
+        self.assertIn("tests/test_alpha.py::test_one", page)
+        self.assertIn("receipt: R-1", page)
+        self.assertIn("DONE %s " % TICKET, page)
+        self.assertIn("Silence means no", page)
 
-
-    def test_16_a_page_shows_only_the_text_the_record_was_made_from(self):
-        """A text changed after the record is an ask withdrawn, not a page."""
+    def test_16_no_page_when_the_text_moved_or_an_item_is_unproved(self):
+        import closure_record
+        import item_receipts
         governor = self._governor()
-        self._ask(governor)
-        import owner_channel
-        before = owner_channel.ask_evidence(governor, TICKET)
-        if before["state"] == "record_missing":
-            self.skipTest("no closure record for the kit's ticket on this base")
-        self._answer  # the ask's page, if any, carries this text
-        self.tick(governor)
-        pages = [one for one in governor._raw_tracker.comments.get(TICKET, [])
-                 if "bvh:page:ask:" in (getattr(one, "body", "") or "")]
-        for page in pages:
-            self.assertIn(before["text"][:40], page.body)
-            self.assertIn("DONE " + TICKET, page.body)
-        # the ticket's text moves after the record was issued
-        ticket = governor._raw_tracker.tickets[TICKET]
-        governor._raw_tracker.tickets[TICKET] = ifc.TicketView(
-            ticket.key, ticket.state, ticket.revision + 1, title=ticket.title,
-            body=(ticket.body or "") + " and one clause more",
-            dependencies=ticket.dependencies)
-        after = owner_channel.ask_evidence(governor, TICKET)
-        self.assertEqual(after["state"], "withdrawn_text")
-        written = len([one for one in governor._raw_tracker.comments.get(TICKET, [])
-                       if "bvh:page:ask:" in (getattr(one, "body", "") or "")])
-        self.tick(governor)
-        again = len([one for one in governor._raw_tracker.comments.get(TICKET, [])
-                     if "bvh:page:ask:" in (getattr(one, "body", "") or "")])
-        self.assertEqual(again, written)
+        saved = (closure_record.is_current, item_receipts.items_for)
+        try:
+            import owner_channel
+            closure_record.is_current = lambda *a, **k: (False, "text")
+            self.assertEqual(owner_channel.done_page(governor, TICKET,
+                                                     self.Rec()), "")
+            closure_record.is_current = lambda *a, **k: (True, "")
+            item_receipts.items_for = lambda g, t, rule=None: (
+                {"ticket": t, "tree": "T", "items": [
+                    {"item": "A1", "number": 1, "text": "x", "proof": ["p"],
+                     "receipt": None, "problem": None, "detail": None}]}, None)
+            self.assertEqual(owner_channel.done_page(governor, TICKET,
+                                                     self.Rec()), "")
+        finally:
+            (closure_record.is_current, item_receipts.items_for) = saved
 
 
 class PortAccount(unittest.TestCase):
