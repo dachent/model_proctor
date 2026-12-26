@@ -11,6 +11,7 @@ import json
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 from _support import REPO_ROOT, import_package, run_module
@@ -22,6 +23,7 @@ import incidents_migrate  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import ledger as ledger_module  # noqa: E402
 import ops  # noqa: E402
+import state_service  # noqa: E402
 import views  # noqa: E402
 
 NAMED = ("last_tick", "tracker_read", "restriction_read", "backup",
@@ -95,13 +97,42 @@ class Exit(unittest.TestCase):
         self.root = Path(self.holder.name) / "state"
         self.root.mkdir()
 
-    def test_a_fresh_tick_is_clean_and_exits_zero(self):
+    def test_a_fresh_tick_with_unrecorded_figures_is_not_clean(self):
         ledger = build(self.root, tick_at="2026-12-25T12:00:00")
         ledger.close()
         done = run_module("ops.py", "doctor", "--state", str(self.root),
                           "--now", "2026-12-25T12:00:30")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        answer = json.loads(done.stdout)
+        self.assertFalse(answer["clean"])
+        owed = {one["name"] for one in answer["not_recorded"]}
+        self.assertTrue({"tracker_read", "restriction_read", "backup", "usage",
+                         "governor_restarts", "code_host_429"} <= owed, owed)
+
+    def test_a_fully_recorded_store_is_clean_and_exits_zero(self):
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+        ledger = build(self.root, tick_at=now)
+        conn = ledger.connection()
+        ledger.append(conn, ifc.Event(
+            event_id="restart:1", kind="state", entity_type="governor_restart",
+            entity_id="restart-1", at=now, payload={}), 0)
+        ledger.append(conn, ifc.Event(
+            event_id="429:1", kind="state", entity_type="code_host_429",
+            entity_id="429-1", at=now, payload={}), 0)
+        conn.execute("INSERT INTO backups(id, at, path, sha256, bytes, "
+                     "integrity_ok) VALUES('b-1', ?, 'x', 'y', 1, 1)", (now,))
+        conn.execute("INSERT INTO usage(id, scope, usage_state, reported_at, "
+                     "input_tokens) VALUES('u-1', 'run', 'reported', ?, 1)",
+                     (now,))
+        ledger.close()
+        state_service.write_snapshot(
+            self.root, {"tracker_read_at": now, "restriction_read_at": now}, 1,
+            at=now)
+        done = run_module("ops.py", "doctor", "--state", str(self.root),
+                          "--now", now)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertTrue(json.loads(done.stdout)["clean"])
+        answer = json.loads(done.stdout)
+        self.assertTrue(answer["clean"], answer["not_clean"])
 
     def test_a_stale_tick_is_not_clean_and_exits_one(self):
         ledger = build(self.root, tick_at="2026-12-25T10:00:00")
@@ -111,8 +142,10 @@ class Exit(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         answer = json.loads(done.stdout)
         self.assertFalse(answer["clean"])
-        self.assertEqual([one["name"] for one in answer["not_clean"]],
-                         ["last_tick"])
+        names = [one["name"] for one in answer["not_clean"]]
+        self.assertEqual(names[0], "last_tick")
+        self.assertIn("backup", names)
+        self.assertIn("tracker_read", names)
 
     def test_a_store_that_cannot_be_read_is_not_clean_and_names_why(self):
         (self.root / "control.db").write_bytes(b"not a store")

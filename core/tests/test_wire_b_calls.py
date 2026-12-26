@@ -56,18 +56,23 @@ class Flip(unittest.TestCase):
     def test_a_red_then_green_test_on_one_tree_is_quarantined(self):
         left = arm(11, "a" * 40, {"t_one": "fail", "t_two": "pass"})
         right = arm(12, "a" * 40, {"t_one": "pass", "t_two": "pass"})
-        self.assertEqual(
-            sprint_ab._same_tree_flips(left, right, "b" * 40), ["t_one"])
+        covered, open_flips = sprint_ab._same_tree_flips(left, right, "b" * 40)
+        self.assertEqual((covered, open_flips), ([], ["t_one"]))
+        covered, open_flips = sprint_ab._same_tree_flips(
+            left, right, "b" * 40, waived={"t_one": "github:comment:7"})
+        self.assertEqual((covered, open_flips), (["t_one"], []))
 
     def test_a_test_green_twice_is_no_flip(self):
         left = arm(21, "c" * 40, {"t_one": "pass"})
         right = arm(22, "c" * 40, {"t_one": "pass"})
-        self.assertEqual(sprint_ab._same_tree_flips(left, right, "d" * 40), [])
+        self.assertEqual(sprint_ab._same_tree_flips(left, right, "d" * 40),
+                         ([], []))
 
     def test_a_test_red_twice_is_no_flip_but_a_failure(self):
         left = arm(31, "e" * 40, {"t_one": "fail"})
         right = arm(32, "e" * 40, {"t_one": "fail"})
-        self.assertEqual(sprint_ab._same_tree_flips(left, right, "f" * 40), [])
+        self.assertEqual(sprint_ab._same_tree_flips(left, right, "f" * 40),
+                         ([], []))
 
     def test_the_decision_is_the_shipped_one(self):
         verdict = quarantine.decide(

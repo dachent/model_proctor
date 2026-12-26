@@ -249,15 +249,20 @@ def _status_body(conn, now):
     return rows
 
 
-def _status_rows(root, db, now, spool_root=None):
+def _status_rows(root, db, now, spool_root=None, published=None):
     """The status rows: one bounded read of the store, then the files beside it.
 
     M3: the store is read through `wal.reader`, one snapshot inside one
     transaction, which is interrupted at its bound. A reading that ran past the
     bound is a void reading, and a void reading is an unreadable status for
     every source, never half a status.
+
+    `published` is the governor's own snapshot payload: the tracker and
+    restriction reads are figures only the governor can observe, and it states
+    them there (`tracker_read_at`, `restriction_read_at`).
     """
     rows = []
+    published = published if isinstance(published, dict) else {}
     conn = _open(db)
     wal_module = _wal_module()
     try:
@@ -270,6 +275,19 @@ def _status_rows(root, db, now, spool_root=None):
         raise
     finally:
         conn.close()
+    for name, bound in (("tracker_read", 120), ("restriction_read", 900)):
+        label = "last tracker read" if name == "tracker_read" \
+            else "last restriction read"
+        stamp = published.get(name + "_at")
+        if not isinstance(stamp, str) or not stamp.strip():
+            rows.append(_row(name, label, NOT_RECORDED,
+                             why="the governor states no such read in its "
+                                 "snapshot", step="S5",
+                             module="core/readiness.py" if name == "tracker_read"
+                             else "core/settings_preflight.py"))
+        else:
+            rows.append(_aged(_row(name, label, OK, value="read", at=stamp),
+                              bound, now))
     spool = Path(spool_root) if spool_root else Path(root) / "spool"
     if spool.is_dir():
         stamps = []
@@ -330,10 +348,11 @@ def status(state_root, now=None, db_path=None, spool_root=None):
     reference = _now(now)
     root = Path(state_root)
     db = Path(db_path) if db_path else root / "control.db"
+    snapshot = state_service.read_snapshot(
+        root, now=reference.replace(tzinfo=None).strftime("%Y-%m-%dT%H:%M:%S"))
     try:
-        rows = _status_rows(root, db, reference, spool_root=spool_root)
-        snapshot = state_service.read_snapshot(
-            root, now=reference.replace(tzinfo=None).strftime("%Y-%m-%dT%H:%M:%S"))
+        rows = _status_rows(root, db, reference, spool_root=spool_root,
+                            published=snapshot.payload)
         snap = {"stale": bool(snapshot.stale), "reason": snapshot.reason,
                 "tick": snapshot.tick, "tick_at": snapshot.tick_at}
     except ViewRefused as exc:

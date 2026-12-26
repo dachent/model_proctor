@@ -233,6 +233,8 @@ class AcceptRestore(Base):
                                    reason="the drill's own act",
                                    now="2026-12-25T10:50:00")
         self.assertTrue(taken["acceptance"])
+        self.assertFalse(taken["actor_proven"])
+        self.assertIn("stated, not proven", taken["why"])
         ledger = ledger_module.Ledger.open(self.root / "control.db")
         try:
             self.assertEqual(resume.restore_state(ledger.connection())["state"],
@@ -240,9 +242,14 @@ class AcceptRestore(Base):
             rows = ledger.connection().execute(
                 "SELECT COUNT(*) FROM events WHERE entity_type="
                 "'anchor_acceptance'").fetchone()[0]
+            unproven = ledger.connection().execute(
+                "SELECT payload FROM events WHERE entity_type="
+                "'acceptance_unproven'").fetchone()
+            actor = json.loads(unproven["payload"])["actor"] if unproven else None
         finally:
             ledger.close()
         self.assertEqual(rows, 1)
+        self.assertEqual(actor, "owner")
 
 
 POLICY = {"scan": "secret-engine/v1", "fail_closed": True}
@@ -295,7 +302,7 @@ def write_intent(root, target="TIKE-1"):
         writer.close()
         leases.close()
         conn.close()
-    return outcome
+    return outcome, remote
 
 
 class Settle(Base):
@@ -318,7 +325,7 @@ class Settle(Base):
     def test_a_recorded_lookup_settles_the_row_without_a_live_call(self):
         ledger = store_with(self.root)
         ledger.close()
-        intent = write_intent(self.root).intent
+        intent = write_intent(self.root)[0].intent
         lookup = self.root / "lookup.json"
         lookup.write_text(json.dumps({
             "schema": ops.LOOKUP_SCHEMA, "read_at": "2026-12-25T11:00:00",
@@ -353,6 +360,155 @@ class Settle(Base):
         self.assertEqual(caught.exception.code, "lookup_shape")
 
 
+def row_state(root):
+    conn = state_schema.open_control(root / "control.db", create=False)
+    try:
+        rows = conn.execute("SELECT state FROM remote_write_intents").fetchall()
+        return [one["state"] for one in rows]
+    finally:
+        conn.close()
+
+
+def lookup_file(root, body, name="lookup.json"):
+    path = root / name
+    path.write_text(json.dumps(dict({"schema": ops.LOOKUP_SCHEMA}, **body)),
+                    encoding="utf-8")
+    return path
+
+
+class ConfirmOnly(Base):
+    """The lead's point 1: this verb can only confirm, never free a row."""
+
+    def test_a_key_the_file_has_no_answer_for_is_named_and_the_row_is_open(self):
+        ledger = store_with(self.root)
+        ledger.close()
+        intent = write_intent(self.root)[0].intent
+        lookup = lookup_file(self.root, {
+            "objects": {}, "tickets": {},
+            "comments": {"TIKE-1": [{"comment_id": "c-1",
+                                     "author_id": "bot", "at": "",
+                                     "body": "a fixture body",
+                                     "key": intent.key}]}})
+        done = run_module("ops.py", "settle", "--state", str(self.root),
+                          "--lookup", str(lookup))
+        self.assertEqual(done.returncode, 1, done.stdout)
+        answer = json.loads(done.stdout)
+        self.assertEqual(answer["still_open"], 1)
+        self.assertEqual(answer["settled"][0]["lookup"], "no answer")
+        self.assertIn("no answer for this key", answer["settled"][0]["note"])
+        self.assertIn("in doubt", answer["settled"][0]["why"])
+        self.assertFalse(answer["settled"][0]["frees_resend"])
+        self.assertEqual(row_state(self.root), ["OUTCOME_UNKNOWN"])
+
+    def test_found_false_leaves_the_row_open_with_its_own_reason(self):
+        ledger = store_with(self.root)
+        ledger.close()
+        intent = write_intent(self.root)[0].intent
+        lookup = lookup_file(self.root, {
+            "objects": {intent.key: {"found": False}}, "tickets": {},
+            "comments": {"TIKE-1": [{"comment_id": "c-1",
+                                     "author_id": "bot", "at": "",
+                                     "body": "a fixture body",
+                                     "key": intent.key}]}})
+        done = run_module("ops.py", "settle", "--state", str(self.root),
+                          "--lookup", str(lookup))
+        self.assertEqual(done.returncode, 1, done.stdout)
+        answer = json.loads(done.stdout)
+        self.assertEqual(answer["settled"][0]["lookup"], "absent")
+        self.assertIn("operator lookup says absent",
+                      answer["settled"][0]["note"])
+        self.assertIn("only the governor's own lookup",
+                      answer["settled"][0]["note"])
+        self.assertFalse(answer["settled"][0]["frees_resend"])
+        self.assertEqual(row_state(self.root), ["OUTCOME_UNKNOWN"])
+
+    def test_a_lookup_that_says_absent_does_not_licence_the_next_send(self):
+        """The lead's Q4: the file alone never writes; the send finds the row open."""
+        ledger = store_with(self.root)
+        ledger.close()
+        outcome, remote = write_intent(self.root)
+        intent = outcome.intent
+        self.assertEqual(len(remote.rows), 1)
+        lookup = lookup_file(self.root, {
+            "objects": {intent.key: {"found": False}}, "tickets": {},
+            "comments": {"TIKE-1": [{"comment_id": "c-1", "author_id": "bot",
+                                     "at": "", "body": "a fixture body",
+                                     "key": intent.key}]}})
+        done = run_module("ops.py", "settle", "--state", str(self.root),
+                          "--lookup", str(lookup))
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertEqual(row_state(self.root), ["OUTCOME_UNKNOWN"])
+        # the next send of the same key: the row is still OUTCOME_UNKNOWN, so the
+        # writer looks the key up itself. Its own lookup cannot say (the tracker
+        # times out), so nothing is written — never on the file's word.
+        conn = state_schema.open_control(self.root / "control.db", create=False)
+        gate = outbound_gate.OutboundGate(conn=conn, lane="lane-a",
+                                          policy=POLICY)
+        leases = lease_store.LeaseStore(self.root / "control.db")
+        writer = remote_writes.RemoteWriter(
+            self.root / "control.db", lane="lane-a", policy=POLICY,
+            repo="example/name", settle_seconds=120, gate=gate,
+            lease_store=leases)
+        sends = []
+        try:
+            again = writer.send(
+                gate.gated_tracker(remote),
+                lambda gated, key: sends.append(key),
+                kind="comment", target="TIKE-1", body="a fixture body",
+                key=intent.key, ttl_seconds=60)
+        finally:
+            writer.close()
+            leases.close()
+            conn.close()
+        self.assertEqual(sends, [])
+        self.assertIn("doubt", again.why)
+        self.assertEqual(len(remote.rows), 1)
+        self.assertEqual(row_state(self.root), ["OUTCOME_UNKNOWN"])
+
+    def test_a_confirmed_row_is_never_sent_twice(self):
+        ledger = store_with(self.root)
+        ledger.close()
+        outcome, remote = write_intent(self.root)
+        intent = outcome.intent
+        self.assertEqual(len(remote.rows), 1)
+        lookup = lookup_file(self.root, {
+            "objects": {intent.key: {"found": True, "key": intent.key,
+                                     "remote_id": "c-1", "kind": "comment",
+                                     "body_hash": intent.body_hash}},
+            "comments": {"TIKE-1": [{"comment_id": "c-1", "author_id": "bot",
+                                     "at": "", "body": "a fixture body",
+                                     "key": intent.key}]},
+            "tickets": {}})
+        done = run_module("ops.py", "settle", "--state", str(self.root),
+                          "--lookup", str(lookup))
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertEqual(row_state(self.root), ["CONFIRMED"])
+        # the same key again, through the shipped writer: nothing is sent
+        conn = state_schema.open_control(self.root / "control.db", create=False)
+        gate = outbound_gate.OutboundGate(conn=conn, lane="lane-a",
+                                          policy=POLICY)
+        leases = lease_store.LeaseStore(self.root / "control.db")
+        writer = remote_writes.RemoteWriter(
+            self.root / "control.db", lane="lane-a", policy=POLICY,
+            repo="example/name", settle_seconds=120, gate=gate,
+            lease_store=leases)
+        sends = []
+        try:
+            again = writer.send(
+                gate.gated_tracker(remote),
+                lambda gated, key: sends.append(key),
+                kind="comment", target="TIKE-1", body="a fixture body",
+                key=intent.key, ttl_seconds=60)
+        finally:
+            writer.close()
+            leases.close()
+            conn.close()
+        self.assertEqual(sends, [])
+        self.assertEqual(again.why, "already confirmed; the stored result")
+        self.assertEqual(len(remote.rows), 1)
+        self.assertEqual(row_state(self.root), ["CONFIRMED"])
+
+
 class Reconcile(Base):
     def test_reconcile_says_what_it_did_not_settle(self):
         ledger = store_with(self.root)
@@ -366,7 +522,7 @@ class Reconcile(Base):
     def test_reconcile_with_a_lookup_settles_through_the_same_path(self):
         ledger = store_with(self.root)
         ledger.close()
-        intent = write_intent(self.root).intent
+        intent = write_intent(self.root)[0].intent
         lookup = self.root / "lookup.json"
         lookup.write_text(json.dumps({
             "schema": ops.LOOKUP_SCHEMA,

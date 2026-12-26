@@ -491,12 +491,18 @@ def _serial_entries():
         return []
 
 
-def _same_tree_flips(a: Dict[str, Any], r: Dict[str, Any], tree) -> List[str]:
-    """The tests CTL-5 quarantines: red in A, green in A's own repeat."""
+def _same_tree_flips(a: Dict[str, Any], r: Dict[str, Any], tree,
+                     waived=None) -> Tuple[List[str], List[str]]:
+    """(covered, open): the tests CTL-5 sees red in A and green in A's repeat.
+
+    Covered is a serial entry whose own alone-run decided it, or an accepted
+    waiver; open is everything else, and an open flip quarantines the gate.
+    """
     first = results_of(a)
     again = results_of(r)
     entries = _serial_entries()
-    blocking = []
+    waived = waived or {}
+    covered, open_flips = [], []
     for name in sorted(first):
         if first[name] not in ("fail", "error"):
             continue
@@ -509,9 +515,11 @@ def _same_tree_flips(a: Dict[str, Any], r: Dict[str, Any], tree) -> List[str]:
             {"run_id": str(r.get("run_id")), "sha": str(r.get("sha")),
              "tree": str(tree or ""), "outcome": "passed"},
             serial_entries=entries)
-        if verdict["action"] != "allow":
-            blocking.append(name)
-    return blocking
+        if verdict["action"] == "allow" or name in waived:
+            covered.append(name)
+        else:
+            open_flips.append(name)
+    return covered, open_flips
 
 
 def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
@@ -619,14 +627,6 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
     if lagging:
         return _stop(result, NOT_MEASURED, "reference_not_green",
                      "A or its repeat was red where B is green", lagging)
-    # CTL-5: a test red in A and green in its own repeat on the same tree is not
-    # a pass; the gate is quarantined until the serial list carries it.
-    quarantined = _same_tree_flips(a, r, git.get("base_tree_sha"))
-    if quarantined:
-        return _stop(result, NOT_MEASURED, "quarantined",
-                     "a test went red and then green on one tree; the gate is "
-                     "quarantined until the serial list carries it",
-                     quarantined)
     if b["status"] != "complete":
         return _stop(result, NOT_MEASURED, "candidate_not_complete",
                      "the candidate run is %r" % b["status"])
@@ -897,6 +897,14 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
         result.notes.append("the late declaration of `%s` leaves it not measured; "
                             "waive it by this name, or declare it inside its own "
                             "pull request next time" % name)
+    # CTL-5: a test red in A and green in its own repeat on one tree is a flip,
+    # not noise. A serial entry with its own alone-run decides it, and an accepted
+    # waiver covers it; anything else quarantines the gate.
+    covered, open_flips = _same_tree_flips(a, r, git.get("base_tree_sha"),
+                                           result.waived or {})
+    for name in sorted(covered):
+        result.notes.append(" flipped on one tree and is covered (a serial "
+                            "entry with its alone-run, or a waiver)" % name)
     uncertain = {name for name, item in result.items.items()
                  if item in (NOT_MEASURED_ITEM, MISSING)}
     allowed = set(moved) | uncertain | found_undeclared
@@ -935,7 +943,12 @@ def compare(record_source, waivers: Optional[Dict[str, str]] = None) -> Result:
                      "an item moved and no declaration names it", undeclared)
     unwaived = sorted(name for name, item in result.items.items()
                       if item in (NOT_MEASURED_ITEM, MISSING)
-                      and name not in result.waived)
+                      and name not in result.waived and name not in covered)
+    if open_flips:
+        return _stop(result, NOT_MEASURED, "same_tree_flip",
+                     "a test went red and then green on one tree; the gate is "
+                     "quarantined until the serial list carries it",
+                     sorted(open_flips))
     if unwaived:
         quiet = any(name in repeats for name in unwaived)
         if quiet:

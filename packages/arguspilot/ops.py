@@ -80,6 +80,9 @@ DEFAULT_SID = "ops"
 LOOKUP_SCHEMA = "bvh.lookup/1"
 SETTLE_LANE = "ops-settle"
 SETTLE_REPO = "ops/settle"
+#: A figure whose absence is right by design, by name, with the reason. Nothing
+#: is exempt today: a clean doctor needs every figure it reads.
+DOCTOR_EXEMPT = {}
 
 
 class OpsRefused(RuntimeError):
@@ -190,10 +193,12 @@ def status(state_root, *, now=None, db_path=None, spool_root=None):
 def doctor(state_root, *, now=None, db_path=None, spool_root=None):
     """The status figures plus the evidence rows, each with its read time.
 
-    `clean` is the one word row 194 asks for: no figure is STALE, UNREADABLE or
-    of an unknown shape. `NOT_RECORDED` is neither green nor red (s2-lessons1
-    point 5): it is counted and named with the module that owes it, and it holds
-    no verdict of its own.
+    `clean` is row 194's one word, and it is strict: every figure is `OK` — read,
+    fresh, of the shape it should have. `NOT_RECORDED`, `UNKNOWN`, `STALE` and
+    `UNREADABLE` are each not clean: a harness whose governor never ticked is not
+    healthy, and a figure nobody records is a hole in the evidence. `DOCTOR_EXEMPT`
+    is the only door: a figure whose absence is right by design, by name, with the
+    reason, and it is printed rather than hidden.
     """
     answer = views.status(state_root, now=now, db_path=db_path,
                           spool_root=spool_root)
@@ -220,14 +225,17 @@ def doctor(state_root, *, now=None, db_path=None, spool_root=None):
                      "module": "core/receipt_store.py",
                      "read_at": answer.get("read_at")})
     not_clean = [{"name": one["name"], "state": one["state"],
-                  "why": one.get("why")} for one in rows
-                 if one["state"] in (views.STALE, views.UNREADABLE)]
+                  "why": one.get("why"), "module": one.get("module")}
+                 for one in rows
+                 if one["state"] not in (views.OK,) and one["name"] not in DOCTOR_EXEMPT]
     unrecorded = [{"name": one["name"], "module": one.get("module"),
                    "step": one.get("step")} for one in rows
                   if one["state"] == views.NOT_RECORDED]
+    exempt = [{"name": one["name"], "reason": DOCTOR_EXEMPT[one["name"]]}
+              for one in rows if one["name"] in DOCTOR_EXEMPT]
     return {"schema": SCHEMA, "verb": "doctor", "status": answer, "rows": rows,
             "clean": not not_clean, "not_clean": not_clean,
-            "not_recorded": unrecorded,
+            "not_recorded": unrecorded, "exempt": exempt,
             "read_at": answer.get("read_at")}
 
 
@@ -353,15 +361,27 @@ class _Recorded:
         return answer
 
     def lookup_by_key(self, intent_key):
+        """Only a found object confirms; absence and silence never free the row.
+
+        `RemoteWriter.settle` reads `KEY_LOOKUP_MISSING` as "not there", looks a
+        second time (through this same file) and so agrees with itself; a row that
+        said "absent" would then be free to be sent again, and a forgotten line in
+        this file would be a duplicate write. So: a key the file holds no answer
+        for is `adapter_unknown` (the row is untouched and named), and an answer
+        of "found: false" is doubt with its own words — only the governor's own
+        lookup frees a resend.
+        """
         answer = self._object(intent_key)
         if answer is None:
             raise ifc.InterfaceRefused(
-                "recorded", "lookup_by_key", ifc.KEY_LOOKUP_MISSING,
-                "the recorded lookup holds no answer for %s" % (intent_key,))
+                "recorded", "lookup_by_key", ifc.ADAPTER_UNKNOWN,
+                "the recorded lookup holds no answer for %s; the row is not "
+                "settled" % (intent_key,))
         if answer.get("found") is False:
             raise ifc.InterfaceRefused(
-                "recorded", "lookup_by_key", ifc.KEY_LOOKUP_MISSING,
-                "the recorded lookup answered that no object carries it")
+                "recorded", "lookup_by_key", ifc.ADAPTER_UNKNOWN,
+                "operator lookup says absent; only the governor's own lookup "
+                "frees a resend")
         if answer.get("code"):
             raise ifc.InterfaceRefused(
                 "recorded", "lookup_by_key", answer["code"],
@@ -407,8 +427,8 @@ class _Recorded:
 class _Settler:
     """The writer, the gate and the recorded adapter, closed together."""
 
-    def __init__(self, lookup, *, db_path=None, state_root=None):
-        self.body = read_lookup(lookup)
+    def __init__(self, body, *, db_path=None, state_root=None):
+        self.body = body if isinstance(body, dict) else read_lookup(body)
         root = Path(state_root)
         self.db = Path(db_path) if db_path else root / "control.db"
         self.conn = state_schema.open_control(self.db, create=False)
@@ -429,6 +449,22 @@ class _Settler:
 
 def _now_text():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _verdict(body, key):
+    """What the recorded file says about one key, in the operator's own words."""
+    answer = (body.get("objects") or {}).get(key)
+    if answer is None:
+        return "no answer", ("the recorded lookup holds no answer for this key; "
+                             "the row is not settled")
+    if not isinstance(answer, dict):
+        return "unreadable", "the recorded answer is not an object"
+    if answer.get("found") is False:
+        return "absent", ("operator lookup says absent; only the governor's own "
+                          "lookup frees a resend")
+    if answer.get("code"):
+        return "refused", "the recorded lookup answered %s" % (answer["code"],)
+    return "found", None
 
 
 def settle(state_root, *, lookup=None, keys=(), db_path=None, holder="ops-settle"):
@@ -461,8 +497,12 @@ def settle(state_root, *, lookup=None, keys=(), db_path=None, holder="ops-settle
             "settles them each tick. To settle one now, record what the code "
             "host answered and give it as --lookup" % (open_rows,))
     try:
+        body = read_lookup(lookup)
+    except LookupRefused as exc:
+        raise OpsRefused("settle", exc.code, exc.detail) from None
+    try:
         with state_service.init_lock(root, holder):
-            settler = _Settler(lookup, db_path=db, state_root=root)
+            settler = _Settler(body, db_path=db, state_root=root)
             try:
                 outcomes = settler.writer.reconcile(settler.adapter,
                                                     list(keys) or None)
@@ -472,12 +512,14 @@ def settle(state_root, *, lookup=None, keys=(), db_path=None, holder="ops-settle
         raise OpsRefused("settle", exc.code, exc.detail) from None
     except remote_writes.RemoteWriteRefused as exc:
         raise OpsRefused("settle", exc.code, exc.detail) from None
-    except LookupRefused as exc:
-        raise OpsRefused("settle", exc.code, exc.detail) from None
     except state_schema.SchemaRefused as exc:
         raise OpsRefused("settle", exc.code, exc.detail) from None
-    rows = [{"key": one.intent.key, "state": one.intent.state,
-             "why": one.why} for one in outcomes]
+    rows = []
+    for one in outcomes:
+        verdict, note = _verdict(body, one.intent.key)
+        rows.append({"key": one.intent.key, "state": one.intent.state,
+                     "why": one.why, "lookup": verdict, "note": note,
+                     "frees_resend": False})
     try:
         digest = hashlib.sha256(Path(lookup).read_bytes()).hexdigest()
     except OSError as exc:
@@ -593,26 +635,46 @@ def _withheld_post(store):
         deviations=tuple(tuple(one) for one in body["deviations"]))
 
 
-def accept_restore(state_root, *, actor, reason, db_path=None, now=None):
-    """Set a restored history aside: `anchor.accept_restored` over the store."""
+def accept_restore(state_root, *, actor, reason, db_path=None, now=None,
+                   holder="ops-accept-restore"):
+    """Set a restored history aside: `anchor.accept_restored` over the store.
+
+    It writes the store, so it takes the same lock a restore does: refused while
+    a governor holds it. Under one Windows login the actor cannot be proven, so
+    the event and this answer say **stated, not proven**, and the act writes one
+    event for the governor to page once (`acceptance_unproven`).
+    """
     root = _state(state_root)
     db = Path(db_path) if db_path else root / "control.db"
+    stated = "%s (stated, not proven)" % (actor,)
     try:
-        store = ledger_module.Ledger.open(db)
-    except Exception as exc:                        # noqa: BLE001
-        raise OpsRefused("accept-restore", getattr(exc, "code", None)
-                         or "store_unreadable", str(exc)) from None
-    try:
-        withheld = _withheld_post(store)
-        answer = anchor_module.accept_restored(store, withheld, actor, reason,
-                                              at=now)
+        with state_service.init_lock(root, holder, now=now):
+            store = ledger_module.Ledger.open(db)
+            try:
+                withheld = _withheld_post(store)
+                acceptance = anchor_module.accept_restored(
+                    store, withheld, stated, reason, at=now)
+                conn = store.connection()
+                with store.unit(conn):
+                    store.append(conn, ifc.Event(
+                        event_id="acceptance_unproven:%s:1" % (acceptance,),
+                        kind="page", entity_type="acceptance_unproven",
+                        entity_id=str(acceptance), at=_now_text(),
+                        payload={"acceptance": str(acceptance),
+                                 "actor": actor,
+                                 "why": "the actor is stated, not proven; the "
+                                        "governor pages this once"}), 0)
+            finally:
+                store.close()
     except ifc.InterfaceRefused as exc:
         raise OpsRefused("accept-restore", exc.code, exc.detail) from None
-    finally:
-        store.close()
+    except state_schema.SchemaRefused as exc:
+        raise OpsRefused("accept-restore", exc.code, exc.detail) from None
     return {"schema": SCHEMA, "verb": "accept-restore",
-            "acceptance": answer if isinstance(answer, dict)
-            else str(answer)}
+            "acceptance": str(acceptance), "actor": actor,
+            "actor_proven": False,
+            "why": ("under one login the actor cannot be proven; the event says "
+                    "stated, not proven, and the governor pages it once")}
 
 
 def submit(state_root, verb, *, sid=DEFAULT_SID, scope=None, ticket=None,
@@ -738,6 +800,8 @@ def main(argv=None):
     answer["ok"] = True
     print(json.dumps(answer, sort_keys=True))
     if args.verb == "doctor" and not answer.get("clean", True):
+        return 1
+    if args.verb == "settle" and answer.get("still_open", 0) > 0:
         return 1
     return 0
 

@@ -49,7 +49,30 @@ CI_COMMAND = re.compile(r"python(?:3)?\s+([\w./-]+\.py)")
 SKILL = "harnesses/kimi-code/skill/model-proctor/SKILL.md"
 STEP_DOC = "docs/steps/WIRE-B.md"
 
-#: module -> (the shipped instruction, the exact text it must carry)
+#: A `.py` path a shipped file *starts*, reviewed one by one: (caller, path, the
+#: exact line that must still be in the caller). Nothing else counts a path
+#: string: a module named as a label in a table (doctor's `module` column) is not
+#: a caller, and an import proves loading, not calling.
+PATH_CALLERS = (
+    ("packages/arguspilot/views.py", "packages/arguspilot/gov/wal.py",
+     'path = Path(__file__).resolve().parent / "gov" / "wal.py"'),
+    ("packages/arguspilot/gov/install_release.py",
+     "packages/arguspilot/console.py",
+     'console = folder / "packages" / "arguspilot" / "console.py"'),
+    # the runner resolves the shared task schema beside itself or at the root
+    ("harnesses/kimi-code/runner/runner.py", "core/task_schema.py",
+     'candidates.append(here.parents[2] / "core" / "task_schema.py")'),
+    # jira_plan's publish gate starts the stand-in scanner by path; a missing one
+    # refuses every publish (the port's fail-closed rule)
+    ("packages/arguspilot/jira_plan.py", "packages/arguspilot/stubs/phi_scan.py",
+     'PHI_SCANNER = ROOT / "stubs" / "phi_scan.py"'),
+    # the runner's managed mode verifies the governor's assignment from its text
+    ("harnesses/kimi-code/runner/runner.py", "core/assignment.py",
+     'candidates.append(here.parents[2] / "core" / "assignment.py")'),
+    # the delegate seeds the child home from the shared pins
+    ("harnesses/kimi-code/delegate/delegate.py", "core/skill_pins.py",
+     'pin_record = _core_module("skill_pins").seed('),
+)
 NAMED = {
     "packages/arguspilot/run_lease.py": (
         SKILL, "run_lease.py start --kind suite --owner <you>"),
@@ -61,6 +84,8 @@ NAMED = {
         SKILL, "traceability_report.py --plan <plan.md>"),
     "core/gate_calibration.py": (
         SKILL, "gate_calibration.py --record <record.json>"),
+    "core/conformance.py": (
+        SKILL, "conformance.py --interface <name> --adapter <path.py:Class>"),
     "packages/arguspilot/counts.py": (
         SKILL, "counts.py --corpus <corpus-dir> --script <script>"),
     "core/retroactive_audit.py": (
@@ -69,11 +94,12 @@ NAMED = {
 
 #: module -> (lane, the place that lane calls it from); it must be in STEP_DOC
 OWED = {
-    "core/assignment.py": ("WIRE-A", "gov/dispatch.py"),
-    "core/conformance.py": ("WIRE-A", "gov/dispatch.py"),
     "core/plan_home.py": ("WIRE-A", "core/plan_publish.py"),
     "core/plan_publish.py": ("WIRE-A", "gov/dispatch.py"),
     "core/plan_watch.py": ("WIRE-A", "gov/tick.py"),
+    "core/readiness.py": ("WIRE-A", "gov/dispatch.py"),
+    "core/settings_preflight.py": ("WIRE-A", "gov/dispatch.py"),
+    "core/usage_log.py": ("WIRE-A", "gov/tick.py"),
     "core/incidents_migrate.py": ("WIRE-A", "plan_publish and plan_watch"),
     "packages/arguspilot/closure_drift.py": ("WIRE-A", "gov/tick.py"),
     "packages/arguspilot/closure_scope.py": ("WIRE-A", "gov/tick.py"),
@@ -94,6 +120,11 @@ OWED = {
     "packages/arguspilot/verify_board.py": ("WIRE-D", "called by selected_set"),
 }
 
+#: Modules proposed for removal: nothing calls them and no shipped instruction
+#: names them. A removal is the merge turn's act; the test fails if one goes
+#: without the entry going too.
+TO_REMOVE = {}
+
 
 def _relative(path, root):
     return str(Path(path).relative_to(root)).replace("\\", "/")
@@ -107,31 +138,65 @@ def shipped_modules(root):
             parts = path.relative_to(root).parts
             if any(part in SKIP_PARTS for part in parts):
                 continue
+            if path.name == "__init__.py":
+                continue          # a package marker, not a module with a caller
             out[_relative(path, root)] = path.stem
     return out
 
 
-def imports_of(path):
-    """Every module name a file imports or names as a `.py` path."""
+def imports_of(path, root, by_name):
+    """The modules a file loads. An import proves loading, not calling.
+
+    `import a.b.c` names the module `c`; the parts of a dotted name are not
+    modules of their own. `from a import b` names `b` only when `b` is a module
+    **of that package** (a file `b.py` beside the module `a`), so a function or a
+    constant that happens to share a module's name is not a caller. A `.py` path
+    counts only from `PATH_CALLERS`, never from text.
+    """
     try:
         text = Path(path).read_text(encoding="utf-8", errors="replace")
         tree = ast.parse(text)
     except (OSError, SyntaxError):
         return set()
     names = set()
+    here = Path(path).resolve().parent
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                names.update(alias.name.split("."))
+                last = alias.name.split(".")[-1]
+                if last in by_name:
+                    names.add(last)
         elif isinstance(node, ast.ImportFrom):
-            if node.module:
-                names.update(node.module.split("."))
+            last = str(node.module or "").split(".")[-1]
+            if last in by_name:
+                names.add(last)
+            base = _package_dir(node.module or "", here, root)
             for alias in node.names:
-                names.add(alias.name)
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str) \
-                and node.value.endswith(".py"):
-            names.add(os.path.basename(node.value)[:-3])
+                if alias.name == "*":
+                    continue
+                if base is not None and (base / (alias.name + ".py")).is_file():
+                    names.add(alias.name)
+                elif base is None and node.level > 0 and alias.name in by_name:
+                    names.add(alias.name)
     return names
+
+
+def _package_dir(module, here, root):
+    """The package a `from <module> import <name>` resolves `<name>` against.
+
+    Only a real package (`__init__.py`) resolves its names to modules of its own
+    folder; a flat module's names are its attributes, whatever they are called.
+    """
+    parts = [one for one in str(module).split(".") if one]
+    if not parts:
+        return here if (here / "__init__.py").is_file() else None
+    bases = [here, root / "core", root / "packages" / "arguspilot",
+             root / "packages" / "arguspilot" / "gov"]
+    for base in bases:
+        candidate = base.joinpath(*parts)
+        if candidate.is_dir() and (candidate / "__init__.py").is_file():
+            return candidate
+    return None
 
 
 def ci_entry_points(root):
@@ -164,10 +229,14 @@ def walk(root, entry_points=None, named=()):
         if not full.is_file() or current in reached:
             continue
         reached.add(current)
-        for name in imports_of(full):
+        for name in imports_of(full, root, by_name):
             for candidate in by_name.get(name, ()):
                 if candidate not in reached:
                     queue.append(candidate)
+    for caller, target, line in PATH_CALLERS:
+        if caller in reached and (root / caller).is_file():
+            if line in (root / caller).read_text(encoding="utf-8"):
+                reached.add(target)
     return [one for one in sorted(modules) if one not in reached]
 
 
@@ -195,7 +264,37 @@ class Walker(unittest.TestCase):
                          "a registry row, a test or an unused file is not a use")
         self.assertIn("core/only_row.py", left)
 
-    def test_the_walker_sees_an_import_and_a_named_path(self):
+    def test_a_module_named_as_a_label_in_a_table_is_not_a_caller(self):
+        with tempfile.TemporaryDirectory(prefix="callers-") as scratch:
+            root = Path(scratch)
+            (root / "core").mkdir()
+            (root / "core" / "labelled.py").write_text("x = 1\n",
+                                                       encoding="utf-8")
+            (root / "entry.py").write_text(
+                "ROWS = ({\"module\": \"core/labelled.py\"},)\n", encoding="utf-8")
+            left = walk(root, entry_points=("entry.py",))
+        self.assertEqual(left, ["core/labelled.py"])
+
+    def test_a_function_that_shares_a_modules_name_is_not_a_caller(self):
+        with tempfile.TemporaryDirectory(prefix="callers-") as scratch:
+            root = Path(scratch)
+            (root / "core").mkdir()
+            (root / "core" / "frame.py").write_text("x = 1\n", encoding="utf-8")
+            (root / "core" / "tools.py").write_text(
+                "def frame():\n    return 1\n", encoding="utf-8")
+            (root / "entry.py").write_text(
+                "from tools import frame\nframe()\n", encoding="utf-8")
+            left = walk(root, entry_points=("entry.py",))
+        self.assertEqual(left, ["core/frame.py"],
+                         "the name is a function of tools, not the module frame")
+
+    def test_the_reviewed_path_list_still_names_its_line(self):
+        for caller, target, line in PATH_CALLERS:
+            self.assertTrue((ROOT / caller).is_file(), caller)
+            self.assertIn(line, (ROOT / caller).read_text(encoding="utf-8"),
+                          "%s no longer starts %s" % (caller, target))
+
+    def test_the_walker_sees_an_import_and_not_a_path_string(self):
         with tempfile.TemporaryDirectory(prefix="callers-") as scratch:
             root = Path(scratch)
             (root / "core").mkdir()
@@ -205,7 +304,8 @@ class Walker(unittest.TestCase):
             (root / "entry.py").write_text(
                 "import used\nSCRIPT = \"core/spawned.py\"\n", encoding="utf-8")
             left = walk(root, entry_points=("entry.py",))
-        self.assertEqual(left, ["core/dead.py"])
+        self.assertEqual(left, ["core/dead.py", "core/spawned.py"],
+                         "a path string is not a caller")
 
 
 class TheTree(unittest.TestCase):
@@ -214,15 +314,19 @@ class TheTree(unittest.TestCase):
         named_left = [one for one in left if one in NAMED]
         owed_left = [one for one in left if one in OWED]
         unexplained = [one for one in left
-                       if one not in NAMED and one not in OWED]
+                       if one not in NAMED and one not in OWED
+                       and one not in TO_REMOVE]
         self.assertEqual(unexplained, [],
                          "a shipped module nothing reaches: wire it, name the "
                          "exact command in the skill, or remove it")
         self.assertEqual(named_left, [],
                          "these are named but no entry point reaches them; add "
                          "the module to a caller or drop the name")
-        self.assertEqual(sorted(owed_left), sorted(set(OWED) | set()),
+        self.assertEqual(sorted(owed_left), sorted(OWED),
                          "an owed module is reached now: drop it from the list")
+        removed = [one for one in left if one in TO_REMOVE]
+        self.assertEqual(sorted(removed), sorted(TO_REMOVE),
+                         "a removal happened: drop its entry from TO_REMOVE")
 
     def test_a_name_is_a_command_and_a_moment_in_the_skill(self):
         for module, (document, text) in sorted(NAMED.items()):
