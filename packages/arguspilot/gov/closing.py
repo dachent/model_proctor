@@ -781,7 +781,9 @@ def stage(governor, report=None, at=None):
             rows.append(body)
             _record_state(governor, body, at)
             continue
-        landed, why = item_receipts.landed(governor, ticket, at=at)
+        landed, why = item_receipts.landed(governor, ticket, at=at,
+                                           started=item_receipts.started_lanes(
+                                               report))
         if why is not None:
             code = str((why or {}).get("code") or "")
             if code == "not_landed":
