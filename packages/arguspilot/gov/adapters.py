@@ -259,7 +259,49 @@ def _fake(*, conn=None, leases=None, config=None, wait=None):
         tracker = durable_tracker.JsonTracker(os.path.abspath(str(tracker_path)))
     else:
         tracker = adapter_doubles.StrictTracker()
-    return Adapters("fake", tracker, adapter_doubles.StrictCodeHost(), adapter)
+    host = adapter_doubles.StrictCodeHost()
+    _point_fake_host(host, config.get("repo_checkout"))
+    return Adapters("fake", tracker, host, adapter)
+
+
+def _point_fake_host(host, clone):
+    """The fixture's doubled code host states the base the real checkout holds.
+
+    The fake family is a fixture, and a governor given a real checkout (the key
+    it places lanes from) needs a base commit the worktree can be cut at: the
+    doubled host's base branch answers that checkout's HEAD, and the seed's runs
+    move with it. A checkout that is not a repository leaves the host as it was,
+    and the start refuses at the fetch with its own code.
+    """
+    if not isinstance(clone, str) or not os.path.isdir(clone):
+        return host
+    import adapter_doubles
+    try:
+        run = subprocess.run(["git", "-C", os.path.abspath(clone), "rev-parse",
+                              "HEAD"], capture_output=True, text=True,
+                             timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return host
+    sha = (run.stdout or "").strip()
+    if run.returncode != 0 or len(sha) != 40:
+        return host
+    base_ref = adapter_doubles.BASE_REF
+    refs = getattr(host, "refs", None)
+    if not isinstance(refs, dict) or base_ref not in refs:
+        return host
+    refs[base_ref] = sha
+    getattr(host, "shas", set()).add(sha)
+    getattr(host, "parents", {}).setdefault(sha, ())
+    getattr(host, "trees", {}).setdefault(sha, "tree-" + sha[:12])
+    for name, one in list((getattr(host, "runs", {}) or {}).items()):
+        if getattr(one, "sha", None) == adapter_doubles.BASE_SHA:
+            replace = getattr(one, "_replace", None)
+            if callable(replace):
+                host.runs[name] = replace(sha=sha)
+            else:
+                import dataclasses
+                host.runs[name] = dataclasses.replace(one, sha=sha)
+    return host
 
 
 def _kimi_code(*, conn=None, leases=None, config=None, wait=None, options=None):

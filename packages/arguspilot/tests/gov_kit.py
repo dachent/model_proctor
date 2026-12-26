@@ -12,6 +12,7 @@ calls `governor.now(at)`.
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -144,6 +145,36 @@ def force_remove(path):
     shutil.rmtree(str(path), ignore_errors=True)
 
 
+#: The workstation's git first: `C:\Dev\bin\git` (a managed shim) refuses
+#: `git init` with exit 0xFFFF0000, and a fixture's checkout is a real repo.
+GIT_CANDIDATES = (r"C:\Program Files\Git\cmd\git.exe",
+                  r"C:\Program Files\Git\bin\git.exe",
+                  r"C:\Program Files\Git\mingw64\bin\git.exe", "git")
+
+
+def real_git():
+    """The first git on this machine that answers `--version`."""
+    for one in GIT_CANDIDATES:
+        try:
+            run = subprocess.run([one, "--version"], capture_output=True,
+                                 text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if run.returncode == 0:
+            return one
+    return "git"
+
+
+def _git_env(git):
+    env = dict(os.environ)
+    env["PATH"] = os.pathsep.join([str(Path(git).parent), env.get("PATH", "")])
+    env.update({"GIT_AUTHOR_NAME": "a fixture",
+                "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+                "GIT_COMMITTER_NAME": "a fixture",
+                "GIT_COMMITTER_EMAIL": "fixture@example.invalid"})
+    return env
+
+
 class Roots:
     """One temporary governor root and the configuration that names it."""
 
@@ -156,6 +187,7 @@ class Roots:
         self.gov = self.tmp / "gov"
         self.sessions = self.tmp / "sessions"
         self.release = self.gov / "release"
+        self._checkout = None
         for folder in (self.spool, self.state, self.custody, self.sessions,
                        self.release):
             folder.mkdir(parents=True, exist_ok=True)
@@ -166,6 +198,48 @@ class Roots:
         self.revision = revision
         self.write_release(self.revision, self.files)
         self.authorize(self.revision if authorized is None else authorized)
+
+    def checkout(self):
+        """A real repository, its base branch and that branch's commit.
+
+        A start cuts a worktree from a real clone (STO-1), so every fixture that
+        starts a lane is given one: a bare repository, one commit on the base
+        branch, and a clone beside them. The fixture's doubled code host answers
+        this commit for the base ref (`gov/adapters.py`'s `_point_fake_host`).
+        """
+        if self._checkout is not None:
+            return self._checkout
+        git = real_git()
+        env = _git_env(git)
+
+        def run(args, cwd=None):
+            done = subprocess.run([git] + list(args), cwd=str(cwd or self.tmp),
+                                  capture_output=True, text=True, timeout=300,
+                                  env=env)
+            if done.returncode != 0:
+                raise RuntimeError("git %s failed: %s"
+                                   % (" ".join(args), done.stderr[-400:]))
+            return done
+        remote = self.tmp / "remote.git"
+        seed = self.tmp / "seed"
+        repo = self.tmp / "checkout"
+        run(["init", "--bare", "--quiet", str(remote)])
+        run(["init", "--quiet", str(seed)])
+        (seed / "README.md").write_text("an invented project\n", encoding="utf-8")
+        run(["add", "README.md"], seed)
+        run(["commit", "--quiet", "-m", "the base commit"], seed)
+        run(["branch", "-M", adapter_doubles.BASE_REF], seed)
+        run(["remote", "add", "origin", str(remote)], seed)
+        run(["push", "--quiet", "origin", adapter_doubles.BASE_REF], seed)
+        # the bare repository's default branch is the base, so the clone checks
+        # that branch out (a bare init leaves HEAD on master, which it lacks)
+        run(["symbolic-ref", "HEAD",
+             "refs/heads/" + adapter_doubles.BASE_REF], remote)
+        run(["clone", "--quiet", "--branch", adapter_doubles.BASE_REF,
+             str(remote), str(repo)])
+        sha = run(["rev-parse", "HEAD"], repo).stdout.strip()
+        self._checkout = (str(repo), sha)
+        return self._checkout
 
     def write_release(self, revision, files):
         import hashlib
@@ -310,6 +384,11 @@ class GovCase(unittest.TestCase):
         sys.pycache_prefix = None
         install_lane_workspace(self)
         self.roots = Roots(revision=self.REVISION)
+        self.wt = self.roots.tmp / "wt"
+        self.wt.mkdir(parents=True, exist_ok=True)
+        # a start makes a real worktree under `paths.get("wt")`; a fixture keeps
+        # that under its own root, never the workstation's
+        os.environ["BVH_PATH_WT"] = str(self.wt)
         self.conn = self.roots.migrated_store()
         self.addCleanup(self._tidy)
 
@@ -348,6 +427,10 @@ class GovCase(unittest.TestCase):
                              "observed": bool(observed)})
         seats_table = over.pop("seats_table", None)
         seed = over.pop("plans", True)
+        if "repo_checkout" not in over:
+            # every lane starts in its own folder (STO-1): the fixture's real
+            # clone and the base commit its doubled host will answer
+            over["repo_checkout"] = self.roots.checkout()[0]
         body = self.roots.config(**over)
         if seats_table is not None:
             body["seats"] = seats_table

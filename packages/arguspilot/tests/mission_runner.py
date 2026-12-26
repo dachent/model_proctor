@@ -157,6 +157,12 @@ class World:
         self.fault = fault or {}
         self.roots = gov_kit.Roots()
         self.tmp = Path(self.roots.tmp)
+        # a start makes a real worktree under `paths.get("wt")`: the mission
+        # keeps that under its own root, where no earlier run's folder stands
+        self.saved_wt = os.environ.get("BVH_PATH_WT")
+        self.wt = self.tmp / "wt"
+        self.wt.mkdir(parents=True, exist_ok=True)
+        os.environ["BVH_PATH_WT"] = str(self.wt)
         self.db = Path(self.roots.db)
         self.tracker_path = self.tmp / "tracker.json"
         self.host_dir = self.tmp / "host"
@@ -221,6 +227,9 @@ class World:
             targets=self.targets, roster=["fake/one"], lock=str(self.lock_file),
             seats=SEAT, host_ttl_seconds=5, fake_host=str(self.host_dir),
             fake_tracker=str(self.tracker_path),
+            # every lane starts in its own folder: the fixture's real clone, and
+            # the doubled host answers the commit it holds
+            repo_checkout=self.roots.checkout()[0],
             project=str(self.mission_dir / "target.json"),
             # the hash of the bytes the mission's project was accepted at: the
             # governor compares it at start (adapters.read_project)
@@ -332,6 +341,10 @@ class World:
     def close(self):
         self.stop_host()
         self.roots.close()
+        if self.saved_wt is None:
+            os.environ.pop("BVH_PATH_WT", None)
+        else:
+            os.environ["BVH_PATH_WT"] = self.saved_wt
 
 
 # -- the states ------------------------------------------------------------

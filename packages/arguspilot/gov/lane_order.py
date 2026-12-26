@@ -295,7 +295,10 @@ def check(governor, target, plan=None, run=None):
         str(bound.get("branch") or "").strip() or (BRANCH_PREFIX + lane.strip("/"))
     import mint
     text_file = mint.text_path(config, ticket)
-    if not text_file.is_file():
+    # Before a start there is no assignment yet: the order is written after the
+    # mint, and only a start that already bound a run must find its file (a
+    # re-start reads back the text it was given).
+    if str(bound.get("run_id") or "").strip() and not text_file.is_file():
         raise LaneOrderRefused("order_assignment_missing",
                                "no assignment is written at %s" % (text_file,))
     project = project_of(governor)

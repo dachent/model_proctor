@@ -50,12 +50,17 @@ class Smoke(unittest.TestCase):
     def setUp(self):
         self.saved = {name: os.environ.get(name) for name in
                       ("ARGUS_SELFTEST", "KIMI_FIXTURES_SCENE",
-                       "PYTHONPYCACHEPREFIX")}
+                       "PYTHONPYCACHEPREFIX", "BVH_PATH_WT")}
         os.environ.pop("PYTHONPYCACHEPREFIX", None)
         self.saved_prefix = sys.pycache_prefix
         sys.pycache_prefix = None
         os.environ[selftest_gate.ENV] = jira_adapter.selftest_token()
         self.roots = gov_kit.Roots()
+        # a start makes a real worktree under `paths.get("wt")`: this test keeps
+        # that under its own root, where no earlier run's folder can stand
+        self.wt = self.roots.tmp / "wt"
+        self.wt.mkdir(parents=True, exist_ok=True)
+        os.environ["BVH_PATH_WT"] = str(self.wt)
         self.conn = self.roots.migrated_store()
         self.tmp = self.roots.tmp
         self.project = fx.project_file(self.tmp)
@@ -118,6 +123,8 @@ class Smoke(unittest.TestCase):
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         env[selftest_gate.ENV] = jira_adapter.selftest_token()
         env["KIMI_FIXTURES_SCENE"] = str(self.scene_path)
+        # the recorded host answers the commit the fixture's real checkout holds
+        env["KIMI_FIXTURES_MAIN"] = self.roots.checkout()[1]
         return env
 
     def use_bitbucket(self):
@@ -190,6 +197,7 @@ class Smoke(unittest.TestCase):
                                  project_sha256=hashlib.sha256(
                                      Path(self.project).read_bytes()).hexdigest(),
                                  targets=[target], roster=["fake/one"],
+                                 repo_checkout=self.roots.checkout()[0],
                                  **over)
         if page:
             # the release no longer matches its manifest: the tick's one page,
@@ -357,13 +365,14 @@ class Smoke(unittest.TestCase):
     def block_for_process(self):
         """The family's block with the objects themselves (a config JSON cannot)."""
         import hashlib
+        sha = self.roots.checkout()[1]
         return {"family": "kimi-code", "project": str(self.project),
                 "project_sha256": hashlib.sha256(
                     Path(self.project).read_bytes()).hexdigest(),
                 "tracker_transport": fx.FileScene(self.scene_path),
                 "code_transport": fx.Recording(
-                    fx.bitbucket_table() if self.bitbucket
-                    else fx.github_table()),
+                    fx.bitbucket_table(main=sha) if self.bitbucket
+                    else fx.github_table(main=sha)),
                 "code_credential": fx.credential(),
                 "session_root": str(self.host_folder),
                 "session_token": str(self.host_folder / "server.token"),

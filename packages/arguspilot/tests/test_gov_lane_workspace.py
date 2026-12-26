@@ -162,11 +162,15 @@ class Base(gov_kit.GovCase):
         git(["branch", "-M", BASE_REF], seed)
         git(["remote", "add", "origin", str(remote)], seed)
         git(["push", "--quiet", "origin", BASE_REF], seed)
+        # the bare repository's default branch is the base: the clone below
+        # checks that branch out, not a master the remote does not have
+        git(["symbolic-ref", "HEAD", "refs/heads/" + BASE_REF], remote)
         return remote
 
     def make_checkout(self):
         checkout = self.world / "checkout"
-        git(["clone", "--quiet", str(self.remote), str(checkout)], self.world)
+        git(["clone", "--quiet", "--branch", BASE_REF, str(self.remote),
+             str(checkout)], self.world)
         return checkout
 
     def base_sha(self):
@@ -292,11 +296,36 @@ class Start(Base):
         self.assertEqual(len(refused), 1, report.dispatch)
         self.assertEqual(refused[0]["code"], ifc.HEAD_MOVED)
         self.assertIn("did not confirm", refused[0]["detail"])
-        self.assertEqual(refused[0]["workspace"]["state"], "abandoned")
+        self.assertEqual(refused[0]["back"]["workspace"]["state"], "abandoned")
+        self.assertEqual(refused[0]["back"]["session"]["state"], "done", refused[0]["back"]["session"])
+        self.assertEqual(governor.leases().held_slots(), [])
         self.assertEqual(self.held_worktrees(governor), [])
         self.assertEqual(self.worktrees(), [])
         self.assertEqual(git(["branch", "--list", "step/" + LANE],
                              self.checkout).stdout.strip(), "")
+
+    def test_an_order_refused_after_the_bind_closes_the_session_and_gives_back(self):
+        self.start_host()
+        governor = self.governor()
+        import lane_order
+        real = lane_order.text
+
+        def refused(governor_, target, plan=None, run=None, sid=None):
+            raise lane_order.LaneOrderRefused("order_no_tests",
+                                              "the test's order")
+        lane_order.text = refused
+        try:
+            report = self.tick(governor)
+        finally:
+            lane_order.text = real
+        rows = self.refused(report)
+        self.assertEqual(len(rows), 1, report.dispatch)
+        self.assertEqual(rows[0]["code"], "order_no_tests")
+        self.assertEqual(rows[0]["back"]["workspace"]["state"], "abandoned")
+        self.assertEqual(rows[0]["back"]["session"]["state"], "done", rows[0]["back"]["session"])
+        self.assertEqual(governor.leases().held_slots(), [])
+        self.assertEqual(self.held_worktrees(governor), [])
+        self.assertEqual(self.worktrees(), [])
 
 
 class Kill(Base):
@@ -394,7 +423,7 @@ class Caps(Base):
 
 
 class Release(Base):
-    """A dirty folder stays; a pushed, clean folder goes."""
+    """The lease goes back; the folder only when its work is on the remote."""
 
     def parked(self):
         governor = self.governor()
@@ -402,24 +431,29 @@ class Release(Base):
         made = self.prepare(governor)
         return governor, made
 
-    def test_a_dirty_folder_is_refused_and_nothing_is_deleted(self):
+    def test_a_dirty_folder_keeps_the_folder_and_its_lease(self):
         governor, made = self.parked()
         (Path(made["path"]) / "an-edit.txt").write_text("work\n",
                                                          encoding="utf-8")
-        with self.assertRaises(lane_workspace.WorkspaceRefused) as caught:
-            lane_workspace.release(governor, LANE)
-        self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
+        kept = lane_workspace.release(governor, LANE)
+        self.assertEqual(kept["state"], "released")
+        self.assertEqual(kept["folder"], "kept")
+        self.assertIn("changes", kept["reason"])
+        self.assertTrue(os.path.isdir(made["path"]))
+        # the store does not release a worktree lease while its folder stands
+        self.assertEqual(len(self.held_worktrees(governor)), 1)
+        # abandon still refuses a dirty folder: nothing is deleted with work in it
         with self.assertRaises(lane_workspace.WorkspaceRefused) as caught:
             lane_workspace.abandon(governor, LANE)
         self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
         self.assertTrue(os.path.isdir(made["path"]))
-        self.assertEqual(len(self.held_worktrees(governor)), 1)
 
     def test_release_removes_only_a_pushed_clean_folder(self):
         governor, made = self.parked()
-        with self.assertRaises(lane_workspace.WorkspaceRefused) as caught:
-            lane_workspace.release(governor, LANE)
-        self.assertEqual(caught.exception.code, ifc.HEAD_MOVED)
+        # no remote branch yet: the folder's work is not provably there
+        early = lane_workspace.release(governor, LANE)
+        self.assertEqual(early["folder"], "kept")
+        self.assertIn("not there", early["reason"])
         (Path(made["path"]) / "a-change.txt").write_text("work\n",
                                                          encoding="utf-8")
         git(["add", "a-change.txt"], made["path"])
@@ -427,6 +461,7 @@ class Release(Base):
         git(["push", "--quiet", "origin", "step/" + LANE], made["path"])
         gone = lane_workspace.release(governor, LANE)
         self.assertEqual(gone["state"], "released")
+        self.assertEqual(gone["folder"], "removed")
         self.assertFalse(os.path.isdir(made["path"]))
         self.assertEqual(self.held_worktrees(governor), [])
         self.assertEqual(self.worktrees(), [])
@@ -467,6 +502,231 @@ if r"%(stop_at)s" == "worktree":
 else:
     lane_workspace._event = slow_event
 lane_workspace.prepare(governor, target, "lease-kill", at="2026-12-26T00:00:00Z")
+'''
+
+
+class Restart(Base):
+    """A lane whose session was lost starts again on what it made."""
+
+    def test_a_committed_lane_reuses_its_folder_and_names_uncommitted_work(self):
+        governor = self.governor()
+        self.record_a_reading(governor)
+        made = self.prepare(governor)
+        self.assertEqual(made["state"], "prepared")
+        (Path(made["path"]) / "a-change.txt").write_text("work\n",
+                                                         encoding="utf-8")
+        git(["add", "a-change.txt"], made["path"])
+        git(["commit", "--quiet", "-m", "an invented change"], made["path"])
+        again = self.prepare(governor)
+        self.assertEqual(again["state"], "reused")
+        self.assertEqual(again["base_sha"], made["base_sha"])
+        self.assertEqual(again["dirty"], "")
+        self.assertEqual(self.worktrees(), [_plain(made["path"])])
+        head = git(["rev-parse", "HEAD"], made["path"]).stdout.strip()
+        self.assertNotEqual(head, self.base_sha())
+        # uncommitted work stays and is named in the start's record
+        (Path(made["path"]) / "an-edit.txt").write_text("work\n",
+                                                        encoding="utf-8")
+        third = self.prepare(governor)
+        self.assertEqual(third["state"], "reused")
+        self.assertIn("an-edit.txt", third["dirty"])
+        self.assertTrue((Path(made["path"]) / "an-edit.txt").is_file())
+
+    def test_a_folder_off_its_base_is_refused(self):
+        governor = self.governor()
+        self.record_a_reading(governor)
+        made = self.prepare(governor)
+        git(["reset", "--hard", "HEAD~0"], made["path"])
+        # a folder on another branch is not this lane's
+        git(["checkout", "--quiet", "-b", "another"], made["path"])
+        with self.assertRaises(lane_workspace.WorkspaceRefused) as caught:
+            self.prepare(governor)
+        self.assertEqual(caught.exception.code, ifc.HEAD_MOVED)
+
+
+class SecondRound(Base):
+    """A branch that survives a release is attached, never made again."""
+
+    def test_a_released_lane_starts_again_on_its_branch(self):
+        governor = self.governor()
+        self.record_a_reading(governor)
+        made = self.prepare(governor)
+        (Path(made["path"]) / "a-change.txt").write_text("work\n",
+                                                         encoding="utf-8")
+        git(["add", "a-change.txt"], made["path"])
+        git(["commit", "--quiet", "-m", "an invented change"], made["path"])
+        git(["push", "--quiet", "origin", "step/" + LANE], made["path"])
+        lane_workspace.release(governor, LANE)
+        self.assertFalse(os.path.isdir(made["path"]))
+        self.assertEqual(
+            git(["rev-parse", "refs/heads/step/" + LANE],
+                self.checkout).stdout.strip(),
+            Remote(self.remote).read_head("step/" + LANE))
+        again = self.prepare(governor)
+        self.assertEqual(again["state"], "prepared")
+        self.assertTrue(os.path.isdir(again["path"]))
+        self.assertEqual(
+            git(["rev-parse", "HEAD"], again["path"]).stdout.strip(),
+            Remote(self.remote).read_head("step/" + LANE))
+        self.assertEqual(self.worktrees(), [_plain(again["path"])])
+
+    def test_a_branch_left_by_a_kill_before_its_folder_is_attached(self):
+        base = self.base_sha()
+        git(["branch", "step/" + LANE, base], self.checkout)
+        governor = self.governor()
+        self.record_a_reading(governor)
+        made = self.prepare(governor)
+        self.assertEqual(made["state"], "prepared")
+        self.assertEqual(self.worktrees(), [_plain(made["path"])])
+
+    def test_a_branch_ahead_of_the_remote_is_refused(self):
+        governor = self.governor()
+        self.record_a_reading(governor)
+        made = self.prepare(governor)
+        (Path(made["path"]) / "a-change.txt").write_text("work\n",
+                                                         encoding="utf-8")
+        git(["add", "a-change.txt"], made["path"])
+        git(["commit", "--quiet", "-m", "an invented change"], made["path"])
+        git(["push", "--quiet", "origin", "step/" + LANE], made["path"])
+        lane_workspace.release(governor, LANE)
+        # a commit the remote does not have: the lane's folder is not put back
+        (Path(self.checkout) / "another.txt").write_text("work\n",
+                                                         encoding="utf-8")
+        git(["checkout", "--quiet", "step/" + LANE], self.checkout)
+        (Path(self.checkout) / "another.txt").write_text("work\n",
+                                                         encoding="utf-8")
+        git(["add", "another.txt"], self.checkout)
+        git(["commit", "--quiet", "-m", "an unpushed change"], self.checkout)
+        with self.assertRaises(lane_workspace.WorkspaceRefused) as caught:
+            self.prepare(governor)
+        self.assertEqual(caught.exception.code, ifc.HEAD_MOVED)
+        self.assertEqual(self.worktrees(), [])
+
+
+class Lease(Base):
+    """The lease outlives the tick process and the 24 hours while the folder stands."""
+
+    def tick_child(self, at=None):
+        config = self.roots.config(targets=[self.lane_target()],
+                                   repo_checkout=str(self.checkout),
+                                   fake_host=str(self.host_folder))
+        path = self.world / ("tick-%s.json" % (len(self.guest),))
+        path.write_text(json.dumps(config), encoding="utf-8")
+        script = self.world / ("tick-%s.py" % (len(self.guest),))
+        script.write_text(TICK_CHILD % {"repo": str(_REPO), "config": str(path),
+                                        "at": at or ""},
+                          encoding="utf-8")
+        done = subprocess.run(
+            [sys.executable, "-X", "utf8", str(script)], cwd=str(_REPO),
+            capture_output=True, text=True, encoding="utf-8", timeout=300,
+            env=self.child_env())
+        self.assertEqual(done.returncode, 0, done.stderr[-1200:])
+        return json.loads(done.stdout)
+
+    def held_leases(self):
+        import lease_store
+        store = lease_store.LeaseStore(self.roots.db)
+        try:
+            return [one for one in store.held()
+                    if str(getattr(one, "kind", "")) == "worktree"]
+        finally:
+            store.close()
+
+    def test_the_lease_outlives_the_process_and_the_day(self):
+        self.start_host()
+        # the kit's owner plan in the store (the children read it back)
+        seed = self.governor()
+        seed.close()
+        one = self.tick_child()
+        started = [row for row in (one.get("dispatch") or {}).get("started") or ()
+                   if row.get("state") == "started"]
+        self.assertEqual(len(started), 1, one.get("dispatch"))
+        folder = started[0]["workspace"]["path"]
+        held = self.held_leases()
+        self.assertEqual(len(held), 1, held)
+        lease_id = held[0].lease_id
+        # a second tick, a new process: the lease is still the one it was
+        two = self.tick_child()
+        self.assertTrue((two.get("dispatch") or {}).get("state"))
+        after = self.held_leases()
+        self.assertEqual([one.lease_id for one in after], [lease_id])
+        self.assertEqual(self.worktrees(), [_plain(folder)])
+        # a tick past the 24-hour end: the folder stands, so the lease stays
+        three = self.tick_child(at="2026-12-27T01:00:00Z")
+        self.assertTrue((three.get("dispatch") or {}).get("state"))
+        late = self.held_leases()
+        self.assertEqual([one.lease_id for one in late], [lease_id])
+        self.assertEqual(self.worktrees(), [_plain(folder)])
+        # and the lane keeps its folder: the next prepare reuses them
+        governor = self.governor()
+        again = self.prepare(governor)
+        self.assertEqual(again["state"], "reused")
+        self.assertEqual(again["lease_id"], lease_id)
+
+
+class NoFolder(Base):
+    """No checkout is no start, by name, whatever the family."""
+
+    def test_a_start_without_a_checkout_is_refused_by_name(self):
+        self.start_host()
+        governor = self.governor(repo_checkout=None)
+        report = self.tick(governor)
+        refused = self.refused(report)
+        self.assertEqual(len(refused), 1, report.dispatch)
+        self.assertEqual(refused[0]["code"], "order_no_folder")
+        self.assertIn("no start without one", refused[0]["detail"])
+        self.assertEqual(self.worktrees(), [])
+
+
+class ForwardSlashes(Base):
+    """The live app answers the folder as it was sent; normcase compares it."""
+
+    def test_a_folder_sent_with_forward_slashes_confirms(self):
+        self.start_host()
+        governor = self.governor()
+        folder = lane_workspace.folder_path(governor, LANE)
+        sent = folder.replace("\\", "/")
+        self.assertIn("/", sent)
+        created = governor.host.create(LANE, ">> " + LANE,
+                                       workspace_root=sent)
+        record = governor.host.session(created.session_id)
+        self.assertEqual(record.cwd, sent)
+        self.assertRegex(record.workspace_id,
+                         r"^wd_[a-z0-9._-]+_[0-9a-f]{12}$")
+        confirmed = lane_workspace.confirm(governor.host, created.session_id,
+                                           folder)
+        self.assertEqual(confirmed["state"], "confirmed")
+
+
+TICK_CHILD = '''\
+import json, sys
+sys.path.insert(0, r"%(repo)s/packages/arguspilot/gov")
+sys.path.insert(0, r"%(repo)s/packages/arguspilot")
+sys.path.insert(0, r"%(repo)s/packages/arguspilot/tests")
+sys.path.insert(0, r"%(repo)s/core")
+sys.path.insert(0, r"%(repo)s/core/tests")
+import gov, gov_kit, interfaces as ifc, tick
+
+gov.register("seats", lambda target, *, models=None, lock=None, observed=None: {
+    "ok": True, "model": (models or ["fake/one"])[0], "state": "passed",
+    "reason": "the test's", "lock": "checked", "observed": True})
+config = json.loads(open(r"%(config)s", encoding="utf-8").read())
+stamp = r"%(at)s"
+governor = tick.Governor(config, at=stamp) if stamp else tick.Governor(config)
+# the kit's one place: the fixture's tracker states the project's own words,
+# and holds the owner plan the store already records
+gov_kit.GovCase._settings_present(governor._raw_tracker, config.get("project"),
+                                  governor._raw_code_host)
+for document in config.get("targets") or ():
+    ticket = (document or {}).get("tracker_ticket")
+    if ticket:
+        governor._raw_tracker.plans[ticket] = ifc.PlanView(
+            gov_kit.KIT_PLAN["locator"], gov_kit.KIT_PLAN["digest"],
+            gov_kit.KIT_PLAN["version"], gov_kit.KIT_PLAN["body"])
+try:
+    print(json.dumps(governor.run_tick().as_dict()))
+finally:
+    governor.close()
 '''
 
 

@@ -277,8 +277,14 @@ def code_credential():
 
 
 def code_transport():
-    """The factory a config names: the bar's calls, recorded; nothing else answers."""
-    return Recording(github_table())
+    """The factory a config names: the bar's calls, recorded; nothing else answers.
+
+    `KIMI_FIXTURES_MAIN` names the commit every ref answers. A fixture that
+    starts a lane gives a real checkout and names its HEAD here, so the worktree
+    a start cuts exists; unset, the invented commit is used.
+    """
+    return Recording(github_table(main=os.environ.get("KIMI_FIXTURES_MAIN")
+                                  or None))
 
 
 def reply_file(path):
@@ -424,7 +430,7 @@ def github_table(repo="example/assignment", main=None, rules=None,
     return table
 
 
-def bitbucket_table(repo="example/assignment"):
+def bitbucket_table(repo="example/assignment", main=None):
     """What one tick reads from the target repos' host, invented.
 
     Bitbucket states a push restriction as its own rule, so `no_direct_push` can
@@ -432,7 +438,7 @@ def bitbucket_table(repo="example/assignment"):
     cannot say it, which is a host gap, not a family one.
     """
     api = "https://api.bitbucket.org/2.0/repositories/%s" % repo
-    sha = "b" * 40
+    sha = main or ("b" * 40)
     restrictions = {"values": [
         {"kind": "push", "pattern": "", "branch_match_kind": "glob",
          "users": [{"nickname": OWNER}], "groups": []},

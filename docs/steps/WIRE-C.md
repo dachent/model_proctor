@@ -126,3 +126,49 @@ text under our key → refused, nothing written, the row not confirmed.
   `comment_body` from the adapter below the gate (`_inner`, the seam
   `remote_writes._watch` uses). A forwarding method on the gated adapter would be the
   cleaner place; `core/outbound_gate.py` is S-PLN-A's file.
+
+
+# WIRE-C, package B: one working folder and branch per lane
+
+`gov/lane_workspace.py` is the one maker: a worktree per lane under
+`paths.get("wt")` (`<wt>/<repo>/<lane>`), branch `step/<lane>` at the base the
+code host holds, a `worktree` lease counted against the `wt` cap, the intent
+before the act and the folder read back after it. A start refuses by name when
+the config names no `repo_checkout` (`order_no_folder`): no start without its own
+folder, for every family. A refusal after the bind — the host shows another
+folder, the order refuses once written — closes the session, gives the folder,
+the slot and the lease back, and is the row.
+
+## Host receipt: the session's workspace (2.11.0, 2026-12-26)
+
+The lead read the live app with one empty test session:
+
+| field | what the host answered |
+|---|---|
+| call | `POST /api/v1/sessions` with `title` and `workspace_root`, **no** `workspace_id` |
+| envelope | `code` 0 |
+| `workspace_id` | `wd_<folder name>_<12 hex>` (the folder's own name) |
+| `cwd` | the `workspace_root` text, exactly as sent (forward slashes stay forward) |
+| `GET /api/v1/sessions/{id}` | the same three (`workspace_id`, `cwd` = the text) |
+
+The fake host and `tests/smoke/host_server.py` answer in that shape; a start
+compares the folder with separators and case normalised (`os.path.normcase`), so
+a root sent with forward slashes and the folder as the OS spells it are one
+folder.
+
+## B's acceptance, item → test
+
+| item | test |
+|---|---|
+| a start places the lane in its own folder | `test_gov_lane_workspace.Start.test_a_start_places_the_lane_in_its_own_folder` |
+| two lanes of one repo, two folders | `Start.test_two_lanes_of_one_repo_take_two_folders` |
+| a committed lane starts again (base is an ancestor; uncommitted work named) | `Restart.test_a_committed_lane_reuses_its_folder_and_names_uncommitted_work` |
+| a branch that survives a release is attached; ahead of the remote refused; a kill between branch and folder | `SecondRound.*` |
+| killed before / after the worktree: reused once | `Kill.*` |
+| the lease outlives the tick process and the 24 hours | `Lease.test_the_lease_outlives_the_process_and_the_day` |
+| a full `wt` class, and no reading, refuse | `Caps.*` |
+| dirty folder refused and kept; release only when pushed | `Release.*` |
+| a host that shows another folder: closed, folder/slot/lease back | `Start.test_a_host_that_does_not_confirm_the_folder_refuses_the_start` |
+| an order refused after the bind: closed and given back | `Start.test_an_order_refused_after_the_bind_closes_the_session_and_gives_back` |
+| no checkout = no start, by name | `NoFolder.test_a_start_without_a_checkout_is_refused_by_name` |
+| a folder with forward slashes confirms | `ForwardSlashes.test_a_folder_sent_with_forward_slashes_confirms` |

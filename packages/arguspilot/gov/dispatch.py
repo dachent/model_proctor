@@ -58,6 +58,8 @@ INTERFACE = "Dispatch"
 ENTITY_PREFLIGHT = "preflight"
 ENTITY_ASK = "done_ask"
 ENTITY_RED = "red_main"
+#: A start whose lane has no folder of its own: the config names no checkout.
+ORDER_NO_FOLDER = "order_no_folder"
 #: A start's text is its own order (`gov/lane_order.py`), built from facts; no
 #: constant is sent to a lane. A wake says what happened and names that order.
 DONE_ASK = "done_ask:%s:%d"
@@ -343,20 +345,12 @@ def ask_after_close(governor, sid, at=None):
                               "not sent: %s" % (str(getattr(exc, "detail", "")
                                                     or exc)[:300],),
                     "ticket": target.tracker_ticket}
+        released = _release_lane(governor, target, head, at)
         ask = ask_done(governor.store(), conn, target.tracker_ticket,
                        code_host=governor.code_host, leases=governor.leases(),
                        repo=target.repo, base_ref=target.base_ref,
                        lane=target.lane, branch=branch, verified_sha=head,
                        acceptance=acceptance, at=at)
-        # the lane is complete: its folder goes only when its work is on the
-        # remote at its HEAD and the tree is clean (STO-1); anything else stays
-        released = None
-        if lane_workspace.placed(governor, clone=_prepared(governor)):
-            try:
-                released = lane_workspace.release(governor, target.lane, at=at)
-            except lane_workspace.WorkspaceRefused as exc:
-                released = {"state": "refused", "code": exc.code,
-                            "detail": exc.detail}
         return {"state": "asked", "ticket": target.tracker_ticket,
                 "pr": ask.get("pr"), "land": land, "workspace": released}
     except (DispatchRefused, ifc.InterfaceRefused) as exc:
@@ -370,6 +364,20 @@ def ask_after_close(governor, sid, at=None):
                                           "the ask was recorded")
             except ifc.InterfaceRefused:
                 pass
+
+
+def _release_lane(governor, target, head, at=None):
+    """The lane's lease back, and its folder when the work is on the remote.
+
+    Called once the branch and its pull request are read back at `head`:
+    `complete_lane` refuses while the lane's worktree lease is held (STO-2), so
+    the lease goes before the Done ask. `lane_workspace.release` removes the
+    folder only when it is clean and its HEAD is on the remote branch; anything
+    else keeps it, names the reason, and loses nothing.
+    """
+    if not lane_workspace.placed(governor, clone=_prepared(governor)):
+        return None
+    return lane_workspace.release(governor, target.lane, at=at)
 
 
 def _processes():
@@ -1186,8 +1194,67 @@ def _prepared(governor):
     return governor.config.get("repo_checkout")
 
 
+def _order_check(governor, target, plan=None):
+    """The lane's order, checked before anything is taken (`gov/lane_order.py`)."""
+    import lane_order
+    return lane_order.check(governor, target, plan)
+
+
+def _close_session(governor, sid):
+    """Close a session the start just made (the host's own call), named."""
+    if sid is None or governor.host is None \
+            or not hasattr(governor.host, "close"):
+        return None
+    ok, closed = _guarded("close %s" % sid, governor.host.close, sid)
+    if not ok:
+        return {"state": "unknown", "code": closed.code,
+                "detail": closed.detail}
+    return {"state": getattr(closed, "state", None),
+            "code": getattr(closed, "code", None),
+            "detail": getattr(closed, "detail", ""),
+            "cancelled": (getattr(closed, "data", None) or {}).get("cancel")}
+
+
+def _give_back(governor, lane, sid, lease, slot_key, at=None):
+    """A refused start's session, folder, slot and lease -- each named.
+
+    The session first: a live session whose start was refused must not outlive
+    the refusal. The folder goes only when it is empty (`lane_workspace.abandon`
+    refuses one that holds work), and the slot and the lease go with it.
+    """
+    closed = _close_session(governor, sid)
+    ok, back = _guarded("abandon %s" % lane, lane_workspace.abandon, governor,
+                        lane, at)
+    dropped = _drop_lease(governor, lease, slot_key, lane)
+    return {"session": closed,
+            "workspace": back if ok else {"state": "refused",
+                                          "code": back.code,
+                                          "detail": back.detail},
+            "dropped": dropped}
+
+
 def _start_new(governor, target, stamp, model=None, plan=None):
-    """A start: one lease, its slot key, the lane's folder, the intent, the bind."""
+    """A start: its order, its folder, one lease, its slot, the intent, the bind.
+
+    The order is checked first (`gov/lane_order.py`), then the folder is known to
+    exist as a place (the config's `repo_checkout`); both refusals cost no
+    session, no slot and no lease. A refusal after the bind -- the host shows
+    another folder, the order refuses once written -- closes the session it just
+    created, gives the folder, the slot and the lease back, and is the row.
+    """
+    ok, checked = _guarded("order %s" % target.key, _order_check, governor,
+                           target, plan)
+    if not ok:
+        return {"target": target.key, "state": "refused",
+                "code": checked.code,
+                "detail": "the lane's order was refused: %s"
+                          % (checked.detail,)}
+    clone = _prepared(governor)
+    if not lane_workspace.placed(governor, clone=clone):
+        return {"target": target.key, "state": "refused",
+                "code": ORDER_NO_FOLDER,
+                "detail": "the governor names no `repo_checkout`, so the lane "
+                          "has no working folder of its own; no start without one"}
     ok, made = _guarded("start %s" % target.key, _lease, governor, stamp,
                         target.lane)
     if not ok:
@@ -1195,27 +1262,25 @@ def _start_new(governor, target, stamp, model=None, plan=None):
                 "detail": str(made.detail)[:400]}
     slot_key, lease = made
     workspace = None
-    clone = _prepared(governor)
-    if lane_workspace.placed(governor, clone=clone):
-        ok, prepared = _guarded("workspace %s" % target.key,
-                                lane_workspace.prepare, governor, target,
-                                lease.lease_id, stamp, clone)
-        if not ok:
-            dropped = _drop_lease(governor, lease, slot_key, target.lane)
-            return {"target": target.key, "state": "refused",
-                    "code": prepared.code,
-                    "detail": "the lane's folder was refused: %s"
-                              % (prepared.detail,), "dropped": dropped}
-        workspace = prepared
+    ok, prepared = _guarded("workspace %s" % target.key,
+                            lane_workspace.prepare, governor, target,
+                            lease.lease_id, stamp, clone)
+    if not ok:
+        dropped = _drop_lease(governor, lease, slot_key, target.lane)
+        return {"target": target.key, "state": "refused",
+                "code": prepared.code,
+                "detail": "the lane's folder was refused: %s"
+                          % (prepared.detail,), "dropped": dropped}
+    workspace = prepared
     ok, _intent_body = _guarded("intent %s" % target.key, _record_intent,
                                governor, target.lane, lease.lease_id, slot_key,
                                "open", stamp)
     if not ok:
-        dropped = _drop_lease(governor, lease, slot_key, target.lane)
+        back = _give_back(governor, target.lane, None, lease, slot_key, stamp)
         return {"target": target.key, "state": "refused",
                 "code": _intent_body.code,
-                "detail": "the intent was not recorded (%s); the lease went "
-                          "back: %r" % (_intent_body.detail, dropped)}
+                "detail": "the intent was not recorded (%s); everything went "
+                          "back: %r" % (_intent_body.detail, back)}
     ok, binding = _guarded(
         "bind %s" % target.key, governor.host.bind, target.lane,
         lease.lease_id, slot_key, model=model,
@@ -1225,10 +1290,10 @@ def _start_new(governor, target, stamp, model=None, plan=None):
         # start did not happen, so the intent closes and everything goes back
         _record_intent(governor, target.lane, lease.lease_id, slot_key,
                        "not_landed", stamp)
-        dropped = _drop_lease(governor, lease, slot_key, target.lane)
+        back = _give_back(governor, target.lane, None, lease, slot_key, stamp)
         return {"target": target.key, "state": "refused", "code": binding.code,
                 "detail": "the start did not land and its clean-up was refused: "
-                          "%s" % binding.detail, "dropped": dropped}
+                          "%s" % binding.detail, "back": back}
     if not ok:
         # a create whose reply never came back is unknown, never "not done"
         # (S7a-A's outcome rule): the intent, the slot and the lease all stay and
@@ -1246,18 +1311,15 @@ def _start_new(governor, target, stamp, model=None, plan=None):
             _record_intent(governor, target.lane, lease.lease_id, slot_key,
                            "not_landed", stamp,
                            session_id=getattr(binding, "session_id", None))
-            back_ok, back = _guarded("abandon %s" % target.key,
-                                     lane_workspace.abandon, governor,
-                                     target.lane, stamp)
-            dropped = _drop_lease(governor, lease, slot_key, target.lane)
+            back = _give_back(governor, target.lane,
+                              getattr(binding, "session_id", None), lease,
+                              slot_key, stamp)
             return {"target": target.key, "state": "refused",
                     "code": shown.code,
                     "detail": "the host did not confirm the folder: %s"
                               % (shown.detail,),
                     "session_id": getattr(binding, "session_id", None),
-                    "workspace": back if back_ok else {"code": back.code,
-                                                       "detail": back.detail},
-                    "dropped": dropped}
+                    "back": back}
     return _bound(governor, target, binding, lease.lease_id, slot_key, stamp,
                   plan=plan, model=model, workspace=workspace)
 
@@ -1305,6 +1367,21 @@ def _bound(governor, target, binding, lease_id, slot_key, stamp, plan=None,
                          if isinstance(bound, dict) else None, at=stamp)
     read_back = _model_read_back(governor, binding.session_id, model)
     sent = _first_prompt(governor, target.lane, binding.session_id, stamp)
+    if isinstance(sent, dict) and sent.get("state") == "refused" \
+            and str(sent.get("code") or "").startswith("order_"):
+        # the order refused after the bind: this session never gets a start, so
+        # it is closed, the folder, the slot and the lease go back, and the row
+        # is the refusal with the order's own code
+        _record_intent(governor, target.lane, lease_id, slot_key, "not_landed",
+                       stamp, session_id=binding.session_id)
+        back = _give_back(governor, target.lane, binding.session_id,
+                          _Lease(lease_id), slot_key, stamp)
+        return {"target": target.key, "state": "refused",
+                "code": sent["code"],
+                "detail": "the lane's order was refused after the bind: %s"
+                          % (sent.get("detail"),),
+                "session_id": binding.session_id, "back": back,
+                "prompt": sent}
     one = {"target": target.key, "state": "started", "plan": plan,
            "run": bound if ok else bound.as_dict(),
            "lane": target.lane, "session_id": binding.session_id,

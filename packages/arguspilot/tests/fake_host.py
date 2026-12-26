@@ -473,9 +473,14 @@ class FakeHost:
             root = body.get("workspace_root")
             named = body.get("workspace_id")
             if isinstance(root, str) and root and not named:
-                slug = "".join(ch if ch.isalnum() or ch in "._-" else "-"
-                               for ch in root.replace("\\", "/").lower())[-40:]
-                named = "wd_%s_%012x" % (slug or "root", self._seq)
+                # the live app 2.11.0 (2026-12-26): POST /sessions with title and
+                # workspace_root answers `wd_<folder name>_<12 hex>`, and the
+                # cwd is the text sent, unchanged (forward slashes stay forward)
+                base = root.replace("\\", "/").rstrip("/").split("/")[-1]
+                low = base.lower()
+                slug = "".join(ch if ch in "abcdefghijklmnopqrstuvwxyz0123456789._-"
+                               else "-" for ch in low).strip("-") or "root"
+                named = "wd_%s_%012x" % (slug, self._seq)
             one = {"id": sid, "title": body.get("title") or "",
                    "activity": "idle",
                    "metadata": dict(body.get("metadata") or {}),

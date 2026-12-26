@@ -1042,6 +1042,31 @@ class SessionHost:
         return _outcome("cancel", "done" if data.get("cancelled") else "not_done",
                         session_id=sid, data=data)
 
+    def close(self, sid, *, instance=None):
+        """End a session the governor has just made, through the host's own call.
+
+        The host's table has no close or archive route; its `cancel` is the one
+        call that ends a session's work. An idle session has nothing to stop and
+        the host says so (`cancelled` false): that is this session's end too,
+        because the governor never prompts it again and its start intent is
+        `not_landed`. A host that cannot answer is `not_closed`, by name, never
+        swallowed.
+        """
+        result = self.cancel(sid, instance=instance)
+        data = dict(result.data or {})
+        data["cancel"] = result.state
+        data["closed"] = result.state in ("done", "not_done") and not result.code
+        if data["closed"]:
+            return _outcome("close", "done", session_id=sid, data=data)
+        if result.state == "unknown":
+            return _outcome("close", "unknown", code=result.code,
+                            detail=result.detail,
+                            host_code=result.host_code, session_id=sid,
+                            data=data)
+        return _outcome("close", "not_done", code=result.code,
+                        detail=result.detail,
+                        host_code=result.host_code, session_id=sid, data=data)
+
     def create(self, lane, title, *, instance=None, model=None, metadata=None,
                workspace_id=None, workspace_root=None):
         inst = self._instance(instance)

@@ -218,7 +218,12 @@ def _exists(path):
 
 
 def _is_worktree(path, branch, sha):
-    """Is this folder a worktree at this branch and commit? (read only)"""
+    """Is this folder a worktree of this lane, at its branch and on its base?
+
+    The base must be an **ancestor** of HEAD, not HEAD itself: a lane that
+    committed work before its session was lost starts again on what it made,
+    and uncommitted work stays where it is (the start's record names it).
+    """
     head = git(["rev-parse", "--abbrev-ref", "HEAD"], path)
     now = git(["rev-parse", "HEAD"], path)
     if head.returncode != 0 or now.returncode != 0:
@@ -226,9 +231,14 @@ def _is_worktree(path, branch, sha):
             (head.stderr or now.stderr or "").strip()[-160:] or "no answer")
     if branch and head.stdout.strip() != branch:
         return False, "it is on %r, not %r" % (head.stdout.strip(), branch)
-    if sha and now.stdout.strip() != sha:
-        return False, "its HEAD is %s, not %s" % (now.stdout.strip()[:12],
-                                                  sha[:12])
+    if not sha:
+        return False, "the record names no base to stand on"
+    if now.stdout.strip() != sha:
+        run = git(["merge-base", "--is-ancestor", sha, now.stdout.strip()],
+                  path)
+        if run.returncode != 0:
+            return False, "its HEAD is %s and the base %s is not an ancestor " \
+                "of it" % (now.stdout.strip()[:12], sha[:12])
     return True, ""
 
 
@@ -281,13 +291,43 @@ def _cap_check(governor):
             "lease_bytes": quota.WORKTREE_LEASE_BYTES}
 
 
+def _branch_sha(clone, branch):
+    """The local branch's commit, or None when the branch is not there."""
+    run = git(["rev-parse", "--verify", "--quiet", "refs/heads/%s" % branch],
+              clone)
+    sha = (run.stdout or "").strip()
+    return sha if run.returncode == 0 and len(sha) == 40 else None
+
+
+def _merge_base(clone, left, right):
+    """The fork point of two commits in this clone, or None."""
+    run = git(["merge-base", left, right], clone)
+    sha = (run.stdout or "").strip()
+    return sha if run.returncode == 0 and len(sha) == 40 else None
+
+
+def _host_head(host, ref):
+    """The host's commit for a ref, or None when it names none (a read only)."""
+    try:
+        return host.read_head(ref)
+    except ifc.InterfaceRefused as exc:
+        if exc.code == ifc.ADAPTER_UNKNOWN:
+            return None
+        raise WorkspaceRefused("prepare", exc.code,
+                               "the branch %r cannot be read back: %s"
+                               % (ref, exc.detail or exc.code)) from None
+
+
 def prepare(governor, target, lease_id, at=None, clone=None):
     """One worktree for the lane: the cap, the lease, the record, the folder.
 
     A second call after a kill finds the record, the lease and the folder and
-    reuses them. Nothing is cleaned: a folder that is not this lane's worktree,
-    a branch at another commit, a worktree with changes -- each is refused by
-    name.
+    reuses them. A lane that committed before its session was lost reuses its
+    folder too (its base is an ancestor of HEAD), and its uncommitted work is
+    named in the answer. A branch that survives a release is attached at the
+    remote's head, never recreated. Nothing is cleaned: a folder that is not this
+    lane's worktree, a branch at another commit, a worktree with changes -- each
+    is refused by name.
     """
     import clock
     lane = _lane(target.lane)
@@ -308,10 +348,25 @@ def prepare(governor, target, lease_id, at=None, clone=None):
             raise WorkspaceRefused(
                 "prepare", ifc.HEAD_MOVED,
                 "%s stands but is not this lane's worktree: %s" % (path, why))
+        dirty = _dirty(path)
+        if held is None:
+            # a folder a completed lane kept (its work was not provably on the
+            # remote) has no lease: the lane takes it back for this start
+            _cap_check(governor)
+            try:
+                lease = leases.acquire(WORKTREE_KIND, lane, _owner(lane),
+                                       processes=(ifc.ProcessIdentity.current(),),
+                                       ttl_seconds=WORKTREE_TTL_S, tmp_dir=path)
+            except ifc.InterfaceRefused as exc:
+                raise WorkspaceRefused("prepare", exc.code, exc.detail) from None
+            lease_id = lease.lease_id
+        else:
+            lease_id = held.lease_id
+        body = dict(row, state="reused", dirty=dirty, lease_id=lease_id,
+                    at=clock.now(at))
+        _event(governor, lane, at, body)
         return {"state": "reused", "path": path, "branch": branch,
-                "base_sha": base,
-                "lease_id": str((held.lease_id if held is not None else None)
-                                or row.get("lease_id") or lease_id)}
+                "base_sha": base, "dirty": dirty, "lease_id": lease_id}
     clone = clone or checkout(governor)
     if not clone:
         raise WorkspaceRefused(
@@ -343,6 +398,25 @@ def prepare(governor, target, lease_id, at=None, clone=None):
             "prepare", ifc.ADAPTER_UNKNOWN,
             "the fetch of %r failed (%s)"
             % (base_ref, (fetched.stderr or "").strip()[-200:]))
+    # a branch that survived a release (or a kill between the branch and the
+    # folder) is attached, never made a second time; the decision is taken
+    # before the lease so a refusal leaves nothing behind
+    local = _branch_sha(clone, branch)
+    attach = False
+    if local is not None:
+        remote = _host_head(host, branch)
+        if remote is not None and local == remote:
+            attach = True
+            base = _merge_base(clone, base, local) or local
+        elif remote is None and local == base:
+            attach = True              # the kill left our own fresh branch
+        else:
+            raise WorkspaceRefused(
+                "prepare", ifc.HEAD_MOVED,
+                "the branch %r stands at %s (remote %s, base %s): it is ahead "
+                "of or away from the remote, so no folder is put on it"
+                % (branch, local[:12], (remote or "none")[:12], base[:12]))
+    cap = _cap_check(governor)
     owner = _owner(lane)
     if held is not None:
         lease_id = held.lease_id
@@ -357,9 +431,12 @@ def prepare(governor, target, lease_id, at=None, clone=None):
     body = {"state": "intended", "path": path, "branch": branch,
             "base_sha": base, "base_ref": base_ref, "clone": clone,
             "lease_id": lease_id, "owner": owner, "cap": cap,
-            "at": clock.now(at)}
+            "attach": attach, "at": clock.now(at)}
     _event(governor, lane, at, body)
-    made = git(["worktree", "add", "-b", branch, path, base], clone)
+    if attach:
+        made = git(["worktree", "add", path, branch], clone)
+    else:
+        made = git(["worktree", "add", "-b", branch, path, base], clone)
     if made.returncode != 0:
         raise WorkspaceRefused(
             "prepare", ifc.ADAPTER_REFUSED,
@@ -413,7 +490,15 @@ def confirm(host, sid, path, folder=None):
 
 
 def release(governor, lane, at=None):
-    """The lease back, and the folder only when its work is on the remote."""
+    """The lease back; the folder only when its work is provably on the remote.
+
+    The lane is complete, so its lease goes back in every case (STO-2: no
+    leftover worktree lease blocks a close). The folder is removed only when it
+    is clean **and** its HEAD is on the remote branch (equal, or an ancestor of
+    it — a folder still at its base loses nothing); a dirty tree, a missing
+    branch or a commit the branch lacks keeps the folder, and the record says
+    which. Nothing is deleted on a guess.
+    """
     import clock
     lane_name = _lane(lane)
     row = recorded(governor, lane_name) or {}
@@ -426,29 +511,47 @@ def release(governor, lane, at=None):
         _release_lease(leases, lane_name)
         _event(governor, lane_name, at, dict(body, state="released_missing"))
         return {"state": "released", "path": path, "branch": branch,
-                "detail": "the folder was already gone"}
+                "folder": "absent", "detail": "the folder was already gone"}
+    kept = ""
+    base = str(row.get("base_sha") or "")
     why = _dirty(path)
     if why:
-        raise WorkspaceRefused("release", ifc.REQUEST_INVALID,
-                               "%s has changes and is not removed: %s"
-                               % (path, why))
-    here = git(["rev-parse", "HEAD"], path).stdout.strip()
-    host = getattr(governor, "code_host", None)
-    head = None
-    if host is not None:
-        try:
-            head = host.read_head(branch)
-        except ifc.InterfaceRefused as exc:
-            if exc.code != ifc.ADAPTER_UNKNOWN:
-                raise WorkspaceRefused("release", exc.code,
-                                       exc.detail or exc.code) from None
-            head = None                       # the branch is not on the remote
-    if head != here:
-        raise WorkspaceRefused(
-            "release", ifc.HEAD_MOVED,
-            "%s is at %s and the remote branch %r at %r: the work is not on "
-            "the remote, so the folder stays"
-            % (path, (here or "")[:12], branch, (head or "")[:12]))
+        kept = "%s has changes: %s" % (path, why)
+    here_run = git(["rev-parse", "HEAD"], path)
+    here = (here_run.stdout or "").strip()
+    if not kept and (here_run.returncode != 0 or len(here) != 40):
+        kept = "its HEAD cannot be read"
+    if not kept:
+        host = getattr(governor, "code_host", None)
+        head = None
+        if host is not None:
+            try:
+                head = host.read_head(branch)
+            except ifc.InterfaceRefused as exc:
+                if exc.code != ifc.ADAPTER_UNKNOWN:
+                    raise WorkspaceRefused("release", exc.code,
+                                           exc.detail or exc.code) from None
+                head = None
+        if head is None:
+            kept = "the remote branch %r is not there" % (branch,)
+        elif head != here and here != base:
+            # the folder's commits must be on the remote: HEAD an ancestor of
+            # the branch, never ahead of it. A folder still at its base holds
+            # nothing of the lane's, so it may go.
+            fetched = git(["fetch", "--quiet", "origin", branch], path)
+            run = git(["merge-base", "--is-ancestor", here, head], path) \
+                if fetched.returncode == 0 else None
+            if run is None or run.returncode != 0:
+                kept = ("it is at %s and the remote branch is at %s: the folder "
+                        "holds work the remote does not"
+                        % ((here or "")[:12], (head or "")[:12]))
+    if kept:
+        # a folder that stays keeps its lease: the store does not release a
+        # worktree lease while its folder is on disk (STO-2)
+        _event(governor, lane_name, at,
+               dict(body, state="released_kept", reason=kept))
+        return {"state": "released", "path": path, "branch": branch,
+                "folder": "kept", "reason": kept}
     removed = git(["worktree", "remove", path], _clone_of(governor, row))
     if removed.returncode != 0:
         raise WorkspaceRefused("release", ifc.ADAPTER_REFUSED,
@@ -456,7 +559,8 @@ def release(governor, lane, at=None):
                                % ((removed.stderr or "").strip()[-200:],))
     _release_lease(leases, lane_name)
     _event(governor, lane_name, at, dict(body, head=here))
-    return {"state": "released", "path": path, "branch": branch, "head": here}
+    return {"state": "released", "path": path, "branch": branch,
+            "folder": "removed", "head": here}
 
 
 def abandon(governor, lane, at=None):
