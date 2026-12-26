@@ -373,6 +373,127 @@ class Perf(unittest.TestCase):
             self.assertIn("script commit", claim.get("detail") or "", claim)
 
 
+class PerfPairing(unittest.TestCase):
+    """PUB-1d: the claim is refused for want of a pair, not for want of a script.
+
+    The launcher's run names its own store's row and its tree's head, so both the
+    digest and the commit are real: every refusal here is one of the pairing
+    rules (`one attempt`, `equal results`) or, through the shipped reader's own
+    CLI, a store row with one candidate. The script check cannot answer first.
+    """
+
+    #: The registered timing script's stand-in: a text, committed, so the row's
+    #: digest is a commit's own blob and never the fixture's `0`*64.
+    SCRIPT = "print('a counted pair')\n"
+
+    def repo(self, tree):
+        import hashlib
+        script = Path(tree) / "tests" / "fixtures" / "perf" / "time_pair.py"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_bytes(self.SCRIPT.encode("utf-8"))
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+        def git(*argv):
+            done = subprocess.run(["git", "-C", str(tree), *argv],
+                                  capture_output=True, text=True, env=env,
+                                  timeout=120)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return done.stdout.strip()
+
+        git("init", "-q")
+        # CTL-4 at a start: a repository's pre-push hook must be in force, or
+        # the launcher refuses before the child — this tree is a fixture, and
+        # the hook is the empty one the rule asks for
+        git("config", "core.hooksPath", ".git/hooks")
+        hook = Path(tree) / ".git" / "hooks" / "pre-push"
+        hook.parent.mkdir(parents=True, exist_ok=True)
+        hook.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8", newline="")
+        git("add", "-A")
+        git("-c", "user.email=seed@example.invalid", "-c", "user.name=seed",
+            "commit", "-q", "-m", "the registered script")
+        return (git("rev-parse", "HEAD"),
+                hashlib.sha256(self.SCRIPT.encode("utf-8")).hexdigest())
+
+    def row(self, db, *, commit, digest, attempt_no=2, results=None,
+            refused_reason=None):
+        """One measurement row as the runner writes it, over this tree's commit."""
+        import state_schema
+        conn = state_schema.open_control(Path(db), create=True)
+        try:
+            conn.execute(
+                "INSERT INTO definitional_rulings(id, question, owner_verbatim, "
+                "condition_state, created_at) VALUES(?,?,?,?,?)",
+                ("R-1", "which arm is faster", "the owner's words", "OPEN",
+                 "2026-12-26T00:00:00Z"))
+            conn.execute(
+                "INSERT INTO measurements(id, definitional_id, attempt_no, "
+                "script_path, script_sha256, script_commit, run_by, "
+                "started_at, ended_at, results, discriminating, "
+                "refused_reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("M-pair", "R-1", attempt_no, "tests/fixtures/perf/time_pair.py",
+                 digest, commit, "a fixture", "2026-12-26T00:00:00Z",
+                 "2026-12-26T00:00:01Z",
+                 json.dumps(results if results is not None else
+                            {"slow": {"steps": 2}, "fast": {"steps": 1}}),
+                 1, refused_reason))
+            conn.execute(
+                "INSERT INTO events(id, seq, kind, entity_type, entity_id, at, "
+                "payload) VALUES(?,?,?,?,?,?,?)",
+                ("measurement:M-pair:1", 1, "decision", "measurement", "M-pair",
+                 "2026-12-26T00:00:01Z", json.dumps({"origin": "runner"})))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def launcher_says(self, detail, **over):
+        with _temp(prefix="lease-pair-") as tmp:
+            work = Harness(tmp)
+            commit, digest = self.repo(work.tree)
+            work.store(create=True)
+            self.row(work.db, commit=commit, digest=digest, **over)
+            run = work.cli(work.start_args(
+                extra=["--out", "out", "--perf-claim", "M-pair"],
+                child=work.child()), cwd=work.root)
+            out, err = run.communicate(timeout=180)
+            self.assertEqual(run.returncode, 0, out + err)
+            claim = json.loads(out).get("perf_claim") or {}
+            self.assertFalse(claim.get("ok"), claim)
+            self.assertIn(detail, claim.get("detail") or "", claim)
+
+    def test_one_attempt_is_refused_on_the_launcher_path(self):
+        self.launcher_says("one attempt", attempt_no=1)
+
+    def test_equal_results_are_refused_on_the_launcher_path(self):
+        self.launcher_says("equal results",
+                           results={"slow": {"steps": 2}, "fast": {"steps": 2}})
+
+    def test_one_candidate_is_refused_by_the_shipped_reader(self):
+        with _temp(prefix="lease-pair-one-") as tmp:
+            work = Harness(tmp)
+            commit, digest = self.repo(work.tree)
+            work.store(create=True)
+            results = {"slow": {"steps": 2}}
+            self.row(work.db, commit=commit, digest=digest, results=results)
+            claim = work.root / "claim.json"
+            claim.write_text(json.dumps({
+                "schema": "bvh.perf.claim/1", "claim_id": "c-1",
+                "statement": "the two arms differ in their measured work",
+                "arms": ["fast", "slow"],
+                "measurement": {"measurement_id": "M-pair",
+                                "script_sha256": digest,
+                                "script_commit": commit,
+                                "results": results}}), encoding="utf-8")
+            done = subprocess.run(
+                [sys.executable, str(PKG / "perf_claim.py"), "check",
+                 "--claim", str(claim), "--store", str(work.db),
+                 "--repo", str(work.tree)],
+                capture_output=True, text=True, timeout=180)
+            payload = json.loads(done.stdout)
+            self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+            self.assertFalse(payload.get("paired"), payload)
+            self.assertIn("one candidate", payload.get("detail") or "", payload)
+
+
 class PinsWithoutOut(unittest.TestCase):
     """RUN-4 has no exception for a run without --out, and the run cleans up."""
 
