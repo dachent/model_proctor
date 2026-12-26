@@ -270,19 +270,21 @@ def child_env(environ=None, *, extra=(), temp=None, low_disk=True, **overrides):
     if temp is not None:
         env["TEMP"] = str(temp)
         env["TMP"] = str(temp)
-    # the room comes LAST on the path on purpose: a shim the machine or a proof
-    # puts before these tests (a simulation of a small disk) patches first and
-    # chains to this file, so the test's own room wins — a machine with 25 GB
-    # is what it simulates, never what the child is asked to believe
-    parts = [str(one) for one in extra if one]
-    held = (environ or os.environ).get("PYTHONPATH")
-    if held:
-        parts.extend(one for one in held.split(os.pathsep) if one)
+    # the room comes FIRST on the path on purpose: a shim patches after it has
+    # chained to the next one on the path, so the first is the one whose patch
+    # stands. The test's room therefore wins over a machine's or a proof's shim
+    # that comes after it (a simulation of a small disk) — 25 GB is what such a
+    # shim simulates, never what the child is asked to believe.
+    parts = []
     #: the proof's own switch (`BVH_TEST_ROOM=off`): run the suite on a simulated
     #: small machine *without* the room and see the tests that start a governor
     #: child go red; nothing in the product reads it
     if low_disk and (environ or os.environ).get("BVH_TEST_ROOM", "").lower() != "off":
         parts.append(str(LOW_DISK))
+    parts.extend(str(one) for one in extra if one)
+    held = (environ or os.environ).get("PYTHONPATH")
+    if held:
+        parts.extend(one for one in held.split(os.pathsep) if one)
     if parts:
         env["PYTHONPATH"] = os.pathsep.join(parts)
     env.update({str(key): str(value) for key, value in overrides.items()})
