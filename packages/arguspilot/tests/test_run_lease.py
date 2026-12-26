@@ -287,6 +287,37 @@ class Launcher(unittest.TestCase):
                                 "the new run took the dead run's lease")
 
 
+class Pins(unittest.TestCase):
+    """RUN-4 on the launcher's own path: the child's home, with its pin record."""
+
+    def test_the_launcher_seeds_the_child_home_and_the_report_says_so(self):
+        with _temp(prefix="lease-pins-") as tmp:
+            work = Harness(tmp)
+            (work.root / "brief.txt").write_text(TEXT, encoding="utf-8")
+            run = work.cli(work.start_args(
+                extra=["--out", "out", "--brief-file", "brief.txt",
+                       "--session-id", "s-1", "--output", "report.json",
+                       "--limit", "timeout_s=60"],
+                child=work.child() + ["{brief}"]), cwd=work.root)
+            out, err = run.communicate(timeout=180)
+            self.assertEqual(run.returncode, 0, out + err)
+            payload = json.loads(out)
+            home = payload.get("child_home") or {}
+            self.assertEqual(home.get("state"), "seeded", home)
+            self.assertTrue(home.get("skills_pinned"),
+                            "the report names the pinned skills (RUN-4)")
+            record = (work.root / "out" / "home" / "skills.pins.json")
+            self.assertTrue(record.is_file(), "the home's own record")
+            saved = json.loads(record.read_text(encoding="utf-8"))
+            self.assertEqual(saved.get("role"), "worker", saved.get("role"))
+            self.assertEqual(sorted(saved.get("skills") or ()),
+                             sorted(home.get("skills_pinned") or ()))
+            # the child ran with its own home in the environment
+            marker = work.marker()
+            self.assertEqual(marker.get("kimi_code_home"),
+                             str(work.root / "out" / "home"), marker)
+
+
 class Hooks(unittest.TestCase):
     """CTL-4 at a run's start: the tree's hook is checked before the lease."""
 

@@ -83,6 +83,8 @@ import state_schema as schema  # noqa: E402
 # The controls this module ships, read by core/control_registry.py.
 CONTROLS = ("ctl-sto-2-run-ttl", "ctl-sto-2-run-child-exit")
 KINDS = ("suite", "ab")
+#: A run's child is a worker: the pin table's own role for it (RUN-4).
+PIN_ROLE = "worker"
 EXIT_OK = 0
 EXIT_REFUSED = 4
 EXIT_STARTED_FAILED = 5
@@ -334,6 +336,41 @@ def start(argv, *, kind, owner, ttl_seconds=None, config=None, db=None, tree=Non
         raise _as_refusal(exc, started=False) from None
 
 
+def _child_home(out_path, kind, report):
+    """RUN-4: the child's isolated home and its pinned skills, or none.
+
+    The delegate's own rule, on the launcher's path: without `--out` there is no
+    home to keep, and the report says so; with one, `core/skill_pins.seed_from_
+    shipped_lock` seeds the role's skills and records their hashes in
+    `home-seed.json`. A pin that drifted refuses the run (`PinRefused`), so a
+    child never starts without its pinned skills.
+    """
+    if out_path is None:
+        report["child_home"] = {"state": "none", "why": "no --out folder"}
+        return None, None
+    import skill_pins
+    home = Path(out_path) / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    try:
+        record = skill_pins.seed_from_shipped_lock(home, PIN_ROLE)
+    except skill_pins.PinRefused as exc:
+        raise RunRefused("skill_pins",
+                         "the child's pinned skills are not the locked ones: %s"
+                         % (exc,)) from None
+    report["child_home"] = {"state": "seeded", "path": str(home),
+                            "skills_pinned": record.get("skills"),
+                            "role": record.get("role")}
+    return home, record
+
+
+def _child_environment(child_home):
+    """The child's environment: its own home when one was seeded (RUN-4)."""
+    env = dict(os.environ)
+    if child_home is not None:
+        env["KIMI_CODE_HOME"] = str(child_home)
+    return env
+
+
 def _start(argv, *, kind, owner, ttl_seconds, config, db, tree, out, brief_text,
            session_id, output_file, limits, target, observed, lock, environ,
            store, child_log, sandbox_root=None):
@@ -409,9 +446,13 @@ def _start(argv, *, kind, owner, ttl_seconds, config, db, tree, out, brief_text,
                                       output_file=output_file,
                                       limits=limits or {})
             report["brief"] = written.as_dict()
+        # RUN-4: the child's own home, seeded with the role's pinned skills
+        # before the child exists — a pin drift refuses the run here
+        child_home, pinned = _child_home(out_path, kind, report)
         try:
             child = subprocess.Popen(argv_list, cwd=str(tree_path),
-                                     stdout=log_handle, stderr=log_handle)
+                                     stdout=log_handle, stderr=log_handle,
+                                     env=_child_environment(child_home))
         finally:
             log_handle.close()
         started = True
