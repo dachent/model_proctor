@@ -775,8 +775,12 @@ def pages_case(root, seed, ticks):
         lane = "s7b2/lane-a"
         sid = case.session_of(lane)
         # what this machine's seat read said (a runner with no components starts
-        # no lane; the leg then names that rather than measuring nothing)
-        report["seat_read"] = (first.get("report") or {}).get("seat_read")
+        # no lane; the leg then states that refusal rather than measuring nothing)
+        first_report = first.get("report") or {}
+        report["seat_read"] = first_report.get("seat_read")
+        report["refused_codes"] = [
+            one.get("code") for one in
+            (first_report.get("dispatch") or {}).get("refused") or ()]
         report["session"] = sid
         # STO-4: an incident holds *its own* lane (dispatch there is refused),
         # so the scan incident is another lane's — the stall stays this one's

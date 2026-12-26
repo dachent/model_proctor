@@ -667,8 +667,13 @@ def run_hang(args):
         run(case.config_path, case.tmp)
         setup = run(case.config_path, case.tmp)
         # what this machine's seat read said: a runner with no components cannot
-        # start a lane, and the leg names that instead of measuring nothing
-        measured["seat_read"] = ((setup.get("report") or {}).get("seat_read"))
+        # start a lane, and the leg states that refusal instead of a lease it
+        # could not measure
+        setup_report = setup.get("report") or {}
+        measured["seat_read"] = setup_report.get("seat_read")
+        measured["refused_codes"] = [
+            one.get("code") for one in
+            (setup_report.get("dispatch") or {}).get("refused") or ()]
         sessions = case.host_state()
         measured["started_lane"] = len(sessions)
         # a slow page write: the process is inside the tracker's reply delay
