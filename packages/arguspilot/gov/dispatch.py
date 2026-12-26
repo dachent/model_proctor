@@ -52,6 +52,7 @@ import interfaces as ifc  # noqa: E402
 import pages as pages_module  # noqa: E402
 import reasons  # noqa: E402
 import scope_gate  # noqa: E402
+import standing_rules  # noqa: E402
 import targets as targets_module  # noqa: E402
 import wiring  # noqa: E402
 
@@ -1126,6 +1127,9 @@ def _one_target(governor, target, views, active_holds, stamp, models=None,
     if view.state not in (lane_view.NONE, lane_view.IDLE):
         return {"target": target.key, "state": "no_start", "lane": target.lane,
                 "detail": "the lane is %s, so nothing starts" % view.state}
+    refused = standing_rules.refuse(governor, target)
+    if refused is not None:
+        return refused
     # TRK-1: the board's own word for this ticket, asked before a start or a
     # wake — a running lane is described as running above, never as "blocked"
     verdict = wiring.target_verdict(governor, target,

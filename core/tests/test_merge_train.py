@@ -2083,6 +2083,27 @@ class DropTest(TrainCase):
         self.assertIsNone(fx.show(fx.head(BASE_REF), "ci_extra.py"))
 
 
+class IntegrationRunTest(TrainCase):
+    """S2.md's name: the composed head is run once, with the integration base."""
+
+    def test_the_composed_head_is_run_once_with_its_base_ref(self):
+        fx = self.fixture()
+        host, runner, repo = self.setup(fx)
+        prs = self.derived_prs(fx, numbers=(1, 2))
+        entries = self.queue(fx, prs)
+        report = self.train(fx).run(lambda: entries)
+        batch = self.batch(report)
+        self.assertTrue(batch["landed"], batch)
+        calls = self.composed_calls()
+        self.assertEqual(len(calls), 1, calls)
+        call = calls[0]
+        self.assertEqual(call["sha"], batch["composed_sha"])
+        self.assertEqual(call["base_ref"], BASE_REF)
+        self.assertEqual(call["base_sha"], batch["composed_sha"],
+                         "the integration base ref is the composed head")
+        self.assertEqual(call["status"], mt.GREEN)
+
+
 class SurvivorTest(TrainCase):
     """D: one test per surviving mutant of the round-5 review."""
 
