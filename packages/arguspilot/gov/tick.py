@@ -165,6 +165,8 @@ class TickReport:
     asks: dict = field(default_factory=dict)
     pages: list = field(default_factory=list)
     incidents: dict = field(default_factory=dict)
+    turns: dict = field(default_factory=dict)
+    closure_drift: dict = field(default_factory=dict)
     conditions: list = field(default_factory=list)
     #: Every page's condition opened this tick: `clear_conditions` must keep it,
     #: or the next tick re-opens it at the next occurrence and a live condition
@@ -182,7 +184,8 @@ class TickReport:
                 ("at", "tick", "adapters", "release", "schema", "env", "spool",
                  "hold", "cap", "backup", "wal", "anchor", "dispatch",
                  "sweep", "figures",
-                 "sessions", "pages", "incidents", "conditions", "drain",
+                 "sessions", "pages", "incidents", "turns",
+                 "closure_drift", "conditions", "drain",
                  "moved_aside", "named", "heartbeat", "asks", "elapsed_ns",
                  "refused")}
 
@@ -481,6 +484,8 @@ class Governor:
         report.cap = self._cap()
         report.incidents = self._incidents(report)
         report.dispatch = self._dispatch(comparison, report)
+        report.turns = self._turns(report)
+        report.closure_drift = self._closure_drift(report)
         seen.extend(report.dispatch.pop("_conditions", []))
         report.bar = self._bar(report)
         report.sweep = self._sweep()
@@ -620,6 +625,68 @@ class Governor:
     def _dispatch(self, comparison, report):
         import dispatch
         return dispatch.tick(self, report, comparison, at=report.at)
+
+    def _closure_drift(self, report):
+        """WIRE-A: CLO-4 — the board's Done drift, one read, one report."""
+        import dispatch
+        import wiring
+        ok, answer = dispatch._guarded("closure_drift", wiring.closure_drift,
+                                       self, report, at=report.at)
+        if ok:
+            answer = answer or {"state": "not_configured"}
+            for kind in answer.get("new_flags") or ():
+                rows = [one for one in answer.get("rows") or ()
+                        if one.get("kind") == kind]
+                dispatch.page_condition(
+                    self, report, "closure_drift_%s" % kind,
+                    [("project", (answer.get("config") or "")),
+                     ("tickets", ",".join(sorted(str(one.get("ticket"))
+                                                 for one in rows)))],
+                    "The board and the ledger disagree (%s): %s. The governor "
+                    "reports it in the tick that read both (CLO-4)."
+                    % (kind, ", ".join(sorted({str(one.get("ticket"))
+                                               for one in rows}))), report.at)
+            return answer
+        report.named.append(answer.as_dict())
+        return {"state": "refused", "code": answer.code}
+
+    def _turns(self, report):
+        """WIRE-A: the lanes' finished turns, scanned for claims and language.
+
+        AUT-6: an unbacked claim is **counted**, in the record (and in `status`);
+        no page per turn. GOV-2: a turn that ends on a question is a stall the
+        governor resumes in the same session through the queue, with the lane's
+        standing answer, once per turn; after GOV-3's limit the lane is held and
+        paged once.
+        """
+        import dispatch
+        import reasons
+        import wiring
+        ok, answer = dispatch._guarded("turns", wiring.turn_end, self, report,
+                                       at=report.at)
+        if not ok:
+            report.named.append(answer.as_dict())
+            return {"state": "named", "turns": [], "code": answer.code}
+        conn = self._store().connection()
+        asked = {}
+        for one in answer.get("turns") or ():
+            effect = one.get("effect") if isinstance(one, dict) else None
+            if not isinstance(effect, dict):
+                continue
+            lane = one.get("lane")
+            if effect.get("kind") == "resume":
+                reasons.record(self._store(), conn, lane, "turn_ended",
+                               effect["reason_id"], effect["text"],
+                               at=report.at, detail="the turn ended on a "
+                                                   "question")
+                asked[lane] = asked.get(lane, 0) + 1
+                if asked[lane] > wiring.GOV3_LIMIT:
+                    dispatch.page_condition(
+                        self, report, "turn_question_limit",
+                        [("lane", lane)], "The lane %r has ended more turns on "
+                        "a question than the retry limit allows; it is held for "
+                        "the owner (GOV-2, GOV-3)." % (lane,), report.at)
+        return answer
 
     def _asks(self, report):
         """The open Done asks, each made when it can be (W9); a fault is named."""
