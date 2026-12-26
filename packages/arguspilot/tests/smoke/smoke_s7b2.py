@@ -98,7 +98,8 @@ def junction(link, target):
 class Case:
     """One case's world: the release, the root, the host process, the tracker."""
 
-    def __init__(self, root, name, *, cap=None, wait_base_s=None, targets=None):
+    def __init__(self, root, name, *, cap=None, wait_base_s=None, targets=None,
+                 machine=False):
         self.name = name
         self.root = Path(root) / name
         if self.root.exists():
@@ -130,6 +131,10 @@ class Case:
         self.targets = list(targets or [])
         self.cap = dict(cap or CAP)
         self.wait_base_s = wait_base_s
+        # the kit's machine (a runner has no Kimi, no plugin and no gitleaks):
+        # written only when the caller asks; the long command keeps this machine's
+        if machine:
+            gov_kit.machine_env(self.root)
         self._seed_plans()
         # a start places its lane's folder from a real clone (Q13): the kit's
         # one helper makes it, and its base is the branch the same helper pushes
@@ -175,13 +180,16 @@ class Case:
         self.python_home = home
         self.config_path = self.release / "config.json"
         lock = self.root / "versions.lock.json"
-        observed = preflight.observe_all()
-        lock.write_text(json.dumps(
-            {"schema": "bvh.versions/v1",
-             "components": {name: {"version": value.get("version"),
-                                   "licence": "n/a", "sha256": None}
-                            for name, value in observed.items()}}, indent=2),
-            encoding="utf-8")
+        if (self.root / "machine").is_dir():
+            gov_kit.machine_lock(self.root, environment=self.env(), lock=lock)
+        else:
+            observed = preflight.observe_all()
+            lock.write_text(json.dumps(
+                {"schema": "bvh.versions/v1",
+                 "components": {name: {"version": value.get("version"),
+                                       "licence": "n/a", "sha256": None}
+                                for name, value in observed.items()}}, indent=2),
+                encoding="utf-8")
         self.lock = lock
 
     # -- the plan the start's order reads ----------------------------------
@@ -270,6 +278,14 @@ class Case:
                            ("SESSIONS", self.sessions), ("WT", self.root / "wt"),
                            ("CACHE", self.root / "cache")):
             body["BVH_PATH_" + key] = str(value)
+        if (self.root / "machine").is_dir():
+            # the kit's room (a runner's 25 GB would pause dispatch) and its
+            # machine's paths, which the preflight's observers read in the child
+            body.update(gov_kit.machine_env(self.root, write=False))
+            parts = [str(gov_kit.LOW_DISK)] + [
+                one for one in (body.get("PYTHONPATH") or "").split(os.pathsep)
+                if one]
+            body["PYTHONPATH"] = os.pathsep.join(parts)
         return body
 
     # -- the governor, as the release's own command -----------------------
@@ -386,7 +402,7 @@ def _ok(case, entry):
 
 
 # -- (a) the lane floor -----------------------------------------------------
-def floor(root, seed, ticks):
+def floor(root, seed, ticks, machine=False):
     """12 injected items, cap 3: the floor from the ledger, the idle runs counted."""
     items = ["i%02d" % index for index in range(1, 13)]
     drawn = random.Random(seed)
@@ -408,7 +424,7 @@ def floor(root, seed, ticks):
         targets.append(one)
         if item not in fails:
             good.append(item)
-    case = Case(root, "floor", targets=targets)
+    case = Case(root, "floor", targets=targets, machine=machine)
     failures = []
     try:
         done = set()
@@ -512,9 +528,9 @@ def floor(root, seed, ticks):
 
 
 # -- (b) the stall ----------------------------------------------------------
-def stall(root, seed, ticks):
+def stall(root, seed, ticks, machine=False):
     """Progress standing still, a resumed turn, a passing and a permanent failure."""
-    case = Case(root, "stall", wait_base_s=2, targets=_targets(["lane-a"]))
+    case = Case(root, "stall", wait_base_s=2, targets=_targets(["lane-a"]), machine=machine)
     lane = "s7b2/lane-a"
     report = {"case": "stall", "seed": seed}
     failures = []
@@ -638,9 +654,9 @@ def _prompts(case, lane):
 
 
 # -- (c) the off-machine dead-man ------------------------------------------
-def deadman_case(root, seed, ticks):
+def deadman_case(root, seed, ticks, machine=False):
     """The shipped rule's logic on the tracker file's clock and page channel."""
-    case = Case(root, "deadman", targets=_targets(["lane-a"]))
+    case = Case(root, "deadman", targets=_targets(["lane-a"]), machine=machine)
     report = {"case": "deadman", "seed": seed}
     try:
         first = case.tick()
@@ -763,9 +779,9 @@ def _read_back(case):
 
 
 # -- (d) the three page types, each exactly once ---------------------------
-def pages_case(root, seed, ticks):
+def pages_case(root, seed, ticks, machine=False):
     """Dead-man, missed progress and an open scan incident, once each."""
-    case = Case(root, "pages", targets=_targets(["lane-a"]))
+    case = Case(root, "pages", targets=_targets(["lane-a"]), machine=machine)
     report = {"case": "pages", "seed": seed}
     failures = []
     try:
@@ -774,13 +790,6 @@ def pages_case(root, seed, ticks):
             failures.append("the first tick did not complete")
         lane = "s7b2/lane-a"
         sid = case.session_of(lane)
-        # what this machine's seat read said (a runner with no components starts
-        # no lane; the leg then states that refusal rather than measuring nothing)
-        first_report = first.get("report") or {}
-        report["seat_read"] = first_report.get("seat_read")
-        report["refused_codes"] = [
-            one.get("code") for one in
-            (first_report.get("dispatch") or {}).get("refused") or ()]
         report["session"] = sid
         # STO-4: an incident holds *its own* lane (dispatch there is refused),
         # so the scan incident is another lane's — the stall stays this one's

@@ -39,27 +39,16 @@ import smoke_s7b2  # noqa: E402
 class Legs(unittest.TestCase):
     """One CI-sized case of each kind.
 
-    Where a case needs a lane (the hang's lease, the stall page) and this
-    machine's lock does not pass the seat preflight (a runner without the
-    components the lock names), the leg asserts that **named refusal**: nothing
-    was started, and the reason is the preflight's own code. A machine whose lock
-    reads clean but starts nothing fails here.
+    Every case runs the governor as its own process over the kit's machine
+    (`gov_kit.machine_env`): the four components the seat preflight reads are
+    there, so a lane starts on a runner that has no Kimi app — the hang and the
+    pages are measured, not stepped around. The long commands named in the
+    module's docstring keep the machine's own seat reading.
     """
-
-    def _seat_ok(self, seat):
-        state = (seat or {}).get("state") or (seat or {}).get("observed") or ""
-        return state in ("read", "ok", "present")
-
-    def _no_lane_is_the_named_refusal(self, seat, refused, what):
-        self.assertFalse(self._seat_ok(seat),
-                         "no lane started for %s although the seat read clean: "
-                         "%r (refused %r)" % (what, seat, refused))
-        self.assertTrue(refused, "no lane started for %s and no refusal named it "
-                                 "(seat read %r)" % (what, seat))
 
     def _args(self, seed):
         return SimpleNamespace(seed=seed, reply_delay=1.0, keep=False,
-                               warm=1, restarts=2, count=0)
+                               warm=1, restarts=2, count=0, machine=True)
 
     def _case(self, kind, seed):
         case, measured = smoke_s7b1.run_case(1, kind, seed, self._args(seed))
@@ -86,34 +75,26 @@ class Legs(unittest.TestCase):
     def test_the_hang_holds_its_lease_and_a_second_governor_refuses(self):
         measured, faults = smoke_s7b1.run_hang(self._args(4303))
         self.assertEqual(faults, [], measured)
-        if not measured.get("started_lane"):
-            # without a lane there is no lease to hold: the seat's own refusal is
-            # what this machine can state
-            self._no_lane_is_the_named_refusal(
-                measured.get("seat_read"), measured.get("refused_codes"),
-                "the hang's lane")
-            return
+        self.assertEqual(measured["started_lane"], 1, measured)
         self.assertFalse(measured["second"]["rc"] == 0, measured["second"])
         self.assertTrue(measured["lease_expired_at_the_second"], measured)
 
     def test_the_pages_case_has_its_page_kinds(self):
         root = Path(tempfile.mkdtemp(prefix="s7b2-ci-"))
         try:
-            report, passed = smoke_s7b2.CASES["pages"](root, 4304, 3)
+            report, passed = smoke_s7b2.CASES["pages"](root, 4304, 3,
+                                                       machine=True)
         finally:
             import shutil
             shutil.rmtree(root, ignore_errors=True)
-        if not report.get("session"):
-            self._no_lane_is_the_named_refusal(
-                report.get("seat_read"), report.get("refused_codes"),
-                "the pages case's lane")
-            return
+        self.assertIsNotNone(report.get("session"), report)
         self.assertTrue(passed, report)
 
     def test_the_deadman_case_pages_once_for_one_beat(self):
         root = Path(tempfile.mkdtemp(prefix="s7b2-ci-"))
         try:
-            report, passed = smoke_s7b2.CASES["deadman"](root, 4305, 2)
+            report, passed = smoke_s7b2.CASES["deadman"](root, 4305, 2,
+                                                         machine=True)
         finally:
             import shutil
             shutil.rmtree(root, ignore_errors=True)

@@ -153,7 +153,7 @@ def resume(pid):
 class Case:
     """One temporary root, its host process, its tracker file, its config."""
 
-    def __init__(self, index, kind, seed):
+    def __init__(self, index, kind, seed, machine=False):
         self.index = index
         self.kind = kind
         self.seed = seed
@@ -169,24 +169,32 @@ class Case:
         self.config_path = Path(self.roots.gov) / "config.json"
         self.lane = "%s-%d" % (LANE, index)
         self.faults = []
+        # the kit's machine (a runner with no Kimi has no seat at all): written
+        # only when the caller asks for it; the long command keeps this machine's
+        if machine:
+            gov_kit.machine_env(self.tmp)
         self.tracker = durable_tracker.JsonTracker(self.tracker_path)
         self.roots.migrated_store().close()
         gov_kit.seed_plans(str(self.db), self.tracker, [self.target()])
         self._write_lock()
 
     def _write_lock(self):
-        observed = preflight.observe_all()
-        components = {}
-        licences = {"kimi_code": "proprietary", "superpowers": "MIT",
-                    "gitleaks": "MIT", "python": "PSF-2.0"}
-        for name in preflight.REQUIRED:
-            seen = observed.get(name) or {}
-            components[name] = {"version": str(seen.get("version") or "0"),
-                                "licence": licences.get(name, "unknown"),
-                                "sha256": None}
-        self.lock_file.write_text(json.dumps(
-            {"schema": "bvh.versions/v1", "components": components},
-            indent=1, sort_keys=True), encoding="utf-8")
+        if (self.tmp / "machine").is_dir():
+            _path, observed = gov_kit.machine_lock(
+                self.tmp, environment=child_env(self.tmp), lock=self.lock_file)
+        else:
+            observed = preflight.observe_all()
+            components = {}
+            licences = {"kimi_code": "proprietary", "superpowers": "MIT",
+                        "gitleaks": "MIT", "python": "PSF-2.0"}
+            for name in preflight.REQUIRED:
+                seen = observed.get(name) or {}
+                components[name] = {"version": str(seen.get("version") or "0"),
+                                    "licence": licences.get(name, "unknown"),
+                                    "sha256": None}
+            self.lock_file.write_text(json.dumps(
+                {"schema": "bvh.versions/v1", "components": components},
+                indent=1, sort_keys=True), encoding="utf-8")
         self.observed_problems = preflight.check(
             json.loads(self.lock_file.read_text(encoding="utf-8")), observed)
 
@@ -288,6 +296,10 @@ def child_env(tmp, clock_offset=None, extra=()):
     # the case's own worktree root: a case that reuses a lane name must not find
     # another case's (or a killed run's) folder standing in the machine's root
     env["BVH_PATH_WT"] = str(Path(tmp) / "wt")
+    # the kit's machine, when the case wrote one: its paths are what the
+    # preflight's observers read in the child (a runner has none of them)
+    if (Path(tmp) / "machine").is_dir():
+        env.update(gov_kit.machine_env(tmp, write=False))
     env.pop("PYTHONPYCACHEPREFIX", None)
     parts = [str(p) for p in extra if p] + [str(LOW_DISK_DIR)] + \
         [one for one in (os.environ.get("PYTHONPATH") or "").split(os.pathsep)
@@ -531,7 +543,7 @@ def heartbeat_state(case, offset_s=0.0):
 
 # -- one case --------------------------------------------------------------
 def run_case(index, kind, seed, args):
-    case = Case(index, kind, seed)
+    case = Case(index, kind, seed, machine=getattr(args, "machine", False))
     rng = random.Random("%s-%s" % (seed, index))
     started = time.perf_counter()
     try:
@@ -658,22 +670,14 @@ def _queue(case, count, tag="a0"):
 
 # -- the hang: one suspended governor, one second governor ------------------
 def run_hang(args):
-    case = Case(9000, "hang", args.seed)
+    case = Case(9000, "hang", args.seed, machine=getattr(args, "machine", False))
     measured = {"kind": "hang"}
     faults = []
     try:
         case.start_host()
         case.config()
         run(case.config_path, case.tmp)
-        setup = run(case.config_path, case.tmp)
-        # what this machine's seat read said: a runner with no components cannot
-        # start a lane, and the leg states that refusal instead of a lease it
-        # could not measure
-        setup_report = setup.get("report") or {}
-        measured["seat_read"] = setup_report.get("seat_read")
-        measured["refused_codes"] = [
-            one.get("code") for one in
-            (setup_report.get("dispatch") or {}).get("refused") or ()]
+        run(case.config_path, case.tmp)
         sessions = case.host_state()
         measured["started_lane"] = len(sessions)
         # a slow page write: the process is inside the tracker's reply delay
@@ -765,7 +769,7 @@ def run_remote_settle(args):
     holder rule, 60 s), so this case waits it out and then shows the next tick
     settling the open intent by lookup — never a second comment for the key.
     """
-    case = Case(9300, "remote_settle", args.seed)
+    case = Case(9300, "remote_settle", args.seed, machine=getattr(args, "machine", False))
     measured = {"kind": "remote_settle"}
     faults = []
     try:
@@ -825,7 +829,7 @@ def run_remote_settle(args):
 
 # -- the clock: an hour ahead and back between two ticks -------------------
 def run_clock(args):
-    case = Case(9100, "clock", args.seed)
+    case = Case(9100, "clock", args.seed, machine=getattr(args, "machine", False))
     measured = {"kind": "clock"}
     faults = []
     try:
@@ -908,7 +912,7 @@ def run_restart_off(args):
     finally:
         shutil.rmtree(str(folder), ignore_errors=True)
     # the state after a kill with no restart: the heartbeat goes stale
-    case = Case(9200, "restart_off", args.seed)
+    case = Case(9200, "restart_off", args.seed, machine=getattr(args, "machine", False))
     try:
         case.start_host()
         case.config()

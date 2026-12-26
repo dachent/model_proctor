@@ -119,6 +119,72 @@ def _give_room():
 _give_room()
 
 
+#: The kit's machine, for a governor started as a *process*: GitHub's runner has
+#: no Kimi app, no Superpowers plugin and no gitleaks under the tools root, so a
+#: seat there would be refused before any lane. These are the values the files
+#: below carry; the scanner's one question (`gitleaks version`) is answered by
+#: `smoke/low_disk`, which reads `BVH_MISSION_GITLEAKS`.
+MACHINE = {"kimi_code": "2.11.0", "superpowers": "7.0.1",
+           "gitleaks": "8.28.0"}
+#: The four observers' files, relative to `<tmp>/machine` (core/preflight.py).
+MACHINE_FILES = (
+    ("kimi/server/instances/kit.json",
+     {"host_version": MACHINE["kimi_code"], "heartbeat_at": 1}),
+    ("kimi/plugins/managed/superpowers/package.json",
+     {"version": MACHINE["superpowers"]}),
+    ("tools/gitleaks.exe", "answered by smoke/low_disk"),
+)
+
+
+def machine_env(tmp, *, write=True):
+    """The kit's machine under `<tmp>/machine`: its files, and the paths to them.
+
+    One helper for every fixture that starts a governor as its own process (the
+    mission and the S7b smokes). With `write=False` only the overrides are
+    returned, for a child environment built beside an existing folder.
+    """
+    machine = Path(tmp) / "machine"
+    if write:
+        for rel, body in MACHINE_FILES:
+            out = machine / rel
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(body if isinstance(body, str) else json.dumps(body),
+                           encoding="utf-8")
+    return {"BVH_PATH_KIMI_HOME": str(machine / "kimi"),
+            "BVH_PATH_SKILLS": str(machine / "kimi" / "skills"),
+            "BVH_PATH_TOOLS": str(machine / "tools"),
+            "BVH_MISSION_GITLEAKS": MACHINE["gitleaks"]}
+
+
+def machine_lock(tmp, *, environment=None, lock=None):
+    """The RUN-1 lock the kit's machine answers; the path, and the env it read.
+
+    The lock names exactly what the machine's own observers then report, so the
+    seat preflight passes for the reason it is meant to pass: the four components
+    are there and match. The gitleaks reading is the kit's value (the file is a
+    placeholder; `smoke/low_disk` answers the program's question).
+    """
+    import preflight
+    env = dict(environment if environment is not None else os.environ)
+    env.update(machine_env(tmp, write=False))
+    observed = {name: preflight.observe(name, env)
+                for name in preflight.REQUIRED if name != "gitleaks"}
+    observed["gitleaks"] = {"version": MACHINE["gitleaks"]}
+    licences = {"kimi_code": "proprietary", "superpowers": "MIT",
+                "gitleaks": "MIT", "python": "PSF-2.0"}
+    components = {}
+    for name in preflight.REQUIRED:
+        seen = observed.get(name) or {}
+        components[name] = {"version": str(seen.get("version") or "0"),
+                            "licence": licences.get(name, "unknown"),
+                            "sha256": None}
+    path = Path(lock) if lock is not None else Path(tmp) / "versions.lock.json"
+    path.write_text(json.dumps({"schema": "bvh.versions/v1",
+                                "components": components}, indent=1,
+                               sort_keys=True), encoding="utf-8")
+    return str(path), env
+
+
 def seed_plans(db, tracker, targets, *, at="2026-12-24T00:00:00"):
     """The owner's plan for each target's ticket: a start is ordered on one.
 

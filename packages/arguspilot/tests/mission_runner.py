@@ -118,7 +118,7 @@ def _json_stdout(text):
 #: The programs the mission's machine has. The seat preflight reads them from
 #: the machine it runs on, and GitHub's runner has neither host, plugin nor
 #: scanner; the mission is about the governor, so it brings its own.
-MACHINE = {"kimi_code": "2.11.0", "superpowers": "7.0.1", "gitleaks": "8.28.0"}
+MACHINE = gov_kit.MACHINE
 #: The smoke's clock step, for one governor process (`smoke/late_clock`).
 CLOCK_DIR = _HERE / "smoke" / "late_clock"
 
@@ -138,10 +138,7 @@ def child_env(tmp, offset=None):
     env = gov_kit.child_env(temp=tmp, extra=extra, **overrides)
     machine = Path(tmp) / "machine"
     if machine.is_dir():
-        env["BVH_PATH_KIMI_HOME"] = str(machine / "kimi")
-        env["BVH_PATH_SKILLS"] = str(machine / "kimi" / "skills")
-        env["BVH_PATH_TOOLS"] = str(machine / "tools")
-        env["BVH_MISSION_GITLEAKS"] = MACHINE["gitleaks"]
+        env.update(gov_kit.machine_env(tmp, write=False))
     return env
 
 
@@ -209,35 +206,11 @@ class World:
         """The files the preflight's own observers read; none without a profile."""
         if not os.environ.get("USERPROFILE"):
             return
-        machine = self.tmp / "machine"
-        for path, text in (
-                ("kimi/server/instances/mission.json",
-                 json.dumps({"host_version": MACHINE["kimi_code"],
-                             "heartbeat_at": 1})),
-                ("kimi/plugins/managed/superpowers/package.json",
-                 json.dumps({"version": MACHINE["superpowers"]})),
-                ("tools/gitleaks.exe", "answered by smoke/low_disk")):
-            out = machine / path
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(text, encoding="utf-8")
+        gov_kit.machine_env(self.tmp)
 
     def _write_lock(self):
-        import preflight
-        env = child_env(self.tmp)
-        observed = {name: preflight.observe(name, env)
-                    for name in preflight.REQUIRED if name != "gitleaks"}
-        observed["gitleaks"] = {"version": MACHINE["gitleaks"]}
-        licences = {"kimi_code": "proprietary", "superpowers": "MIT",
-                    "gitleaks": "MIT", "python": "PSF-2.0"}
-        components = {}
-        for name in preflight.REQUIRED:
-            seen = observed.get(name) or {}
-            components[name] = {"version": str(seen.get("version") or "0"),
-                                "licence": licences.get(name, "unknown"),
-                                "sha256": None}
-        self.lock_file.write_text(json.dumps(
-            {"schema": "bvh.versions/v1", "components": components},
-            indent=1, sort_keys=True), encoding="utf-8")
+        gov_kit.machine_lock(self.tmp, environment=child_env(self.tmp),
+                             lock=self.lock_file)
 
     # -- the configuration -------------------------------------------------
     def target(self, name, key=None, lane=None):
