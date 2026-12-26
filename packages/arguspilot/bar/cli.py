@@ -17,6 +17,8 @@ import ast
 import json
 import os
 import sys
+import shutil
+import tempfile
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
@@ -31,6 +33,7 @@ import drift  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import inventory  # noqa: E402
 import manifest  # noqa: E402
+import outbound_gate  # noqa: E402
 import refs  # noqa: E402
 import refusal  # noqa: E402
 import suite  # noqa: E402
@@ -97,6 +100,30 @@ def _text_file(path):
         return handle.read()
 
 
+def _added_paths(args):
+    """The commit's added paths: the file the caller names, or git's own answer."""
+    if not args.paths:
+        return manifest.added_paths(args.root, args.base)
+    try:
+        listed = _read_json(args.paths, "prepush")
+    except (OSError, ValueError):
+        raise manifest.ManifestRefused("paths_unread",
+                                       "%s cannot be read" % args.paths)
+    except refusal.BarRefused as exc:
+        raise manifest.ManifestRefused("paths_unread", str(exc))
+    if isinstance(listed, list):
+        paths = listed
+    elif isinstance(listed, dict) and isinstance(listed.get("paths"), list):
+        paths = listed["paths"]
+    else:
+        raise manifest.ManifestRefused(
+            "paths_unread", "%s is not a list of paths" % args.paths)
+    if any(not isinstance(one, str) or not one for one in paths):
+        raise manifest.ManifestRefused(
+            "paths_unread", "%s holds an entry that is not a path" % args.paths)
+    return tuple(paths)
+
+
 def cmd_prepush(args):
     try:
         body = _text_file(os.path.join(args.root, "docs", "ab", "manifest.json"))
@@ -115,17 +142,41 @@ def cmd_prepush(args):
                               "%s: %s" % (type(exc).__name__, exc.strerror))
         _emit({"ok": False, "code": reason.code, "reasons": [reason.as_dict()]})
         return EXIT_REFUSED
-    problems = manifest.reasons(one)
+    entries, list_state, where = manifest.read_denylist(args.denylist)
+    if list_state.startswith("unreadable"):
+        reason = refusal.make("denylist_unread", where,
+                              "the machine-local list is there and says %r"
+                              % list_state)
+        _emit({"ok": False, "code": reason.code, "reasons": [reason.as_dict()],
+               "denylist": {"where": where, "state": list_state}})
+        return EXIT_REFUSED
+    try:
+        added = _added_paths(args)
+    except manifest.ManifestRefused as exc:
+        reason = refusal.make("paths_unread", args.paths or args.root, exc)
+        _emit({"ok": False, "code": reason.code, "reasons": [reason.as_dict()],
+               "denylist": {"where": where, "state": list_state or "read"}})
+        return EXIT_REFUSED
+    denied = manifest.denied(added, entries)
+    problems = [refusal.make("commit_denied", path,
+                             "the machine-local list names %r" % entry)
+                for path, entry in denied]
+    problems += list(manifest.reasons(one))
+    listed_state = {"where": where, "state": list_state or "read",
+                    "denied": [list(pair) for pair in denied]}
     if not args.execute:
-        document = {"ok": not problems, "problems": [p.as_dict() for p in problems],
-                    "plan": manifest.applied(one),
+        document = {"ok": not problems,
+                    "problems": [one.as_dict() for one in problems],
+                    "plan": manifest.applied(one), "denylist": listed_state,
                     "note": "no step was run; --run runs them"}
         if problems:
             document["code"] = problems[0].code
         _emit(document)
         return EXIT_OK if not problems else EXIT_REFUSED
-    answer = manifest.run(one, cwd=args.root)
+    answer = manifest.run(one, cwd=args.root, added=added, entries=entries,
+                          list_state=list_state or "read")
     document = answer.as_dict()
+    document["denylist"] = listed_state
     if answer.problems:
         document["code"] = answer.problems[0].code
     _emit(document)
@@ -231,6 +282,80 @@ def cmd_council(args):
     return EXIT_OK if not found else EXIT_REFUSED
 
 
+def _temp_store():
+    """A control store in a temporary folder, for a scene that needs one."""
+    import receipt_store
+    return receipt_store.scene_store()
+
+
+def cmd_gate(args):
+    """One write through `OutboundGate`: the path every bar write takes."""
+    return outbound_gate.scene(["--scene", args.scene])
+
+
+class _SceneHost:
+    """The little a receipts scene needs of a host: the head and its tree."""
+
+    def __init__(self, head, tree):
+        self.head = head
+        self.tree = tree
+
+    def tree_of(self, rev):
+        if self.tree is None:
+            raise ifc.InterfaceRefused("CodeHost", "tree_of",
+                                       ifc.NOT_IMPLEMENTED, "no tree")
+        return self.tree
+
+    def pr_state(self, number):
+        return type("P", (), {"head_sha": self.head})()
+
+
+def cmd_receipts(args):
+    """The hook's receipt reader over a scene; a store mode is the store's own."""
+    import receipt_store
+    body = _read_json(args.scene, "receipts")
+    if not isinstance(body, dict):
+        raise refusal.BarRefused("receipts", ifc.REQUEST_INVALID,
+                                 "the scene is not an object")
+    mode = str(body.get("mode") or "read")
+    if mode != "read" or any(key in body
+                             for key in ("no_store", "issue_null", "busy",
+                                         "no_events")):
+        return receipt_store.scene(["--scene", args.scene])
+    import sys as _sys
+    _gov = os.path.join(_PKG, "gov")
+    if _gov not in _sys.path:
+        _sys.path.insert(0, _gov)
+    import bar_hook
+    import ledger as ledger_module
+    folder, conn = _temp_store()
+    try:
+        conn.execute(
+            "INSERT OR IGNORE INTO tickets(key, title, state, opened_at, "
+            "updated_at) VALUES(?,?,?,?,?)",
+            ("PROJ-1", "a ticket", "CODING", "2026-12-21T00:00:00",
+             "2026-12-21T00:00:00"))
+        conn.commit()
+        head = str(body.get("head") or "a" * 40)
+        scene_host = _SceneHost(head, body.get("tree"))
+        reader = bar_hook._receipts_reader({}, conn, conn, scene_host, None)
+        try:
+            problems = reader(scene_host.pr_state(1))
+        except Exception as exc:                   # noqa: BLE001 - one refusal
+            _emit({"ok": False, "code": getattr(exc, "code", "adapter_unknown"),
+                   "detail": str(exc)[:200]})
+            return EXIT_REFUSED
+        if problems:
+            _emit({"ok": False, "code": problems[0].code,
+                   "reasons": [one.as_dict() for one in problems]})
+            return EXIT_REFUSED
+        _emit({"ok": True, "receipts": "validated"})
+        return EXIT_OK
+    finally:
+        conn.close()
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def cmd_drift(args):
     body = _read_json(args.settings, "drift")
     if not isinstance(body, dict):
@@ -244,7 +369,9 @@ def cmd_drift(args):
                        for one in entries or ()]
     reader = drift.Reader(read=lambda ref: stated.get(ref, ()),
                           expected=body.get("expected") or {})
-    one = reader.tick(now=body.get("now") or 1000.0, refs=tuple(refs))
+    one = reader.tick(now=body.get("now") or 1000.0, refs=tuple(refs),
+                      tags=tuple(body.get("tags") or ()),
+                      recorded_tags=tuple(body.get("recorded_tags") or ()))
     document = one.as_dict()
     document["ok"] = not one.reasons
     if one.reasons:
@@ -269,6 +396,13 @@ def main(argv=None):
     push = sub.add_parser("prepush", help="the pre-push plan, or the run")
     push.add_argument("--root", default=_REPO)
     push.add_argument("--run", dest="execute", action="store_true")
+    push.add_argument("--paths", default=None,
+                      help="the commit's added paths: a JSON list or {paths: []}")
+    push.add_argument("--base", default=None,
+                      help="the commit's base for git's own path read "
+                           "(default: the upstream, else origin/main)")
+    push.add_argument("--denylist", default=None,
+                      help="the machine-local list (default: paths.get('state'))")
     push.set_defaults(handler=cmd_prepush)
 
     merge = sub.add_parser("merge", help="the merge policy for a base ref")
@@ -278,6 +412,15 @@ def main(argv=None):
     council = sub.add_parser("council", help="no council module on the bar's path")
     council.add_argument("--root", default=None)
     council.set_defaults(handler=cmd_council)
+
+    gate_parser = sub.add_parser("gate", help="one write through the outbound gate")
+    gate_parser.add_argument("--scene", required=True)
+    gate_parser.set_defaults(handler=cmd_gate)
+
+    receipts_parser = sub.add_parser("receipts",
+                                     help="the hook's receipt reader over a scene")
+    receipts_parser.add_argument("--scene", required=True)
+    receipts_parser.set_defaults(handler=cmd_receipts)
 
     one_drift = sub.add_parser("drift", help="one drift read over a settings file")
     one_drift.add_argument("--settings", required=True)

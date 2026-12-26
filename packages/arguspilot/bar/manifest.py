@@ -29,9 +29,11 @@ import inventory as inventory_module  # noqa: E402
 import refusal  # noqa: E402
 
 INTERFACE = "Manifest"
+#: The machine-local list's file name, at the state root `core/paths.py` declares.
+DENYLIST_NAME = "commit-denylist.json"
 
 #: The controls this module is the live implementation of (CTL-1).
-CONTROLS = ("ctl-mrg-2-prepush-version",)
+CONTROLS = ("ctl-mrg-2-prepush-version", "ctl-plan-1-3-commit-denylist")
 #: What a push may spend on one step before it is called hung, not slow.
 STEP_TIMEOUT_S = 300
 LOG_TAIL = 1200
@@ -51,6 +53,7 @@ class Prepush(NamedTuple):
     environment: str = ""
     lease_held: bool = False
     log: str = ""
+    denylist: str = ""
 
     @property
     def codes(self):
@@ -60,6 +63,7 @@ class Prepush(NamedTuple):
         return {"ok": self.ok, "ran": [dict(one) for one in self.ran],
                 "failed": self.failed, "environment": self.environment,
                 "lease_held": self.lease_held, "log": self.log,
+                "denylist": self.denylist,
                 "problems": [one.as_dict() for one in self.problems]}
 
 
@@ -103,8 +107,14 @@ def reasons(one):
     return out
 
 
-def run(one, *, runner=None, held=None, cwd=None, timeout_s=STEP_TIMEOUT_S):
-    """The steps cheapest first, first failure stops; the lease is never taken."""
+def run(one, *, runner=None, held=None, cwd=None, timeout_s=STEP_TIMEOUT_S,
+        added=None, entries=None, list_state=""):
+    """The commit's paths first, then the steps cheapest first; the lease is never taken."""
+    for path, entry in denied(added, entries):
+        return Prepush(False, (), path,
+                       (refusal.make("commit_denied", path,
+                                     "the machine-local list names %r" % entry),),
+                       "", bool(held() if callable(held) else False), "")
     problems = tuple(reasons(one))
     if problems:
         return Prepush(False, problems=problems)
@@ -122,7 +132,7 @@ def run(one, *, runner=None, held=None, cwd=None, timeout_s=STEP_TIMEOUT_S):
             return Prepush(False, tuple(ran), step.name,
                            (refusal.make("step_failed", step.name,
                                          "the step exited %s" % code),),
-                           "", lease_held, log[-LOG_TAIL:])
+                           "", lease_held, log[-LOG_TAIL:], list_state)
     return Prepush(True, tuple(ran), "", (), "", lease_held, "")
 
 
@@ -140,6 +150,110 @@ def _subprocess(step, cwd, timeout_s):
     except OSError as exc:
         return 127, "%s: %s" % (type(exc).__name__, exc)
     return done.returncode, (done.stdout or "") + (done.stderr or "")
+
+
+def denylist_path(environ=None):
+    """Where the machine-local commit list lives: `core/paths.py`'s state root."""
+    import paths as paths_module
+    return paths_module.get("state", environ) / DENYLIST_NAME
+
+
+def read_denylist(path=None, environ=None):
+    """The list's entries, and whether a list was there at all.
+
+    Only a **missing** list is not a refusal: nothing is denied, and the report
+    says so (`absent`) rather than passing as if the list had been read. A list
+    that is there and cannot be read, or whose shape is not a list of paths
+    (an entry that is not a non-empty string included), is `unreadable:*` and
+    the caller refuses: a denylist nobody could read denies nothing on a guess.
+    """
+    where = path or denylist_path(environ)
+    try:
+        with open(where, encoding="utf-8-sig") as handle:
+            body = json.load(handle)
+    except FileNotFoundError:
+        return (), "absent", str(where)
+    except (OSError, ValueError) as exc:
+        return (), "unreadable:%s" % type(exc).__name__, str(where)
+    if not isinstance(body, dict) or not isinstance(body.get("paths"), list):
+        return (), "unreadable:shape", str(where)
+    entries = body["paths"]
+    if any(not isinstance(one, str) or not one.strip() for one in entries):
+        return (), "unreadable:shape", str(where)
+    return tuple(one for one in entries), "", str(where)
+
+
+def added_paths(root, base=None):
+    """Every path a push adds or changes against `base`, in any of its commits.
+
+    A push carries each commit, so a file added in one and deleted in the next
+    still leaves the machine: the commits are read one by one, then what is
+    staged. A rename is its target (`--no-renames` lists it as an added path), a
+    merge lists what differs from all its parents. Names are git's bytes, read as
+    UTF-8. A git that errors is a refusal: no path is a guess.
+    """
+    base = base or default_base(root)
+    names = ["--name-only", "-z", "--no-renames", "--diff-filter=AMT"]
+    out = []
+    for argv in (["log", "--format=", "-c"] + names + ["%s..HEAD" % base, "--"],
+                 ["diff", "--cached"] + names + ["HEAD", "--"]):
+        try:
+            done = subprocess.run(["git", "-C", root] + argv,
+                                  capture_output=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ManifestRefused("paths_unread",
+                                  "%s: %s" % (type(exc).__name__, exc))
+        if done.returncode != 0:
+            raise ManifestRefused(
+                "paths_unread", "git %s against %s: %s"
+                % (argv[0], base,
+                   done.stderr.decode("utf-8", "replace").strip()[-300:]))
+        out += [one.lstrip("\n") for one in
+                done.stdout.decode("utf-8", "surrogateescape").split("\0")]
+    return tuple(dict.fromkeys(one for one in out if one))
+
+
+def default_base(root):
+    """The base a push compares with: the upstream, else `origin/main`."""
+    for argv in (["rev-parse", "--abbrev-ref", "--symbolic-full-name",
+                  "@{upstream}"], ["rev-parse", "--verify", "origin/main"]):
+        try:
+            done = subprocess.run(["git", "-C", root] + argv,
+                                  capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ManifestRefused("paths_unread",
+                                  "%s: %s" % (type(exc).__name__, exc))
+        if done.returncode == 0 and (done.stdout or "").strip():
+            return done.stdout.strip()
+    raise ManifestRefused(
+        "paths_unread", "the push states no base: no upstream and no origin/main")
+
+
+def _denied_by(rel, entries):
+    """The entry that denies this path, whole; a folder ends in `/` or `/**`."""
+    # Windows and macOS open `Secrets/` and `secrets/` as one folder
+    rel = str(rel).replace("\\", "/").strip("/").casefold()
+    for entry in entries:
+        one = entry.replace("\\", "/").strip().casefold()
+        folder = one[:-3] if one.endswith("/**") else one.rstrip("/")
+        if not folder:
+            continue
+        if rel == folder:
+            return entry
+        if (one.endswith("/") or one.endswith("/**")) and rel.startswith(
+                folder + "/"):
+            return entry
+    return None
+
+
+def denied(paths, entries):
+    """(path, entry) for every added path the machine-local list names."""
+    out = []
+    for one in paths or ():
+        hit = _denied_by(one, entries or ())
+        if hit is not None:
+            out.append((str(one), hit))
+    return tuple(out)
 
 
 def applied(one):
