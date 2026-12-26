@@ -46,9 +46,15 @@ class Status(Base):
         answer = views.status(self.root, now="2026-12-25T10:00:30")
         tick = self.row(answer, "last_tick")
         self.assertEqual(tick["state"], "OK")
-        for name in ("tracker_read", "restriction_read", "governor_restarts"):
+        for name in ("tracker_read", "restriction_read"):
             self.assertEqual(self.row(answer, name)["state"], "NOT_RECORDED")
             self.assertTrue(self.row(answer, name)["step"])
+        # OPS-B, 2026-12-26: a count of events that did not happen is a reading
+        # of 0, not an absent figure — a healthy install never restarts and never
+        # meets a 429, so NOT_RECORDED here was a row nobody could ever clean.
+        for name in ("governor_restarts", "code_host_429"):
+            self.assertEqual(self.row(answer, name)["state"], "OK")
+            self.assertEqual(self.row(answer, name)["value"], 0)
         self.assertEqual(self.row(answer, "backup")["state"], "NOT_RECORDED")
         self.assertEqual(self.row(answer, "usage")["state"], "NOT_RECORDED")
         self.assertEqual(self.row(answer, "wal_bytes")["state"], "OK")

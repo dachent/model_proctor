@@ -56,6 +56,7 @@ import interfaces as ifc  # noqa: E402
 import ledger as ledger_module  # noqa: E402
 import lease_store as leases_module  # noqa: E402
 import outbound_gate  # noqa: E402
+import owner_channel  # noqa: E402
 import pages  # noqa: E402
 import release as release_module  # noqa: E402
 import remote_writes  # noqa: E402
@@ -492,6 +493,7 @@ class Governor:
         seen.extend(report.hold.pop("_conditions", []))
         report.cap = self._cap()
         report.incidents = self._incidents(report)
+        owner_channel.stage(self, at=report.at)       # AUT-2: the owner's act
         import council_gate
         council_gate.reset_cache(self)
         report.standing = standing_rules.read(self, report, at=report.at)

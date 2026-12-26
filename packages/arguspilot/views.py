@@ -57,26 +57,27 @@ OK, STALE, UNREADABLE, NOT_RECORDED, UNKNOWN = (
 #: the module that owes it when nothing records it yet.
 SOURCES = (
     ("last_tick", "last completed tick", 60, "S7a", "gov/tick.py"),
-    ("tickets", "tickets in the ledger", None, "S2", "core/state_commands.py"),
+    ("tickets", "tickets in the ledger", None, "S2", "core/ledger.py"),
     ("open_holds", "holds still held", None, "S2", "core/grant_register.py"),
     ("open_incidents", "open incidents", None, "S1b", "core/incidents_store.py"),
     ("outcome_unknown", "open OUTCOME_UNKNOWN rows", None, "S2",
      "core/remote_writes.py"),
     ("leases_held", "leases held", None, "S2", "core/lease_store.py"),
-    ("backup", "last backup", 90000, "S2", "gov/backups.py"),
+    ("backup", "last backup", 90000, "S2", "core/backup.py"),
     ("spool_oldest", "oldest spool request", 300, "S2",
      "core/state_service.py"),
     ("wal_bytes", "WAL bytes", None, "S2", "gov/wal.py"),
     ("usage", "last usage reported", 3600, "S2", "core/usage_log.py"),
-    ("tracker_read", "last tracker read", 120, "S5", "core/readiness.py"),
-    ("restriction_read", "last restriction read", 900, "S5",
-     "core/settings_preflight.py"),
-    ("governor_restarts", "governor restarts", None, "S7b", "gov/tick.py"),
+    ("tracker_read", "last tracker read", 120, "S5", "gov/upkeep.py"),
+    ("restriction_read", "last restriction read", 900, "S5", "gov/upkeep.py"),
+    ("governor_restarts", "governor restarts", None, "S7b", "gov/upkeep.py"),
     ("code_host_requests", "code-host requests (last hour)", 3600, "S5",
      "core/remote_writes.py"),
     ("code_host_429", "code-host 429 replies (last hour)", 3600, "S5",
-     "gov/retry.py"),
-    ("anchor", "the chain anchor", None, "WIRE-E", "gov/anchors.py"),
+     "gov/upkeep.py"),
+    ("anchor", "the chain anchor", None, "WIRE-E", "gov/upkeep.py"),
+    ("owner_account", "the owner's accounts", None, "OPS-B",
+     "gov/owner_channel.py"),
 )
 #: A governor whose configuration leaves a check switched off is not clean: the
 #: anchor (LED-1) posts nothing, and that is a state of the governor, not a
@@ -229,29 +230,24 @@ def _status_body(conn, now):
             rows.append(_aged(_row("usage", "last usage reported", OK,
                                    value="reported", at=usage["reported_at"]),
                               3600, now))
+        # a count of events that did not happen is 0, not an absent figure: a
+        # healthy install never restarts, and a doctor that reads NOT_RECORDED
+        # for ever is a doctor nobody can pass (the lead's OPS-B, 2026-12-26)
         restarts = _one(conn, "SELECT COUNT(*) AS n FROM events "
                               "WHERE entity_type='governor_restart'")
-        if restarts["n"] == 0:
-            rows.append(_row("governor_restarts", "governor restarts",
-                             NOT_RECORDED, why="no restart event", step="S7b"))
-        else:
-            rows.append(_row("governor_restarts", "governor restarts", OK,
-                             value=restarts["n"]))
+        rows.append(_row("governor_restarts", "governor restarts", OK,
+                         value=restarts["n"]))
         requests = _one(conn, "SELECT COUNT(*) AS n FROM remote_write_intents "
                               "WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%S', "
                               "'now','-1 hour')")
         rows.append(_row("code_host_requests", "code-host requests (last hour)",
                          OK, value=requests["n"]))
+        # the same rule as the restarts: no 429 in the hour is a reading of 0
         replies = _one(conn, "SELECT COUNT(*) AS n FROM events "
                              "WHERE entity_type='code_host_429' AND at >= "
                              "strftime('%Y-%m-%dT%H:%M:%S','now','-1 hour')")
-        if replies["n"] == 0:
-            rows.append(_row("code_host_429", "code-host 429 replies (last "
-                             "hour)", NOT_RECORDED, why="no 429 event",
-                             step="S5"))
-        else:
-            rows.append(_row("code_host_429", "code-host 429 replies (last "
-                             "hour)", OK, value=replies["n"]))
+        rows.append(_row("code_host_429", "code-host 429 replies (last hour)",
+                         OK, value=replies["n"]))
     except sqlite3.Error as exc:
         raise ViewRefused("status", "store_unreadable", str(exc)) from None
     return rows
@@ -362,6 +358,39 @@ def _status_rows(root, db, now, spool_root=None, published=None):
                 rows.append(_row("anchor", "the chain anchor", NOT_CONFIGURED,
                                  why=body.get("why") or "the anchor is off",
                                  step="WIRE-E"))
+    try:
+        # the owner's platform accounts (AUT-2): written when they change, by
+        # the owner channel's own stage; the doctor names a missing one.
+        figure_conn = _open(db)
+        try:
+            figure = _one(figure_conn,
+                          "SELECT payload FROM events WHERE "
+                          "entity_type='owner_account' ORDER BY seq DESC "
+                          "LIMIT 1")
+        finally:
+            figure_conn.close()
+    except sqlite3.Error as exc:
+        rows.append(_row("owner_account", "the owner's accounts", UNREADABLE,
+                         why=str(exc)))
+    else:
+        if figure is None:
+            rows.append(_row("owner_account", "the owner's accounts",
+                             NOT_RECORDED,
+                             why="no tick has stated the owner's accounts yet"))
+        else:
+            import json as _json
+            try:
+                body = _json.loads(figure[0] or "{}")
+            except ValueError:
+                body = {}
+            if body.get("state") == "configured":
+                rows.append(_row("owner_account", "the owner's accounts", OK,
+                                 value=body.get("tracker_owner")
+                                 or body.get("code_owner")))
+            else:
+                rows.append(_row("owner_account", "the owner's accounts",
+                                 NOT_CONFIGURED,
+                                 why=body.get("why") or "no owner is named"))
     missing = {"tracker_read": "S5", "restriction_read": "S5"}
     present = {row["name"] for row in rows}
     for name, label, bound, step, module in SOURCES:
@@ -383,6 +412,42 @@ def _status_rows(root, db, now, spool_root=None, published=None):
     return rows
 
 
+def lanes(db, now):
+    """One entry per bound session: its lane, its session, the last turn's age.
+
+    4.10's per-lane reading, from the ledger alone: `sessions` names the lane the
+    governor bound, and `gov/turns.py` writes one `turn_check` event per turn with
+    the session id and the time it was checked. A lane with no turn yet carries
+    `at: null, age: null` — the honest absence, never a guess at activity.
+    """
+    conn = _open(db)
+    try:
+        rows = [dict(one) for one in conn.execute(
+            "SELECT sid, lane, state FROM sessions WHERE lane IS NOT NULL "
+            "AND lane != '' ORDER BY lane, sid")]
+        stamps = {}
+        for one in conn.execute(
+                "SELECT entity_id, MAX(at) AS at FROM events WHERE "
+                "entity_type='turn_check' GROUP BY entity_id"):
+            stamps[str(one["entity_id"])] = one["at"]
+    except sqlite3.Error as exc:
+        raise ViewRefused("status", "store_unreadable", str(exc)) from None
+    finally:
+        conn.close()
+    out = []
+    for row in rows:
+        at = stamps.get(str(row["sid"]))
+        age = None
+        if at is not None:
+            stamp = _time(at)
+            if stamp is not None:
+                age = max(0.0, (now - stamp).total_seconds())
+        out.append({"lane": row["lane"], "sid": row["sid"],
+                    "state": row["state"], "last_turn_at": at,
+                    "age": age})
+    return out
+
+
 def status(state_root, now=None, db_path=None, spool_root=None):
     """Every figure from the store or the file that holds it."""
     reference = _now(now)
@@ -394,6 +459,7 @@ def status(state_root, now=None, db_path=None, spool_root=None):
         rows = _status_rows(root, db, reference, spool_root=spool_root,
                             published=snapshot.payload)
         rows.extend(probe_rows(root))
+        by_lane = lanes(db, reference)
         snap = {"stale": bool(snapshot.stale), "reason": snapshot.reason,
                 "tick": snapshot.tick, "tick_at": snapshot.tick_at}
     except ViewRefused as exc:
@@ -404,7 +470,7 @@ def status(state_root, now=None, db_path=None, spool_root=None):
                          for name, label, _b, step, module in SOURCES],
                 "read_at": reference.strftime("%Y-%m-%dT%H:%M:%S")}
     return {"schema": SCHEMA, "snapshot": snap, "rows": rows,
-            "read_at": reference.strftime("%Y-%m-%dT%H:%M:%S")}
+            "lanes": by_lane, "read_at": reference.strftime("%Y-%m-%dT%H:%M:%S")}
 
 
 def probe_rows(state_root, path=None):
