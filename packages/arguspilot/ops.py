@@ -85,6 +85,7 @@ SETTLE_REPO = "ops/settle"
 #: A figure whose absence is right by design, by name, with the reason. The
 #: remote channels of 3.1 cannot be measured on this build: they print UNKNOWN
 #: and `needs the test repository`, and that absence is the fact, not a hole.
+MINT_KEY_NAME = "assignment.key"
 REMOTE_CHANNELS = ("push", "tracker_transition", "spool_write",
                    "mutating_verb", "session_prompt")
 DOCTOR_EXEMPT = {name: "needs the test repository (3.1)"
@@ -230,6 +231,20 @@ def doctor(state_root, *, now=None, db_path=None, spool_root=None):
                      "why": exc.detail, "at": None,
                      "module": "core/receipt_store.py",
                      "read_at": answer.get("read_at")})
+    key_root = paths_module.get("gov")
+    key = Path(key_root) / MINT_KEY_NAME if key_root else None
+    # PLN-4's limit, stated where the operator reads it: the signing key is a
+    # file under the governor's root, and under one login every lane can read it,
+    # so "a lane's own assignment refuses" rests on the key, not on a refusal.
+    present = key is not None and key.is_file()
+    rows.append({"name": "assignment_key", "label": "assignment signing key",
+                 "state": "OK",
+                 "value": ("under one login the key is readable: the mint's "
+                            "limit, stated not refused") if present
+                 else "no key yet; minted at the first start, readable under "
+                      "one login (stated, not refused)",
+                 "why": None, "at": None, "module": "gov/mint.py",
+                 "step": "S7a", "read_at": answer.get("read_at")})
     not_clean = [{"name": one["name"], "state": one["state"],
                   "why": one.get("why"), "module": one.get("module")}
                  for one in rows
