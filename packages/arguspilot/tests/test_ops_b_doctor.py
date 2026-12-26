@@ -108,8 +108,13 @@ class CleanStore(GovCase):
         project = dict(gov_kit.PROJECT)
         project["code"] = dict(project["code"], owner="acct-code-owner")
         project["tracker"] = dict(project["tracker"], owner="acct-owner")
-        return self.governor(anchor_issue=TICKET, anchor_author="acct-owner",
-                             backup_interval_seconds=1, project=project)
+        governor = self.governor(anchor_issue=TICKET,
+                                 anchor_author="acct-owner",
+                                 backup_interval_seconds=1, project=project)
+        # the platform double states the account the governor writes as
+        governor._raw_tracker.principal = "svc-agent"
+        governor._raw_code_host.principal = "svc-agent"
+        return governor
 
     def _started(self, report):
         for one in report.dispatch.get("started") or ():

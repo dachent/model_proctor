@@ -51,7 +51,10 @@ class OwnerAnswer(GovCase):
         return body
 
     def _governor(self):
-        return self.governor(project=self._project())
+        governor = self.governor(project=self._project())
+        # the platform double states the account the governor writes as
+        governor._raw_tracker.principal = "svc-agent"
+        return governor
 
     def _open(self, incident=INCIDENT, lane=LANE, target=TICKET):
         """One incident through the store's own open, in its own transaction.
