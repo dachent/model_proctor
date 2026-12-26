@@ -355,24 +355,31 @@ def record_landed(ledger, conn, repo, base_ref, *, head, tree, digest, verdict,
     """One event when the base's observation changed; the newest row is the state.
 
     An **incomplete** observation (a read that failed, a write deferred) never
-    replaces the last complete tree with an empty one: it keeps that tree and the
-    time it was read (`last_read`) beside the error, so a hold can say "landed
-    tree not readable now, last read <when>" and stay held instead of reading the
-    empty record as "no landed tree is recorded". A caller that has a *complete*
-    observation always writes the tree it read.
+    replaces the last complete tree with an empty one: it carries on that tree
+    and the time of the **last complete** read (`last_read`) beside the error, so
+    a hold can say "landed tree not readable now, last read <when>" and stay held
+    instead of reading the empty record as "no landed tree is recorded". The
+    carry lasts across failures, not for one: the previous record may itself be a
+    failed read, and it still holds the tree and the time (`last_read`) of the
+    last complete one. A failure that changes nothing but the clock writes no new
+    event. A caller that has a *complete* observation always writes the tree it
+    read.
     """
     entity = _entity(repo, base_ref)
     last = landed(conn, repo, base_ref)
-    keep = None
-    if not complete and isinstance(last, dict) and last.get("complete") \
-            and last.get("tree"):
-        keep = last
-    now = {"head": str(head), "tree": str(tree or (keep or {}).get("tree") or ""),
+    kept = None
+    if not complete and isinstance(last, dict) and last.get("tree"):
+        kept = last
+    last_read = ""
+    if kept is not None:
+        last_read = str(kept.get("at") or "") if kept.get("complete") \
+            else str(kept.get("last_read") or "")
+    now = {"head": str(head), "tree": str(tree or (kept or {}).get("tree") or ""),
            "runs": str(digest), "verdict": str(verdict or ""),
            "complete": bool(complete),
            "run": str(run or ""), "at": clock.now(at),
            "error": str(error or ""),
-           "last_read": str((keep or {}).get("at") or "")}
+           "last_read": last_read}
     if last is not None and all(last.get(key) == now[key]
                                 for key in ("head", "tree", "runs", "verdict",
                                             "complete", "run", "error",
