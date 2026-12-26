@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""The doctor's rows are written by the modules it names, and a healthy store is clean.
+
+Two faults this file exists to keep closed (the lead's OPS-B, 2026-12-26):
+
+  * a row whose module does not exist, which no reading can ever fill: it read
+    `NOT_RECORDED` for ever and held the doctor at 1;
+  * a count row that reads `NOT_RECORDED` when the count is zero, so a healthy
+    install that never restarted and never met a 429 could not be clean.
+
+The store the last test reads is not hand-made: one real `GovCase` root, two
+ticks of the shipped governor on the fake family, one turn the fake host
+answered, and `ops probes` over the same roots. The doctor then answers 0.
+
+Run: python -m unittest discover -s packages/arguspilot/tests -p "test_ops_b_doctor.py" -v
+"""
+import json
+import sys
+import unittest
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+for _path in (_HERE,):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
+
+import gov_kit  # noqa: E402
+from gov_kit import GovCase  # noqa: E402
+
+import ops  # noqa: E402
+import views  # noqa: E402
+
+PKG = Path(__file__).resolve().parents[1]
+REPO = PKG.parents[1]
+GOV = PKG / "gov"
+TICKET = gov_kit.adapter_doubles.TICKET
+
+#: The module that writes each row, and a token that proves it does. The module
+#: is the second-to-last field of `views.SOURCES`; this table is the claim the
+#: source list makes, row by row.
+WRITERS = {
+    "last_tick": "entity_type=\"tick\"",
+    "tickets": "def create_ticket",
+    "open_holds": "owner_holds",
+    "open_incidents": "def open_incident",
+    "outcome_unknown": "OUTCOME_UNKNOWN",
+    "leases_held": "leases",
+    "backup": "INSERT INTO backups",
+    "spool_oldest": "def write_request",
+    "wal_bytes": "-wal",
+    "usage": "INSERT INTO usage",
+    "tracker_read": "\"tracker_read\"",
+    "restriction_read": "\"restriction_read\"",
+    "governor_restarts": "\"governor_restart\"",
+    "code_host_requests": "remote_write_intents",
+    "code_host_429": "\"code_host_429\"",
+    "anchor": "\"anchor_state\"",
+}
+
+
+def module_path(relative):
+    """A SOURCES module name as a file of this tree."""
+    if relative.startswith("gov/"):
+        return GOV / relative.split("/", 1)[1]
+    return REPO / relative
+
+
+class Sources(unittest.TestCase):
+    """Every module the doctor names is in the tree and writes its own row."""
+
+    def test_every_named_module_exists(self):
+        missing = [relative for _n, _l, _b, _s, relative in views.SOURCES
+                   if not module_path(relative).is_file()]
+        self.assertEqual(missing, [])
+
+    def test_every_named_module_writes_the_row_it_owns(self):
+        problems = []
+        for name, _label, _bound, _step, relative in views.SOURCES:
+            token = WRITERS.get(name)
+            if token is None:
+                problems.append("%s has no claim in this test" % name)
+                continue
+            source = module_path(relative).read_text(encoding="utf-8")
+            if token not in source:
+                problems.append("%s: %s does not write it (%r is absent)"
+                                % (name, relative, token))
+        self.assertEqual(problems, [])
+
+    def test_the_two_count_rows_read_zero_as_a_reading(self):
+        """A count of events that did not happen is 0, not an absent figure."""
+        source = (PKG / "views.py").read_text(encoding="utf-8")
+        for name in ("governor_restarts", "code_host_429"):
+            self.assertNotIn('_row("%s", "governor restarts"\n' % name, source)
+        # the rows are built unconditionally, with their count
+        self.assertIn('_row("governor_restarts", "governor restarts", OK,', source)
+        self.assertIn('_row("code_host_429", "code-host 429 replies (last hour)",',
+                      source)
+
+
+class CleanStore(GovCase):
+    """A real governor, two ticks and one turn: the doctor answers 0."""
+
+    LANE = "s7a/lane-a"
+
+    def _governor(self):
+        return self.governor(anchor_issue=TICKET, anchor_author="acct-owner",
+                             backup_interval_seconds=1)
+
+    def _started(self, report):
+        for one in report.dispatch.get("started") or ():
+            if one.get("lane") == self.LANE:
+                return one["session_id"]
+        return None
+
+    def _one_turn(self, governor, sid):
+        """One finished turn, and a host that reports what it spent on it.
+
+        The fake host's own turn record carries no numbers (its API description
+        states none), so this stand-in adds them to the turn it answers with:
+        GOV-5 records what the host reports, and a host that reports nothing
+        writes UNKNOWN by design. The store is still the tick's own.
+        """
+        fake = governor.host.fake
+        session = fake.sessions[sid]
+        fake.finish(sid, "completed")
+        fake._prompt(session, "p-1",
+                     {"content": [{"type": "text", "text": "an answer"}]})
+        fake.finish(sid, "completed")
+        real = governor.host.turns
+
+        def turns_with_usage(session_id, **kwargs):
+            out = []
+            for one in real(session_id, **kwargs) or ():
+                body = dict(one) if isinstance(one, dict) else dict(vars(one))
+                body["usage"] = {"input_tokens": 5, "output_tokens": 7}
+                out.append(body)
+            return out
+
+        governor.host.turns = turns_with_usage
+
+    def _doctor(self):
+        return ops.doctor(str(self.roots.state), now=None,
+                          db_path=str(self.roots.db),
+                          spool_root=str(self.roots.spool))
+
+    def test_a_healthy_store_reads_clean(self):
+        governor = self._governor()
+        first = self.tick(governor)
+        sid = self._started(first)
+        self.assertIsNotNone(sid, first.dispatch)
+        self._one_turn(governor, sid)
+        self.tick(governor)
+        ops.probes(str(self.roots.state), roots={
+            "state": str(self.roots.state), "custody": str(self.roots.custody),
+            "gov": str(self.roots.gov)}, out=str(self.roots.state / "probes.json"),
+            stop="auto")
+        body = self._doctor()
+        owed = [row["name"] for row in body["rows"]
+                if row["state"] not in (views.OK,) and row["name"]
+                not in ops.DOCTOR_EXEMPT]
+        self.assertEqual(owed, [], body["not_clean"])
+        self.assertTrue(body["clean"], body["not_clean"])
+
+
+if __name__ == "__main__":
+    unittest.main()

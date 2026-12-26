@@ -57,26 +57,25 @@ OK, STALE, UNREADABLE, NOT_RECORDED, UNKNOWN = (
 #: the module that owes it when nothing records it yet.
 SOURCES = (
     ("last_tick", "last completed tick", 60, "S7a", "gov/tick.py"),
-    ("tickets", "tickets in the ledger", None, "S2", "core/state_commands.py"),
+    ("tickets", "tickets in the ledger", None, "S2", "core/ledger.py"),
     ("open_holds", "holds still held", None, "S2", "core/grant_register.py"),
     ("open_incidents", "open incidents", None, "S1b", "core/incidents_store.py"),
     ("outcome_unknown", "open OUTCOME_UNKNOWN rows", None, "S2",
      "core/remote_writes.py"),
     ("leases_held", "leases held", None, "S2", "core/lease_store.py"),
-    ("backup", "last backup", 90000, "S2", "gov/backups.py"),
+    ("backup", "last backup", 90000, "S2", "core/backup.py"),
     ("spool_oldest", "oldest spool request", 300, "S2",
      "core/state_service.py"),
     ("wal_bytes", "WAL bytes", None, "S2", "gov/wal.py"),
     ("usage", "last usage reported", 3600, "S2", "core/usage_log.py"),
-    ("tracker_read", "last tracker read", 120, "S5", "core/readiness.py"),
-    ("restriction_read", "last restriction read", 900, "S5",
-     "core/settings_preflight.py"),
-    ("governor_restarts", "governor restarts", None, "S7b", "gov/tick.py"),
+    ("tracker_read", "last tracker read", 120, "S5", "gov/upkeep.py"),
+    ("restriction_read", "last restriction read", 900, "S5", "gov/upkeep.py"),
+    ("governor_restarts", "governor restarts", None, "S7b", "gov/upkeep.py"),
     ("code_host_requests", "code-host requests (last hour)", 3600, "S5",
      "core/remote_writes.py"),
     ("code_host_429", "code-host 429 replies (last hour)", 3600, "S5",
-     "gov/retry.py"),
-    ("anchor", "the chain anchor", None, "WIRE-E", "gov/anchors.py"),
+     "gov/upkeep.py"),
+    ("anchor", "the chain anchor", None, "WIRE-E", "gov/upkeep.py"),
 )
 #: A governor whose configuration leaves a check switched off is not clean: the
 #: anchor (LED-1) posts nothing, and that is a state of the governor, not a
@@ -229,29 +228,24 @@ def _status_body(conn, now):
             rows.append(_aged(_row("usage", "last usage reported", OK,
                                    value="reported", at=usage["reported_at"]),
                               3600, now))
+        # a count of events that did not happen is 0, not an absent figure: a
+        # healthy install never restarts, and a doctor that reads NOT_RECORDED
+        # for ever is a doctor nobody can pass (the lead's OPS-B, 2026-12-26)
         restarts = _one(conn, "SELECT COUNT(*) AS n FROM events "
                               "WHERE entity_type='governor_restart'")
-        if restarts["n"] == 0:
-            rows.append(_row("governor_restarts", "governor restarts",
-                             NOT_RECORDED, why="no restart event", step="S7b"))
-        else:
-            rows.append(_row("governor_restarts", "governor restarts", OK,
-                             value=restarts["n"]))
+        rows.append(_row("governor_restarts", "governor restarts", OK,
+                         value=restarts["n"]))
         requests = _one(conn, "SELECT COUNT(*) AS n FROM remote_write_intents "
                               "WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%S', "
                               "'now','-1 hour')")
         rows.append(_row("code_host_requests", "code-host requests (last hour)",
                          OK, value=requests["n"]))
+        # the same rule as the restarts: no 429 in the hour is a reading of 0
         replies = _one(conn, "SELECT COUNT(*) AS n FROM events "
                              "WHERE entity_type='code_host_429' AND at >= "
                              "strftime('%Y-%m-%dT%H:%M:%S','now','-1 hour')")
-        if replies["n"] == 0:
-            rows.append(_row("code_host_429", "code-host 429 replies (last "
-                             "hour)", NOT_RECORDED, why="no 429 event",
-                             step="S5"))
-        else:
-            rows.append(_row("code_host_429", "code-host 429 replies (last "
-                             "hour)", OK, value=replies["n"]))
+        rows.append(_row("code_host_429", "code-host 429 replies (last hour)",
+                         OK, value=replies["n"]))
     except sqlite3.Error as exc:
         raise ViewRefused("status", "store_unreadable", str(exc)) from None
     return rows
