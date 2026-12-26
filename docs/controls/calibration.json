@@ -2,7 +2,7 @@
   {
     "blocking": false,
     "gate": "council-review",
-    "gate_digest": "b3f28e3d5e43dda8ec139dfb0648d91baabff25dd96c1af51cba40ef7301e1b3",
+    "gate_digest": "df742021b5465014691a1369339ee4863d402b290af2d8a7404c43507550affb",
     "gate_file": "packages/arguspilot/council.py",
     "reason": "a reviewer's verdict is a model's judgement, so no recorded answer calibrates it and it blocks nothing here; the live measurement is named in docs/steps/S11f-B.md and the record is advisory until that run exists",
     "samples": []

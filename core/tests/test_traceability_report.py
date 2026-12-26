@@ -1196,7 +1196,7 @@ class Inputs(_Temp):
         self.assertEqual(ctx.exception.code, "dispositions_invalid")
 
 
-class CommittedData(unittest.TestCase):
+class CommittedData(_Temp):
     """The data this repo commits: held to each other and to the repo's tests."""
 
     def test_dispositions_cover_the_id_index_exactly_once(self):
@@ -1211,22 +1211,60 @@ class CommittedData(unittest.TestCase):
         self.assertEqual(len(index["ac"]), 28)
 
     def test_a_committed_gap_is_named_and_never_counts_as_coverage(self):
-        """Per-id table rows 22/23: a  row is not coverage.
+        """Per-id table rows 22/23: a gap row is named, never coverage.
 
-        The report already reads a  row as GAP (it lands in ,
-        Issue121::test_a_gap_disposition_is_reported_and_fails); what the
-        committed table must not do is let one stand silently for a disposition
-        the plan gives. The four this table carries are named here, with their
-        reason, so a fifth is red until it is named too.
+        The committed table holds none now — the four rows this test once named
+        are receipts (the next test) — so the rule is shown on a planted gap:
+        the report names it, its row's state is `gap` (never `covered`), and the
+        report fails. Removing that reading turns this red.
         """
-        rows = tr.load_dispositions(
+        committed = tr.load_dispositions(
             _ROOT / "docs/traceability/issue121-dispositions.json")
-        gaps = {row_id: row.get("about") for row_id, row in rows.items()
-                if row.get("kind") == "gap"}
-        self.assertEqual(sorted(gaps), ["AC15", "AC16", "R089", "R102"],
-                         sorted(gaps))
-        for row_id, about in sorted(gaps.items()):
-            self.assertTrue(about, row_id)
+        gaps = sorted(row_id for row_id, row in committed.items()
+                      if row.get("kind") == "gap")
+        self.assertEqual(gaps, [])
+        planted = self.json("d-gap.json", {"dispositions": [
+            {"ids": "R001", "kind": "gap", "about": "the plan gives it no AT"},
+            {"ids": "R002-R003", "kind": "at", "at": "CFG-1 (S2)"},
+            {"ids": "AC01-AC02", "kind": "at", "at": "PLN-2 (S2)"}]})
+        report = self.report(dispositions=planted)
+        self.assertFalse(report.ok)
+        self.assertTrue(any("R001: the table records that the plan gives it no AT"
+                            in gap for gap in report.gaps), report.gaps)
+        row = {item.key: item for item in report.issue121}["R001"]
+        self.assertEqual(row.state, "gap", row.state)
+
+    def test_the_four_former_gaps_are_receipts_void_until_one_is_valid(self):
+        """AC15, AC16, R089, R102: receipts, VOID, and never coverage.
+
+        Each names revision 22f118e and the files that void it; the CI workflow
+        and the baseline records have changed since, so the product must show
+        each VOID with the file that changed it. Through a report built on one
+        of those rows, the row is `receipt_void`, named in `void_receipts`, and
+        the summary counts it as a receipt, not as covered.
+        """
+        committed = tr.load_dispositions(
+            _ROOT / "docs/traceability/issue121-dispositions.json")
+        former = ("AC15", "AC16", "R089", "R102")
+        for key in former:
+            self.assertEqual(committed[key].get("kind"), "receipt", key)
+        now = lambda revision: tr.changed_since(_ROOT, revision)   # noqa: E731
+        for key in former:
+            voiding, why = tr.receipt_standing(committed[key], now)
+            self.assertTrue(voiding, why)
+            self.assertIn(key, why)
+        row = dict(committed["AC15"], ids="R001")
+        planted = self.json("d-receipt.json", {"dispositions": [
+            row,
+            {"ids": "R002-R003", "kind": "at", "at": "CFG-1 (S2)"},
+            {"ids": "AC01-AC02", "kind": "at", "at": "PLN-2 (S2)"}]})
+        report = self.report(dispositions=planted, changed_since=now)
+        state = {item.key: item.state for item in report.issue121}
+        self.assertEqual(state["R001"], "receipt_void", state["R001"])
+        self.assertEqual(report.receipts, 1)
+        self.assertEqual(len(report.void_receipts), 1)
+        self.assertIn("R001", report.void_receipts[0])
+        self.assertIn("receipts 1 (1 void)", report.summary())
 
     def test_every_committed_registry_entry_resolves_or_is_pending(self):
         entries = tr.load_registry(
