@@ -162,6 +162,7 @@ class TickReport:
     asks: dict = field(default_factory=dict)
     pages: list = field(default_factory=list)
     incidents: dict = field(default_factory=dict)
+    turns: dict = field(default_factory=dict)
     conditions: list = field(default_factory=list)
     #: Every page's condition opened this tick: `clear_conditions` must keep it,
     #: or the next tick re-opens it at the next occurrence and a live condition
@@ -178,7 +179,7 @@ class TickReport:
         return {name: getattr(self, name) for name in
                 ("at", "tick", "adapters", "release", "schema", "env", "spool",
                  "hold", "cap", "backup", "wal", "dispatch", "sweep",
-                 "sessions", "pages", "incidents", "conditions", "drain",
+                 "sessions", "pages", "incidents", "turns", "conditions", "drain",
                  "moved_aside", "named", "heartbeat", "asks", "elapsed_ns",
                  "refused")}
 
@@ -477,6 +478,7 @@ class Governor:
         report.cap = self._cap()
         report.incidents = self._incidents(report)
         report.dispatch = self._dispatch(comparison, report)
+        report.turns = self._turns(report)
         seen.extend(report.dispatch.pop("_conditions", []))
         report.bar = self._bar(report)
         report.sweep = self._sweep()
@@ -591,6 +593,17 @@ class Governor:
     def _dispatch(self, comparison, report):
         import dispatch
         return dispatch.tick(self, report, comparison, at=report.at)
+
+    def _turns(self, report):
+        """WIRE-A: the lanes' finished turns, scanned for claims and language."""
+        import dispatch
+        import wiring
+        ok, answer = dispatch._guarded("turns", wiring.turn_end, self, report,
+                                       at=report.at)
+        if ok:
+            return answer
+        report.named.append(answer.as_dict())
+        return {"state": "named", "turns": [], "code": answer.code}
 
     def _asks(self, report):
         """The open Done asks, each made when it can be (W9); a fault is named."""
