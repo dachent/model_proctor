@@ -115,6 +115,7 @@ class Report:
     partly: int = 0
     named: int = 0
     pending: int = 0
+    receipts: int = 0
     pending_steps: Dict[str, int] = field(default_factory=dict)
 
     @property
@@ -134,10 +135,10 @@ class Report:
             word = "COMPLETE"
         head = ("%s: %d lesson row(s), %d row(s) of 5.1, %d extra row(s), %d "
                 "#121 id(s) -- covered now %d, partly covered %d, named not "
-                "checked %d, pending on a step %d, gaps %d"
+                "checked %d, pending on a step %d, receipts %d, gaps %d"
                 % (word, len(self.lessons), len(self.five_one), len(self.extra),
                    len(self.issue121), self.covered, self.partly, self.named,
-                   self.pending, self.gap_count))
+                   self.pending, self.receipts, self.gap_count))
         lines = [head]
         if self.pending_steps:
             lines.append("  pending: " + ", ".join(
@@ -361,14 +362,37 @@ def load_dispositions(path) -> Dict[str, Dict[str, Any]]:
         if not isinstance(row, dict) or not row.get("ids"):
             raise ReportRefused("dispositions_invalid", "a row has no ids")
         kind = row.get("kind")
-        if kind not in ("at", "deferral", "drop", "superseded", "gap"):
+        if kind not in ("at", "deferral", "drop", "superseded", "gap",
+                        "receipt"):
             raise ReportRefused("dispositions_invalid", f"{row['ids']}: kind {kind!r}")
+        if kind == "receipt":
+            # S11f's second class: a test one CI unit cannot hold, with its run,
+            # the revision it ran on and the later changes that void it. A
+            # receipt that names none of them is not a receipt.
+            for field_name in ("receipt", "step", "revision", "voided_by"):
+                value = row.get(field_name)
+                if not value or (isinstance(value, list) and not value):
+                    raise ReportRefused(
+                        "dispositions_invalid",
+                        f"{row['ids']}: a receipt needs {field_name!r}")
         for key in row["ids"].split(","):
             for one in _expand(key):
                 if one in out:
                     raise ReportRefused("disposition_duplicate", one)
                 out[one] = row
     return out
+
+
+def _receipt_detail(row):
+    """A receipt's one line: what ran, on which revision, and what voids it."""
+    if row.get("kind") != "receipt":
+        return ""
+    voided = row.get("voided_by") or []
+    if not isinstance(voided, (list, tuple)):
+        voided = [str(voided)]
+    return "%s (%s, revision %s; void if %s changes)" % (
+        row.get("receipt"), row.get("step"), row.get("revision"),
+        ", ".join(str(one) for one in voided))
 
 
 def load_registry(path) -> Dict[str, Any]:
@@ -1006,9 +1030,12 @@ def check(*, plan, contract, registry, dispositions, root, id_index=None,
                                "D-11 drop or the 2026-12-04 supersession" % row_id)
         else:
             entry.state = disposition["kind"]
+            if disposition["kind"] == "receipt":
+                report.receipts += 1
             entry.detail = (disposition.get("at") or disposition.get("deferral")
                             or disposition.get("drop")
                             or disposition.get("superseded")
+                            or _receipt_detail(disposition)
                             or disposition.get("about") or "")
             if disposition["kind"] == "at":
                 at_ids = req_ids(disposition.get("at") or "")
