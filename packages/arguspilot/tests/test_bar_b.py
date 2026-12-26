@@ -71,7 +71,8 @@ def host_for(changed=(), *, head=HEAD, base="integration/s2", state="open",
              jobs=("suites:success", "pinned:success"), settings=None):
     host = PipelineHost([real.Pr(1, head, base_ref=base, state=state)],
                         {head: (a_green_run(head=head, jobs=jobs),)},
-                        settings=settings or {"integration/s2": SPRINT_SETTINGS})
+                        settings=settings or {"integration/s2": SPRINT_SETTINGS,
+                                              "main": MAIN_SETTINGS})
     host.trees[head] = "tree-head"
     host.changed = tuple(changed)
     return host
@@ -97,11 +98,22 @@ class Base(unittest.TestCase):
         body = self.bed.config(host)[0]["bar"]
         body["db"] = str(self.bed.roots.db)
         body.update(over)
-        hook = bar_hook.build({"bar": json.loads(json.dumps(body))}, host=host,
-                              conn=self.bed.conn, writer=suite.Writer(),
-                              ledger=self.bed.conn, page=self.page,
-                              posted=self.posted)
-        return hook.tick()
+        self.hook(host, body)
+        return self._hook.tick()
+
+    def hook(self, host, body=None):
+        """The shipped builder over the bed's config, kept for a second tick."""
+        import bar_hook
+        import suite
+        if body is None:
+            body = self.bed.config(host)[0]["bar"]
+            body["db"] = str(self.bed.roots.db)
+        self._hook = bar_hook.build({"bar": json.loads(json.dumps(body))},
+                                    host=host, conn=self.bed.conn,
+                                    writer=suite.Writer(), ledger=self.bed.conn,
+                                    page=self.page, posted=self.posted,
+                                    state_root=str(self.bed.roots.state))
+        return self._hook
 
     def answer(self, report, number=1):
         return dict((one["number"], one) for one in report["prs"])[number]
@@ -198,6 +210,35 @@ class MissingJob(unittest.TestCase):
         code, report = self.prepush(REPO)
         self.assertEqual(code, 0, report)
         self.assertTrue(report["ok"], report)
+
+
+class Merged(Base):
+    """Hole 6 (MRG-1): a merged head other than the evaluated one pages."""
+
+    def test_a_merge_at_another_head_pages_once(self):
+        self.bed.receipt("tree-head")
+        host = host_for(("docs/ONBOARDING.md",))
+        hook = self.hook(host)
+        first = self.answer(hook.tick())
+        self.assertTrue(first["approved"], first)
+        self.assertEqual(self.pages, [])
+        # the owner merged a head the governor never evaluated
+        host.prs[1].state = "merged"
+        host.prs[1].head_sha = NEXT
+        report = hook.tick()
+        self.assertEqual(report["prs"], [])
+        self.assertEqual([one[0] for one in self.pages], ["merged_head_differs"])
+        hook.tick()
+        self.assertEqual([one[0] for one in self.pages], ["merged_head_differs"])
+
+    def test_a_merge_at_the_evaluated_head_pages_nothing(self):
+        self.bed.receipt("tree-head")
+        host = host_for(("docs/ONBOARDING.md",))
+        hook = self.hook(host)
+        self.assertTrue(self.answer(hook.tick())["approved"])
+        host.prs[1].state = "merged"
+        hook.tick()
+        self.assertEqual(self.pages, [])
 
 
 if __name__ == "__main__":

@@ -95,6 +95,7 @@ class Hook:
         self.train = train
         self._seen = []
         self.pending_revokes = []
+        self.evaluated = {}
         self.last = {}
 
     # -- the one state file, both bodies ----------------------------------
@@ -168,7 +169,9 @@ class Hook:
         body = {"bar": {"pending_revokes": [list(one) for one in
                                             self.pending_revokes],
                         "seen": [list(one) for one in
-                                 getattr(self, "_seen", []) or []]}}
+                                 getattr(self, "_seen", []) or []],
+                        "evaluated": [[int(number), str(head)] for number, head
+                                      in sorted(self.evaluated.items())]}}
         if reader is not None:
             body["drift"] = reader.snapshot()
         else:
@@ -188,6 +191,13 @@ class Hook:
             self.pending_revokes = [tuple(one) for one in
                                     bar.get("pending_revokes") or ()]
             self._seen = [tuple(one) for one in bar.get("seen") or []]
+            loaded = {}
+            for one in bar.get("evaluated") or ():
+                try:
+                    loaded[int(one[0])] = str(one[1])
+                except (TypeError, ValueError, IndexError):
+                    continue
+            self.evaluated = loaded
 
     # -- one tick ----------------------------------------------------------
     def tick(self, governor=None, report=None, now=None, webhook=None):
@@ -195,7 +205,8 @@ class Hook:
         if isinstance(now, str):
             now = None
         out = {"refs": list(self.refs), "prs": [], "revokes": [], "drift": None,
-               "refused": None, "prs_unread": None, "train": None}
+               "refused": None, "prs_unread": None, "train": None,
+               "merged": []}
         try:
             reader = self.reader()
             one = self.drift(reader, now=now, webhook=webhook,
@@ -216,6 +227,8 @@ class Hook:
                     continue
                 for pr in listed:
                     out["prs"].append(self._one(pr, out))
+            opened = set(int(one.get("number", 0)) for one in out["prs"])
+            out["merged"] = self._merged(opened)
             train_reasons = ()
             if self.train is not None:
                 out["train"], train_reasons = self._train()
@@ -403,6 +416,47 @@ class Hook:
                  if str(getattr(one, "state", "")).lower() in ("open",
                                                                "opened")], "")
 
+    def _merged(self, opened):
+        """MRG-1: a PR merged at a head other than the evaluated one pages once.
+
+        Every head this hook evaluated is remembered (and restored from the one
+        state file). A PR that no longer lists as open is read at the host: a
+        merged one whose head is not the evaluated head is a merge the bar never
+        judged, and it is paged. A merge at the evaluated head, a close without
+        a merge, and an unreadable answer are each their own quiet: the first
+        two drop the memory, the third keeps it for the next tick.
+        """
+        import refusal
+        out = []
+        for number in sorted(set(self.evaluated) - set(opened)):
+            head = str(self.evaluated.get(number) or "")
+            try:
+                view = self.host.pr_state(int(number))
+            except Exception as exc:               # noqa: BLE001 - not read
+                out.append({"number": int(number), "state": "unread",
+                            "code": getattr(exc, "code", None)
+                            or ifc.ADAPTER_UNKNOWN})
+                continue
+            state = str(getattr(view, "state", "") or "").lower()
+            merged_head = str(getattr(view, "head_sha", "") or "")
+            self.evaluated.pop(number, None)
+            if state not in ("merged", "closed") or not head:
+                out.append({"number": int(number), "state": state or "unknown",
+                            "code": None})
+                continue
+            if state == "merged" and merged_head and merged_head != head:
+                reason = refusal.make(
+                    "merged_head_differs", str(number),
+                    "merged at %s; the evaluated head was %s"
+                    % (merged_head[:12], head[:12]))
+                self._page(reason, "merged_head_differs:%s:%s"
+                           % (number, merged_head))
+                out.append({"number": int(number), "state": state,
+                            "code": reason.code, "head": merged_head})
+                continue
+            out.append({"number": int(number), "state": state, "code": None})
+        return out
+
     def _one(self, pr, out):
         import approval
         import decision
@@ -415,6 +469,10 @@ class Hook:
             expected_contains=bool(self._expect_tree(pr)))
         cfg = {"contains": None}
         answer = decision.decide(self.host, number, stores, cfg=cfg)
+        head = str(getattr(pr, "head_sha", "") or "")
+        if head:
+            # MRG-1: the SHA this verdict is for; the merge is read against it
+            self.evaluated[number] = head
         entry = {"number": number, "approved": answer.approved,
                  "codes": answer.codes, "unread": list(answer.unread),
                  "attempt": None, "stale_revoked": []}

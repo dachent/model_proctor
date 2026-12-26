@@ -31,6 +31,8 @@ MEANINGS = {
     "run_not_success": ("rule", "the run of this head did not succeed"),
     "pr_not_open": ("read", "the pull request is not open, so there is nothing "
                             "to approve"),
+    "merged_head_differs": ("rule", "the pull request was merged at a head the "
+                                    "governor did not evaluate (MRG-1)"),
     "diff_unread": ("read", "the diff was not read: no path list was handed in "
                             "and the host states none"),
     "tree_unread": ("read", "no tested tree was handed in: nothing to compare "
