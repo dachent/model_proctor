@@ -27,6 +27,11 @@ HEAD_SHA = "b" * 40
 RUN_ONE = "run-1"
 RUN_TWO = "run-2"
 APP = "svc-bvh-gov"
+#: GitHub's numeric app id, as a check run and a bound required check state it.
+APP_ID = 4711
+#: Another app that can post a check of the same name, and its own id.
+OTHER_APP = "other-ci"
+OTHER_APP_ID = 4712
 PATTERN = "release/*"
 #: When the double's clock says a PR was created and merged (after a ticket
 #: opened on the fixtures' NOW), so a merge is never older than its ticket.
@@ -102,6 +107,14 @@ class Platform:
         self.next_comment = 90
         self.next_ruleset = 100
         self.rulesets = {}
+        #: The app a required check is bound to on this repository, as a ruleset
+        #: states it (`app_id`). None: the rule names the context alone, and any
+        #: app's green check of that name satisfies it. The harness repository
+        #: binds it, so a test that seeds that rule sets this.
+        self.required_app = None
+        #: The app the caller posts as: a token belongs to one app on GitHub.
+        self.posting_app = APP
+        self.app_ids = {APP: APP_ID, OTHER_APP: OTHER_APP_ID}
         #: Whether the caller may see a ruleset's bypass list (GitHub states it
         #: only to a caller allowed to see it; a test can hide it).
         self.bypass_visible = True
@@ -142,7 +155,13 @@ class Platform:
             if "required_checks" in here:
                 contexts.append({"context": "suites"})
             if "governor_approval" in here:
-                contexts.append({"context": GOVERNOR_CHECK})
+                context = {"context": GOVERNOR_CHECK}
+                if self.required_app is not None:
+                    # the harness repository binds this context to the App that
+                    # writes it: another app's green check of the same name is
+                    # not the required check
+                    context["app_id"] = self.required_app
+                contexts.append(context)
             rules.append({"type": "required_status_checks", "source": "repo",
                           "parameters": {"required_status_checks": contexts}})
         if "no_deletion" in here:
@@ -203,9 +222,50 @@ class Platform:
                 "settle_seconds": 0}
 
     # -- the state's own moves ---------------------------------------------
+    def required_checks_unsatisfied(self, number):
+        """The required contexts the head does not satisfy, as GitHub merges.
+
+        Only a context **bound to an app** (`app_id` on the rule) is judged here:
+        then a completed green check run **of that app** is the only thing that
+        satisfies it, which is the harness repository's rule and the one this
+        double answers for. An unbound context is left to the state's own answer
+        (`mergeable`): the frozen contract suite merges a pull request of a
+        repository whose rules name contexts with no app, and re-deriving that
+        answer would make this double refuse a merge the fixture itself states.
+        """
+        pr = self.prs[int(number)]
+        contexts = []
+        for rule in self.rules_for(pr["base_ref"]):
+            if rule.get("type") != "required_status_checks":
+                continue
+            contexts.extend((rule.get("parameters") or {}).get(
+                "required_status_checks") or ())
+        head = pr["head"]
+        runs = [one for one in self.checks.get(head, [])
+                if one.get("status") == "completed"
+                and str(one.get("conclusion")) in ("success", "neutral",
+                                                   "skipped")]
+        missing = []
+        for context in contexts:
+            name = str(context.get("context") or "")
+            bound = context.get("app_id")
+            if bound is None:
+                continue
+            if not any(one.get("name") == name
+                       and (one.get("app") or {}).get("id") == bound
+                       for one in runs):
+                missing.append(name)
+        return missing
+
+    def mergeable_of(self, number):
+        """What GitHub's `mergeable` says: the flag and the branch's rule."""
+        pr = self.prs[int(number)]
+        return bool(pr["mergeable"]
+                    and not self.required_checks_unsatisfied(number))
+
     def merges_cleanly(self, number):
         pr = self.prs[int(number)]
-        return (pr["state"] == "open" and pr["mergeable"]
+        return (pr["state"] == "open" and self.mergeable_of(number)
                 and pr["head"] in self.commits and pr["base"] in self.commits)
 
     def merge_now(self, number, merged_at=MERGED_AT):
@@ -359,7 +419,7 @@ class GitHub:
                 "title": one["title"], "body": one["body"],
                 "merged": merged,
                 "merged_at": "2026-12-24T12:00:00Z" if merged else None,
-                "mergeable": one["mergeable"],
+                "mergeable": s.mergeable_of(int(tail.split("/")[-1])),
                 "head": {"ref": one["head_ref"], "sha": one["head"]},
                 "base": {"ref": one["base_ref"], "sha": one["base"]},
                 "user": one["author"],
@@ -376,6 +436,10 @@ class GitHub:
                 return Answer(409, {"message": "Head branch was modified"})
             if one["state"] != "open":
                 return Answer(405, {"message": "Pull Request is not mergeable"})
+            unsatisfied = s.required_checks_unsatisfied(number)
+            if unsatisfied:
+                return Answer(405, {"message": "Required status check %r is "
+                                               "expected" % unsatisfied[0]})
             sha = s.merge_now(number)
             return Answer(200, {"merged": True, "sha": sha})
         if method == "GET" and re.fullmatch(r"/pulls/\d+/reviews", tail):
@@ -388,7 +452,8 @@ class GitHub:
                    "head_sha": sha, "status": "completed",
                    "conclusion": body.get("conclusion"),
                    "output": body.get("output") or {},
-                   "app": {"slug": APP},
+                   "app": {"slug": s.posting_app,
+                           "id": s.app_ids.get(s.posting_app, 0)},
                    "started_at": "2026-12-24T10:00:0%dZ" % (s.next_check % 10)}
             s.checks.setdefault(sha, []).append(run)
             return Answer(201, run)

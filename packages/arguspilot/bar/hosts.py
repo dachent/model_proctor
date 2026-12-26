@@ -157,6 +157,22 @@ class MergedPr(NamedTuple):
         return {"id": self.id, "login": self.login}
 
 
+def _answer_message(answer):
+    """The platform's own `message` (or `error.message`) from a refused answer."""
+    raw = getattr(answer, "body", b"") or b""
+    try:
+        body = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return "status %s" % getattr(answer, "status", "?")
+    if isinstance(body, dict):
+        message = body.get("message")
+        if not message and isinstance(body.get("error"), dict):
+            message = body["error"].get("message")
+        if message:
+            return str(message)
+    return "status %s" % getattr(answer, "status", "?")
+
+
 def _refuse(call, code, detail=None):
     raise ifc.InterfaceRefused(INTERFACE, call, code, detail)
 
@@ -389,6 +405,12 @@ class RestHost:
         if status == 422:
             _refuse(call, ifc.REQUEST_INVALID,
                     "%s refused the request as invalid" % self.FAMILY)
+        if status == 405:
+            # The platform's own refusal of a call it understood: a merge with
+            # an unmet branch rule (GitHub names the required check), a ref it
+            # will not move. Its message is the reason, never the bare code.
+            _refuse(call, ifc.CHECK_REFUSED, "%s refused the call: %s"
+                    % (self.FAMILY, _answer_message(answer)))
         if status < 200 or status >= 300:
             _refuse(call, ifc.ADAPTER_UNKNOWN,
                     "%s answered %d" % (self.FAMILY, status))
