@@ -68,6 +68,10 @@
     "kind": "changed"
   },
   {
+    "test": "packages/arguspilot/tests/test_gov_seats.py",
+    "kind": "changed"
+  },
+  {
     "test": "packages/arguspilot/tests/test_gov_smoke_kill.py",
     "kind": "added"
   },
@@ -329,6 +333,10 @@
   },
   {
     "test": "packages/arguspilot/tests/test_gov_scenarios.py::Machine.test_a_double_that_starts_nothing_is_not_a_pass",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_gov_seats.py::Refused.test_a_host_that_cannot_be_read_has_not_moved_on",
     "kind": "added"
   },
   {
