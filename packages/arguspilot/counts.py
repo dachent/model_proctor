@@ -83,6 +83,7 @@ CONTROLS = (
     "s10-count-mis-total",
     "s10-count-script-failed",
     "s10-count-corpus-unfit",
+    "pub-1a-count-corpus-missing",
 )
 
 CODES = ("count_corpus_unfit", "count_record_invalid", "count_script_missing",

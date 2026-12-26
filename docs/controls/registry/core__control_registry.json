@@ -345,6 +345,51 @@
       },
       "acceptance_test": "core/tests/test_control_registry.py::Pending::test_a_pending_row_names_a_step_of_the_plan",
       "note": "a control that is not live is a row in docs/controls/pending.json; a row whose owner_step is not a step of the plan is refused by name"
+    },
+    {
+      "id": "ctl-6-calibration-input-missing",
+      "requirement": "CTL-6",
+      "owner_step": "S11f",
+      "module": "core/control_registry.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/control_registry.py",
+        "--check",
+        "--root",
+        "{tree}",
+        "--local"
+      ],
+      "seed": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\n\ndef main():\n    return 0\n\n\nif __name__ == \"__main__\":\n    raise SystemExit(main())\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n",
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}\n",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}\n",
+          "docs/controls/calibration.json": "[]\n"
+        },
+        "dirs": [
+          "docs/controls/exempt"
+        ],
+        "expect_exit": 1,
+        "expect_code": "records_none"
+      },
+      "twin": {
+        "files": {
+          "tool.py": "CONTROLS = (\"ctl-x-one\",)\n\n\ndef main():\n    return 0\n\n\nif __name__ == \"__main__\":\n    raise SystemExit(main())\n",
+          "core/tests/test_stub.py": "import unittest\n\n\nclass Stub(unittest.TestCase):\n    def test_ok(self):\n        pass\n",
+          "docs/controls/registry/tool.json": "{\n  \"schema\": \"bvh.controls.registry/1\",\n  \"module\": \"tool.py\",\n  \"controls\": [\n    {\n      \"id\": \"ctl-x-one\",\n      \"requirement\": \"CTL-1\",\n      \"owner_step\": \"S4\",\n      \"module\": \"tool.py\",\n      \"state\": \"live\",\n      \"entry_point\": [\n        \"python\",\n        \"{repo}/tool.py\"\n      ],\n      \"seed\": {\n        \"files\": {\n          \"data.json\": \"BAD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 1,\n        \"expect_code\": \"refused\"\n      },\n      \"twin\": {\n        \"files\": {\n          \"data.json\": \"GOOD\"\n        },\n        \"args\": [\n          \"{tree}/data.json\"\n        ],\n        \"expect_exit\": 0\n      },\n      \"acceptance_test\": \"core/tests/test_stub.py::Stub::test_ok\"\n    }\n  ]\n}\n",
+          "docs/controls/retired.json": "{\n  \"schema\": \"bvh.controls.retired/1\",\n  \"controls\": []\n}\n",
+          "docs/controls/calibration.json": "[\n  {\n    \"gate\": \"demo\",\n    \"blocking\": true,\n    \"gate_file\": \"gate.txt\",\n    \"gate_digest\": \"99320cb46f120d9473709957eacd9893763f5e6e527a8cfbbf1e45408184fbdd\",\n    \"samples\": [\n      {\n        \"artifact_id\": \"a1\",\n        \"platform\": \"accepted\",\n        \"local\": \"accepted\",\n        \"source\": \"recorded: a clean artifact\"\n      },\n      {\n        \"artifact_id\": \"a2\",\n        \"platform\": \"rejected\",\n        \"local\": \"rejected\",\n        \"source\": \"recorded: an artifact the platform refused\"\n      }\n    ]\n  }\n]\n",
+          "gate.txt": "the demo gate\n"
+        },
+        "dirs": [
+          "docs/controls/exempt"
+        ],
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_gate_calibration.py::Blocking::test_a_gate_with_no_record_is_refused",
+      "note": "the calibration record the control check reads is now shipped (docs/controls/calibration.json); an empty record is records_none through the shipped check, and the same tree with one calibrated blocking record is green"
     }
   ],
   "control_ids": [
