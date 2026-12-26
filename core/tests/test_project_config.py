@@ -458,6 +458,29 @@ class Selection(_Base):
                          ("epic", "EPIC-1"))
 
 
+class Tracker(_Base):
+    def test_two_providers_are_refused(self):
+        """CFG-1: "exactly one `tracker.kind` (mixed providers refused)".
+
+        A list of providers passed validation before this test existed; the row
+        names the refusal, so the branch is named here.
+        """
+        config = valid()
+        config["tracker"]["kind"] = ["fixture", "jira"]
+        self.assertIn("exactly one provider", str(self.refused(config)))
+        config = valid()
+        config["tracker"]["kind"] = ("fixture",)
+        self.assertIn("exactly one provider", str(self.refused(config)))
+
+    def test_one_provider_is_accepted(self):
+        self.assertEqual(self.accepted(valid())["tracker"]["kind"], "fixture")
+
+    def test_a_provider_the_adapters_do_not_have_is_refused(self):
+        config = valid()
+        config["tracker"]["kind"] = "spreadsheet"
+        self.assertIn("provider the adapters have", str(self.refused(config)))
+
+
 class Commands(_Base):
     def test_one_program_is_a_complete_argv(self):
         for argv in (["make"], ["pytest"], ["./check.sh"],
