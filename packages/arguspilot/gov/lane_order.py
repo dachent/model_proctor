@@ -94,7 +94,7 @@ def note_path(config, ticket):
     return folder(config, ticket) / NOTE_NAME
 
 
-def stored(config, ticket):
+def stored(config, ticket, sid=None):
     """The order already written for this ticket, or None.
 
     A crash between the start and its prompt is repaired from this: the same
@@ -111,6 +111,10 @@ def stored(config, ticket):
     except (OSError, UnicodeError, ValueError):
         return None
     if not body.strip():
+        return None
+    if sid is not None and str((note or {}).get("sid") or "") != str(sid):
+        # an order written for another session is not this session's order
+        # (LED-2: a re-created session gets its own, with its pack)
         return None
     plan_digest = str((note or {}).get("plan_digest") or "")
     plan_file = plan_path(config, ticket)
@@ -149,24 +153,33 @@ def fence(text):
 
 
 def work_folder(governor, target):
-    """The lane's working folder: WIRE-C's `lane_workspace.folder_of`."""
+    """The lane's folder, branch and base: WIRE-C's `lane_workspace.folder_of`.
+
+    One call, one answer: `{path, branch, base_sha}`. A lane whose folder the
+    workspace cannot make has no order, and the refusal says which code it was.
+    """
     try:
         import lane_workspace
-    except ImportError:                          # noqa: BLE001 - not shipped yet
+    except ImportError:                          # noqa: BLE001 - not shipped
         raise LaneOrderRefused(
             "order_no_folder",
             "lane_workspace is not shipped in this tree, so the lane has no "
             "working folder to be told") from None
     try:
-        folder_path = lane_workspace.folder_of(governor, target)
+        answer = lane_workspace.folder_of(governor, str(target.lane))
     except Exception as exc:                     # noqa: BLE001 - named below
         raise LaneOrderRefused(
-            "order_no_folder", "the lane's working folder cannot be made: %s: %s"
-            % (type(exc).__name__, str(exc)[:200])) from None
-    if not folder_path:
+            "order_no_folder",
+            "the lane's working folder cannot be made (%s: %s)"
+            % (getattr(exc, "code", None) or type(exc).__name__,
+               str(getattr(exc, "detail", "") or exc)[:200])) from None
+    if not isinstance(answer, dict) or not answer.get("path"):
         raise LaneOrderRefused("order_no_folder",
-                               "the lane's working folder is empty")
-    return Path(folder_path)
+                               "the workspace answered no folder for %s"
+                               % (target.lane,))
+    return {"path": Path(answer["path"]),
+            "branch": str(answer.get("branch") or ""),
+            "base_sha": str(answer.get("base_sha") or "")}
 
 
 def _assignment(governor, ticket):
@@ -254,8 +267,14 @@ def _verify_argv(config, governor, ticket, lane, run_id, locator, digest):
             "--plan-digest", str(digest)]
 
 
-def facts(governor, target, plan=None, run=None):
-    """Every line's source, or a refusal naming the one that is missing."""
+def check(governor, target, plan=None, run=None):
+    """Every line's source, checked and returned — **no session, no write**.
+
+    This is the call a start makes **before** it binds a session: a fact that is
+    missing refuses here, with the name of what is missing, so a refused order
+    costs no session, no slot and no lease. `text()` is this check plus the two
+    files and the scan.
+    """
     config = governor.config
     ticket = target.tracker_ticket
     lane = str(target.lane)
@@ -264,17 +283,16 @@ def facts(governor, target, plan=None, run=None):
         governor.store().connection(), ticket) or {}).get("digest")
     title, state = _title(governor, ticket)
     published = _plan(governor, ticket, digest)
-    folder_path = work_folder(governor, target)
-    if not folder_path.is_dir():
+    work = work_folder(governor, target)
+    if not str(work["path"]):
         raise LaneOrderRefused("order_no_folder",
-                               "the lane's working folder %s does not exist"
-                               % (folder_path,))
+                               "the workspace answered no folder for the lane")
     base = str(getattr(target, "base_ref", None) or "").strip()
     if not base:
         raise LaneOrderRefused("order_no_base",
                                "the target names no integration branch")
-    branch = str(bound.get("branch") or "").strip() or \
-        (BRANCH_PREFIX + lane.strip("/"))
+    branch = str(work["branch"] or "").strip() or \
+        str(bound.get("branch") or "").strip() or (BRANCH_PREFIX + lane.strip("/"))
     import mint
     text_file = mint.text_path(config, ticket)
     if not text_file.is_file():
@@ -304,7 +322,9 @@ def facts(governor, target, plan=None, run=None):
     return {
         "ticket": {"key": ticket, "title": title, "state": state},
         "plan": published,
-        "work": {"folder": str(folder_path), "branch": branch, "base": base},
+        "work": {"folder": str(work["path"]), "branch": branch, "base": base,
+                 "base_sha": work["base_sha"],
+                 "exists": Path(work["path"]).is_dir()},
         "assignment": {"file": str(text_file), "verify": verify,
                        "run_id": run_id, "lease_id": str(bound.get("lease_id") or "")},
         "tests": tests,
@@ -316,7 +336,58 @@ def facts(governor, target, plan=None, run=None):
     }
 
 
-# -- the text ---------------------------------------------------------------
+# -- LED-2: a session created again gets its pack ---------------------------
+
+def resumed(governor, target, sid):
+    """True when this session is not the lane's first: the lane was re-created.
+
+    The fact is the ledger's own `sessions` rows: a lane that already had a
+    session (deleted, lost, host restarted, handed over) gets a pack when the
+    governor makes or adopts another one.
+    """
+    if not sid:
+        return False
+    try:
+        conn = governor.store().connection()
+        row = conn.execute("SELECT lane FROM sessions WHERE sid=?",
+                           (str(sid),)).fetchone()
+        if row is None or not row["lane"]:
+            return False
+        other = conn.execute("SELECT COUNT(*) FROM sessions WHERE lane=? AND "
+                             "sid<>?", (row["lane"], str(sid))).fetchone()
+        return bool(other and int(other[0] or 0) > 0)
+    except Exception:                            # noqa: BLE001 - unknown is not yes
+        return False
+
+
+def pack(governor, target, sid, at=None):
+    """The resume pack for a re-created session, issued into the ledger.
+
+    `core/resume.py` reads it from the stores at this moment (order, grants,
+    directives, leases, commitments, holds) and names every part it could not
+    read. The issuance is a ledger act and it writes `sessions.resume_issued_hash`
+    — which is what `state_commands` then checks a request against.
+    """
+    import grant_register
+    import resume
+    store = governor.store()
+    conn = store.connection()
+    try:
+        built = resume.build(
+            conn, register=grant_register.AuthorityRegister(store),
+            leases=governor.leases(), at=clock.now(at), session_sid=str(sid),
+            spool_root=getattr(governor, "spool", None), ledger=store)
+    except resume.ResumeRefused as exc:
+        raise LaneOrderRefused("order_no_pack",
+                               "the resume pack cannot be issued: %s: %s"
+                               % (exc.code, exc.detail or "")) from None
+    file = folder(governor.config, target.tracker_ticket) / \
+        ("resume-%s.md" % (sid,))
+    _write_text(file, built.text)
+    return {"file": str(file), "sha256": built.sha256, "at": built.at,
+            "entries": len(built.entries),
+            "unreadable": [str(one.get("kind"))
+                           for one in built.unreadable or ()]}
 
 def render(order, file=None):
     """The order as the lane reads it: facts fenced as data, rules as rules."""
@@ -351,7 +422,9 @@ def render(order, file=None):
         "file that does not is not your plan: stop and say so in your last message.",
         "",
         "## Where you work",
-        "- folder: `%s`" % (work["folder"],),
+        "- folder: `%s`%s" % (work["folder"],
+                              "" if work.get("exists", True)
+                              else " (the workspace makes it before you work)"),
         "- branch: `%s` (make it if it is not there; work only on it)"
         % (work["branch"],),
         "- your pull request goes to `%s`, never to main" % (work["base"],),
@@ -406,21 +479,37 @@ def render(order, file=None):
         "what you changed, and every check you ran with its result.",
         "",
     ]
+    resume = order.get("resume")
+    if resume:
+        lines += [
+            "## Your session was created again (LED-2)",
+            "- resume pack: `%s`" % (resume["file"],),
+            "- its sha256: `%s` (issued %s; %d entries, unreadable: %s)"
+            % (resume["sha256"], resume["at"], resume["entries"],
+               ", ".join(resume["unreadable"]) or "none"),
+            "- read it before you work: it is the state you were handed, and a",
+            "  request that does not carry this hash is refused by the store",
+            "",
+        ]
     if file:
         lines += ["## This order", "- file: `%s`" % (file,), ""]
     return "\n".join(lines)
 
 
-def text(governor, target, plan=None, run=None):
+def text(governor, target, plan=None, run=None, sid=None):
     """Write this start's order (and the plan beside it); return it.
 
-    The plan's file is written first and read back with its digest compared; the
-    order is scanned outbound before it is written, because it goes to the lane
-    like every other outbound text.
+    The facts are checked first (`check`: a missing one refuses before anything
+    is written); then the plan's file, read back with its digest compared; then
+    the order itself, scanned outbound before it is written. A session created
+    again (LED-2) carries its resume pack in the order, file and hash named.
     """
     config = governor.config
     ticket = target.tracker_ticket
-    order = facts(governor, target, plan, run)
+    order = check(governor, target, plan, run)
+    order["session"]["sid"] = str(sid or "")
+    if sid and resumed(governor, target, sid):
+        order["resume"] = pack(governor, target, sid)
     order["plan"]["file"] = str(plan_path(config, ticket))
     _write_text(order["plan"]["file"], order["plan"]["text"])
     back = Path(order["plan"]["file"]).read_text(encoding="utf-8")
@@ -453,7 +542,8 @@ def text(governor, target, plan=None, run=None):
                                "the order did not read back as it was written")
     _write_text(note_path(config, ticket), json.dumps(
         {"digest": _digest(written), "plan_digest": order["plan"]["digest"],
-         "plan_file": order["plan"]["file"], "ticket": ticket},
+         "plan_file": order["plan"]["file"], "ticket": ticket,
+         "sid": str(sid or "")},
         sort_keys=True) + "\n")
     return {"text": written, "digest": _digest(written), "file": file,
             "plan_file": order["plan"]["file"], "order": order}

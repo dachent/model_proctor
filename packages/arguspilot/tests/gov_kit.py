@@ -95,27 +95,33 @@ _give_room()
 
 
 def install_lane_workspace(case):
-    """The lane's working folder, until WIRE-C's `lane_workspace` is shipped.
+    """A lane's folder, branch and base in a fixture with no git repository.
 
-    A start's order names the folder a lane works in, and `gov/lane_order.py`
-    reads it through `lane_workspace.folder_of(governor, target)`. That module
-    belongs to another lane; this is the same signature, one folder per lane
-    under the state root, installed for the length of one test.
+    `gov/lane_order.py` reads `lane_workspace.folder_of(governor, lane) ->
+    {path, branch, base_sha}`. The shipped module makes a real worktree and
+    needs a repository, so a fixture that has none installs this stand-in with
+    the same signature and the same answer shape — one folder per lane under the
+    state root, the lane's branch, the base the target names.
     """
     if "lane_workspace" in sys.modules:
         return
     try:
-        import lane_workspace  # noqa: F401 - shipped: use it
+        import lane_workspace  # noqa: F401 - shipped: the real one runs
         return
     except ImportError:
         pass
     import types
     module = types.ModuleType("lane_workspace")
 
-    def folder_of(governor, target):
-        path = Path(governor.state) / "lanes" / str(target.lane).replace("/", "-")
+    def folder_of(governor, lane):
+        path = Path(governor.state) / "lanes" / str(lane).replace("/", "-")
         path.mkdir(parents=True, exist_ok=True)
-        return path
+        base = ""
+        for document in getattr(governor, "targets", ()) or ():
+            if isinstance(document, dict) and str(document.get("lane")) == str(lane):
+                base = str(document.get("base_ref") or "")
+        return {"path": str(path), "branch": "step/%s" % (str(lane).strip("/"),),
+                "base_sha": base}
 
     module.folder_of = folder_of
     sys.modules["lane_workspace"] = module

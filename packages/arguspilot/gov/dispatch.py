@@ -1330,8 +1330,9 @@ def _first_prompt(governor, lane, sid, at=None):
         return {"state": "refused", "code": "order_no_target",
                 "detail": "no target names the lane %r" % (lane,)}
     try:
-        order = lane_order.stored(governor.config, target.tracker_ticket) \
-            or lane_order.text(governor, target)
+        order = lane_order.stored(governor.config, target.tracker_ticket,
+                                  sid=sid) \
+            or lane_order.text(governor, target, sid=sid)
     except lane_order.LaneOrderRefused as exc:
         return {"state": "refused", "code": exc.code, "detail": exc.detail}
     ok, sent = _guarded("prompt %s" % sid, governor.host.prompt, sid,
@@ -1503,8 +1504,9 @@ def _wake(governor, target, view, reason, stamp, model=None):
         import lane_order
         if first:
             order = lane_order.stored(governor.config,
-                                      target.tracker_ticket) \
-                or lane_order.text(governor, target)
+                                      target.tracker_ticket,
+                                      sid=view.session_id) \
+                or lane_order.text(governor, target, sid=view.session_id)
             text = order["text"]
             record["order_digest"] = order["digest"]
             record["order_file"] = order["file"]
