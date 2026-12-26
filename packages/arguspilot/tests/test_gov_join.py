@@ -539,6 +539,200 @@ class M4HolderLine(unittest.TestCase):
         self.assertNotIn("open 5", line)
 
 
+class JoinCase(GovCase):
+    """The targets and the moved clock the N cases share."""
+
+    def _target(self, n):
+        ticket = "N-%d" % n
+        body = dict(gov_kit.TARGET)
+        body.update(key="t-%d" % n, lane="s7b/n%d" % n,
+                    tracker_ticket=ticket, repo="example/n%d" % n,
+                    selection={"keys": [ticket]})
+        return body
+
+    def _seed(self, governor, count):
+        for index in range(1, count + 1):
+            key = "N-%d" % index
+            governor._raw_tracker.tickets[key] = ifc.TicketView(
+                key, "In Progress", 0, title=key, body="the acceptance text")
+
+    @staticmethod
+    def _plus(stamp, seconds):
+        from datetime import datetime, timedelta
+        moment = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ") + \
+            timedelta(seconds=seconds)
+        return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class N1Settle(JoinCase):
+    """N1: the meter's 300 s window, and the provider counted once."""
+
+    def test_a_room_for_two_is_not_refilled_by_young_starts(self):
+        ram = tick._free_ram() or 8 * 1024 ** 3
+        peak = max(1, int(ram * 0.4))          # floor(ram / peak) is 2
+        governor = self.governor(
+            cap=dict(gov_kit.CAP, lane_peak_bytes=peak,
+                     provider_max_in_flight=100),
+            targets=[self._target(n) for n in (1, 2, 3)])
+        self._seed(governor, 3)
+        base = governor.now()
+        governor._clock.set(base)
+        first = governor.run_tick()
+        self.assertEqual(len(first.dispatch["started"]), 2, first.dispatch)
+        for seconds in (30, 270):
+            governor._clock.set(self._plus(base, seconds))
+            later = governor.run_tick()
+            self.assertEqual(later.dispatch["started"], [],
+                             "a room for two was refilled by young starts at "
+                             "%ss: %s" % (seconds, later.dispatch))
+        governor._clock.set(self._plus(base, 301))
+        after = governor.run_tick()
+        self.assertTrue(after.dispatch["started"],
+                        "the window's end did not free the room: %s"
+                        % (after.dispatch,))
+
+    def test_two_young_lanes_leave_exactly_one_provider_place(self):
+        targets = [self._target(n) for n in (1, 2, 3)]
+        governor = self.governor(
+            cap=dict(gov_kit.CAP, provider_max_in_flight=3),
+            targets=targets[:2])
+        self._seed(governor, 3)
+        base = governor.now()
+        governor._clock.set(base)
+        started = governor.run_tick()
+        self.assertEqual(len(started.dispatch["started"]), 2, started.dispatch)
+        governor.targets = tuple(targets)      # the third ticket is waiting now
+        governor._clock.set(self._plus(base, 30))
+        out = governor.run_tick()
+        self.assertEqual(len(out.dispatch["started"]), 1,
+                         "two young lanes of three left %d place(s): %s"
+                         % (len(out.dispatch["started"]), out.dispatch))
+
+    def test_a_released_young_slot_gives_its_place_back(self):
+        governor = self.governor(
+            cap=dict(gov_kit.CAP, provider_max_in_flight=3),
+            targets=[self._target(n) for n in (1, 2, 3, 4)])
+        self._seed(governor, 4)
+        base = governor.now()
+        governor._clock.set(base)
+        first = governor.run_tick()
+        self.assertEqual(len(first.dispatch["started"]), 3, first.dispatch)
+        slot = governor.leases().held_slots()[0]
+        governor.leases().release_slot(slot.slot_id, slot.session_id)
+        governor._clock.set(self._plus(base, 30))
+        out = governor.run_tick()
+        self.assertEqual(len(out.dispatch["started"]), 1,
+                         "the released place was not taken: %s"
+                         % (out.dispatch,))
+
+    def test_old_lanes_still_count(self):
+        targets = [self._target(n) for n in (1, 2, 3)]
+        governor = self.governor(
+            cap=dict(gov_kit.CAP, provider_max_in_flight=2),
+            targets=targets[:2])
+        self._seed(governor, 3)
+        base = governor.now()
+        governor._clock.set(base)
+        started = governor.run_tick()
+        self.assertEqual(len(started.dispatch["started"]), 2, started.dispatch)
+        governor.targets = tuple(targets)
+        governor._clock.set(self._plus(base, 301))
+        out = governor.run_tick()
+        self.assertEqual(out.dispatch["started"], [],
+                         "two old busy lanes left room: %s" % (out.dispatch,))
+
+
+class N2Raised(GovCase):
+    """N2: a backup fault that raises goes through the same overdue page."""
+
+    def _at(self, minutes):
+        from datetime import datetime, timedelta, timezone
+        moment = datetime(2026, 12, 25, 10, 0, 0, tzinfo=timezone.utc) + \
+            timedelta(minutes=minutes)
+        return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def test_a_raised_backup_fault_pages_when_the_last_good_one_is_old(self):
+        import backups
+        real = backups.hour
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("the store cannot be copied")
+
+        backups.hour = boom
+        try:
+            governor = self.governor(backup_interval_seconds=3600)
+            governor._clock.set(self._at(0))
+            first = governor.run_tick()
+            self.assertEqual(first.backup["state"], "refused", first.backup)
+            self.assertFalse(first.backup.get("page"), first.backup)
+            governor._clock.set(self._at(121))
+            second = governor.run_tick()
+        finally:
+            backups.hour = real
+        self.assertTrue(second.backup.get("page"),
+                        "a raised backup fault did not page: %s"
+                        % (second.backup,))
+        self.assertEqual(second.backup["page"]["code"], "backup_stale")
+
+
+class N3Orphan(JoinCase):
+    """N3: the benefit of the doubt ends with the meter's window."""
+
+    def _orphan(self, governor, lane):
+        """The state a kill between create and prompt leaves: a session, a
+        slot, a session lease, and a ticket that went quiet."""
+        sid = "session_orphan"
+        governor.host.fake.add(sid, ">> " + lane, metadata={"bvh_lane": lane})
+        lease = governor.leases().acquire(
+            "session", lane + "/orphan", "governor/" + lane,
+            (ifc.ProcessIdentity.current(),), 3600)
+        governor.leases().acquire_slot(lane, sid, None, 3600, lease.lease_id)
+        self.conn.execute(
+            "INSERT INTO sessions(sid, name, state, lane, lease_id) "
+            "VALUES(?, ?, 'active', ?, ?)",
+            (sid, ">> " + lane, lane, lease.lease_id))
+        self.conn.commit()
+        return sid
+
+    def test_an_orphan_slot_lasts_the_window_and_is_then_released(self):
+        targets = [self._target(1), self._target(2)]
+        governor = self.governor(
+            cap=dict(gov_kit.CAP, provider_max_in_flight=1),
+            targets=targets)
+        self._seed(governor, 2)
+        # the orphan's ticket is quiet, so no wake keeps its slot
+        governor._raw_tracker.tickets["N-1"] = ifc.TicketView(
+            "N-1", "DONE", 1)
+        base = governor.now()
+        governor._clock.set(base)
+        orphan = self._orphan(governor, "s7b/n1")
+        governor._clock.set(self._plus(base, 30))
+        young = governor.run_tick()
+        kept = [one for one in young.dispatch["idle"]["kept"]
+                if one.get("session_id") == orphan]
+        self.assertTrue(kept, "the young orphan's slot was released: %s"
+                        % (young.dispatch["idle"],))
+        self.assertIn("turn", str(kept[0].get("why")),
+                      "the young orphan was kept for another reason: %s" % (kept,))
+        self.assertEqual(young.dispatch["started"], [],
+                         "the waiting lane started past the orphan's place: %s"
+                         % (young.dispatch,))
+        governor._clock.set(self._plus(base, 301))
+        old = governor.run_tick()
+        released = [one for one in old.dispatch["idle"]["released"]
+                    if one.get("session_id") == orphan]
+        by_decision = [one for one in old.dispatch["no_start"]
+                       if one.get("lane") == "s7b/n1"
+                       and one.get("slot_released")]
+        self.assertTrue(released or by_decision,
+                        "the orphan's slot outlived the window: %s"
+                        % (old.dispatch["idle"],))
+        self.assertTrue([one for one in old.dispatch["started"]
+                         if one.get("lane") == "s7b/n2"],
+                        "the next waiting lane did not start: %s"
+                        % (old.dispatch,))
+
+
 class J4ConfigReaders(unittest.TestCase):
     """J4: the optional keys and the code's readers are one list."""
 

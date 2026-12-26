@@ -758,20 +758,74 @@ def lane_view_intents(conn):
     return out
 
 
+def _turn_not_shown(governor, view):
+    """Is this idle session's turn invisible to the host yet (K4)?
+
+    Only an adapter that reports `last_turn_outcome` can answer; one that does
+    not is not given the benefit of the doubt. N3: the doubt lasts only while
+    the slot is younger than the meter's window — a session the governor never
+    prompted must not hold its slot for ever.
+    """
+    host = getattr(governor, "host", None)
+    if host is None or not view.session_id or not hasattr(host, "session"):
+        return False
+    try:
+        record = host.session(view.session_id)
+    except Exception:                      # noqa: BLE001 - unreadable is not this
+        return False
+    if not hasattr(record, "last_turn_outcome"):
+        return False
+    state = str(getattr(record, "activity", "") or "").strip().lower()
+    if not (state == "idle" and getattr(record, "last_turn_outcome", None) is None):
+        return False
+    window = _settle_window(governor)
+    if window:
+        import tick as tick_module
+        for slot in governor.leases().held_slots():
+            if slot.slot_id == view.slot_id:
+                return tick_module._slot_is_young(slot, governor.now(), window)
+    return True
+
+
+def _settle_window(governor):
+    """The meter's own settle window, one source (`core/cap_meter.py`)."""
+    meter = governor.meter() if hasattr(governor, "meter") else None
+    if meter is None:
+        return None
+    try:
+        return float(meter.config["settle_seconds"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def _release_idle(governor, good, views):
     """An idle lane keeps its slot until the tick decides it has a reason (W6).
 
     The decision stage frees the slot of every idle lane it does not wake, so
     this stage keeps them all and never races the wake: a slot released here
     would have to be taken again for a wake in the same tick.
+
+    Only a lane the decision stage can actually wake is kept (N3): a quiet
+    ticket starts and wakes nothing (W6), so keeping its idle session here
+    would hold the slot for ever — the same leak the window ends, one stage
+    earlier.
     """
     if governor.host is None or not hasattr(governor.host, "session"):
-        return caps.release_idle(governor.leases(), lambda sid: None)
-    keep = {view.session_id for target in good
-            for view in (lane_view.of(views, target.lane),)
-            if view.state == lane_view.IDLE and view.session_id}
+        return caps.release_idle(governor.leases(), lambda sid: None,
+                                 window_seconds=_settle_window(governor),
+                                 now=governor.now())
+    keep = set()
+    for target in good:
+        state, why = reasons.quiet_ticket(governor.tracker, target.tracker_ticket)
+        if why is not None or reasons.is_quiet(state):
+            continue
+        view = lane_view.of(views, target.lane)
+        if view.state == lane_view.IDLE and view.session_id:
+            keep.add(view.session_id)
     return caps.release_idle(governor.leases(),
-                             lambda sid: governor.host.session(sid), keep=keep)
+                             lambda sid: governor.host.session(sid), keep=keep,
+                             window_seconds=_settle_window(governor),
+                             now=governor.now())
 
 
 def _decide(governor, target, views, active_holds, stamp, models=None,
@@ -782,12 +836,18 @@ def _decide(governor, target, views, active_holds, stamp, models=None,
                       models=models, cache=cache if cache is not None else {},
                       report=report)
     if view.state == lane_view.IDLE and one.get("state") != "woken"             and view.slot_id:
-        ok, released = _guarded("release idle slot %s" % target.lane,
-                                governor.leases().release_slot, view.slot_id,
-                                view.session_id)
-        one["slot_released"] = bool(ok)
-        if not ok:
-            one["slot_code"] = released.code
+        if _turn_not_shown(governor, view):
+            # K4: its turn is not shown yet, so it is running and the slot is
+            # the meter's (N1) — not idle's to give back
+            one["slot_released"] = False
+            one["slot_kept"] = "its turn is not shown yet"
+        else:
+            ok, released = _guarded("release idle slot %s" % target.lane,
+                                    governor.leases().release_slot,
+                                    view.slot_id, view.session_id)
+            one["slot_released"] = bool(ok)
+            if not ok:
+                one["slot_code"] = released.code
     return one
 
 
