@@ -36,7 +36,8 @@ def main(argv):
     if brief.get("call") == "chair":
         with open(brief["answer_path"], "w", encoding="utf-8") as handle:
             json.dump({"summary": "one round", "dissent": [],
-                       "model": mode.get("model", "fake-1"),
+                       "model": (mode.get("models") or {}).get(brief["reviewer_id"],
+                                               mode.get("model", "fake-1")),
                        "route": mode.get("route", "worker")}, handle)
         print(json.dumps({"status": "completed", "child_exit_code": 0}))
         return 0
@@ -48,7 +49,8 @@ def main(argv):
         "verdict": "PASS",
         "findings": [],
         "contradiction_lines": list(pair),
-        "model": mode.get("model", "fake-1"),
+        "model": (mode.get("models") or {}).get(brief["reviewer_id"],
+                                               mode.get("model", "fake-1")),
         "route": mode.get("route", "worker"),
     }
     if mode.get("mode") in ("findings", "redesign"):
