@@ -1,27 +1,29 @@
 #!/usr/bin/env python3
-"""gov/scope_gate.py: the owner's scope, its directives and its Go, at the tick.
+"""gov/scope_gate.py: the owner's ruling, its directives, its Go and its scope text.
 
 AUT-3 and AUT-4 named four refusals at dispatch and, until this module, nothing
-at dispatch asked: `closure_scope.dispatch_verdict` and
-`AuthorityRegister.scope_approved` were reached by their own CLIs and by tests.
-Every test here runs the **shipped tick** (`tick.Governor(config)` over the
-`fake` adapter family, `gov_kit`'s temporary root) and reads the report:
+at dispatch asked. Every test here runs the **shipped tick** (`tick.Governor`
+over the `fake` adapter family, `gov_kit`'s temporary root) and reads the report:
 
-  * `Unruled` — a ticket whose owner ruled no scope is dispatched as before: the
-    gate judges the owner's ruling and nothing else;
+  * `Unruled` — a ticket the owner ruled no scope about is dispatched as before;
   * `Directive` — an owner directive of the ticket with no write-back row stops
     the start with `directive_unwritten` and one page; written back, the same
     target starts on the next tick;
-  * `Go` — the ticket's own text carries a "GO" no owner-written register row
-    backs: `go_untracked` and one page;
-  * `ScopeText` — the twelve scope documents of the G0 receipt (`docs/g0/
-    manifest.json`, imported through the shipped `Ledger.import_manifest`) are
-    read at the pinned ref through the governor's own code host; the text the pin
-    approved starts the target, a document that moved is `scope_changed` naming
-    the scope, and a document the ref does not carry is `scope_unread`.
+  * `Go` — a "GO" in the ticket's text with no owner-written register row is
+    `go_untracked` (on an unruled ticket too), and one the register backs starts;
+  * `Hold` — "do not start <key>" on an **unruled** ticket is `go_held`, one page,
+    and no session: these three rules are the ticket's own;
+  * `ScopeText` — the twelve documents of the G0 receipt (`docs/g0/manifest.json`,
+    imported through the shipped `Ledger.import_manifest`) are read at the
+    target's base ref; the text the pin approved starts the target, a document the
+    base branch moved tables is `scope_changed` naming it, one the ref does not
+    carry is `scope_unread`, and a target of another repository is not judged by
+    the pin at all;
+  * `OncePerBase` — the documents are read once per base per tick, not once per
+    target.
 
-The documents are this checkout's own: the pin is the shipped importer over the
-G0 receipt, never a hash a test typed.
+The documents are this checkout's own and the pin is the shipped importer over
+them: no hash a test typed.
 
 Run: python -m unittest discover -s packages/arguspilot/tests -p "test_gov_scope_gate.py" -v
 """
@@ -49,6 +51,7 @@ REPO = "example/assignment"
 ROOT = Path(__file__).resolve().parents[3]
 MANIFEST = "docs/g0/manifest.json"
 MOVED = "docs/g0/scopes/S2.md"
+SCOPES = "docs/g0/scopes/"
 
 
 class Reply:
@@ -79,11 +82,28 @@ def g0_blobs(moved=None, missing=None):
 
 
 class Base(GovCase):
+    """One governor per root, built lazily so a test may name its own targets."""
+
     def setUp(self):
         super().setUp()
-        self.governor = self.governor()
-        self.host = self.governor._raw_code_host
-        self.register = self.governor.register()
+        self._gov = None
+
+    def build(self, **over):
+        if self._gov is None:
+            self._gov = GovCase.governor(self, **over)
+        return self._gov
+
+    @property
+    def governor(self):
+        return self.build()
+
+    @property
+    def code_host(self):
+        return self.governor._raw_code_host
+
+    @property
+    def register(self):
+        return self.governor.register()
 
     # -- the owner's own rows, through the register's writers ---------------
     def ruling(self, ruling_id, text, kind="scope", source="jira:comment:1001",
@@ -103,22 +123,32 @@ class Base(GovCase):
             pusher="the-owner", at="2026-12-20T08:00:00Z")
 
     def serve(self, blobs):
-        """The same documents as the code host states them at the pinned ref."""
+        """The documents as the code host states them at the pinned commit."""
         for path, text in blobs.items():
-            self.host.blobs[(BASE_SHA, path)] = text
+            self.code_host.blobs[(BASE_SHA, path)] = text
+
+    def move_base(self, blobs):
+        """The base branch moves one commit on, carrying these documents."""
+        sha = adapter_doubles.sha_of("the base branch after the pin")
+        self.code_host.shas.add(sha)
+        self.code_host.parents[sha] = (BASE_SHA,)
+        self.code_host.trees[sha] = "tree-later"
+        self.code_host.refs[BASE_REF] = sha
+        for path, text in blobs.items():
+            self.code_host.blobs[(sha, path)] = text
+        return sha
 
     def ticket_text(self, body):
-        view = self.governor._raw_tracker.tickets[TICKET]
         import dataclasses
+        view = self.governor._raw_tracker.tickets[TICKET]
         self.governor._raw_tracker.tickets[TICKET] = dataclasses.replace(
             view, body=body)
 
     def answer(self, report):
-        """(started targets, refused rows for t-1, the pages for one code)."""
+        """(started targets, refused rows for t-1)."""
         refused = [one for one in report.dispatch["refused"]
                    if one.get("target") == "t-1"]
-        return ([one["target"] for one in report.dispatch["started"]],
-                refused)
+        return ([one["target"] for one in report.dispatch["started"]], refused)
 
     def pages(self, report, code):
         return [one for one in report.pages if one.get("code") == code]
@@ -166,8 +196,8 @@ class Directive(Base):
 class Go(Base):
     """AUT-3 / 5.1 #53: a word in the ticket's text is data, not a directive."""
 
-    def test_a_go_on_the_ticket_with_no_register_row_stops_the_start(self):
-        self.scope()
+    def test_a_go_on_an_unruled_ticket_with_no_register_row_stops_the_start(self):
+        # no scope ruling: the Go rule is the ticket's own and runs unruled
         self.ticket_text("the owner wrote:\nGO PROJ-2\n")
         report = self.tick(self.governor)
         started, refused = self.answer(report)
@@ -192,6 +222,23 @@ class Go(Base):
                          (report.dispatch, report.pages))
 
 
+class Hold(Base):
+    """AUT-3: the owner's "do not start" is the ticket's own, ruled or not."""
+
+    def test_a_do_not_start_line_on_an_unruled_ticket_stops_the_start(self):
+        self.ticket_text("the owner wrote:\ndo not start PROJ-2\n")
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(started, [], report.dispatch)
+        self.assertEqual([one["code"] for one in refused],
+                         [closure_scope.GO_HELD], report.dispatch)
+        self.assertIn("PROJ-2", refused[0]["detail"])
+        self.assertEqual(len(self.pages(report, closure_scope.GO_HELD)), 1,
+                         report.pages)
+        self.assertEqual(len(self.governor.host.fake.sessions), 0,
+                         "a held ticket opened a session")
+
+
 class ScopeText(Base):
     """AUT-2: a scope changed after the G0 manifest is not approved."""
 
@@ -204,8 +251,10 @@ class ScopeText(Base):
                          (report.dispatch, report.pages))
 
     def test_a_scope_document_that_moved_stops_the_start_naming_it(self):
+        # the pin approves the documents at the G0 commit; the base branch has
+        # moved on since, and the text read there is no longer the approved one
         self.pin(g0_blobs())
-        self.serve(g0_blobs(moved=MOVED))
+        self.move_base(g0_blobs(moved=MOVED))
         report = self.tick(self.governor)
         started, refused = self.answer(report)
         self.assertEqual(started, [], report.dispatch)
@@ -226,6 +275,41 @@ class ScopeText(Base):
                          [scope_gate.SCOPE_UNREAD], report.dispatch)
         self.assertEqual(len(self.pages(report, scope_gate.SCOPE_UNREAD)), 1,
                          report.pages)
+
+    def test_a_target_of_another_repository_is_not_judged_by_the_pin(self):
+        self.build(targets=[dict(gov_kit.TARGET, repo="org/another")])
+        self.assertEqual(self.governor.targets[0]["repo"], "org/another")
+        self.pin(g0_blobs())            # the pin names example/assignment
+        report = self.tick(self.governor)
+        started, refused = self.answer(report)
+        self.assertEqual(refused, [], report.dispatch)
+        self.assertEqual(started, ["t-1"], report.dispatch)
+
+
+class OncePerBase(Base):
+    """The twelve documents are read once per base per tick, not per target."""
+
+    def test_two_targets_on_one_base_read_the_documents_once(self):
+        self.build(targets=[dict(gov_kit.TARGET),
+                            dict(gov_kit.TARGET, key="t-2", lane="s7a/lane-b")])
+        self.pin(g0_blobs())
+        self.move_base(g0_blobs(moved=MOVED))
+        inner = self.code_host.read_blob
+        reads = []
+
+        def read_blob(rev, path):
+            if str(path).startswith(SCOPES):
+                reads.append(str(path))
+            return inner(rev, path)
+
+        self.code_host.read_blob = read_blob
+        report = self.tick(self.governor)
+        self.assertEqual([one["target"] for one in report.dispatch["started"]],
+                         [], report.dispatch)
+        refused = [one for one in report.dispatch["refused"]
+                   if one.get("code") == scope_gate.SCOPE_CHANGED]
+        self.assertEqual(len(refused), 2, report.dispatch)
+        self.assertEqual(len(reads), 12, reads)
 
 
 class Unreadable(Base):

@@ -1120,7 +1120,7 @@ def _one_target(governor, target, views, active_holds, stamp, models=None,
     # asked once here -- after the board has said the ticket may start, before
     # a slot is taken; each refusal is named and paged once
     ok, scope = _guarded("scope %s" % target.key, scope_gate.check, governor,
-                         target, report=report, at=stamp)
+                         target, report=report, at=stamp, cache=cache)
     if not ok:
         return {"target": target.key, "state": "refused", "code": scope.code,
                 "detail": "the scope gate could not answer: %s" % scope.detail}

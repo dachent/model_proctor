@@ -1,34 +1,42 @@
 #!/usr/bin/env python3
-"""scope_gate — the owner's ruled scope, its directives and its Go, before a start.
+"""scope_gate — the owner's ruling, its directives, its Go and its scope text, at a start.
 
 AUT-3 and AUT-4 name four refusals at dispatch. This module is the one caller
-`closure_scope.dispatch_verdict` and `AuthorityRegister.scope_approved` have in
-the governor, and `gov/dispatch._one_target` calls it once, after the readiness
-verdict and before anything is leased:
+`closure_scope`'s dispatch rules have in the governor, and
+`gov/dispatch._one_target` calls it once, after the readiness verdict and before
+anything is leased:
 
-  * **a directive not written back** — an owner directive of the ticket with no
+  * **an unwritten directive** — an owner directive of the ticket with no
     write-back row: `directive_unwritten` (AUT-3, 5.1 #33);
   * **an untracked "Go"** — the ticket's own text carries a GO the register does
     not back: `go_untracked` (AUT-3, 5.1 #53);
-  * **the owner's hold** — a "do not start" line on the ticket: `go_held`;
+  * **the owner's hold** — a "do not start <key>" line on the ticket: `go_held`;
   * **a scope text changed after its approval** — `docs/g0/scopes/<id>.md` at the
-    pinned ref no longer hashes to the G0 pin's digest for that id:
+    target's own base ref no longer hashes to the G0 pin's digest:
     `scope_changed` (AUT-2's "a scope changed after the G0 manifest is not
-    approved"). A scope document the ref does not carry, or a pin that will not
-    read, is `scope_unread` — unknown, so the item does not start.
+    approved").
 
-The gate judges the owner's own ruling and nothing else. A ticket with no owner
-scope ruling is *unruled*, not refused: there is no approved scope to judge the
-item against, and the other gates stand (the plan, the settings, the readiness).
-Without a G0 pin the scope-text rule is inert for the same reason: nothing was
-approved, so no text can have moved.
+The first three are the **ticket's** rules and need no scope ruling: they run for
+every ticket, because the normal ticket is one the owner ruled no scope about.
+Only the ruling's own checks (`scope_ruling_missing`, `scope_order_unknown`,
+`scope_withdrawn`, a register that will not read) depend on a ruling, and a ticket
+without one is *unruled*, not refused.
+
+**The scope text is read where the item stands.** The pin names one repository and
+one commit; reading the documents at that commit would compare a text with itself
+and could never see a change. So the documents are read at the **target's base
+ref** — the text the item would stand on now — and `register.scope_approved`
+compares that text with the digest the pin approved. A target of another
+repository is not judged by this pin: its documents are not there, and a pin
+states nothing about them. The twelve reads happen once per base per tick (the
+tick's own `cache`), not once per target.
 
 **What this gate cannot read it does not judge.** The item's change set has no
-reader before a start — the ticket, the plan, the target and the governor's
-configuration carry no paths, and the frozen `CodeHost` has no diff (its
-`compare` states ahead/behind only) — so `dispatch_verdict` is asked with an empty
-change list and the outside-the-scope direction is not answered here. It is
-answered where a change set exists: `closure_scope`'s own CLI and the replay.
+reader before a start — the ticket, the plan body, the target and the governor's
+configuration carry no paths, and the frozen `CodeHost` states no diff (its
+`compare` gives ahead/behind only) — so the outside-the-scope direction is not
+answered here. It belongs to the merge bar, which holds the PR's `changed_paths`
+and calls `closure_scope.dispatch_verdict` with them.
 
 Stdlib only, Python 3.10.
 """
@@ -52,7 +60,6 @@ CONTROLS = ()
 SCOPE_PATH = "docs/g0/scopes/%s.md"
 SCOPE_CHANGED = "scope_changed"
 SCOPE_UNREAD = "scope_unread"
-RULING_UNREAD = "scope_ruling_unread"
 
 
 class GateRefused(RuntimeError):
@@ -81,7 +88,7 @@ def _text_of(governor, ticket):
                        getattr(view, "body", None) or "")
 
 
-def _pinned(governor, register):
+def _pinned(register):
     """(pin, why): the G0 pin, or None when the store holds none.
 
     "No pin" and "a pin that will not read" are told apart on the register's own
@@ -107,36 +114,58 @@ def _pinned(governor, register):
                           % (getattr(exc, "detail", None) or exc)) from None
 
 
-def scope_drift(governor, register):
+def _documents(host, ref, scope_ids, cache):
+    """{scope id: (text, why)} at one ref, read once per base per tick."""
+    key = ("scope_docs", ref)
+    if isinstance(cache, dict):
+        held = cache.get(key)
+        if isinstance(held, dict):
+            return held
+    out = {}
+    for scope_id in scope_ids:
+        path = SCOPE_PATH % (scope_id,)
+        try:
+            text = host.read_blob(ref, path)
+        except Exception as exc:               # noqa: BLE001 - unknown
+            out[scope_id] = (None, "%s at %r cannot be read (%s): an unread "
+                                    "scope text is not the approved one"
+                             % (path, ref, getattr(exc, "code", None) or exc))
+            continue
+        if not text:
+            out[scope_id] = (None, "%s at %r is empty" % (path, ref))
+            continue
+        out[scope_id] = (text, "")
+    if isinstance(cache, dict):
+        cache[key] = out
+    return out
+
+
+def scope_drift(governor, target, register, cache=None):
     """(code, subject, detail) for the first scope document that moved, or None.
 
-    Every scope the pin lists is read at the pinned ref through the governor's
-    own code host, and `scope_approved` decides: the pin's digest, not this
-    module's opinion of the text.
+    Only the pin's own repository is judged: the pin states nothing about another
+    repository's documents. The text is the target's base ref **now**, and the
+    comparison is the pin's digest, through `scope_approved`.
     """
-    pin = _pinned(governor, register)
+    pin = _pinned(register)
     if pin is None:
         return None
     scopes = pin.get("scopes") or {}
     if not isinstance(scopes, dict) or not scopes:
         return None
+    if str(getattr(target, "repo", "") or "") != str(pin.get("repo") or ""):
+        return None
+    ref = str(getattr(target, "base_ref", "") or "")
     host = governor.code_host
-    ref = pin.get("ref") or ""
-    if host is None or not isinstance(ref, str) or not ref:
-        return (SCOPE_UNREAD, "g0",
-                "the pin names no ref to read the scope documents at, or the "
-                "governor has no code host")
+    if host is None or not ref:
+        return (SCOPE_UNREAD, "base",
+                "the target states no base ref to read the scope documents at, "
+                "or the governor has no code host")
+    documents = _documents(host, ref, sorted(scopes), cache)
     for scope_id in sorted(scopes):
-        path = SCOPE_PATH % (scope_id,)
-        try:
-            text = host.read_blob(ref, path)
-        except Exception as exc:               # noqa: BLE001 - unknown
-            return (SCOPE_UNREAD, scope_id,
-                    "%s at %r cannot be read (%s): an unread scope text is not "
-                    "the approved one" % (path, ref,
-                                          getattr(exc, "code", None) or exc))
-        if text is None or text == b"" or text == "":
-            return (SCOPE_UNREAD, scope_id, "%s at %r is empty" % (path, ref))
+        text, why = documents.get(scope_id, (None, "no read"))
+        if text is None:
+            return (SCOPE_UNREAD, scope_id, why)
         try:
             approved = register.scope_approved(scope_id, text)
         except Exception as exc:               # noqa: BLE001 - named
@@ -149,7 +178,8 @@ def scope_drift(governor, register):
             return (SCOPE_CHANGED, scope_id,
                     "%s at %r is not the text the G0 manifest approved for %r: "
                     "the scope changed after its approval, so no item under it "
-                    "starts until the owner re-approves" % (path, ref, scope_id))
+                    "starts until the owner re-approves"
+                    % (SCOPE_PATH % scope_id, ref, scope_id))
     return None
 
 
@@ -159,39 +189,40 @@ def _refused(target, code, detail, subject):
             "detail": "the scope gate refused it: %s" % (detail,)}
 
 
-def check(governor, target, *, report=None, at=None):
+def check(governor, target, *, report=None, at=None, cache=None):
     """None when the item may start; the refusal dict (paged once) otherwise."""
     import closure_scope
     ticket = target.tracker_ticket
     register = governor.register()
-    # the scope text the item is ruled under, first: a document that moved
-    # withdraws the approval every ruling below stands on
-    drift = scope_drift(governor, register)
-    if drift is not None:
-        code, subject, detail = drift
-        return _page(governor, target, code, subject, detail, report, at,
-                     ticket=ticket)
-    try:
-        closure_scope.newest_scope_ruling(register, ticket)
-    except closure_scope.ScopeRefused as exc:
-        code = getattr(exc, "code", None) or ifc.SCHEMA_REFUSED
-        if code == closure_scope.SCOPE_RULING_MISSING:
-            # nothing the owner ruled here: no approved scope to judge against
-            return None
-        return _page(governor, target, code, ticket,
-                     getattr(exc, "detail", None) or str(exc), report, at)
-    except Exception as exc:                   # noqa: BLE001 - one refusal
-        raise GateRefused("ruling", getattr(exc, "code", None)
-                          or ifc.SCHEMA_REFUSED,
-                          "the scope rulings cannot be read: %s"
-                          % (getattr(exc, "detail", None) or exc)) from None
     text = _text_of(governor, ticket)
+    # AUT-3: the write-back, the owner's hold and the Go are the ticket's own
+    # rules and run for every ticket -- the ticket the owner ruled no scope
+    # about is the normal one
     try:
         closure_scope.dispatch_rules(register, ticket, ticket_text=text)
     except closure_scope.ScopeRefused as exc:
         code = getattr(exc, "code", None) or ifc.SCHEMA_REFUSED
         return _page(governor, target, code, ticket,
                      getattr(exc, "detail", None) or str(exc), report, at)
+    # AUT-4: the ruling's own checks, for the tickets that have one
+    try:
+        closure_scope.newest_scope_ruling(register, ticket)
+    except closure_scope.ScopeRefused as exc:
+        code = getattr(exc, "code", None) or ifc.SCHEMA_REFUSED
+        if code != closure_scope.SCOPE_RULING_MISSING:
+            return _page(governor, target, code, ticket,
+                         getattr(exc, "detail", None) or str(exc), report, at)
+    except Exception as exc:                   # noqa: BLE001 - one refusal
+        raise GateRefused("ruling", getattr(exc, "code", None)
+                          or ifc.SCHEMA_REFUSED,
+                          "the scope rulings cannot be read: %s"
+                          % (getattr(exc, "detail", None) or exc)) from None
+    # AUT-2: the scope text the pin approved, read where this target stands
+    drift = scope_drift(governor, target, register, cache=cache)
+    if drift is not None:
+        code, subject, detail = drift
+        return _page(governor, target, code, subject, detail, report, at,
+                     ticket=ticket)
     return None
 
 
