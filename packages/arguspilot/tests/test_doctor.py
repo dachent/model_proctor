@@ -124,6 +124,11 @@ class Exit(unittest.TestCase):
         conn.execute("INSERT INTO usage(id, scope, usage_state, reported_at, "
                      "input_tokens) VALUES('u-1', 'run', 'reported', ?, 1)",
                      (now,))
+        # WIRE-E's anchor row: a store that has stated the anchor's setting
+        ledger.append(conn, ifc.Event(
+            event_id="anchor:1", kind="state", entity_type="anchor_state",
+            entity_id="anchor:1", at=now,
+            payload={"state": "configured", "anchor_issue": "PROJ-2"}), 0)
         ledger.close()
         state_service.write_snapshot(
             self.root, {"tracker_read_at": now, "restriction_read_at": now}, 1,

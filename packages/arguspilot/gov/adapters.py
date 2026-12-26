@@ -413,7 +413,8 @@ def _tracker(project, words, options):
             % (kind, list(KINDS)))
     transport = _resolve(options.get("tracker_transport"), "tracker_transport")
     try:
-        return jira_adapter.JiraTrackerAdapter(
+        # the raw adapter; the tick hands it out via gate.gated_tracker(...)
+        return jira_adapter.JiraTrackerAdapter(  # tick: gate.gated_tracker
             transport=transport,
             blocks_link_config=project_config.adapter_link(project),
             done_statuses=words["done"])
