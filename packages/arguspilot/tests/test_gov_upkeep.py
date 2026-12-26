@@ -33,6 +33,7 @@ from gov_kit import GovCase  # noqa: E402
 
 import interfaces as ifc  # noqa: E402
 import state_service  # noqa: E402
+import stop  # noqa: E402
 
 LANE = "s7a/lane-a"
 ANCHOR_DAY_S = 86401
@@ -130,6 +131,62 @@ class Cancel(Base):
                          [one["prompt_id"] for one in payload["aborted"]], ["p-2"],
                          "the abort did not go by the queue's own id: %s"
                          % (payload.get("aborted"),))
+
+    def test_the_stop_ends_the_tree_the_launcher_recorded(self):
+        """GOV-4: the shipped caller kills the lane's recorded tree, not a test's.
+
+        A launcher that starts a local tree for a lane records it on the
+        session's lease (`lease_processes`: pid and creation time). The spool's
+        cancel then ends it through `upkeep.stop_lane`'s own `kill_started` —
+        the pid is killed only with its creation time, and the read-back proves
+        it gone — while a process of another lane survives.
+        """
+        import subprocess
+        import sys
+        import time as time_module
+        governor = self.governor()
+        sid = self.lane_with_a_queue(governor)
+        lease_id = self.conn.execute(
+            "SELECT lease_id FROM sessions WHERE sid=?", (sid,)).fetchone()[0]
+        tree = subprocess.Popen([sys.executable, "-c",
+                                 "import time; time.sleep(120)"])
+        stranger = subprocess.Popen([sys.executable, "-c",
+                                     "import time; time.sleep(120)"])
+        self.addCleanup(lambda: (stranger.kill(), stranger.wait(10)))
+        try:
+            tree_ident = ifc.ProcessIdentity(
+                tree.pid, ifc.process_creation_time(tree.pid))
+            self.conn.execute(
+                "INSERT INTO lease_processes(lease_id, pid, created_at, role) "
+                "VALUES(?, ?, ?, 'tree')",
+                (lease_id, tree_ident.pid, tree_ident.created_at))
+            self.conn.commit()
+            self.assertTrue(stop.alive(tree_ident), "the tree never started")
+            request = self.cancel(governor)
+            self.tick(governor)
+            self.until_closed(governor, ticks=4)
+            import json
+            row = self.conn.execute(
+                "SELECT payload FROM events WHERE entity_type='stop' "
+                "ORDER BY seq DESC LIMIT 1").fetchone()
+            final = json.loads(row[0])
+            self.assertFalse(stop.alive(tree_ident),
+                             "the recorded tree survived the stop: %s" % (final,))
+            self.assertTrue(stop.alive(ifc.ProcessIdentity(
+                stranger.pid, ifc.process_creation_time(stranger.pid))),
+                "a process the governor did not start was killed")
+            self.assertEqual(final.get("state"), "closed", final)
+            self.assertTrue((final.get("proven") or {}).get("quiet"), final)
+            self.assertIn(tree_ident.pid,
+                          [int(one.get("pid")) for one in
+                           (final.get("processes_recorded") or ())],
+                          "the proof does not name the tree it ended: %s"
+                          % (final,))
+            self.assertTrue(self.answer(governor, request).ok)
+        finally:
+            if tree.poll() is None:
+                tree.kill()
+            tree.wait(timeout=10)
 
     def test_a_cancel_that_names_nothing_is_refused_not_guessed(self):
         governor = self.governor()

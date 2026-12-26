@@ -90,16 +90,41 @@ def tree(conn, scope):
 
 
 def recorded(conn, sessions):
-    """The processes the store recorded for a session's turns.
+    """The processes the store recorded on the tree's session leases.
 
-    None, and said so: a session lease names the governor that created it
-    (`dispatch._bind_run` takes it with its own process), not the host's turn
-    processes, and this build records no per-turn process anywhere (S3's
-    observation is not a store row). The read-back therefore proves the host's
-    own answer — activity and queue — and the answer names what it could not
-    prove rather than guessing a process list.
+    A lease states the processes its holder runs (`lease_processes`, pid and
+    creation time); the session lease a start takes names the **governor's own**
+    process (`dispatch._lease`), and that one is not the lane's tree and is
+    never killed here. What is left is the local tree a launcher recorded on the
+    lane's lease: the read-back watches it, and the stop ends it.
     """
-    return []
+    return started(conn, sessions)
+
+
+def started(conn, sessions):
+    """The tree's recorded processes, the governor's own identity left out."""
+    lease_ids = [one.get("lease_id") for one in (sessions or ())
+                 if one.get("lease_id")]
+    if not lease_ids:
+        return []
+    placeholders = ",".join("?" for _ in lease_ids)
+    rows = conn.execute(
+        "SELECT pid, created_at FROM lease_processes WHERE lease_id IN (%s)"
+        % placeholders, tuple(lease_ids)).fetchall()
+    mine = ifc.ProcessIdentity.current()
+    out, seen = [], set()
+    for row in rows:
+        pid = int(row["pid"])
+        created = row["created_at"]
+        if pid == mine.pid:
+            # the start records the governor's own process on the session lease
+            # (`dispatch._lease`): that is us, never the lane's tree
+            continue
+        if (pid, created) in seen:
+            continue
+        seen.add((pid, created))
+        out.append(ifc.ProcessIdentity(pid, created))
+    return out
 
 
 def _plain(value):
@@ -246,8 +271,16 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
     step = STOP_STEPS[min(passes_done, len(STOP_STEPS) - 1)]
     failures, aborted, readback, quiet = [], [], {}, False
     try:
+        # the tree the launcher recorded on the lane's lease: only a job that
+        # exists is handed over (`stop()` reads an empty verdict list as "a job
+        # kill was not confirmed")
+        tree_now = started(conn, sessions)
+        killer = (lambda ones=tuple(tree_now): [stop_module.end(one)
+                                                for one in ones]
+                  if ones else None)
         one = stop_module.stop(
             host, sessions, observed=recorded(conn, sessions),
+            kill_started=killer if tree_now else None,
             steps=(step,), wait_seconds=0.0,
             deadline_s=STOP_DEADLINE_S)
         quiet = bool(one.get("quiet"))
@@ -266,8 +299,12 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
             "stepped": step, "sessions_named": [x["sid"] for x in sessions],
             "aborted": [_plain(one) for one in aborted],
             "readback": {sid: _plain(one) for sid, one in readback.items()},
-            "processes_recorded": recorded(conn, sessions),
-            "process_note": _process_note(()), "failures": failures,
+            # the store's identities, as data: the spool's answer is a file, and
+            # a ProcessIdentity is not JSON
+            "processes_recorded": [_plain(one.as_dict())
+                                   for one in recorded(conn, sessions)],
+            "process_note": _process_note(recorded(conn, sessions)),
+            "failures": failures,
             "proven": _proven(one)}
     if quiet:
         body["event"] = _stop_event(governor, scope, at, body, "closed")
