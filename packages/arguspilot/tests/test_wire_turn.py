@@ -160,8 +160,11 @@ class TurnEffect(GovCase):
         self.assertIn("owner's alone", one["effect"]["text"])
         reasons = [json.loads(row["payload"]) for row in
                    gov_kit.events(self.conn, "wake_reason")]
-        mine = [row for row in reasons if str(row.get("reason_id") or "")
-                .startswith("question:")]
+        # one record per turn is the wake; the prompt it asked for is a row too
+        # (its state says what became of it), so count the records
+        mine = [row for row in reasons
+                if str(row.get("reason_id") or "").startswith("question:")
+                and row.get("kind") == "turn_ended"]
         self.assertEqual(len(mine), 1, reasons)
         self.assertEqual(mine[0]["state"], "pending")
         self.assertEqual([row for row in report.pages

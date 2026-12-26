@@ -148,7 +148,11 @@ def check(governor, report, at=None):
             named.append({"family": "R4", "state": "no_room",
                           "why": why})
     # R12: a session on the host that the ledger never admitted
-    for one in _unadmitted(governor, report):
+    mine, foreign, creating = _unadmitted(governor, report)
+    if foreign or creating:
+        named.append({"family": "R12", "state": "counted",
+                      "foreign": foreign, "creating": creating})
+    for one in mine:
         pages.append(_one_page(
             governor, "R12", VERDICT_OF["R12"],
             [("session", str(one["session"]))],
@@ -228,30 +232,30 @@ def _children(governor):
 
 
 def _unadmitted(governor, report):
-    """Host sessions the ledger holds no row for, one per session.
+    """The sessions that are ours and that the ledger never admitted.
 
-    Two readings, both the tick's own: the session each lane view names, and the
-    host's listing (the archived ones included, as the adapter's own complete
-    look-up reads them). A session with no row in the ledger ran without being
-    admitted. A listing that cannot be read is not evidence of a spawn, so it
-    names nothing here; the lane views still do.
+    The host's listing holds the owner's own sessions and other projects' as
+    well, so a session is judged only when it is **ours**: one a lane view
+    names; one whose metadata or title names a lane this governor holds; one a
+    lane's child ( plus the parent's name); one whose workspace, compared as
+    a real path, is under the project's own folders (the lane folders root and
+    each target's worktree); or one this governor is **creating** — its metadata
+    carries the lease id of a start intent we wrote, so a kill between the
+    create and the binding is reconciled by its own path and is not a spawn
+    nobody admitted. Everything else is , counted and never paged.
     """
     conn = governor.store().connection()
-
-    def no_row(sid):
-        return conn.execute("SELECT state FROM sessions WHERE sid=?",
-                            (str(sid),)).fetchone() is None
-
-    out, seen = [], set()
     lanes = (getattr(report, "dispatch", None) or {}).get("lanes") or {}
+    ours, mine = _our_lanes(governor), []
+    seen = set()
     for lane, view in sorted(lanes.items()):
         sid = view.get("session_id") if isinstance(view, dict) else None
         if not sid or str(sid) in seen:
             continue
         seen.add(str(sid))
-        if no_row(sid):
-            out.append({"session": str(sid), "lane": lane,
-                        "why": "the ledger holds no row for it"})
+        if _no_row(conn, sid):
+            mine.append({"session": str(sid), "lane": lane,
+                         "why": "the ledger holds no row for it"})
     host = getattr(governor, "host", None)
     records = ()
     if host is not None and hasattr(host, "list_sessions"):
@@ -259,15 +263,120 @@ def _unadmitted(governor, report):
             records = list(host.list_sessions(archived=False) or ())
         except Exception:                      # noqa: BLE001 - no listing, no claim
             records = ()
+    foreign, creating = [], []
     for one in records:
         sid = getattr(one, "session_id", None) or getattr(one, "id", None)
         if not isinstance(sid, str) or not sid or sid in seen:
             continue
         seen.add(sid)
-        if no_row(sid):
-            out.append({"session": sid, "lane": None,
-                        "why": "the host lists it and the ledger holds no row"})
+        if not _no_row(conn, sid):
+            continue
+        verdict = _ours(governor, one, ours, conn)
+        if verdict == "foreign":
+            foreign.append({"session": sid,
+                            "title": str(getattr(one, "title", "") or "")})
+            continue
+        if verdict == "creating":
+            creating.append({"session": sid})
+            continue
+        mine.append({"session": sid, "lane": verdict if verdict != "ours" else None,
+                     "why": "the host lists it and the ledger holds no row"})
+    return mine, foreign, creating
+
+
+def _no_row(conn, sid):
+    return conn.execute("SELECT state FROM sessions WHERE sid=?",
+                        (str(sid),)).fetchone() is None
+
+
+def _our_lanes(governor):
+    """The lanes this governor holds a target for."""
+    out = set()
+    for target in governor.targets or ():
+        lane = target.get("lane") if isinstance(target, dict) else None
+        if isinstance(lane, str) and lane:
+            out.add(lane.strip("/"))
     return out
+
+
+def _workspaces(governor):
+    """The project's own folders, as real paths: lane folders and worktrees."""
+    raw = []
+    value = governor.config.get("sessions") if hasattr(governor, "config") else None
+    if isinstance(value, str) and value:
+        raw.append(value)
+    for target in governor.targets or ():
+        if not isinstance(target, dict):
+            continue
+        for key in ("worktree", "wt", "workdir"):
+            if isinstance(target.get(key), str) and target.get(key):
+                raw.append(target[key])
+    try:
+        import paths
+        raw.append(paths.resolve("wt"))
+    except Exception:                          # noqa: BLE001 - no root, no claim
+        pass
+    return [os.path.realpath(str(one)) for one in raw if one]
+
+
+def _under(path, roots):
+    real = os.path.realpath(str(path))
+    for root in roots:
+        # a lane's folder is under the project's own folder, never the folder
+        # itself: the project's main folder is not a lane
+        if real.startswith(root.rstrip(os.sep) + os.sep):
+            return True
+    return False
+
+
+def _ours(governor, one, lanes, conn):
+    """Is this host session ours? A lane's name, a child, a workspace or a create."""
+    title = str(getattr(one, "title", "") or "")
+    metadata = getattr(one, "metadata", None) or {}
+    # a session this governor is creating is ours by its own path, before any
+    # name: a kill between the create and the binding leaves no row at all
+    lease = metadata.get("lease_id")
+    if isinstance(lease, str) and lease and _creating(conn, lease):
+        return "creating"
+    named = metadata.get("bvh_lane") or metadata.get("lane")
+    if isinstance(named, str) and named.strip("/") in lanes:
+        return named
+    # the naming rule: a lane's session is ">> <lane>", a child of it ">> >> ..."
+    name = title.strip()
+    depth = 0
+    while name.startswith(">> "):
+        name = name[3:].strip()
+        depth += 1
+    if depth and name.strip("/") in lanes:
+        return name if depth > 1 else "ours"
+    workspace = None
+    for key in ("cwd", "workspace", "path", "worktree"):
+        if isinstance(metadata.get(key), str) and metadata.get(key):
+            workspace = metadata[key]
+            break
+    if workspace and _under(workspace, _workspaces(governor)):
+        return "ours"
+    return "foreign"
+
+
+def _creating(conn, lease_id):
+    """The lease belongs to a start intent this governor wrote and has not closed."""
+    import json
+    try:
+        rows = conn.execute(
+            "SELECT payload FROM events WHERE entity_type='start_intent' "
+            "ORDER BY seq DESC").fetchall()
+    except Exception:                          # noqa: BLE001 - no intent, no claim
+        return False
+    for row in rows:
+        try:
+            body = json.loads(row[0] or "{}")
+        except ValueError:
+            continue
+        if not isinstance(body, dict) or body.get("lease_id") != lease_id:
+            continue
+        return body.get("state") in ("open", "not_landed")
+    return False
 
 
 def _one_page(governor, family, verdict, parts, text, at=None, report=None):

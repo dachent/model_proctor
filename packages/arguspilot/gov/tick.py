@@ -490,10 +490,13 @@ class Governor:
         report.incidents = self._incidents(report)
         import council_gate
         council_gate.reset_cache(self)
+        # the turn end runs **before** the dispatch: a turn's own record decides
+        # what the lane is told once, and a turn the scan has not seen gets no
+        # wake this tick (one answer per ended turn, decided in one place)
+        report.turns = self._turns(report)
         report.dispatch = self._dispatch(comparison, report)
         report.planner = self._planner(report)
         report.alarm = self._alarm(report)
-        report.turns = self._turns(report)
         report.closure_drift = self._closure_drift(report)
         seen.extend(report.dispatch.pop("_conditions", []))
         report.bar = self._bar(report)
