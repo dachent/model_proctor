@@ -77,6 +77,11 @@ CONFIG_NAME = "config.json"
 SCHEMA = release_module.SCHEMA
 CHUNK = 64 * 1024
 ENTRY = os.path.join("packages", "arguspilot", "gov", "tick.py")
+#: STO-1[4]: the folder the interpreter is told to read bytecode from. Nothing
+#: writes it (`-B` stops writing), so every import compiles from its source —
+#: a `__pycache__` entry planted beside a module is never read, even one whose
+#: header matches the source it claims.
+NO_BYTECODE = ".pycache-never-read"
 #: What a release carries besides the commit: the interpreter copy and the config.
 RUNTIME_NAMES = ("python.exe", "pythonw.exe", "python310.dll", "python3.dll",
                  "vcruntime140.dll", "vcruntime140_1.dll", "Lib", "DLLs")
@@ -552,8 +557,17 @@ def task_definition(folder, principal=None, interval="PT1M", count=999):
     """The task that starts the release's own interpreter on its own entry point.
 
     Absolute, quoted, and no interpreter outside the release: the command is
-    `"<release>/runtime/python.exe" -B "<release>/packages/.../tick.py"
-    --config "<release>/config.json"`, with the release as the working folder.
+    `"<release>/runtime/python.exe" -X pycache_prefix="<release>/<NO_BYTECODE>"
+    -B "<release>/packages/.../tick.py" --config "<release>/config.json"`, with
+    the release as the working folder.
+
+    The pycache prefix is STO-1[4]'s half of the start: `-B` stops the
+    interpreter *writing* bytecode, not reading it, and a `__pycache__` entry
+    planted beside a module is read when its header matches the source (magic,
+    mtime, size) — so an agent able to write a governed root could run code in
+    the process that holds the owner's credential. The prefix names a folder
+    under the release that nothing writes (with `-B` nothing is written there),
+    so every import is compiled from the source the manifest hashed.
     """
     folder = Path(_absolute(str(folder), "task_definition", "the release folder"))
     python = folder / RUNTIME_DIR / "python.exe"
@@ -565,11 +579,13 @@ def task_definition(folder, principal=None, interval="PT1M", count=999):
         if not path.is_file():
             raise InstallRefused("task_definition", ifc.ARGUMENT_MISSING,
                                  "%s is not in the release: %s" % (what, path))
-    arguments = '-B "%s" --config "%s"' % (entry, config)
+    prefix = folder / NO_BYTECODE
+    arguments = '-X pycache_prefix="%s" -B "%s" --config "%s"' % (
+        prefix, entry, config)
     return {"schema": "bvh.task/1", "registered": False, "action": "python",
             "command": str(python), "arguments": arguments,
-            "argv": [str(python), "-B", str(entry), "--config", str(config),
-                     "--once"],
+            "argv": [str(python), "-X", "pycache_prefix=%s" % prefix, "-B",
+                     str(entry), "--config", str(config), "--once"],
             "working_directory": str(folder), "principal": principal,
             "environment": {}, "bytecode_off": True,
             "settings": {"restart_on_failure": {"interval": interval,
@@ -583,7 +599,8 @@ def task_definition(folder, principal=None, interval="PT1M", count=999):
                          {"kind": "repetition", "interval": interval,
                           "forever": True}],
             "detail": ("the tick loops; RestartOnFailure and the repetition "
-                       "trigger restart it after it exits, whichever way it left")}
+                       "trigger restart it after it exits, whichever way it "
+                       "left; no bytecode is written or read (STO-1)")}
 
 
 # -- 5. the lock -------------------------------------------------------------

@@ -218,6 +218,19 @@ def _path(config, name, required):
     return value
 
 
+def _prefix_is_empty(prefix):
+    """Is the bytecode cache prefix absent or empty? An unreadable one is no."""
+    path = Path(str(prefix))
+    try:
+        if not path.exists():
+            return True
+        if not path.is_dir():
+            return False
+        return not any(path.iterdir())
+    except OSError:
+        return False
+
+
 class Governor:
     """The governor of one project: its mutex, its adapters, its one tick."""
 
@@ -576,15 +589,35 @@ class Governor:
             host.slots = None
 
     def _environment(self):
+        """STO-1 R22 and [4]: no bytecode is written, and none is read but source.
+
+        `-B` stops the interpreter *writing* bytecode; it does not stop it
+        **reading** a `__pycache__` entry beside a module whose header matches the
+        source (magic, mtime, size) — so a pyc planted in a governed root would
+        run in the process that holds the owner's credential. The shipped start
+        therefore names a pycache prefix nothing has written, and every import is
+        compiled from the source the release manifest hashed. A prefix with
+        writing on is refused (the cache would land outside the lock, R22's own
+        reason), and so is one that holds files: a cache planted *there* would be
+        read the same way.
+        """
         prefix = getattr(sys, "pycache_prefix", None) or \
             os.environ.get("PYTHONPYCACHEPREFIX")
-        if prefix:
+        writing = not (getattr(sys.flags, "dont_write_bytecode", False)
+                       or getattr(sys, "dont_write_bytecode", False))
+        if prefix and writing:
             raise GovRefused(
                 "environment", ifc.POLICY_REFUSED,
-                "a bytecode cache prefix is in force: the release's only "
-                "bytecode would be written outside the lock (STO-1 R22)")
+                "a bytecode cache prefix is in force with bytecode writing on: "
+                "the cache would be written outside the lock (STO-1 R22)")
+        if prefix and not _prefix_is_empty(prefix):
+            raise GovRefused(
+                "environment", ifc.POLICY_REFUSED,
+                "the bytecode cache prefix %s holds files: bytecode planted "
+                "there would be loaded (STO-1 [4])" % (prefix,))
         sys.dont_write_bytecode = True
-        return {"dont_write": True, "pycache_prefix": None}
+        return {"dont_write": True,
+                "pycache_prefix": str(prefix) if prefix else None}
 
     def _release(self, report):
         manifest = release_module.read_manifest(self.manifest)
