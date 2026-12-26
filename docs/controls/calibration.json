@@ -41,7 +41,7 @@
         "artifact_id": "secret-assignment",
         "local": "rejected",
         "platform": "rejected",
-        "source": "recorded: the host's content filter rejects a key assigned to client_secret (invented value)"
+        "source": "recorded: the host's content filter rejects a key assigned to client_secret (an invented, low-entropy value: the assignment shape is what both sides refuse, and no key-shaped text is committed)"
       }
     ]
   }
