@@ -215,6 +215,93 @@ class Recreated(Ordered):
         self.assertTrue(answer.ok, answer)
 
 
+class Secrets(Ordered):
+    """The lane never gets the governor's signing key, nor where it lives."""
+
+    def test_neither_the_order_nor_its_folder_names_the_key(self):
+        governor, row = self.started()
+        text = self.prompts(governor, row["session_id"])[0]
+        gov_root = str(Path(governor.state).parent / "gov")
+        for forbidden in ("assignment.key", gov_root, "--key-file"):
+            self.assertNotIn(forbidden, text, forbidden)
+        folder = Path(governor.state) / "orders" / TICKET
+        for one in sorted(folder.rglob("*")):
+            if not one.is_file():
+                continue
+            body = one.read_text(encoding="utf-8", errors="replace")
+            for forbidden in ("assignment.key", gov_root, "--key-file"):
+                self.assertNotIn(forbidden, body, (str(one), forbidden))
+        # the command the order names is the keyless one, and it reads the ledger
+        self.assertIn("verify-assignment", text)
+        self.assertIn("--ledger", text)
+
+    def test_the_runner_takes_the_keyless_form_and_needs_no_key(self):
+        import subprocess
+        runner = (Path(__file__).resolve().parents[3] / "harnesses"
+                  / "kimi-code" / "runner" / "runner.py")
+        done = subprocess.run([sys.executable, str(runner), "verify-assignment",
+                               "--help"], capture_output=True, text=True,
+                              timeout=120)
+        self.assertIn("--ledger", done.stdout)
+        self.assertIn("--key-file", done.stdout)
+        self.assertNotIn("--key-file", done.stdout.split("required")[0]
+                         if "required" in done.stdout else "")
+
+
+class Spool(Ordered):
+    def test_the_request_example_the_order_renders_is_taken_by_the_tick(self):
+        governor, row = self.started()
+        text = self.prompts(governor, row["session_id"])[0]
+        marker = "````json"
+        self.assertIn(marker, text)
+        body = text.split(marker, 1)[1].split("````", 1)[0].strip()
+        example = json.loads(body)
+        self.assertEqual(example["sid"], row["session_id"])
+        self.assertEqual(example["verb"], "next")
+        import state_service
+        path = Path(governor.spool) / row["session_id"] / (
+            "req-%s.json" % (example["request_id"],))
+        self.assertIn(str(path), text, "the order names the file it asks for")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body + "\n", encoding="utf-8", newline="\n")
+        report = self.tick(governor)
+        answer_path = Path(state_service.answer_path(
+            governor.spool, row["session_id"], example["request_id"]))
+        self.assertTrue(answer_path.is_file(),
+                        "the example was not taken: %s" % (report.spool,))
+        answer = json.loads(answer_path.read_text(encoding="utf-8"))
+        self.assertTrue(answer.get("ok"), answer)
+
+
+class NoPolicy(Ordered):
+    def test_a_wake_with_no_data_policy_is_refused_not_sent(self):
+        governor, row = self.started()
+        governor.host.fake.finish(row["session_id"], "completed")
+        import reasons
+        with governor.store().unit(self.conn):
+            reasons.record(governor.store(), self.conn, LANE, "turn_ended",
+                           "q-nopolicy", "Which setting did you mean?",
+                           at=governor.now(), detail="a turn ended on a question")
+
+        class _NoPolicy:
+            def __init__(self, real):
+                self._real = real
+                self.config = {key: value for key, value in real.config.items()
+                               if key != "data_policy"}
+
+            def __getattr__(self, name):
+                return getattr(self._real, name)
+
+        governor.project_check = _NoPolicy(governor.project_check)
+        report = self.tick(governor)
+        woken = [one for one in report.dispatch.get("refused") or ()
+                 if one.get("lane") == LANE]
+        self.assertTrue(woken, report.dispatch)
+        self.assertEqual(woken[0].get("code"), "order_no_scan", woken[0])
+        self.assertEqual(len(self.prompts(governor, row["session_id"])), 1,
+                         "no wake text left the governor")
+
+
 class Crash(Ordered):
     def test_a_crash_before_the_prompt_sends_the_same_order_under_the_same_id(self):
         """The start's prompt, asked again: the same bytes, the same id.

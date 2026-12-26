@@ -353,11 +353,36 @@ class GovCase(unittest.TestCase):
             body["seats"] = seats_table
         governor = tick.Governor(body)
         self.addCleanup(governor.close)
+        self._prepare_lane_folders(governor)
         self._settings_present(governor._raw_tracker, body.get("project"),
                                governor._raw_code_host)
         if seed:
             self.seed_plans(governor, body)
         return governor
+
+    @staticmethod
+    def _prepare_lane_folders(governor):
+        """The lanes' working folders, as the workspace prepares them (STO-1).
+
+        `gov/lane_order.py` refuses an order whose folder is not there: the
+        workspace makes it before the order is written. A fixture that runs the
+        workspace's read on a machine with no git repository gets the folder the
+        read answers, made here the way a start would find it.
+        """
+        try:
+            import lane_workspace
+        except ImportError:                      # noqa: BLE001 - nothing to make
+            return
+        for document in getattr(governor, "targets", ()) or ():
+            if not isinstance(document, dict):
+                continue
+            try:
+                answer = lane_workspace.folder_of(governor, document.get("lane"))
+            except Exception:                    # noqa: BLE001 - a test's own stub
+                continue
+            path = (answer or {}).get("path") if isinstance(answer, dict) else None
+            if path:
+                Path(path).mkdir(parents=True, exist_ok=True)
 
     def seed_plans(self, governor, config):
         """An owner plan for every target's ticket, and settings the project shows.

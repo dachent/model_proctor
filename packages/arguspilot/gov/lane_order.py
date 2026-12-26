@@ -255,13 +255,18 @@ def _plan(governor, ticket, digest):
 
 
 def _verify_argv(config, governor, ticket, lane, run_id, locator, digest):
-    """The exact shipped command that verifies the assignment (`runner.py`)."""
+    """The exact shipped command that verifies the assignment — **no key**.
+
+    The lane never holds the governor's signing key (whoever reads it could sign
+    his own assignment): this form hands the text and the ledger, and the runner
+    compares both with the `assignment_start` record the governor wrote.
+    """
     import mint
     runner = Path(__file__).resolve().parents[3] / "harnesses" / "kimi-code" \
         / "runner" / "runner.py"
     return [sys.executable, str(runner), "verify-assignment",
             "--text-file", str(mint.text_path(config, ticket)),
-            "--key-file", str(mint.key_path(config)),
+            "--ledger", str(config.get("db") or ""),
             "--ticket", str(ticket), "--lane", str(lane),
             "--run-id", str(run_id), "--plan-locator", str(locator),
             "--plan-digest", str(digest)]
@@ -284,20 +289,17 @@ def check(governor, target, plan=None, run=None):
     title, state = _title(governor, ticket)
     published = _plan(governor, ticket, digest)
     work = work_folder(governor, target)
-    if not str(work["path"]):
-        raise LaneOrderRefused("order_no_folder",
-                               "the workspace answered no folder for the lane")
+    if not str(work["path"]) or not Path(work["path"]).is_dir():
+        raise LaneOrderRefused(
+            "order_no_folder",
+            "the lane's working folder %s is not there; the workspace prepares "
+            "it before the order is written" % (work["path"],))
     base = str(getattr(target, "base_ref", None) or "").strip()
     if not base:
         raise LaneOrderRefused("order_no_base",
                                "the target names no integration branch")
     branch = str(work["branch"] or "").strip() or \
         str(bound.get("branch") or "").strip() or (BRANCH_PREFIX + lane.strip("/"))
-    import mint
-    text_file = mint.text_path(config, ticket)
-    if not text_file.is_file():
-        raise LaneOrderRefused("order_assignment_missing",
-                               "no assignment is written at %s" % (text_file,))
     project = project_of(governor)
     commands = (project.get("verification") or {}).get("trusted_commands") or ()
     tests = [[str(one) for one in command] for command in commands
@@ -311,8 +313,6 @@ def check(governor, target, plan=None, run=None):
         raise LaneOrderRefused("order_no_spool",
                                "the governor names no spool root")
     run_id = str(bound.get("run_id") or "").strip()
-    verify = _verify_argv(config, governor, ticket, lane, run_id or "<run>",
-                          published["locator"], published["digest"])
     done = {}
     try:
         import dispatch
@@ -325,8 +325,10 @@ def check(governor, target, plan=None, run=None):
         "work": {"folder": str(work["path"]), "branch": branch, "base": base,
                  "base_sha": work["base_sha"],
                  "exists": Path(work["path"]).is_dir()},
-        "assignment": {"file": str(text_file), "verify": verify,
-                       "run_id": run_id, "lease_id": str(bound.get("lease_id") or "")},
+        # what a start mints is filled by `text()`, after the mint: `check`
+        # runs before the lease and the bind, when no assignment exists yet
+        "assignment": None,
+        "run": {"run_id": run_id, "lease_id": str(bound.get("lease_id") or "")},
         "tests": tests,
         "spool": {"root": spool,
                   "child_request": str(Path(spool) / str(target.lane))},
@@ -422,11 +424,9 @@ def render(order, file=None):
         "file that does not is not your plan: stop and say so in your last message.",
         "",
         "## Where you work",
-        "- folder: `%s`%s" % (work["folder"],
-                              "" if work.get("exists", True)
-                              else " (the workspace makes it before you work)"),
-        "- branch: `%s` (make it if it is not there; work only on it)"
-        % (work["branch"],),
+        "- folder: `%s`" % (work["folder"],),
+        "- branch: `%s` (already made for you; work only on it, and never push "
+        "to `%s` or main)" % (work["branch"], work["base"]),
         "- your pull request goes to `%s`, never to main" % (work["base"],),
         "",
         "## Your binding, and how to check it",
@@ -451,10 +451,18 @@ def render(order, file=None):
         "",
         "## Your session, a child session, and the spool",
         "- this session is `%s`" % (session["name"],),
-        "- a child session is asked for at `%s`; the governor creates it under "
-        "`%s` (write the request, never start a session yourself)"
-        % (order["spool"]["child_request"], session["child_name"]),
+        "- a request to the governor is ONE JSON file, written whole at",
+        "  `%s`; this is the exact shape (a `next` for your own session), and "
+        "the governor's next tick takes it:" % (order["spool"]["request"],),
+        "",
+        "````json",
+        order["spool"]["example"],
+        "````",
+        "",
         "- the spool root is `%s`" % (order["spool"]["root"],),
+        "- a child session: the governor has no request verb for one yet (the",
+        "  spool takes `init`, `reconcile`, `next` and `cancel`); do not start",
+        "  a session yourself — say what you need in your last message",
         "- the Done ask is %s" % (
             ("`%s` (state %s)" % (order["done"].get("id") or "open",
                                   order["done"].get("state") or "open"))
@@ -496,6 +504,33 @@ def render(order, file=None):
     return "\n".join(lines)
 
 
+def spool_example(governor, target, sid=None, resume_hash=None):
+    """One request, exactly as the spool takes it: the file and its body.
+
+    The shape is `state_service.request_body`'s own: `bvh.state-request/v1`, the
+    session's id, a verb the governor really takes (`next`), the register
+    revision the caller loaded, and the resume hash the session was issued
+    (LED-2). The test writes this very body and the tick answers it.
+    """
+    ticket = target.tracker_ticket
+    request_id = "r-order-1"
+    spool = Path(getattr(governor, "spool", "") or "")
+    try:
+        import grant_register
+        revision = int(grant_register.AuthorityRegister(
+            governor.store()).revision(ticket))
+    except Exception:                            # noqa: BLE001 - no register, 0
+        revision = 0
+    body = {"schema": "bvh.state-request/v1", "request_id": request_id,
+            "sid": str(sid or ""), "verb": "next", "register_revision": revision,
+            "ticket_key": ticket, "payload": {},
+            "requested_at": clock.now(), "resume_hash": resume_hash or None}
+    return {"request": str(spool / str(sid or "")
+                           / ("req-%s.json" % (request_id,))),
+            "example": json.dumps(body, indent=2, sort_keys=True),
+            "body": body}
+
+
 def text(governor, target, plan=None, run=None, sid=None):
     """Write this start's order (and the plan beside it); return it.
 
@@ -507,9 +542,27 @@ def text(governor, target, plan=None, run=None, sid=None):
     config = governor.config
     ticket = target.tracker_ticket
     order = check(governor, target, plan, run)
+    import mint
+    text_file = mint.text_path(config, ticket)
+    if not text_file.is_file():
+        raise LaneOrderRefused("order_assignment_missing",
+                               "no assignment is written at %s" % (text_file,))
+    run_id = str((order.get("run") or {}).get("run_id") or "")
+    order["assignment"] = {
+        "file": str(text_file),
+        "verify": _verify_argv(config, governor, ticket, str(target.lane),
+                               run_id or "<run>", order["plan"]["locator"],
+                               order["plan"]["digest"]),
+        "run_id": run_id,
+        "lease_id": str((order.get("run") or {}).get("lease_id") or "")}
     order["session"]["sid"] = str(sid or "")
+    resume_hash = None
     if sid and resumed(governor, target, sid):
         order["resume"] = pack(governor, target, sid)
+        resume_hash = order["resume"]["sha256"]
+    request = spool_example(governor, target, sid=sid, resume_hash=resume_hash)
+    order["spool"].update({"request": request["request"],
+                           "example": request["example"]})
     order["plan"]["file"] = str(plan_path(config, ticket))
     _write_text(order["plan"]["file"], order["plan"]["text"])
     back = Path(order["plan"]["file"]).read_text(encoding="utf-8")
@@ -564,12 +617,17 @@ def wake_text(governor, target, reason):
                 "read it there before you work." % (order["file"], order["digest"]))
     body = "%s\n\n%s" % (head, tail)
     policy = project_of(governor).get("data_policy")
-    if isinstance(policy, dict) and policy:
-        try:
-            outbound_scan.require_allowed("write", "lane wake %s" % (ticket,),
-                                          body=body, policy=policy)
-        except outbound_scan.OutboundRefused as exc:
-            raise LaneOrderRefused(
-                "order_scan_refused",
-                "the wake is not allowed to leave: %s" % (exc.reason,)) from None
+    if not isinstance(policy, dict) or not policy:
+        # no policy is no scan, and no scan is no wake: a text that may not
+        # leave the governor is not sent to a lane either
+        raise LaneOrderRefused("order_no_scan",
+                               "the project names no data_policy, so the wake "
+                               "cannot be scanned")
+    try:
+        outbound_scan.require_allowed("write", "lane wake %s" % (ticket,),
+                                      body=body, policy=policy)
+    except outbound_scan.OutboundRefused as exc:
+        raise LaneOrderRefused(
+            "order_scan_refused",
+            "the wake is not allowed to leave: %s" % (exc.reason,)) from None
     return body
