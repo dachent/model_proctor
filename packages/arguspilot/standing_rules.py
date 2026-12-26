@@ -104,21 +104,50 @@ class RuleRefused(RuntimeError):
         super().__init__("%s refused (%s): %s" % (call, code, detail or ""))
 
 
-def load_rules(root=None, policy=None):
-    """The register's rules and the language policy; refused, never empty."""
-    rules = []
-    if root is not None:
-        try:
-            loaded = rule_register.load(root)
-        except Exception as exc:                    # noqa: BLE001
-            code = getattr(exc, "code", None) or "rules_unreadable"
-            raise RuleRefused("load", code, str(exc)) from None
-        if isinstance(loaded, tuple):
-            rules = loaded[1]
-        elif isinstance(loaded, dict):
-            rules = loaded.get("rules")
+def rule_conflicts(rules):
+    """Two active rules that pin one key to two values (CTL-7)."""
+    problems = []
+    seen = {}
+    for rule in rules or ():
+        if not isinstance(rule, dict):
+            continue
+        key = rule.get("config_key")
+        if not key:
+            continue
+        value = rule.get("required_value")
+        if key in seen and seen[key] != value:
+            problems.append({"id": rule.get("id"), "code": "rule_conflict",
+                             "detail": "%r is pinned to two values" % (key,)})
         else:
-            rules = loaded
+            seen[key] = value
+    return problems
+
+
+def load_rules(root=None, policy=None):
+    """The register's rules and the language policy; refused, never empty.
+
+    `root` defaults to the repository this module ships in — the register the
+    root file indexes (CTL-7), never a second one. The project's languages are
+    the register document's own `policy` (its `languages` list), and two active
+    rules that pin one key to two values are `rules_conflict`.
+    """
+    root = str(_REPO) if root is None else root
+    rules = []
+    document = {}
+    try:
+        loaded = rule_register.load(root)
+    except Exception as exc:                        # noqa: BLE001
+        code = getattr(exc, "code", None) or "rules_unreadable"
+        raise RuleRefused("load", code, str(exc)) from None
+    if isinstance(loaded, tuple):
+        document, rules = loaded
+    elif isinstance(loaded, dict):
+        document = loaded
+        rules = loaded.get("rules")
+    else:
+        rules = loaded
+    if policy is None and isinstance(document, dict):
+        policy = document.get("policy")
     if policy is None:
         policy = {"languages": list(DEFAULT_LANGUAGES),
                   "source": "CTL-7 default"}
@@ -129,12 +158,35 @@ def load_rules(root=None, policy=None):
             or not all(isinstance(one, str) and one for one in languages)):
         raise RuleRefused("load", "rules_shape",
                           "policy.languages is a non-empty list of codes")
+    problems = rule_conflicts(rules)
+    if problems:
+        raise RuleRefused("load", "rules_conflict",
+                          "%d conflicting rule(s)" % len(problems))
     return {"rules": list(rules or []), "policy": dict(policy),
             "languages": list(languages)}
 
 
-def render(rules, *, languages=None, policy=None):
-    """The standing rules in force, one numbered line each."""
+def render(loaded=None, *, root=None, languages=None, policy=None):
+    """The standing rules in force, one numbered line each — the start's canary.
+
+    `loaded` is what `load_rules` (or a tick's `read`) answered: the dict with
+    `rules`, `languages` and `policy`, or a bare rules list. With nothing passed
+    it reads the register under `root` (the shipped repository by default). A
+    refused read is raised, never rendered as an empty block.
+    """
+    if loaded is None:
+        loaded = load_rules(root)
+    if isinstance(loaded, dict):
+        if loaded.get("state") not in (None, "ok"):
+            raise RuleRefused("render", loaded.get("code") or "rules_conflict",
+                              loaded.get("detail"))
+        if languages is None:
+            languages = loaded.get("languages")
+        if policy is None:
+            policy = loaded.get("policy")
+        rules = loaded.get("rules")
+    else:
+        rules = loaded
     languages = list(languages or DEFAULT_LANGUAGES)
     if not isinstance(rules, list):
         raise RuleRefused("render", "rules_shape", "rules is a list")
@@ -228,6 +280,69 @@ def render_turn(text, *, languages=None, counter=None, turn_id=""):
             "%s; counted as a model fault (%s)\n"
             % (HALT, verdict["language"], ", ".join(verdict["allowed"]),
                verdict["fault"]))
+
+
+def read(governor, report=None, at=None, root=None):
+    """Read the project's register once for this tick (GOV-5, CTL-7).
+
+    A register that cannot be read, or whose active rules conflict, is a named
+    refusal of every start and one page — never a silent English default. The
+    answer is kept on `governor.standing`, where the dispatch's gate, the turn
+    check and the start's order text read it.
+    """
+    config = getattr(governor, "config", None) or {}
+    root = root or config.get("register") or str(_REPO)
+    try:
+        loaded = load_rules(root)
+    except RuleRefused as exc:
+        body = {"state": "refused", "code": exc.code, "detail": exc.detail,
+                "languages": list(DEFAULT_LANGUAGES), "rules": [],
+                "policy": None, "canary": None, "register": str(root)}
+        _page_refusal(governor, report, exc, at)
+    else:
+        body = {"state": "ok", "code": None, "detail": None,
+                "languages": list(loaded["languages"]),
+                "rules": list(loaded["rules"]),
+                "policy": dict(loaded["policy"]),
+                "canary": render(loaded), "register": str(root)}
+    governor.standing = body
+    return body
+
+
+def languages_of(governor):
+    """The languages a turn is checked against: the register's, or English."""
+    body = getattr(governor, "standing", None)
+    if isinstance(body, dict) and body.get("state") == "ok":
+        values = body.get("languages")
+        if isinstance(values, (list, tuple)) and values:
+            return list(values)
+    return list(DEFAULT_LANGUAGES)
+
+
+def refuse(governor, target):
+    """A start's refusal when the register is bad or conflicting, else None."""
+    body = getattr(governor, "standing", None)
+    if not isinstance(body, dict) or body.get("state") in (None, "ok"):
+        return None
+    return {"target": getattr(target, "key", None), "state": "refused",
+            "lane": getattr(target, "lane", None),
+            "code": body.get("code") or "rules_conflict",
+            "detail": ("the project's rule register is %s, so nothing starts: %s"
+                       % (body.get("code"),
+                          (body.get("detail") or "")[:300]))}
+
+
+def _page_refusal(governor, report, exc, at):
+    """One page per refusal condition; the ledger's key is what dedupes it."""
+    if report is None:
+        return None
+    import dispatch
+    return dispatch.page_condition(
+        governor, report, "standing_rules_refused",
+        [("code", exc.code), ("detail", (exc.detail or "")[:160])],
+        "The project's standing-rules register cannot be read (%s): %s. No "
+        "lane starts under a register nobody can read (CTL-7)."
+        % (exc.code, exc.detail or ""), at)
 
 
 def main(argv=None):
