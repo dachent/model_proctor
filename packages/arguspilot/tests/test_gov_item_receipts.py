@@ -11,8 +11,11 @@ tracker: the rows are the governor's, and an item's proof is the ticket's own
 Run: python -m unittest discover -s packages/arguspilot/tests -p "test_gov_item_receipts.py" -v
 """
 import json
+import shutil
 import sqlite3
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -23,11 +26,11 @@ if str(_HERE.parent / "bar") not in sys.path:
     sys.path.insert(0, str(_HERE.parent / "bar"))
 
 import gov_kit  # noqa: E402
-from gov_kit import GovCase  # noqa: E402
 
 import adapters  # noqa: E402
 import at_receipts as at_module  # noqa: E402
 import closure_record  # noqa: E402
+import closure_store  # noqa: E402
 import durable_tracker  # noqa: E402
 import hosts  # noqa: E402
 import item_receipts as module  # noqa: E402
@@ -84,7 +87,7 @@ def body(proof=None, items=(ITEM_ONE, ITEM_TWO)):
     return "\n".join(lines) + "\n"
 
 
-def platform(merged=("step/" + LANE,), opened=()):
+def platform(merged=("step/" + LANE,), opened=(), head=HEAD):
     """A green landed head, and the tickets' pull requests on it."""
     one = platform_double.platform()
     one.blobs["blob-manifest"] = (
@@ -102,25 +105,27 @@ def platform(merged=("step/" + LANE,), opened=()):
          ".github/workflows/suites.yml": "blob-workflow",
          at_module.AT_REGISTRY: "blob-at-registry",
          "core/tests/test_at_a.py": "blob-test"})
-    one.commits[HEAD]["tree"] = TREE
+    one.commits.setdefault(head, {"tree": TREE, "message": "the landed head",
+                                  "parents": []})
+    one.commits[head]["tree"] = TREE
     one.runs.pop(platform_double.RUN_TWO, None)
     one.runs[platform_double.RUN_ONE].update(
-        {"conclusion": "success",
+        {"sha": head, "conclusion": "success",
          "jobs": [{"name": "suites", "conclusion": "success"}]})
     numbers = {}
     for branch in opened:
-        one.branches.setdefault(branch, HEAD)
+        one.branches.setdefault(branch, head)
         numbers[branch] = one.add_pr(branch, BASE, "a change", "")
     for branch in merged:
-        one.branches.setdefault(branch, HEAD)
+        one.branches.setdefault(branch, head)
         number = one.add_pr(branch, BASE, "the lane's change", "")
         one.merge_now(number)
         numbers[branch] = number
-    one.branches[BASE] = HEAD if merged else platform_double.BASE_SHA
+    one.branches[BASE] = head if merged else platform_double.BASE_SHA
     return one, numbers
 
 
-class Base(GovCase):
+class Base(gov_kit.GovCase):
     """One root, one platform, one landed ticket per test, and the shipped tick."""
 
     def setUp(self):
@@ -140,15 +145,16 @@ class Base(GovCase):
                           for key, text in self.bodies.items()})
 
     def ticket(self, key=TICKET, text=None, branch="step/" + LANE, number=1,
-               lane=LANE, tickets=None):
-        self.ledger.create_ticket(self.conn, key, "the ticket", at=NOW)
+               lane=LANE, tickets=None, start=NOW):
+        self.ledger.create_ticket(self.conn, key, "the ticket", at=start)
         self.conn.execute("UPDATE tickets SET branch=?, pr_number=? WHERE key=?",
                           (branch, number, key))
         self.conn.commit()
         self.bodies[key] = text if text is not None else body(PROOF)
         self.flush()
 
-    def governor(self, platform_state, pairs=((TICKET, LANE),)):
+    def governor(self, platform_state, pairs=((TICKET, LANE),),
+                 dialect="github", checkout=None):
         documents = [dict(gov_kit.TARGET, key="t-" + lane, lane=lane, repo=REPO,
                           tracker_ticket=ticket, base_ref=BASE,
                           selection={"keys": [ticket]})
@@ -156,11 +162,16 @@ class Base(GovCase):
         governor_body = self.roots.config(targets=documents, roster=[], cap=None,
                                           project=None,
                                           policy=gov_kit.TARGET["data_policy"])
+        if checkout is not None:
+            governor_body["repo_checkout"] = str(checkout)
+        raw = (hosts.GitHubHost(platform_double.github(platform_state), REPO,
+                                principal=platform_double.APP)
+               if dialect == "github"
+               else hosts.BitbucketHost(platform_double.bitbucket(platform_state),
+                                        REPO, principal="gov-bot"))
         family = adapters.Adapters(
             "item-receipts-test",
-            durable_tracker.JsonTracker(str(self.tracker_path)),
-            hosts.GitHubHost(platform_double.github(platform_state), REPO,
-                             principal=platform_double.APP), None)
+            durable_tracker.JsonTracker(str(self.tracker_path)), raw, None)
         governor = tick_module.Governor(governor_body, adapters=family)
         self.addCleanup(governor.close)
         return governor
@@ -483,6 +494,195 @@ class Replace(Base):
                          [TREE, TREE])
         self.assertEqual([row["input_hash"] for row in self.items()],
                          [HEAD, HEAD])
+
+
+class Read7(Base):
+    """The adversarial read's two reproductions, as tests, on both hosts."""
+
+    def test_f2_a_swapped_proof_cannot_close(self):
+        """READ7-A 1: tick 2 names proof_changed; `_bind` must refuse, not close."""
+        one, numbers = platform()
+        self.ticket(number=numbers["step/" + LANE])
+        governor = self.governor(one)
+        governor.run_tick()
+        self.assertEqual(len(self.items()), 2)
+        # the ticket's Proof for item 2 is edited to another valid node
+        self.bodies[TICKET] = body(["1: " + NODE_ONE, "2: " + NODE_ONE])
+        self.flush()
+        second = governor.run_tick()
+        self.assertIn("proof_changed",
+                      [one["code"] for one in second.item_receipts["named"]],
+                      second.item_receipts)
+        record = closure_record.ClosureRecord(
+            self.ledger, governor.adapters.tracker, governor.register())
+        answer, _why = module.items_for(governor, TICKET)
+        items = [one["text"] for one in answer["items"]]
+        with self.assertRaises(closure_record.RecordRefused) as caught:
+            record._bind(TICKET, items, TREE, "RULE", None)
+        self.assertEqual(caught.exception.code, "proof_changed")
+        self.assertIn("set the ticket's Proof back", caught.exception.detail)
+        self.assertIn("land the branch again", caught.exception.detail)
+
+    def test_is_current_says_the_same_for_a_record_whose_proof_moved(self):
+        # a real tick's receipt, and a stand-in record that binds it: is_current
+        # asks the store the same question `_bind` asks
+        one, numbers = platform()
+        self.ticket(number=numbers["step/" + LANE])
+        governor = self.governor(one)
+        governor.run_tick()
+        second = closure_record.canonical_text(ITEM_TWO)
+        row = [one for one in self.items()
+               if one["acceptance_item"] == second][0]
+
+        class Item:
+            def __init__(self, item, text, receipt_id, observed):
+                self.item = item
+                self.text_hash = closure_store.item_text_hash(text)
+                self.receipt_id, self.observed = receipt_id, observed
+
+        class Record:
+            verdict_id = ""
+            waiver_ids = ("W-1",)
+            items = []
+
+        text = body(PROOF)
+        record = Record()
+        record.acceptance_text_hash = closure_store.item_text_hash(
+            closure_record.acceptance_text(text))
+        record.items = [Item("A2", second, row["id"], row["artifact_hash"])]
+        conn = self.conn
+        ok, why = closure_record.is_current(record, text, None, conn=conn)
+        self.assertTrue(ok, why)
+        # the Proof moves: the same record is not current, and says the way out
+        moved = body(["1: " + NODE_ONE, "2: " + NODE_ONE])
+        record.acceptance_text_hash = closure_store.item_text_hash(
+            closure_record.acceptance_text(moved))
+        ok, why = closure_record.is_current(record, moved, None, conn=conn)
+        self.assertFalse(ok)
+        self.assertIn("land the branch again", why)
+
+    def git_commit(self):
+        """A real commit in a real checkout: Bitbucket states no tree, git proves it."""
+        checkout = Path(tempfile.mkdtemp(prefix="t7a-checkout-"))
+        self.addCleanup(shutil.rmtree, checkout, True)
+        run = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        subprocess.run(run + ["init", "-q", str(checkout)], check=True,
+                       capture_output=True, timeout=120)
+        (checkout / "one.txt").write_text("one", encoding="utf-8")
+        subprocess.run(["git", "add", "one.txt"], cwd=str(checkout),
+                       check=True, capture_output=True, timeout=120)
+        subprocess.run(run + ["commit", "-qm", "the landed commit"],
+                       cwd=str(checkout), check=True, capture_output=True,
+                       timeout=120)
+        sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(checkout),
+                             check=True, capture_output=True, text=True,
+                             timeout=120).stdout.strip()
+        return checkout, sha
+
+    def _f10(self, dialect):
+        self.ticket(number=None)
+        checkout, head = (self.git_commit() if dialect == "bitbucket"
+                          else (None, HEAD))
+        one, _ = platform(merged=("step/" + LANE,), head=head)
+        governor = self.governor(one, dialect=dialect, checkout=checkout)
+        report = governor.run_tick()
+        self.assertEqual(report.refused, {}, report.refused)
+        self.assertEqual(len(report.item_receipts["issued"]), 2,
+                         report.item_receipts)
+        recorded = self.conn.execute(
+            "SELECT pr_number FROM tickets WHERE key=?", (TICKET,)).fetchone()
+        self.assertIsNotNone(recorded["pr_number"], dialect)
+        self.assertTrue(self.items(), dialect)
+        for row in self.items():
+            self.assertEqual(len(row["input_hash"]), 40, (dialect, row))
+            self.assertEqual(row["input_hash"], head)
+
+    def test_f10_github_a_pr_merged_before_a_tick_is_still_landed(self):
+        """READ7-A 2: merged before any tick saw it open — found, recorded, receipted."""
+        self._f10("github")
+
+    def test_f10_bitbucket_a_pr_merged_before_a_tick_is_still_landed(self):
+        """The same on Bitbucket: its own MERGED word and its short merge hash."""
+        self._f10("bitbucket")
+
+    def test_the_full_commit_is_stored_from_a_short_one(self):
+        """READ7-A 4: Bitbucket states twelve characters; the row names forty."""
+        checkout, head = self.git_commit()
+        one, numbers = platform(head=head)
+        self.ticket(number=numbers["step/" + LANE])
+        governor = self.governor(one, dialect="bitbucket", checkout=checkout)
+        report = governor.run_tick()
+        self.assertEqual(len(report.item_receipts["issued"]), 2,
+                         report.item_receipts)
+        for row in self.items():
+            self.assertEqual(len(row["input_hash"]), 40, row)
+            self.assertEqual(row["input_hash"], head)
+            self.assertEqual(row["provider_id"].split("@")[0],
+                             platform_double.RUN_ONE)
+        landed = module.landed(governor, TICKET)[0]
+        self.assertEqual((len(landed["merge"]), landed["merge"]), (40, head))
+        # one commit, one tree: the short and the full spelling prove one tree
+        self.assertEqual(landed["tree"], self.items()[0]["tree_hash"])
+
+    def test_a_declined_pr_on_bitbucket_is_closed_without_merge(self):
+        one, _ = platform(merged=(), opened=())
+        one.branches["step/" + LANE] = HEAD
+        first = one.add_pr("step/" + LANE, BASE, "the first attempt", "")
+        one.prs[first]["state"] = "closed"        # Bitbucket answers DECLINED
+        second = one.add_pr("step/" + LANE, BASE, "the second attempt", "")
+        self.ticket(number=first)
+        governor = self.governor(one, dialect="bitbucket")
+        report = governor.run_tick()
+        self.assertIn("pr_not_merged",
+                      [one["code"] for one in report.item_receipts["named"]],
+                      report.item_receipts)
+        recorded = self.conn.execute(
+            "SELECT pr_number FROM tickets WHERE key=?", (TICKET,)).fetchone()
+        self.assertEqual(recorded["pr_number"], second)
+        self.assertEqual(self.items(), [])
+
+    def test_a_branch_name_used_again_by_an_older_ticket_is_not_counted(self):
+        one, _ = platform(merged=(), opened=())
+        one.branches["step/" + LANE] = HEAD
+        old = one.add_pr("step/" + LANE, BASE, "an older ticket's change", "")
+        one.merge_now(old, merged_at="2026-12-01T00:00:00Z")
+        # the ticket starts after the older merge; a second PR merges now
+        one.branches["step/" + LANE] = "e" * 40
+        one.commits["e" * 40] = {"tree": TREE, "message": "this ticket's change",
+                                 "parents": [HEAD]}
+        one.runs["run-e"] = {"sha": "e" * 40, "status": "completed",
+                             "conclusion": "success",
+                             "started_at": "2026-12-28T00:00:00Z",
+                             "jobs": [{"name": "suites", "conclusion": "success"}]}
+        fresh = one.add_pr("step/" + LANE, BASE, "this ticket's change", "")
+        one.merge_now(fresh, merged_at="2026-12-28T00:00:00Z")
+        self.ticket(number=None)
+        governor = self.governor(one)
+        report = governor.run_tick()
+        self.assertEqual(len(report.item_receipts["issued"]), 2,
+                         report.item_receipts)
+        recorded = self.conn.execute(
+            "SELECT pr_number FROM tickets WHERE key=?", (TICKET,)).fetchone()
+        self.assertEqual(recorded["pr_number"], fresh)
+
+    def test_two_merged_prs_after_the_start_are_ambiguous(self):
+        one, _ = platform(merged=(), opened=())
+        one.branches["step/" + LANE] = HEAD
+        first = one.add_pr("step/" + LANE, BASE, "one", "")
+        one.merge_now(first, merged_at="2026-12-27T00:00:00Z")
+        one.branches["step/" + LANE] = "e" * 40
+        one.commits["e" * 40] = {"tree": TREE, "message": "two", "parents": [HEAD]}
+        second = one.add_pr("step/" + LANE, BASE, "two", "")
+        one.merge_now(second, merged_at="2026-12-28T00:00:00Z")
+        self.ticket(number=None)
+        report = self.governor(one).run_tick()
+        self.assertIn("pr_ambiguous",
+                      [one["code"] for one in report.item_receipts["named"]],
+                      report.item_receipts)
+        recorded = self.conn.execute(
+            "SELECT pr_number FROM tickets WHERE key=?", (TICKET,)).fetchone()
+        self.assertIsNone(recorded["pr_number"])
+        self.assertEqual(self.items(), [])
 
 
 if __name__ == "__main__":

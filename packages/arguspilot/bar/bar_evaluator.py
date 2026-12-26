@@ -29,6 +29,7 @@ for _path in (_CORE, _PKG):
 import decisions  # noqa: E402
 import tier as tier_module  # noqa: E402
 import interfaces as ifc  # noqa: E402
+import pr_words  # noqa: E402
 import inventory as inventory_module  # noqa: E402
 import refusal  # noqa: E402
 
@@ -219,7 +220,7 @@ def evaluate(read, cfg=None):
     for one in read.reasons:
         log.add(one.code, one.subject, one.detail)
 
-    if str(pr.state).lower() not in ("open", "opened"):
+    if not pr_words.is_open(pr.state):
         log.add("pr_not_open", "PR %s" % pr.number, "the PR is %r" % (pr.state,))
     checks.append("open")
 

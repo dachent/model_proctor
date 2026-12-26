@@ -41,9 +41,25 @@ Two things, and both are read:
 
 The ticket is analysed only when the host says its branch landed: `tickets.branch`
 and `tickets.pr_number` are the ticket's own record, the PR is read back from the
-host (`pr_state`), its state is `merged` and its head is that branch. When the
-ticket's PR number is not recorded, the base containing the branch head
-(`compare`) is the host's own answer that it landed.
+host (`pr_state`), and **a merged PR's state is read through `bar/pr_words`** —
+GitHub says `merged`, Bitbucket `MERGED`, and a word neither host uses is
+neither. When the ticket records no number, the stage asks the host for the
+**open** PRs of the branch first (`list_prs`, which answers open ones only) and
+records the number it finds; when none is open it asks for the **merged** PRs of
+exactly this branch and base (`list_merged_prs`: GitHub
+`state=closed&head=<owner>:<branch>&base=…`, Bitbucket a `q` on the source
+branch, the destination branch and `state="MERGED"`), so a PR opened and merged
+between two ticks — or while the governor was down — is still found. Exactly one
+that merged is the ticket's and is recorded; none is `not_landed`; more than one
+is `pr_ambiguous`, named. A branch name used again by an older ticket does not
+count: a merge older than the ticket's start, or one that does not contain the
+ticket's own recorded head, is left out.
+
+A merged PR's `merge_commit` may be stated **short** (Bitbucket: twelve
+characters). The full commit is proved before anything is stored — the host
+(`commit_of`) or the governor's checkout (`git rev-parse`) — so one commit never
+becomes two, and the receipt's `input_hash`, the tree, the run's lookup and the
+containment read all use the full one.
 
 The receipt
 ===========
@@ -69,7 +85,8 @@ import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
-for _path in (os.path.join(_REPO, "core"), _HERE):
+for _path in (os.path.join(_REPO, "core"), _HERE,
+              os.path.join(os.path.dirname(_HERE), "bar")):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
@@ -77,6 +94,7 @@ import at_receipts  # noqa: E402
 import closure_record  # noqa: E402
 import clock  # noqa: E402
 import interfaces as ifc  # noqa: E402
+import pr_words  # noqa: E402
 import receipts as receipts_module  # noqa: E402
 import receipt_store  # noqa: E402
 
@@ -99,6 +117,7 @@ REASONS = {
     "not_in_base": "the merge is not in the base branch's present head",
     "head_unreadable": "the base branch's head could not be read",
     "landed_unknown": "no landed tree is recorded for the ticket's base",
+    "commit_unreadable": "a shortened commit cannot be proved as the full one",
     "tree_unread": "a tree could not be proved for the commit",
     "run_missing": "no green run of the merge commit or its head",
     "acceptance_unreadable": "the ticket's acceptance text could not be read",
@@ -405,7 +424,7 @@ def proof_hash(nodes):
 
 def _ticket_row(conn, ticket):
     try:
-        return conn.execute("SELECT key, branch, pr_number FROM tickets "
+        return conn.execute("SELECT key, branch, pr_number, opened_at FROM tickets "
                             "WHERE key=?", (ticket,)).fetchone()
     except Exception:                              # noqa: BLE001 - named
         return None
@@ -447,6 +466,81 @@ def _view(host, number):
                              % (exc.code, exc.detail or ""))
 
 
+def _full_commit(host, governor, rev):
+    """`(sha, why)`: the **full** commit a (possibly shortened) revision names.
+
+    Bitbucket states `merge_commit.hash` in twelve characters, GitHub in forty.
+    A short spelling must never become a second commit: the host is asked first
+    (`commit_of`), the governor's own checkout second (`git rev-parse`), and a
+    revision neither proves is refused rather than stored.
+    """
+    rev = str(rev or "").strip()
+    if re.fullmatch(r"[0-9a-f]{40}", rev):
+        return rev, None
+    handler = getattr(host, "commit_of", None)
+    if callable(handler):
+        try:
+            full = handler(rev)
+        except Exception:                          # noqa: BLE001 - the checkout may
+            full = ""
+        if isinstance(full, str) and re.fullmatch(r"[0-9a-f]{40}", full):
+            return full, None
+    checkout = receipts_module.checkout_of(governor)
+    if checkout:
+        out, _why = receipts_module._git(checkout, "rev-parse", "--verify",
+                                         str(rev) + "^{commit}")
+        full = str(out or "").strip()
+        if re.fullmatch(r"[0-9a-f]{40}", full):
+            return full, None
+    return None, _reason("commit_unreadable", rev,
+                         "neither the host nor the checkout states a full commit")
+
+
+def _merged_prs(governor, host, target, branch, recorded_head=None, start=None):
+    """`(rows, why)`: merged PRs of this branch into this base, narrowed to this ticket.
+
+    A branch name used again by an older ticket must not count: a merge older
+    than the ticket's start, or one that does not contain the ticket's own
+    recorded head, is left out. The host answers the list (both adapters page it
+    fully) and every row is read back, so its merge commit is the host's.
+    """
+    reader = getattr(host, "list_merged_prs", None)
+    if not callable(reader):
+        return None, _reason("pr_unreadable", str(branch),
+                             "the host cannot list merged pull requests")
+    try:
+        found = list(reader(str(target.base_ref), str(branch)) or ())
+    except ifc.InterfaceRefused as exc:
+        return None, _reason("pr_unreadable", str(branch), "%s: %s"
+                             % (exc.code, exc.detail or ""))
+    kept, dropped = [], 0
+    for one in found:
+        view = getattr(one, "view", None)
+        if view is None or str(getattr(view, "head_ref", "")) != str(branch) \
+                or str(getattr(view, "base_ref", "")) != str(target.base_ref):
+            dropped += 1
+            continue
+        merged_at = str(getattr(one, "merged_at", "") or "")
+        if start and merged_at and merged_at < str(start):
+            dropped += 1
+            continue
+        merge = str(getattr(view, "merge_sha", "") or "")
+        if recorded_head and merge:
+            full, why = _full_commit(host, governor, merge)
+            if why is not None:
+                return None, why
+            try:
+                compared = host.compare(full, str(recorded_head))
+            except ifc.InterfaceRefused as exc:
+                return None, _reason("pr_unreadable", str(one.number),
+                                     "%s: %s" % (exc.code, exc.detail or ""))
+            if getattr(compared, "ahead", None) != 0:
+                dropped += 1
+                continue
+        kept.append(one)
+    return (kept, dropped), None
+
+
 def _record(governor, ticket, number, at=None, replaced=False):
     """Write the number through the ledger's one writer; `(ok, why)`."""
     try:
@@ -458,6 +552,31 @@ def _record(governor, ticket, number, at=None, replaced=False):
                               "the ticket's record refused the number: %s"
                               % (exc.code,))
     return True, None
+
+
+def _take_merged(governor, host, target, branch, ticket, *, recorded_head=None,
+                 start=None, replaced=False, at=None):
+    """`(number, why)`: the one merged PR of this branch that is this ticket's."""
+    answer, why = _merged_prs(governor, host, target, branch,
+                              recorded_head=recorded_head, start=start)
+    if why is not None:
+        return None, why
+    kept, dropped = answer
+    if not kept:
+        return None, _reason(
+            "not_landed", str(branch),
+            "no open PR carries it and no merged PR from it into the base is "
+            "this ticket's%s" % (" (%d left out: older than the ticket or not "
+                                 "containing its recorded head)" % dropped
+                                 if dropped else ""))
+    if len(kept) > 1:
+        return None, _reason("pr_ambiguous", str(branch),
+                             "%d merged PRs from it are candidates" % len(kept))
+    number = int(kept[0].number)
+    ok, why = _record(governor, ticket, number, at=at, replaced=replaced)
+    if not ok:
+        return None, why
+    return number, None
 
 
 def landed(governor, ticket, at=None):
@@ -476,18 +595,24 @@ def landed(governor, ticket, at=None):
     if why is not None:
         return None, why
     number = row["pr_number"]
+    start = str(row["opened_at"] or "")
+    view = None
     if number is None:
         other, why = _open_pr(host, target, branch)
         if why is not None:
             return None, why
-        if other is None:
-            return None, _reason("not_landed", branch,
-                                 "no open PR carries it and the ticket records "
-                                 "none")
-        number = int(other.number)
-        ok, why = _record(governor, ticket, number, at=at, replaced=False)
-        if not ok:
-            return None, why
+        if other is not None:
+            number = int(other.number)
+            ok, why = _record(governor, ticket, number, at=at, replaced=False)
+            if not ok:
+                return None, why
+        else:
+            # nothing open: ask the host for the merged PRs of this branch and
+            # base (a PR merged between two ticks, or while the governor was down)
+            number, why = _take_merged(governor, host, target, branch, ticket,
+                                       start=start, at=at, replaced=False)
+            if why is not None:
+                return None, why
         view, why = _view(host, number)
     else:
         view, why = _view(host, number)
@@ -496,34 +621,43 @@ def landed(governor, ticket, at=None):
         if str(getattr(view, "head_ref", "")) != branch:
             return None, _reason("not_landed", str(ticket),
                                  "PR %s is not the branch %s" % (number, branch))
-        if str(getattr(view, "state", "") or "").lower() == "closed":
-            # the recorded PR is closed and not merged: exactly one other open PR
-            # from the same branch replaces it, with the host's own proof
+        if pr_words.closed_without_merge(view.state):
+            # closed and never merged (GitHub closed, Bitbucket DECLINED or
+            # SUPERSEDED): the one other PR from the branch replaces it, open
+            # first, then the one merged PR that contains this PR's head
             other, why = _open_pr(host, target, branch)
             if why is not None:
                 return None, why
-            if other is None:
-                return None, _reason(
-                    "not_landed", branch,
-                    "the recorded PR is closed and not merged, and no other "
-                    "open PR carries the branch")
-            number = int(other.number)
-            ok, why = _record(governor, ticket, number, at=at, replaced=True)
-            if not ok:
-                return None, why
+            if other is not None:
+                number = int(other.number)
+                ok, why = _record(governor, ticket, number, at=at, replaced=True)
+                if not ok:
+                    return None, why
+            else:
+                number, why = _take_merged(
+                    governor, host, target, branch, ticket,
+                    recorded_head=str(getattr(view, "head_sha", "") or ""),
+                    start=start, at=at, replaced=True)
+                if why is not None:
+                    return None, why
             view, why = _view(host, number)
     if why is not None:
         return None, why
     if str(getattr(view, "head_ref", "")) != branch:
         return None, _reason("not_landed", str(ticket),
                              "PR %s is not the branch %s" % (number, branch))
-    if str(getattr(view, "state", "") or "").lower() != "merged":
+    if not pr_words.is_merged(view.state):
         return None, _reason("pr_not_merged", str(number),
-                             "the PR is %r" % (getattr(view, "state", ""),))
+                             pr_words.describe(view.state))
     merge = str(getattr(view, "merge_sha", "") or "")
     if not merge:
         return None, _reason("pr_not_merged", str(number),
                              "the PR states no merge commit")
+    # one spelling of one commit: Bitbucket states it in twelve characters, and
+    # the host or the checkout must name the full one before anything is stored
+    merge, why = _full_commit(host, governor, merge)
+    if why is not None:
+        return None, why
     # the merge is in the base branch's present head: a base moved back is not
     # landed, and neither is a merge the base no longer contains
     try:
@@ -615,6 +749,34 @@ def passed_receipt(conn, ticket, text, tree):
         if closure_record.canonical_text(row["acceptance_item"]) == key:
             return dict(row)
     return None
+
+
+#: The one question every reader of "a passed receipt for this item" asks.
+PROOF_CHANGED = "proof_changed"
+#: The way out, so a ticket does not wait in silence on a Proof that moved.
+PROOF_CHANGED_TEXT = (
+    "the receipt of item %r was made for another Proof: set the ticket's Proof "
+    "back to the nodes that receipt carries, or land the branch again so a "
+    "receipt can be issued for the present Proof. The store holds one passed "
+    "receipt per ticket, item and tree, so the same tree cannot be receipted "
+    "twice")
+
+
+def receipt_state(conn, ticket, text, tree, nodes):
+    """`(row, problem)`: the item's passed row at this tree, and whether it still fits.
+
+    `problem` is None when the row's `artifact_hash` is the present Proof's hash
+    (`proof_hash(nodes)`), and `PROOF_CHANGED` when the Proof moved after the
+    receipt. **Every** reader of "a passed receipt for this item" asks here —
+    `closure_record._bind`, `closure_record.is_current`, `items_for`, `issue` —
+    so a swapped Proof cannot close on the old row anywhere.
+    """
+    row = passed_receipt(conn, ticket, text, tree)
+    if row is None:
+        return None, None
+    if row["artifact_hash"] != proof_hash(nodes):
+        return row, PROOF_CHANGED
+    return row, None
 
 
 def _body(governor, ticket):
@@ -797,14 +959,14 @@ def issue(governor, ticket, at=None, after_item=None, rule=None,
             body_out["named"].append(_reason(
                 problem, "%s %s" % (one["item"], answer["ticket"]), detail))
             continue
-        have = passed_receipt(conn, answer["ticket"], one["text"],
-                              answer["tree"])
+        have, changed = receipt_state(conn, answer["ticket"], one["text"],
+                                      answer["tree"], nodes)
         if have is not None:
-            if have["artifact_hash"] != proof_hash(nodes):
-                entry["problem"] = "proof_changed"
-                entry["detail"] = "the receipt names another Proof"
+            if changed is not None:
+                entry["problem"] = changed
+                entry["detail"] = PROOF_CHANGED_TEXT % (one["text"],)
                 body_out["named"].append(_reason(
-                    "proof_changed", "%s %s" % (one["item"], answer["ticket"]),
+                    changed, "%s %s" % (one["item"], answer["ticket"]),
                     entry["detail"]))
                 continue
             entry["receipt"] = have["id"]

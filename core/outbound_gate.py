@@ -798,7 +798,8 @@ class GatedCodeHost:
     #: a name not on this list is not reachable through the gate at all, which
     #: is what keeps an ungated write from being added by accident.
     BESIDE = ("approvals_at", "changed_paths", "check_authors",
-              "commit_message", "pr_text", "same_tree")
+              "commit_message", "pr_text", "same_tree",
+              "list_merged_prs", "commit_of")
 
     def __init__(self, inner, gate):
         self._inner = inner
