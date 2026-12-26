@@ -115,6 +115,9 @@ class Bitbucket:
         if url.endswith("/pullrequests/%d/approve" % NUMBER) and method == "POST":
             self.approved = True
             return Answer(200, {})
+        if url.endswith("/pullrequests/%d/approve" % NUMBER) and method == "DELETE":
+            self.approved = False
+            return Answer(204, {})
         if url.endswith("/pullrequests/%d" % NUMBER):
             participants = ([{"user": {"account_id": self.participant},
                               "approved": True}] if self.approved else [])
@@ -204,6 +207,29 @@ class TheApprovalSettle(unittest.TestCase):
         except ifc.InterfaceRefused as exc:
             self.assertEqual(exc.code, ifc.KEY_LOOKUP_MISSING)
         self.assertIsNone(found, "a withdrawn verdict is not an approval")
+
+    # -- the approval's own round trip: approve, revoke, lookup -------------
+    def test_github_approve_revoke_lookup(self):
+        transport = Github()
+        host = hosts.GitHubHost(transport, "example/mission", principal=APP)
+        host.approve(NUMBER, HEAD, KEY)
+        found = host.lookup_by_key(KEY)
+        self.assertEqual(found.kind, "approval")
+        host.revoke_approval(NUMBER, KEY)
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            host.lookup_by_key(KEY)
+        self.assertEqual(caught.exception.code, ifc.KEY_LOOKUP_MISSING)
+
+    def test_bitbucket_approve_revoke_lookup(self):
+        transport = Bitbucket()
+        host = hosts.BitbucketHost(transport, "ws/mission")
+        host.approve(NUMBER, HEAD, KEY)
+        found = host.lookup_by_key(KEY)
+        self.assertEqual(found.kind, "approval")
+        host.revoke_approval(NUMBER, KEY)
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            host.lookup_by_key(KEY)
+        self.assertEqual(caught.exception.code, ifc.KEY_LOOKUP_MISSING)
 
     # -- Bitbucket: the approval is the PR participant ---------------------
     def test_a_bitbucket_approval_confirms(self):

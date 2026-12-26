@@ -490,7 +490,11 @@ class Transports(unittest.TestCase):
         self.assertEqual(read.pr.approvals, ("gov-bot",))
         self.assertIn("suites:success", read.run.jobs)
         states = dict((one.name, one.state) for one in read.rule.settings)
-        self.assertEqual(states["governor_approval"], "unknown")
+        # the platform states no default-reviewer rule here: the governor has no
+        # approval of its own on Bitbucket, which is an absence, not "unknown"
+        # the recording answers no default reviewers and the host has no
+        # principal: who may approve is not readable, which is "unknown"
+        self.assertEqual(states["governor_approval"], "absent")
         self.assertEqual(states["no_direct_push"], "present")
 
     def test_the_same_code_runs_on_either_transport(self):

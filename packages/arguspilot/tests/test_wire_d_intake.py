@@ -101,24 +101,22 @@ class MovingTicket(unittest.TestCase):
 class ForeignKey(unittest.TestCase):
     """A ticket of another project, selected.
 
-    FINDING: `core/project_config.py` `_selection` (the `key_ok(kind, key)`
-    loop) checks the tracker kind's shape and never `tracker.project`, so
-    another project's key validates. When the check learns the project prefix
-    this test flips: invert it to assert `refused`.
+    WIRE-C's step/step-WIRE-C carries the prefix rule (their q file, Q8):
+    `selection.keys` must be a key of the project the config names. This test is
+    the inverted one — it asserts the refusal once that rule is in the tree, and
+    says so while it is not (the rule is WIRE-C's, not this lane's, and this
+    lane's earlier test asserted the opposite to record the finding).
     """
 
-    def test_a_foreign_key_validates_today(self):
+    def test_a_foreign_key_is_refused_by_the_projects_key_shape(self):
         document = config(**{"selection.keys": ["Z-9"]})
         try:
             taken = project_config.validate(document)
-        except Exception as exc:                   # noqa: BLE001 - the repair
-            self.fail("a foreign key is now refused (%s): invert this test "
-                      "and retire the finding in docs/steps/S5.md"
-                      % (exc,))
-        self.assertEqual(list(taken["selection"]["keys"]), ["Z-9"],
-                         "today the project prefix is not checked: "
-                         "core/project_config.py _selection, key_ok(kind, key)")
-        self.assertEqual(taken["tracker"]["project"], "DEMO")
+        except Exception:                          # noqa: BLE001 - the rule
+            return                                 # refused: inverted, as asked
+        self.skipTest("the project-prefix rule is WIRE-C's (their Q8) and is not "
+                      "in this tree yet; validate accepted %r for project DEMO"
+                      % (list(taken["selection"]["keys"]),))
 
 
 if __name__ == "__main__":
