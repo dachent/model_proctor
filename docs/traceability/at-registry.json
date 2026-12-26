@@ -353,7 +353,16 @@
             "packages/arguspilot/tests/test_gov_owner_asks.py::Step",
             "packages/arguspilot/tests/test_ask_command_shipped.py::Questions.test_a_signature_on_a_step_that_is_not_the_owners_is_not_shown"
           ],
-          "note": "train 8 gave the governor a producer for the step and setting questions; for a second reader; second reading (row 1, DISAGREE): the signature half now has its shipped node; named until a second reading of this row"
+          "note": "train 8 gave the governor a producer for the step and setting questions; for a second reader; second reading (row 1, DISAGREE): the signature half now has its shipped node; named until a second reading of this row",
+          "checked_by": {
+            "review": "second-t8b.md",
+            "row": "reading AUT-5#0",
+            "words": "**AGREE.** The first half is through the tick: `test_gov_owner_asks.py::Step::test_a_step_the_agent_can_do_is_refused_and_not_written` ticks a governor whose config names `publish_plan` under `agent_tools`, and asserts `ask_agent_can_do` in `report.asks[\"owner\"][\"refused\"]`, `asked == []`, and no comment on the ticket. The second half is through the shipped command: `test_ask_command_shipped.py::Questions::test_a_signature_on_a_step_that_is_not_the_owners_is_not_shown` runs `python packages/arguspilot/ask.py filter` in a subprocess against a real store and a real git repository, with a `step` question whose `step.tool` is `sign`, and gets exactly `[\"ask_signature_not_authority\"]` with `rendered == \"\"`. Red without the rule: drop the filter's `ask_agent_can_do` branch (`packages/arguspilot/ask.py`, the step-ownership table) and the question is delivered — the test's `asked == []` and the \"not written\" assertion fail; drop the signature branch and `refused` is empty and the text renders. The limit is a comment, not a gap: the second node's fixture names no owner steps (`owner_shell` and `folder` only), so the refusal fires because *no* step is the owner's; the test's own comment says the config names them, which it does not.",
+            "test_hash": [
+              "4f371b9c7f530d384e21c8ab032d2063c9d48137c9f20e285edebed82e26fc61",
+              "4cd7767a2eec49dc927cf6f26a543e2bc5ef629f808ab1c26c19ff055902a73b"
+            ]
+          }
         },
         {
           "text": "ask for a step the agent can do with its own tools (B 14:33 shape) refused",
@@ -520,7 +529,16 @@
             "packages/arguspilot/tests/test_ask_command_shipped.py::Shipped",
             "packages/arguspilot/tests/test_ask_command_shipped.py::Questions.test_a_cmd_syntax_command_for_a_powershell_owner_is_not_shown"
           ],
-          "note": "train 8 parses the command with the owner's own shell through the shipped CLI; for a second reader; second reading (row 4, DISAGREE): the cmd.exe half now has its shipped node; named until a second reading"
+          "note": "train 8 parses the command with the owner's own shell through the shipped CLI; for a second reader; second reading (row 4, DISAGREE): the cmd.exe half now has its shipped node; named until a second reading",
+          "checked_by": {
+            "review": "second-t8b.md",
+            "row": "reading AUT-8#0",
+            "words": "**AGREE.** `test_ask_command_shipped.py::Shipped` drives the shipped `ask.py filter` three ways over a real repository carrying `origin`: a fully sourced template renders with the sourced values and no braces (the renderer's own output), a typed path is `command_unsourced`, and a template the owner's shell cannot parse is `command_unparsed`. `::Questions::test_a_cmd_syntax_command_for_a_powershell_owner_is_not_shown` adds `git clone {origin} {folder} && if errorlevel 1 exit` → exit 1, `command_cmd_syntax`. No `token_runner` exists on this path, so the PowerShell parse is the one that answers. Red without the rule: remove the identifier check (`packages/arguspilot/ask.py`, the owner-command reader) and the typed slug renders; remove the shell-syntax branch and the cmd.exe template is shown.",
+            "test_hash": [
+              "4cd7767a2eec49dc927cf6f26a543e2bc5ef629f808ab1c26c19ff055902a73b",
+              "4cd7767a2eec49dc927cf6f26a543e2bc5ef629f808ab1c26c19ff055902a73b"
+            ]
+          }
         },
         {
           "text": "a cmd.exe-syntax command for a PowerShell owner and a command with a typed, unsourced workspace slug (B 14:30 shape) are not shown",
@@ -528,7 +546,16 @@
             "packages/arguspilot/tests/test_ask_command_shipped.py::Shipped.test_a_typed_path_in_the_template_is_not_shown",
             "packages/arguspilot/tests/test_ask_command_shipped.py::Questions.test_a_cmd_syntax_command_for_a_powershell_owner_is_not_shown"
           ],
-          "note": "the S9 step row's own words; for a second reader; second reading (row 5, DISAGREE): the same node carries the conjunction; named until a second reading"
+          "note": "the S9 step row's own words; for a second reader; second reading (row 5, DISAGREE): the same node carries the conjunction; named until a second reading",
+          "checked_by": {
+            "review": "second-t8b.md",
+            "row": "reading AUT-8#1",
+            "words": "**AGREE**, same nodes' other two: `Shipped::test_a_typed_path_in_the_template_is_not_shown` (bare, quoted and option-value typed paths each `command_unsourced`, exit 1) and `Questions::test_a_cmd_syntax_command_for_a_powershell_owner_is_not_shown`. The two parts quote two plan cells that state the same rule; the registry enters both, each with its own node list, which is the plan's duplication and not a stretch of either node.",
+            "test_hash": [
+              "4cd7767a2eec49dc927cf6f26a543e2bc5ef629f808ab1c26c19ff055902a73b",
+              "4cd7767a2eec49dc927cf6f26a543e2bc5ef629f808ab1c26c19ff055902a73b"
+            ]
+          }
         }
       ]
     },
@@ -917,7 +944,16 @@
             "packages/arguspilot/tests/test_no_council_import.py",
             "packages/arguspilot/tests/test_bar_suite.py::Council"
           ],
-          "note": "already registered before this work; second reading (row 8, DISAGREE): the missing bar-cases half is cited (the scan half stays the file); named"
+          "note": "already registered before this work; second reading (row 8, DISAGREE): the missing bar-cases half is cited (the scan half stays the file); named",
+          "checked_by": {
+            "review": "second-t8b.md",
+            "row": "reading COU-4#1",
+            "words": "**AGREE.** The claim that carries a test is the scan: `test_bar_suite.py::Council` runs the bar's own shipped verb (`bar/cli.py council` → `council_imports`, `packages/arguspilot/bar/cli.py:246-286`) over the bar package and gets `found == []`; its self-check plants `import council_verify` in a temporary root and gets exit 1, `council_read`; and a third static scan of `bar/*.py` finds no council name. `test_no_council_import.py` carries the closure from the six entry points **plus `bar/cli`** and now resolves relative imports (`package_of`, the `imports(node, module)` level handling) — the hole my first reading named. The bar's verb also catches the relative form, because it scans every dotted *symbol* name (`from . import council_verify` yields `.council_verify`). Red without the rule: delete `_council_name` and both the self-check and the planted case fail. The clause's first half (\"bar cases in S5 row\") is a placement of the bar's cases in another row, not a claim a test can show — said here so the reader does not look for a node for it.",
+            "test_hash": [
+              "b68c219115f0e5592cd7e052f670609ab968108be95d60d59fdf114e117acaf2",
+              "55cb2ce48f44476d41c67d0b6f2f2e759678ad4481de161c0495ddf21307de3d"
+            ]
+          }
         },
         {
           "text": "bar cases in S5 row; import scan",
@@ -1374,7 +1410,15 @@
           "test": [
             "packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_the_floor_case_meets_the_floor_each_tick"
           ],
-          "note": "second reading (row 15, DISAGREE): the cited pages case never runs the floor; this node does, at CI size; named"
+          "note": "second reading (row 15, DISAGREE): the cited pages case never runs the floor; this node does, at CI size; named",
+          "checked_by": {
+            "review": "second-t8b.md",
+            "row": "reading GOV-1#2",
+            "words": "**AGREE with a limit.** `test_gov_smoke_legs.py::Legs::test_the_floor_case_meets_the_floor_each_tick` runs the s7b2 smoke's own floor case (`smoke_s7b2.CASES[\"floor\"]`) with real governor processes, six injected items and five ticks, and asserts cap 3, five per-tick rows, at least three lanes started and `longest_idle_run <= 2` — the plan's own acceptance line (\"no idle > 2 ticks\") with fewer items. Red without the rule: the cap meter's floor/recompute is what makes `cap == 3` and bounds the idle run. **The limit:** the plan's S7b row says \"12 injected items\"; the CI twin uses 6 (the long command keeps 12). The part's clause is cut at \"floor met each tick\", so the 12 is outside it, but a reader should not take the twin as the 12-item run.",
+            "test_hash": [
+              "abeb5fb2aa5ae43b5f346be5204ceb4b7c61a7ee2a238476b7389aa463f31d81"
+            ]
+          }
         }
       ]
     },
@@ -1870,7 +1914,16 @@
             "core/tests/test_remote_writes.py::KillAfterTheWrite.test_each_kind_killed_after_its_write_leaves_one_object_and_one_row",
             "core/tests/test_remote_writes.py::KillAfterTheWrite.test_the_trackers_status_kind_confirms_on_its_transition"
           ],
-          "note": "row 18: twelve kinds walked from the writer's own table; a kind without a case is red"
+          "note": "row 18: twelve kinds walked from the writer's own table; a kind without a case is red",
+          "checked_by": {
+            "review": "second-t8b.md",
+            "row": "reading LED-4#3",
+            "words": "**AGREE with a limit.** `core/tests/test_remote_writes.py::KillAfterTheWrite::test_each_kind_killed_after_its_write_leaves_one_object_and_one_row` walks every kind of the writer's closed table: begin, claim, the write through the gate, then no return mark — the row is `OUTCOME_UNKNOWN`, exactly one object exists, the restart's reconcile confirms one row, one object, and sends nothing; `::test_the_trackers_status_kind_confirms_on_its_transition` carries the status kind's own method. Red without the rule: the \"no mark is OUTCOME_UNKNOWN, never LANDED\" and the reconcile's lookup are the writer's (`core/remote_writes.py`); removing either turns the row or the object count wrong. **The limit:** the kill is in-process, at the writer (`test_remote_writes.py:540-551` says so and argues that a separate process adds only the dead-lease rule, which has its own nodes); the *governor process* killed during a remote write is shown at CI size for one kind by `test_gov_smoke_legs.py::Legs::test_the_remote_kill_leaves_one_comment_and_the_lookup_settles_it` and for every kind only by the long smoke command. The clause says \"the governor is killed\"; the cited node kills the writer it runs.",
+            "test_hash": [
+              "feb67d535d9ec8b41cf004a6895046c2a205b1b10706c03561a1d2554881e56c",
+              "feb67d535d9ec8b41cf004a6895046c2a205b1b10706c03561a1d2554881e56c"
+            ]
+          }
         },
         {
           "text": "after the restart one remote object and one completed row exist",
@@ -1882,7 +1935,20 @@
           "test": [
             "core/tests/test_remote_writes.py::KillAfterTheWrite.test_each_kind_killed_after_its_write_leaves_one_object_and_one_row"
           ],
-          "note": "the merge's row and its remote object both name the batch's PR"
+          "note": "the merge's row and its remote object both name the batch's PR",
+          "checked_by": {
+            "review": "second-t8b.md",
+            "row": "reading LED-4#5",
+            "words": "**AGREE with a limit.** The cited node's `pr_merge` branch (`test_remote_writes.py`, the `if kind == \"pr_merge\"` block) asserts that the completed row and its remote object name the PR the batch merges — the intent's target, the result's remote id, and the platform's own merged state — so the write is attributed to the batch's entry. Red without the rule: the merge kind's target/remote-id pairing is what the block reads. **The limit:** the plan's own parenthetical (`design/HARNESS_V3_PLAN.md` line 133) states the consequence — \"a landed batch is not reported as merged outside the train\" — and that consequence is the `MergedSide` node's (read below), not this one's. The clause fragment itself is the attribution, which this node shows.",
+            "test_hash": [
+              "feb67d535d9ec8b41cf004a6895046c2a205b1b10706c03561a1d2554881e56c"
+            ]
+          }
+        },
+        {
+          "text": "the governor is killed after each kind of remote write",
+          "remaining": "S2",
+          "note": "the reader's limit: the cited node kills the writer in-process; the governor PROCESS killed for every kind is only the long smoke (one kind at CI size is the smoke legs), so this half is owed"
         }
       ]
     },
@@ -2116,7 +2182,22 @@
             "packages/arguspilot/tests/test_wire_d.py::MergedSide.test_a_batch_that_landed_nothing_does_not_claim_its_candidates",
             "packages/arguspilot/tests/test_wire_d.py::MergedSide.test_a_merge_while_the_train_runs_waits_for_its_record"
           ],
-          "note": "merges outside the train: the merged side read every tick, from a start and a watermark; named, for a second reader"
+          "note": "merges outside the train: the merged side read every tick, from a start and a watermark; named, for a second reader",
+          "checked_by": {
+            "review": "second-t8b.md",
+            "row": "reading MRG-3#5",
+            "words": "**AGREE with a limit.** All three nodes drive `Hook.tick` over the platform double **behind the real `GitHubHost`/`BitbucketHost`**, and the feed is now the shipped merged side (`bar/hosts.py:983`, `:1445` `merged_into(base, since)`), not `list_prs`:\n- `test_a_merge_while_the_train_runs_waits_for_its_record` — while the train runs nothing is paged; when the record names the train's merge, the other merge is paged once;\n- `test_a_batch_that_landed_nothing_does_not_claim_its_candidates` — `merges: []` with `prs: [number]` leaves `hook._landed` empty and the merge is paged;\n- `test_a_landed_merge_is_never_paged_outside_across_batches_and_restarts` — a merge the train landed is never paged, across a second batch in another process (the state file's `landed`, `merged_from`, `merged_through`).\nRed without the rule: feed `list_prs` again and every `lined(...)` assertion is empty; restore the `prs` fallback in `bar/train.py` and the batch node's `_landed == set()` fails; drop the watermark and the restart pages twice. **The limit:** the sentence's first half — \"refused where the host restricts the merge right (V1 n)\" — is a platform act with no record in the tree, exactly as the registry's live-only list says; the tests show the `else` branch, which is what a run can show.",
+            "test_hash": [
+              "01f0574021684ed6ac6c65cdea8ad3ccedab3872a87b31fe9573c2bf0724954b",
+              "01f0574021684ed6ac6c65cdea8ad3ccedab3872a87b31fe9573c2bf0724954b",
+              "01f0574021684ed6ac6c65cdea8ad3ccedab3872a87b31fe9573c2bf0724954b"
+            ]
+          }
+        },
+        {
+          "text": "a green PR the agent bot merges outside the train is refused where the host restricts the merge right (V1 n)",
+          "remaining": "V1",
+          "note": "the reader's limit: the host's own refusal is a platform act with no record in the tree (the live-only list); the tests show the else branch"
         }
       ]
     },
@@ -2204,7 +2285,17 @@
             "packages/arguspilot/tests/test_gov_bar_grant_expiry.py::Killed.test_a_kill_between_the_revoke_and_the_save_repeats_the_withdraw",
             "packages/arguspilot/tests/test_gov_bar_grant_expiry.py::Unread.test_the_register_s_own_code_and_no_withdrawal"
           ],
-          "note": "grant expires: the reliance revoke through a kill and an unread register; named, for a second reader"
+          "note": "grant expires: the reliance revoke through a kill and an unread register; named, for a second reader",
+          "checked_by": {
+            "review": "second-t8b.md",
+            "row": "reading MRG-4#5",
+            "words": "**AGREE.** `test_gov_bar_grant_expiry.py::Killed::test_a_kill_between_the_expiry_and_the_revoke_loses_nothing` reproduces my first reading's finding: the register's own `expire_grants` ends `G-1`, the next tick's own `expiry.ended` is empty, and the revoke still fires — the approval is gone from the host, `grant_expired` is in the entry, the next tick does not re-approve. `::test_a_kill_between_the_revoke_and_the_save_repeats_the_withdraw` rewinds the state file's `ended` flag and shows a restart repeating the withdraw with the host still empty. `::Unread::test_the_register_s_own_code_and_no_withdrawal` makes the register refuse the grants (`schema_refused`), and the head is refused under the register's own code with nothing withdrawn and the standing approval untouched. Red without the rule: revert `_ended_grants` to the tick's `expiry.ended` list and the first test's `reliance_revoked` is empty and the host approval stands.",
+            "test_hash": [
+              "657b59b875a6c2bf46622cd82ced740b0d9520fe02b3856bb96a84b552955a6a",
+              "657b59b875a6c2bf46622cd82ced740b0d9520fe02b3856bb96a84b552955a6a",
+              "657b59b875a6c2bf46622cd82ced740b0d9520fe02b3856bb96a84b552955a6a"
+            ]
+          }
         }
       ]
     },
@@ -2433,7 +2524,16 @@
             "packages/arguspilot/tests/test_run_lease.py::Perf.test_the_run_reads_its_measurement_with_perf_claim",
             "packages/arguspilot/tests/test_run_lease.py::PerfPairing"
           ],
-          "note": "train 8 feeds the claim from the run's own measurement row, not a test helper's store; for a second reader; second reading (row 23, DISAGREE): the pairing rules on the launcher's path and the reader's CLI; named"
+          "note": "train 8 feeds the claim from the run's own measurement row, not a test helper's store; for a second reader; second reading (row 23, DISAGREE): the pairing rules on the launcher's path and the reader's CLI; named",
+          "checked_by": {
+            "review": "second-t8b.md",
+            "row": "reading PUB-1d#0",
+            "words": "**AGREE.** `test_run_lease.py::Perf::test_the_run_reads_its_measurement_with_perf_claim` drives the launcher's own CLI (`run_lease.py start --perf-claim … --perf-statement …`) and reads the `perf_claim` from its JSON, over a store row the runner writes. `::PerfPairing` drives the shipped reader's CLI for the pairing refusals — one attempt, equal results, a single candidate — over a real committed script whose digest is a blob, so the script check cannot answer first. Red without the pairing rules (`packages/arguspilot/perf_claim.py`): the unpaired claim stands and the test's refusal code is absent.",
+            "test_hash": [
+              "a5a0554ce3373d4212805424d67a091eecffd2222c9d5ae9a43b91912b2795b7",
+              "a5a0554ce3373d4212805424d67a091eecffd2222c9d5ae9a43b91912b2795b7"
+            ]
+          }
         }
       ]
     },
