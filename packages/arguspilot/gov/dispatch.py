@@ -1968,8 +1968,11 @@ def settle_asks(governor, at=None):
                 revision)
             made.append(body)
             continue
+        # the refusal's own words travel with the waiting item: a code alone
+        # (`lease_held`) does not name the lease the operator has to look at
         waiting.append(dict(item, last=state,
                             code=answer.get("code"),
+                            detail=answer.get("detail"),
                             attempts=int(item.get("attempts") or 0) + 1))
     return {"made": made, "waiting": waiting}
 

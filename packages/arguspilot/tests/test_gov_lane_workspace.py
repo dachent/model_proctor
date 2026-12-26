@@ -467,6 +467,174 @@ class Release(Base):
         self.assertEqual(self.worktrees(), [])
 
 
+class PrHost(Remote):
+    """The fixture's bare-repo code host, with the lane's pull request.
+
+    `read_head` is the real bare repository (so the SHA the ask verifies is the
+    one that was pushed); the PR is the row a code host states for that branch.
+    """
+
+    def __init__(self, path, head_ref="step/" + LANE, number=7):
+        super().__init__(path)
+        self.head_ref = head_ref
+        self.number = int(number)
+
+    def _pr(self):
+        return ifc.PrView(
+            repo="example/assignment", number=self.number,
+            head_ref=self.head_ref, head_sha=self.read_head(self.head_ref),
+            base_ref=BASE_REF, base_sha=self.read_head(BASE_REF),
+            author_id="agent-bot", state="open", mergeable=True,
+            merge_sha=None, approvals=(), checks=())
+
+    def list_prs(self, base_ref):
+        return [self._pr()] if str(base_ref) == BASE_REF else []
+
+    def pr_state(self, number):
+        return self._pr()
+
+
+class Asked(Base):
+    """STO-2's leftover folder at the Done ask, through real ticks.
+
+    A lane whose folder still holds work the remote does not is refused
+    `LEASE_HELD` by name and the folder is untouched; pushed work releases the
+    folder through the shipped caller and the Done ask is recorded; a release
+    done before a kill is completed by the next tick, with one ask.
+    """
+
+    def start(self, governor=None):
+        self.start_host()
+        governor = governor or self.governor()
+        report = self.tick(governor)
+        started = [one for one in (report.dispatch.get("started") or ())
+                   if one.get("state") == "started"]
+        self.assertTrue(started, report.dispatch)
+        sid = started[0]["session_id"]
+        folder = Path(lane_workspace.folder_path(governor, LANE))
+        self.assertTrue(folder.is_dir(), "the start made no folder: %s" % folder)
+        return governor, sid, folder
+
+    def commit(self, folder, name, push=False):
+        (folder / name).write_text("an invented change\n", encoding="utf-8")
+        git(["add", name], folder)
+        git(["commit", "--quiet", "-m", "the change %s" % name], folder)
+        if push:
+            git(["push", "--quiet", "origin", "HEAD:refs/heads/step/" + LANE],
+                folder)
+
+    def close(self, governor, sid):
+        """The session-end marker the close reads (S3's own shape)."""
+        import state_schema
+        folder = self.roots.tmp / sid
+        folder.mkdir(parents=True, exist_ok=True)
+        log = folder / "wire.jsonl"
+        log.write_text('{"type": "context.append_message", "message": '
+                       '{"role": "user", "id": "m-1", "content": "hello"}}\n',
+                       encoding="utf-8")
+        trace = folder / "trace.db"
+        state_schema.open_trace(trace, create=True).close()
+        marker = Path(self.roots.state) / "ended" / ("%s.json" % sid)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(json.dumps({"sid": sid, "log": str(log),
+                                      "trace": str(trace)}), encoding="utf-8")
+        return marker
+
+    def asks(self):
+        import dispatch
+        return [one for one in dispatch.asks(self.conn).values()
+                if one.get("state") == "open"]
+
+    def ask_item(self, sid):
+        rows = self.conn.execute(
+            "SELECT payload FROM events WHERE entity_type='close_ask' AND "
+            "entity_id=? ORDER BY seq", (sid,)).fetchall()
+        return [json.loads(one[0] or "{}") for one in rows][-1]
+
+    def settle(self, governor, sid, waits=3):
+        """Ticks until the ask item is decided or the waits run out."""
+        reports = []
+        for _index in range(waits):
+            reports.append(self.tick(governor))
+            item = self.ask_item(sid)
+            if item.get("state") not in ("pending", None):
+                break
+        return reports
+
+    def test_a_folder_with_unpushed_work_refuses_the_ask_by_name(self):
+        governor, sid, folder = self.start()
+        self.commit(folder, "pushed.txt", push=True)
+        self.commit(folder, "unpushed.txt")     # this one is on no remote
+        governor._raw_code_host = PrHost(self.remote)
+        self.close(governor, sid)
+        report = self.tick(governor)            # close, then the ask's attempt
+        waiting = [one for one in (report.asks or {}).get("waiting") or ()
+                   if one.get("sid") == sid]
+        self.assertTrue(waiting, report.asks)
+        self.assertEqual(waiting[0].get("code"), ifc.LEASE_HELD, waiting)
+        self.assertIn("worktree lease", str(waiting[0].get("detail")), waiting)
+        self.assertIn(LANE, str(waiting[0].get("lane")), waiting)
+        item = self.ask_item(sid)
+        self.assertEqual(item.get("state"), "pending",
+                         "a refused ask was recorded as made: %s" % (item,))
+        self.assertEqual(self.asks(), [], self.asks())
+        self.assertTrue(folder.is_dir(), "the folder was deleted with work in it")
+        self.assertTrue((folder / "unpushed.txt").is_file(),
+                        "the folder's work was touched")
+        self.assertEqual(len(self.held_worktrees(governor)), 1,
+                         "the lease went while the folder stands")
+        # the next tick tries again and is refused again: the folder stays
+        again = self.tick(governor)
+        self.assertTrue([one for one in (again.asks or {}).get("waiting") or ()
+                         if one.get("sid") == sid], again.asks)
+        self.assertTrue(folder.is_dir())
+        self.assertEqual(self.asks(), [])
+
+    def test_pushed_work_releases_the_folder_and_records_the_ask(self):
+        governor, sid, folder = self.start()
+        self.commit(folder, "pushed.txt", push=True)
+        governor._raw_code_host = PrHost(self.remote)
+        self.close(governor, sid)
+        self.settle(governor, sid)
+        item = self.ask_item(sid)
+        self.assertEqual(item.get("state"), "asked", item)
+        asks = self.asks()
+        self.assertEqual(len(asks), 1, asks)
+        self.assertFalse(folder.is_dir(),
+                         "the folder stayed after its work was pushed")
+        self.assertEqual(self.held_worktrees(governor), [])
+        self.assertEqual(self.worktrees(), [])
+        self.tick(governor)                 # a further tick adds no second ask
+        self.assertEqual(len(self.asks()), 1, self.asks())
+
+    def test_a_kill_between_release_and_ask_is_completed_by_one_ask(self):
+        """The state a kill between the two leaves: released, and not asked.
+
+        The ask's own order is release, then the Done ask. Here the ask's second
+        half cannot be made (the code host states no pull request yet), so the
+        tick releases the folder and leaves the item pending — the state a kill
+        between the two acts leaves. The next tick, with the promise kept,
+        records the ask once.
+        """
+        governor, sid, folder = self.start()
+        self.commit(folder, "pushed.txt", push=True)
+        self.close(governor, sid)
+        self.tick(governor)               # released, and the ask cannot be made
+        self.assertFalse(folder.is_dir(),
+                         "the pushed folder was not released")
+        self.assertEqual(self.held_worktrees(governor), [])
+        item = self.ask_item(sid)
+        self.assertEqual(item.get("state"), "pending", item)
+        self.assertEqual(self.asks(), [], self.asks())
+        governor._raw_code_host = PrHost(self.remote)
+        self.tick(governor)               # the next tick completes the ask
+        item = self.ask_item(sid)
+        self.assertEqual(item.get("state"), "asked", item)
+        self.assertEqual(len(self.asks()), 1, self.asks())
+        self.tick(governor)
+        self.assertEqual(len(self.asks()), 1, "a second ask was recorded")
+
+
 CHILD = '''\
 import json, sys, time
 sys.path.insert(0, r"%(repo)s/packages/arguspilot/gov")

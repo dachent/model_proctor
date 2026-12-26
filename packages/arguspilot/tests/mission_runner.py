@@ -60,6 +60,7 @@ import ledger as ledger_module  # noqa: E402
 import plan_home  # noqa: E402
 import plan_publish  # noqa: E402
 import project_config  # noqa: E402
+import state_schema  # noqa: E402
 import state_service  # noqa: E402
 
 MISSION_ROOT = _HERE / "fixtures" / "mission"
@@ -374,6 +375,23 @@ class World:
 
 
 # -- the states ------------------------------------------------------------
+def _stored_schema_version(world):
+    """The store's own `schema_version` row (J-b): not PRAGMA user_version, which
+    this schema does not keep."""
+    conn = sqlite3.connect(str(world.db))
+    try:
+        row = conn.execute("SELECT value FROM schema_meta WHERE "
+                           "key='schema_version'").fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    try:
+        return int(row[0]) if row is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
 def state_onboard(world, ctx):
     record = run_python([OPS, "init", "--state", world.roots.state, "--config",
                          world.mission_dir / "target.json", "--db", world.db],
@@ -383,9 +401,12 @@ def state_onboard(world, ctx):
     reading = {"rc": record["rc"], "init": bool(body.get("initialized")),
                "config_sha256": body.get("config_sha256"),
                "db": world.db.is_file(),
-               "control_version": world.rows("PRAGMA user_version")}
+               "control_version": _stored_schema_version(world)}
     ok = (record["rc"] == 0 and reading["init"] and reading["db"]
-          and reading["config_sha256"])
+          and reading["config_sha256"]
+          # J-b: the store's schema version is the one this tree ships, read
+          # from its own number, not from whatever the file says
+          and reading["control_version"] == state_schema.CONTROL_VERSION)
     return {"ok": ok, "reading": reading,
             "code": None if ok else "onboard_refused"}
 
