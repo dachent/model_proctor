@@ -107,7 +107,8 @@ class Rule(unittest.TestCase):
 
     def test_a_policy_with_no_language_is_refused(self):
         with self.assertRaises(standing_rules.RuleRefused) as caught:
-            standing_rules.load_rules(policy={"languages": []})
+            standing_rules.load_rules(REPO_ROOT,
+                                      policy={"languages": []})
         self.assertEqual(caught.exception.code, "rules_shape")
 
 
