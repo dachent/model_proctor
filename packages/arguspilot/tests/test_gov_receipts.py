@@ -346,3 +346,75 @@ class NotGreen(Base):
         self.assertEqual(self.receipts(), [])
         codes = [one["code"] for one in report.receipts["named"]]
         self.assertIn("run_other_head", codes, report.receipts["named"])
+
+
+class Moved(Base):
+    """Point 3: a moved head is a new receipt; the old never passes a new tree."""
+
+    def test_a_moved_head_is_a_new_receipt_and_the_old_one_is_refused(self):
+        state, number = green_platform()
+        governor = self.governor(state, number)
+        first = self.tick(governor)
+        old = first.receipts["issued"][0]
+        # the repair: a new commit, a new tree, a green run, the PR moved
+        repaired = "d" * 40
+        state.commits[repaired] = {"tree": "tree-repaired",
+                                   "message": "the repair",
+                                   "parents": [platform_double.HEAD_SHA]}
+        state.trees["tree-repaired"] = {"README.md": "blob-repaired"}
+        state.blobs["blob-repaired"] = b"the repair\n"
+        state.branches[BRANCH] = repaired
+        state.prs[number]["head"] = repaired
+        state.runs["run-repaired"] = {
+            "sha": repaired, "status": "completed", "conclusion": "success",
+            "started_at": "2026-12-24T12:00:00Z",
+            "jobs": [{"name": "suites", "conclusion": "success"}]}
+        second = self.tick(governor)
+        self.assertEqual(len(second.receipts["issued"]), 1, second.receipts)
+        new = second.receipts["issued"][0]
+        self.assertNotEqual(new, old)
+        self.assertTrue(new.endswith(repaired[:12]), new)
+        rows = {one["id"]: one for one in self.receipts()}
+        self.assertEqual(rows[new]["tree_hash"], "tree-repaired")
+        self.assertEqual(rows[old]["tree_hash"], "tree-head")
+        store = receipt_store.ReceiptStore(self.ledger)
+        gov_kit.refused(self, store.validate, ifc.RECEIPT_TREE_MISMATCH,
+                        old, "tree-repaired")
+        self.assertTrue(self.bar_pr(second)["approved"], self.bar_pr(second))
+
+    def test_the_same_tree_under_a_new_head_is_the_one_receipt(self):
+        """The store allows one passed row per tree: a new head of one tree is covered."""
+        state, number = green_platform()
+        governor = self.governor(state, number)
+        first = self.tick(governor)
+        old = first.receipts["issued"][0]
+        again = "f" * 40
+        state.commits[again] = {"tree": "tree-head", "message": "same tree",
+                                "parents": [platform_double.HEAD_SHA]}
+        state.branches[BRANCH] = again
+        state.prs[number]["head"] = again
+        state.runs["run-again"] = {
+            "sha": again, "status": "completed", "conclusion": "success",
+            "started_at": "2026-12-24T13:00:00Z",
+            "jobs": [{"name": "suites", "conclusion": "success"}]}
+        second = self.tick(governor)
+        self.assertEqual(second.receipts["issued"], [], second.receipts)
+        self.assertEqual(second.receipts["covered"], [old], second.receipts)
+        self.assertEqual(len(self.receipts()), 1, self.receipts())
+        self.assertTrue(self.bar_pr(second)["approved"], self.bar_pr(second))
+
+    def test_no_run_of_the_new_head_writes_nothing(self):
+        state, number = green_platform()
+        governor = self.governor(state, number)
+        self.tick(governor)
+        moved = "a" * 39 + "c"
+        state.commits[moved] = {"tree": "tree-moved", "message": "no run yet",
+                                "parents": [platform_double.HEAD_SHA]}
+        state.trees["tree-moved"] = {"README.md": "blob-moved"}
+        state.branches[BRANCH] = moved
+        state.prs[number]["head"] = moved
+        second = self.tick(governor)
+        self.assertEqual(second.receipts["issued"], [], second.receipts)
+        codes = [one["code"] for one in second.receipts["named"]]
+        self.assertIn("run_missing", codes, second.receipts["named"])
+        self.assertFalse(self.bar_pr(second)["approved"])
