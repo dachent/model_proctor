@@ -43,6 +43,29 @@ def readings():
             for name, entry in lock["components"].items()}
 
 
+def sha256(path):
+    import hashlib
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def tree_hash(directory):
+    """The lock's whole-tree hash, computed here independently of the module."""
+    import hashlib
+    digest = hashlib.sha256()
+    entries = []
+    for dirpath, _dirs, names in os.walk(str(directory)):
+        for name in names:
+            path = Path(dirpath) / name
+            entries.append((str(path.relative_to(directory)).replace(os.sep, "/"),
+                            sha256(path)))
+    for rel, sha in sorted(entries):
+        digest.update(rel.encode("utf-8"))
+        digest.update(bytes([0]))
+        digest.update(sha.encode("utf-8"))
+        digest.update(bytes([10]))
+    return digest.hexdigest()
+
+
 OBSERVED = readings()
 
 
@@ -84,13 +107,71 @@ def dead(pid):
 
 
 class Harness:
-    """One temp tree, one temp store, and the child's argv."""
+    """One temp tree, one temp store, and the child's argv.
+
+    RUN-4 pins every child's skills, and a test brings its own source: an
+    invented skills tree under this run's folder and a lock that states its
+    hashes (`pinned_lock`). Nothing here reads the plugin installed on the
+    machine, so the suite is the same on a bare runner.
+    """
 
     def __init__(self, root):
         self.root = Path(root)
         self.tree = self.root / "tree"
         self.tree.mkdir(parents=True, exist_ok=True)
         self.db = self.root / "control.db"
+        self.skills_root = self.root / "kimi" / "skills"
+        self._pins = None
+
+    def environ(self):
+        """The run's environment: this fixture's skills root, and nothing of the login."""
+        return dict(os.environ, PYTHONIOENCODING="utf-8",
+                    BVH_PATH_SKILLS=str(self.skills_root))
+
+    def pins_table(self):
+        """The fixture's invented skills tree as a lock's pin table.
+
+        Every skill the repository's lock names is invented here, so the table
+        is the same shape as the shipped one and nothing reads the plugin this
+        machine has installed.
+        """
+        if getattr(self, "_pins", None) is not None:
+            return self._pins
+        shipped = json.loads(LOCK_FILE.read_text(encoding="utf-8"))["pins"]
+        source = (self.skills_root.parent / "plugins" / "managed"
+                  / "superpowers" / "skills")
+        skills = {}
+        for name in sorted(shipped["skills"]):
+            folder = source / name
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "SKILL.md").write_text(
+                "---\nname: %s\ndescription: a fixture skill\n---\n\n# %s\n\n"
+                "An invented body: no workstation's plugin is read.\n"
+                % (name, name), encoding="utf-8", newline="\n")
+            skills[name] = {"sha256": sha256(folder / "SKILL.md"),
+                            "tree_sha256": tree_hash(folder)}
+        self._pins = (dict(shipped["roles"]), skills)
+        return self._pins
+
+    def lock_with(self, base):
+        """A lock based on `base`, its pins replaced by this fixture's tree.
+
+        The components stay `base`'s own, so the readings the test hands the
+        gate still match; only the pin table points at the invented skills.
+        """
+        target = self.root / ("lock-%s.json" % (Path(base).stem,))
+        if target.exists():
+            return target
+        lock = json.loads(Path(base).read_text(encoding="utf-8"))
+        roles, skills = self.pins_table()
+        lock["pins"] = {"roles": roles, "skills": skills}
+        target.write_text(json.dumps(lock, indent=2, sort_keys=True),
+                          encoding="utf-8", newline="\n")
+        return target
+
+    def pinned_lock(self):
+        """The repository's lock with this fixture's pins: the run's `--lock`."""
+        return self.lock_with(LOCK_FILE)
 
     def child(self, marker="marker.json", wait=None, exit_code=0):
         argv = [sys.executable, str(CHILD), "--db", str(self.db),
@@ -113,8 +194,8 @@ class Harness:
     def store(self, create=False):
         return lease_store.LeaseStore(self.db, create=create)
 
-    def cli(self, args, cwd=None):
-        env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    def cli(self, args, cwd=None, environ=None):
+        env = environ if environ is not None else self.environ()
         return subprocess.Popen([sys.executable, str(PKG / "run_lease.py"), *args],
                                 cwd=str(cwd or self.tree), env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -125,12 +206,14 @@ class Harness:
         return ["start", "--kind", kind, "--owner", owner,
                 "--ttl-seconds", ttl,
                 "--db", str(db or self.db), "--tree", str(tree or self.tree),
+                "--lock", str(self.pinned_lock()),
                 "--observed", str(self.observed()), "--json", *extra, "--",
                 *child]
 
     def settings(self, **overrides):
         values = dict(kind="suite", owner="lane-a", ttl_seconds=60,
                       db=self.db, tree=self.tree, observed=OBSERVED,
+                      lock=self.pinned_lock(), environ=self.environ(),
                       argv=self.child())
         values.update(overrides)
         return values
@@ -317,6 +400,43 @@ class Pins(unittest.TestCase):
             self.assertEqual(marker.get("kimi_code_home"),
                              str(work.root / "out" / "home"), marker)
 
+    def test_a_source_that_is_not_there_refuses_the_run(self):
+        """RUN-4 has no exception: no pinned source, no child.
+
+        The run is given a skills root with no plugin beside it — the state of a
+        bare runner — and the product refuses by name before anything starts.
+        """
+        with _temp(prefix="lease-pins-none-") as tmp:
+            work = Harness(tmp)
+            env = work.environ()
+            env["BVH_PATH_SKILLS"] = str(work.root / "no-kimi-here" / "skills")
+            run = work.cli(work.start_args(child=work.child()), environ=env)
+            out, err = run.communicate(timeout=180)
+            self.assertEqual(run.returncode, run_lease.EXIT_REFUSED, out + err)
+            payload = json.loads(out)
+            self.assertFalse(payload.get("started"), payload)
+            self.assertEqual(payload.get("code"), "skill_pins", payload)
+            self.assertIn("source_missing", payload.get("detail") or "", payload)
+            self.assertIsNone(work.marker(), "a child started under no pins")
+
+    def test_a_refused_run_closes_the_store_it_opened(self):
+        """A refusal is not hidden behind a cleanup error: its store is closed."""
+        with _temp(prefix="lease-pins-close-") as tmp:
+            work = Harness(tmp)
+            env = dict(work.environ())
+            env["BVH_PATH_SKILLS"] = str(work.root / "no-kimi-here" / "skills")
+            with self.assertRaises(run_lease.RunRefused) as seen:
+                run_lease.start(**work.settings(environ=env))
+            self.assertEqual(seen.exception.code, "skill_pins")
+            self.assertTrue(work.db.exists(), "the store was never opened")
+            # Windows refuses a delete while a handle is open, which is exactly
+            # the error that was hiding this refusal
+            os.remove(str(work.db))
+            for suffix in ("-wal", "-shm"):
+                side = Path(str(work.db) + suffix)
+                if side.exists():
+                    os.remove(str(side))
+
 
 class Perf(unittest.TestCase):
     """PUB-1d: a performance claim read from the run's own store, by the reader."""
@@ -371,6 +491,127 @@ class Perf(unittest.TestCase):
             # the reader's own reason, about the document THIS run built: the
             # fixture tree is not a git commit, so the claim cannot stand
             self.assertIn("script commit", claim.get("detail") or "", claim)
+
+
+class PerfPairing(unittest.TestCase):
+    """PUB-1d: the claim is refused for want of a pair, not for want of a script.
+
+    The launcher's run names its own store's row and its tree's head, so both the
+    digest and the commit are real: every refusal here is one of the pairing
+    rules (`one attempt`, `equal results`) or, through the shipped reader's own
+    CLI, a store row with one candidate. The script check cannot answer first.
+    """
+
+    #: The registered timing script's stand-in: a text, committed, so the row's
+    #: digest is a commit's own blob and never the fixture's `0`*64.
+    SCRIPT = "print('a counted pair')\n"
+
+    def repo(self, tree):
+        import hashlib
+        script = Path(tree) / "tests" / "fixtures" / "perf" / "time_pair.py"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_bytes(self.SCRIPT.encode("utf-8"))
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+        def git(*argv):
+            done = subprocess.run(["git", "-C", str(tree), *argv],
+                                  capture_output=True, text=True, env=env,
+                                  timeout=120)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return done.stdout.strip()
+
+        git("init", "-q")
+        # CTL-4 at a start: a repository's pre-push hook must be in force, or
+        # the launcher refuses before the child — this tree is a fixture, and
+        # the hook is the empty one the rule asks for
+        git("config", "core.hooksPath", ".git/hooks")
+        hook = Path(tree) / ".git" / "hooks" / "pre-push"
+        hook.parent.mkdir(parents=True, exist_ok=True)
+        hook.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8", newline="")
+        git("add", "-A")
+        git("-c", "user.email=seed@example.invalid", "-c", "user.name=seed",
+            "commit", "-q", "-m", "the registered script")
+        return (git("rev-parse", "HEAD"),
+                hashlib.sha256(self.SCRIPT.encode("utf-8")).hexdigest())
+
+    def row(self, db, *, commit, digest, attempt_no=2, results=None,
+            refused_reason=None):
+        """One measurement row as the runner writes it, over this tree's commit."""
+        import state_schema
+        conn = state_schema.open_control(Path(db), create=True)
+        try:
+            conn.execute(
+                "INSERT INTO definitional_rulings(id, question, owner_verbatim, "
+                "condition_state, created_at) VALUES(?,?,?,?,?)",
+                ("R-1", "which arm is faster", "the owner's words", "OPEN",
+                 "2026-12-26T00:00:00Z"))
+            conn.execute(
+                "INSERT INTO measurements(id, definitional_id, attempt_no, "
+                "script_path, script_sha256, script_commit, run_by, "
+                "started_at, ended_at, results, discriminating, "
+                "refused_reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("M-pair", "R-1", attempt_no, "tests/fixtures/perf/time_pair.py",
+                 digest, commit, "a fixture", "2026-12-26T00:00:00Z",
+                 "2026-12-26T00:00:01Z",
+                 json.dumps(results if results is not None else
+                            {"slow": {"steps": 2}, "fast": {"steps": 1}}),
+                 1, refused_reason))
+            conn.execute(
+                "INSERT INTO events(id, seq, kind, entity_type, entity_id, at, "
+                "payload) VALUES(?,?,?,?,?,?,?)",
+                ("measurement:M-pair:1", 1, "decision", "measurement", "M-pair",
+                 "2026-12-26T00:00:01Z", json.dumps({"origin": "runner"})))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def launcher_says(self, detail, **over):
+        with _temp(prefix="lease-pair-") as tmp:
+            work = Harness(tmp)
+            commit, digest = self.repo(work.tree)
+            work.store(create=True)
+            self.row(work.db, commit=commit, digest=digest, **over)
+            run = work.cli(work.start_args(
+                extra=["--out", "out", "--perf-claim", "M-pair"],
+                child=work.child()), cwd=work.root)
+            out, err = run.communicate(timeout=180)
+            self.assertEqual(run.returncode, 0, out + err)
+            claim = json.loads(out).get("perf_claim") or {}
+            self.assertFalse(claim.get("ok"), claim)
+            self.assertIn(detail, claim.get("detail") or "", claim)
+
+    def test_one_attempt_is_refused_on_the_launcher_path(self):
+        self.launcher_says("one attempt", attempt_no=1)
+
+    def test_equal_results_are_refused_on_the_launcher_path(self):
+        self.launcher_says("equal results",
+                           results={"slow": {"steps": 2}, "fast": {"steps": 2}})
+
+    def test_one_candidate_is_refused_by_the_shipped_reader(self):
+        with _temp(prefix="lease-pair-one-") as tmp:
+            work = Harness(tmp)
+            commit, digest = self.repo(work.tree)
+            work.store(create=True)
+            results = {"slow": {"steps": 2}}
+            self.row(work.db, commit=commit, digest=digest, results=results)
+            claim = work.root / "claim.json"
+            claim.write_text(json.dumps({
+                "schema": "bvh.perf.claim/1", "claim_id": "c-1",
+                "statement": "the two arms differ in their measured work",
+                "arms": ["fast", "slow"],
+                "measurement": {"measurement_id": "M-pair",
+                                "script_sha256": digest,
+                                "script_commit": commit,
+                                "results": results}}), encoding="utf-8")
+            done = subprocess.run(
+                [sys.executable, str(PKG / "perf_claim.py"), "check",
+                 "--claim", str(claim), "--store", str(work.db),
+                 "--repo", str(work.tree)],
+                capture_output=True, text=True, timeout=180)
+            payload = json.loads(done.stdout)
+            self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+            self.assertFalse(payload.get("paired"), payload)
+            self.assertIn("one candidate", payload.get("detail") or "", payload)
 
 
 class PinsWithoutOut(unittest.TestCase):
@@ -1124,8 +1365,12 @@ class Refusals(unittest.TestCase):
                 "surfaces": {}}), encoding="utf-8")
             observed = json.loads((LAUNCH_FIXTURES / "observed.ok.json")
                                   .read_text(encoding="utf-8"))
+            # the gate's own lock (the launch fixture's components) with this
+            # fixture's pins: one lock says both what gates the run and what the
+            # child may run with
+            lock = work.lock_with(LAUNCH_FIXTURES / "versions.lock.json")
             with self.assertRaises(run_lease.RunRefused) as caught:
-                run_lease.start(**work.settings(config=config,
+                run_lease.start(**work.settings(config=config, lock=lock,
                                                 observed=observed, environ={}))
             self.assertEqual(caught.exception.code, "credential_missing")
             self.assertFalse(caught.exception.started)
@@ -1133,8 +1378,9 @@ class Refusals(unittest.TestCase):
             self.assertFalse(work.db.exists(), "a store was opened before the gate")
 
             report = run_lease.start(**work.settings(
-                config=config, observed=observed,
-                environ={"BVH_TEST_AGENT_KEY": "value-1234-not-a-real-key"}))
+                config=config, lock=lock, observed=observed,
+                environ=dict(work.environ(),
+                             BVH_TEST_AGENT_KEY="value-1234-not-a-real-key")))
             self.assertTrue(report["ok"], report)
             self.assertIsNotNone(work.marker())
             self.assertNotIn("value-1234", json.dumps(report))

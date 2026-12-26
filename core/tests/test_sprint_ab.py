@@ -67,6 +67,48 @@ class PlantedCheck(unittest.TestCase):
         self.assertFalse(found)
         self.assertEqual(untried, ["replay/r1.json"])
 
+    def _two_paths(self):
+        (self.folder / "replay" / "r2.json").write_bytes(b'{"r2": 2}\n')
+        return ["replay/r1.json", "replay/r2.json"]
+
+    def test_one_of_two_paths_found_and_the_second_missed_is_not_measured(self):
+        """AB-1[4]: two paths, one whose planting is found and one the
+        comparison is blind to. The check is untried, so the row answers
+        NOT_MEASURED (`sprint_ab.py:979-982`), never a green.
+
+        The comparison is the one the seam takes (`plant(..., compare)`): it
+        walks the paths it knows -- A's declaration -- and cannot see
+        `replay/r2.json` at all.
+        """
+        paths = self._two_paths()
+        arm = {"folder": str(self.folder),
+               "outputs": {"replay/r1.json": digest(self.data)}}
+
+        def declared_only(want, got, given):
+            # a compare over the manifest it was handed: r2 is outside it
+            return sprint_ab.compare_arms(
+                want, got, [path for path in given if path in want["outputs"]])
+
+        found, untried = ab_files.plant(arm, paths, self.work / "c",
+                                        declared_only)
+        self.assertFalse(found, "a check blind to one of two paths passed")
+        self.assertEqual(untried, ["replay/r2.json"],
+                         "the found path stays tried; the missed one is named")
+
+    def test_a_second_declaration_that_hides_its_plant_is_not_measured(self):
+        """The same two paths with the real compare: r2 declares the digest of
+        the *planted* bytes, so no pass can see r2's change. The product still
+        refuses and names r2."""
+        paths = self._two_paths()
+        second = (self.folder / "replay" / "r2.json").read_bytes()
+        arm = {"folder": str(self.folder),
+               "outputs": {"replay/r1.json": digest(self.data),
+                           "replay/r2.json": digest(second + b"\nplanted\n")}}
+        found, untried = ab_files.plant(arm, paths, self.work / "d",
+                                        sprint_ab.compare_arms)
+        self.assertFalse(found, "a blind second path passed the planted check")
+        self.assertIn("replay/r2.json", untried)
+
 
 class Rows(unittest.TestCase):
     def test_every_row_of_the_table_is_data_the_code_reads(self):
@@ -331,6 +373,48 @@ class StartedAt(unittest.TestCase):
         first = self._verdict(self._with({"reference": None, "repeat": None,
                                           "candidate": None}))
         self.assertEqual(self._verdict(mixed), first)
+
+
+class Brief(unittest.TestCase):
+    """AB-1#14: the trusted verdict and the script's own stand in one brief.
+
+    The compare script's reconciliation of declarations is the candidate's own
+    work, labelled Detect (AB-1 R17 iii); what *decides* is the trusted part —
+    the pinned check on `main`, the host's saved conclusions, the owner's look.
+    The brief must carry both, each named, so a reader sees which is which. Red
+    without it: a brief whose verdict stands with no pinned or trusted section.
+    """
+
+    def record(self):
+        return {"sprint": 3,
+                "facts": {
+                    "git": {"base_sha": "a" * 40, "base_tree_sha": "b" * 40,
+                            "head_sha": "c" * 40, "head_tree_sha": "d" * 40},
+                    "runs": {"candidate": {"run_id": "run-1", "attempt": 1}},
+                    "manifest": {"path": "ab/manifest.json",
+                                 "source": "the spec"},
+                    "admission": {"main_source": "run-9"},
+                    "pinned": {"run_id": "run-9", "run_attempt": 1,
+                               "head_sha": "c" * 40, "conclusion": "success",
+                               "changed": [], "own": []}},
+                "attempts": []}
+
+    def test_the_brief_carries_the_trusted_verdict_beside_the_scripts(self):
+        result = sprint_ab.Result(self.record())
+        result.verdict, result.reason = "PASS", ""
+        brief = ab_cli.render(result)
+        self.assertIn("| what decides | the pinned check on main and the owner's "
+                      "own look (AB-1 R17 iii)", brief)
+        self.assertIn("## Pinned check (its own saved summary)", brief)
+        self.assertIn("run `run-9` attempt 1", brief)
+        self.assertIn("## What this verdict takes on trust", brief)
+        for line in sprint_ab.TRUSTED:
+            self.assertIn(line, brief)
+        self.assertIn("## Verdict", brief)
+        self.assertIn("PASS", brief)
+        payload = ab_cli.payload(result)
+        self.assertEqual(payload["verdict"], "PASS")
+        self.assertEqual(payload["trusted"], list(sprint_ab.TRUSTED))
 
 
 if __name__ == "__main__":

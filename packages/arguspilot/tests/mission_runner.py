@@ -492,6 +492,16 @@ def state_plan_publish(world, ctx):
                             "--db", world.db, "--ticket", row["key"]], world.tmp)
     store = world.ledger()
     try:
+        # the assertion hook (S3-O3): the plan the challenge sent back is not
+        # dispatched -- the gate on it is refused, so the revision is the only
+        # text a lane can be bound to
+        try:
+            refused = plan_publish.dispatchable(store.connection(), tracker,
+                                                row["key"], store=store)
+            challenged = {"dispatched": getattr(refused, "digest", None)}
+        except Exception as exc:               # noqa: BLE001 - the reading
+            challenged = {"code": getattr(exc, "code", None),
+                          "detail": str(exc)[:300]}
         v2 = jira_plan.document_text(
             (world.mission_dir / row["revision"]).read_text(encoding="utf-8"))
         second = plan_publish.publish(tracker, store, row["key"], v2, config,
@@ -528,6 +538,7 @@ def state_plan_publish(world, ctx):
                "challenge_verdict": (challenge["json"] or {}).get("verdict"),
                "challenge_action": (challenge["json"] or {}).get("action"),
                "second": getattr(second, "status", None),
+               "challenged_dispatch": challenged,
                "pass_rc": passed["rc"],
                "pass_verdict": (passed["json"] or {}).get("verdict"),
                "rounds": rounds, "dispatchable": dispatched}

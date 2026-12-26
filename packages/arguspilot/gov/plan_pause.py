@@ -109,11 +109,22 @@ def _page(governor, report, run, pause, at):
     """
     import dispatch
     import plan_home
-    required = plan_home.owner_line(run["ticket"], pause.get("digest_now") or "")
-    text = ("The plan this run started on has changed (%s); the run is PAUSED "
-            "until you accept the plan the home holds now. To end the pause "
-            "write one line on this ticket: %s"
-            % (", ".join(pause.get("reasons") or ("plan_removed",)), required))
+    reasons = ", ".join(pause.get("reasons") or ("plan_removed",))
+    digest = pause.get("digest_now")
+    if digest:
+        required = plan_home.owner_line(run["ticket"], digest)
+        text = ("The plan this run started on has changed (%s); the run is PAUSED "
+                "until you accept the plan the home holds now. To end the pause "
+                "write one line on this ticket: %s" % (reasons, required))
+    else:
+        # a removed plan has no line to write: `plan_home.OWNER_LINE` needs a
+        # digest, and `plan_watch.resume` refuses a removed plan by design ("a
+        # plan must be published before the run goes on"). Telling the owner to
+        # write "PLAN <KEY> " would be an instruction that cannot work, so the
+        # page asks for the plan and promises the line once it is there.
+        text = ("The plan this run started on has been removed (%s); the run is "
+                "PAUSED. Publish a plan on this ticket, and this page follows "
+                "with the line that ends the pause." % (reasons,))
     return dispatch.page_condition(
         governor, report, "plan_changed",
         [("ticket", run["ticket"]), ("run", run["run"]),

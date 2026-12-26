@@ -12,20 +12,30 @@ command that does not exist is written as absent and names the step that adds it
 
 ## 0. Before the first launch: the hooks
 
-Since train 7 every launch and every pre-push refuses in a clone whose git
-`core.hooksPath` is unset or whose `pre-push` hook is missing or inert (CTL-4): a
-hook that was disabled once stayed inert for fourteen hours. Do this in the clone
-before the first launch.
-
-Set the path and write the hook — your act, there is no shipped command that does
-it (`core/hooks_check.py` checks, and nothing writes the setting):
+Every launch and every pre-push refuses in a clone whose git `core.hooksPath` is
+unset or whose `pre-push` hook is missing or inert: a hook that was disabled once
+stayed inert for fourteen hours. The agent sets this up in the clone; you are asked
+for nothing here.
 
 ```powershell
 git -C <repo-root> config core.hooksPath .githooks
 ```
 
-then put a `pre-push` file in `.githooks` that runs your gate and exits non-zero
-when it refuses. Prove it with the shipped check; exit 0 is the pass:
+and `.githooks/pre-push`, whole and exactly this (it refuses the seeded file the
+check plants and passes the clean one, which is what the check asks for):
+
+```sh
+#!/bin/sh
+# a pre-push gate: refuse any tracked file that still carries the probe marker
+set -eu
+if git grep -q "bvh-probe-seeded" -- . 2>/dev/null; then
+  echo "pre-push: a file still carries the probe marker; the push is refused" >&2
+  exit 1
+fi
+exit 0
+```
+
+Prove it with the shipped check; exit 0 is the pass:
 
 ```powershell
 python core/hooks_check.py --repo <repo-root> --hook pre-push
@@ -284,8 +294,14 @@ nobody records is a hole in the evidence and not a green tick. On a fresh store
 as `unknown` keeps the doctor at 1 and names itself. Five channels — a push, a
 tracker transition, a spool write, a mutating verb, a prompt into a lane's session
 — are exempt by name with their reason, "needs the test repository": they are
-printed, never counted as clean. The `anchor` row is owed by a module this tree
-does not carry yet, so it cannot go `OK` here.
+printed, never counted as clean.
+
+The `chain anchor` row is written by the governor each tick (`gov/upkeep.py`) and
+read by the doctor: it is `OK` when the governor's config names both `anchor_issue`
+and `anchor_author`, `NOT_CONFIGURED` when one of them is missing — and that word
+keeps the doctor's exit at 1, because a governor that posts no chain head is not
+clean — and `NOT_RECORDED` before the first tick. So the doctor can be clean only
+in a governor configured with both.
 
 ### The seven settings, on both hosts
 
@@ -358,9 +374,10 @@ The export carries the status and the evidence rows with a sha256 over the whole
 file, so a reading is bound to what was produced. The status it carries states
 its own `read_at` and the snapshot it was read against. A per-lane line — the
 session the governor has bound and the age of the last turn it saw — is what the
-live sprint's monitor needs and the status does not carry yet, so read a lane's
-liveness from the code host and the tracker, and treat a lane whose last branch
-and last ticket state are both old as UNKNOWN rather than healthy. A reading
+live sprint's monitor needs, and `status` carries it as `lanes`: one entry per
+bound session with its lane, the last turn's time and its age (`null` before the
+first turn). A lane whose last branch and last ticket state are both old is
+UNKNOWN rather than healthy. A reading
 older than two intervals, or missing, is UNKNOWN too, never healthy.
 
 What it watches, because a short smoke run cannot show it: the age of the last
@@ -508,7 +525,7 @@ python packages/arguspilot/gov/tick.py --config <gov-config> --once
 | `schema_refused` (the store) | the store is missing | `arguspilot init` first |
 | `schema_refused` (the manifest) | the release manifest cannot be read | `scripts/install.py --governor-release` |
 | `adapter_unknown` | the config names a family this build does not have | `fake` or `kimi-code`, nothing else |
-| `policy_refused` | a Python bytecode cache prefix is in force, so the release's bytecode would land outside the lock | clear `PYTHONPYCACHEPREFIX` for the task and start again |
+| `schema_refused` (the environment) | a Python bytecode cache prefix is in force, so the release's bytecode would land outside the lock | clear `PYTHONPYCACHEPREFIX` for the task and start again |
 
 A tracker kind other than `jira`, or a code host outside the bar's two, is
 refused at start by name in the same way.
@@ -551,9 +568,20 @@ that lane does nothing: the governor refuses to start or wake it with
 same way, and the planner names `planner_blocked` instead of drafting. `doctor`
 counts them in `open_incidents`.
 
-Closing one is yours alone: the incident store takes your record, which must name
-the incident, and your channel's source id. No command on this build closes one,
-so a lane with an open incident stays blocked until that record is written.
+You close one with one line on the ticket where the governor posted the page —
+after that page, in a comment whose author is the account `tracker.owner` names,
+and nothing else in the comment:
+
+```
+CLOSE <incident id>
+```
+
+`gov/owner_channel.py` reads it on the next tick and closes through the incident
+store, with the platform's comment id as the source. Refused, and nothing closes:
+a comment by any other account (recorded `relayed`), a line written before the
+page, a line naming another incident, a second use of one comment, and a comment
+that is not that one whole line (recorded `unclear`, and the governor answers with
+the line it would take).
 
 ### An OUTCOME_UNKNOWN row
 

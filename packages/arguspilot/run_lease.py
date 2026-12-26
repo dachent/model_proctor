@@ -389,7 +389,8 @@ def _perf_claim(db_path, measurement_id, tree, statement=None):
             "arms": sorted(answer.results)}
 
 
-def _child_home(out_path, kind, report, db_path=None):
+def _child_home(out_path, kind, report, db_path=None, lock_path=None,
+                environ=None):
     """RUN-4: the child's isolated home and its pinned skills — every run.
 
     The delegate's own rule, on the launcher's path: `core/skill_pins.seed_from_
@@ -399,6 +400,11 @@ def _child_home(out_path, kind, report, db_path=None):
     exception for a run with no `--out`: that home goes under the run's own
     state folder (`<store>/homes/<run>`), which the launcher already writes its
     child log beside.
+
+    Two facts come from the run, not from the machine: the lock the run was
+    started with (`--lock`, the reviewed file that says what a child may run
+    with) and the environment it was started in (the skills root). Neither is
+    re-derived here, so a run of a named lock seeds that lock's pins.
     """
     import uuid
     import skill_pins
@@ -409,7 +415,9 @@ def _child_home(out_path, kind, report, db_path=None):
         home = base / "homes" / ("run-%s" % (uuid.uuid4().hex[:12],))
     home.mkdir(parents=True, exist_ok=True)
     try:
-        record = skill_pins.seed_from_shipped_lock(home, PIN_ROLE)
+        record = skill_pins.seed_from_shipped_lock(home, PIN_ROLE,
+                                                   lock_path=lock_path,
+                                                   environ=environ)
     except skill_pins.PinRefused as exc:
         raise RunRefused("skill_pins",
                          "the child's pinned skills are not the locked ones: %s"
@@ -528,7 +536,8 @@ def _start(argv, *, kind, owner, ttl_seconds, config, db, tree, out, brief_text,
         # RUN-4: the child's own home, seeded with the role's pinned skills
         # before the child exists — a pin drift refuses the run here
         child_home, pinned = _child_home(out_path, kind, report,
-                                         db_path=db_path)
+                                         db_path=db_path, lock_path=lock,
+                                         environ=environ)
         made_home = child_home if (report.get("child_home") or {}).get(
             "where") == "state" else None
         try:
@@ -577,6 +586,14 @@ def _start(argv, *, kind, owner, ttl_seconds, config, db, tree, out, brief_text,
                               "the lease was NOT given back and stays held")
         except BaseException as second:     # noqa: BLE001
             detail.append(f"the lease could not be given back cleanly: "
+                          f"{type(second).__name__}: {second}")
+        try:
+            # the store this run opened is closed before the refusal leaves:
+            # a handle left open hides the refusal behind a cleanup error
+            if owns_store and held is not None:
+                held.close()
+        except BaseException as second:     # noqa: BLE001
+            detail.append(f"the store could not be closed: "
                           f"{type(second).__name__}: {second}")
         refusal = _as_refusal(exc, started=started,
                               report={"lease": report["lease"],
@@ -699,7 +716,9 @@ def main(given=None):
     runner.add_argument("--output", default=None)
     runner.add_argument("--limit", action="append", default=[])
     runner.add_argument("--observed", default=None)
-    runner.add_argument("--lock", default=None)
+    runner.add_argument("--lock", default=None,
+                        help="versions.lock.json: the file that gates the run "
+                             "and says what the child may run with (RUN-1, RUN-4)")
     runner.add_argument("--child-log", default=None)
     runner.add_argument("--sandbox", default=None,
                         help="a dry run's sandbox root: --out must lie inside it "

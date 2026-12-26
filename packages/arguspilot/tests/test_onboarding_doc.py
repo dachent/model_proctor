@@ -456,6 +456,23 @@ class OnboardingDocument(unittest.TestCase):
                 self.assertFalse(all(one[1].strip() == "no" for one in stated),
                                  "%r is required and every line says no" % key)
 
+    def test_the_guide_claims_no_absence_that_the_tree_contradicts(self):
+        """A sentence that says a module or verb is missing, while it is here."""
+        claims = (
+            ("does not carry yet", "packages/arguspilot/gov/upkeep.py"),
+            ("No command closes an incident",
+             "packages/arguspilot/gov/owner_channel.py"),
+            ("owes it when nothing records it", None),
+        )
+        for phrase, present in claims:
+            if phrase not in document():
+                continue
+            if present is None:
+                continue
+            self.assertFalse((REPO_ROOT / present).is_file(),
+                             "the guide says %r while %s is in the tree"
+                             % (phrase, present))
+
     def test_it_carries_no_machine_specific_text(self):
         text = document()
         for forbidden in ("C:\\\\", "Users\\\\", "schtasks",
@@ -728,7 +745,7 @@ class RunAsWritten(unittest.TestCase):
         body = _last_json(self._here(
             PACKAGE / "gov" / "tick.py", "--config", cache, "--once", expect=2,
             env_extra={"PYTHONPYCACHEPREFIX": self._slash(self.root / "pyc")}))
-        self.assertEqual(body["code"], "policy_refused")
+        self.assertEqual(body["code"], "schema_refused")
         empty = self._governor("governor-4.json", adapters="fake")
         body = _last_json(self._here(PACKAGE / "gov" / "tick.py", "--config",
                                      empty, "--once", expect=2))

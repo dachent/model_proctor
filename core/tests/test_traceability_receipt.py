@@ -115,5 +115,119 @@ class Receipts(unittest.TestCase):
                          "an id still has no outcome: %s" % (left,))
 
 
+class PartReceipts(unittest.TestCase):
+    """S11f's second class at the part: a live run's record, or void.
+
+    The live-only parts of the ATs (S0 and V1's December probes) cannot be held
+    by a test. They carry a receipt instead -- the same four fields the per-id
+    table takes -- and the report reads each one three ways: standing (shown, and
+    counted as a receipt, never as coverage), void because a file it names
+    changed, or void because its condition is a setting the report cannot read.
+    """
+
+    REV = "aaaaaaa"
+
+    def state(self, receipt, changed=None, changed_since=None):
+        part = {"text": "a sentence of the plan, long enough to be quoted",
+                "receipt": receipt}
+        notes, gaps, receipts = [], [], []
+        state = report._part_state(
+            part, "CTL-3", 2, _ROOT,
+            report._folded(part["text"]), ["S0"], [], notes, gaps,
+            report._folded(part["text"]), None, receipts,
+            changed_since=changed_since or (lambda rev: list(changed or [])))
+        return state, notes, gaps, receipts
+
+    def receipt(self, **over):
+        body = {"receipt": "the S0 pinned-check record: PR 136, run 50834863145",
+                "step": "S0", "revision": self.REV,
+                "voided_by": [".github/workflows/pinned-check.yml"]}
+        body.update(over)
+        return body
+
+    def test_a_standing_receipt_is_a_receipt_and_never_coverage(self):
+        state, notes, gaps, receipts = self.state(self.receipt())
+        self.assertEqual(gaps, [])
+        self.assertEqual(state, report.RECEIPT)
+        self.assertEqual([one["state"] for one in receipts], [report.RECEIPT])
+        self.assertTrue(any("shown by a receipt, not a test" in note
+                            for note in notes), notes)
+        self.assertIn("PR 136", notes[0])
+
+    def test_a_voiding_file_changed_makes_the_part_void_and_names_it(self):
+        state, notes, gaps, receipts = self.state(
+            self.receipt(), changed=[".github/workflows/pinned-check.yml"])
+        self.assertEqual(state, report.VOID)
+        self.assertEqual([one["state"] for one in receipts], [report.VOID])
+        self.assertTrue(any("VOID now" in note
+                            and "pinned-check.yml" in note for note in notes),
+                        notes)
+
+    def test_a_setting_the_report_cannot_read_voids_it_by_name(self):
+        state, notes, _gaps, receipts = self.state(
+            self.receipt(voided_by=["setting:rulesets"]))
+        self.assertEqual(state, report.VOID)
+        self.assertIn("rulesets", receipts[0]["why"])
+
+    def test_a_part_receipt_missing_a_field_is_a_gap(self):
+        for missing in ("receipt", "step", "revision", "voided_by"):
+            with self.subTest(missing=missing):
+                body = self.receipt()
+                body.pop(missing)
+                state, _notes, gaps, _receipts = self.state(body)
+                self.assertIsNone(state)
+                self.assertTrue(any(missing in gap for gap in gaps), gaps)
+
+    def test_a_pending_entry_shown_by_a_receipt_is_not_pending(self):
+        entries = {"P0-b": {"step": "S0", "status": "pending",
+                            "receipt": self.receipt()}}
+        gaps, pending, receipts, notes = [], {}, [], []
+        row = report._registry_row("P0-b", entries, _ROOT, ["S0"], gaps,
+                                   pending, receipts=receipts, notes=notes,
+                                   changed_since=lambda rev: [])
+        self.assertEqual(gaps, [])
+        self.assertEqual(row.state, report.RECEIPT)
+        self.assertEqual(pending, {})
+        self.assertEqual(len(receipts), 1)
+
+
+class CommittedReceipts(unittest.TestCase):
+    """The nine live-only parts that the December evidence shows, entered."""
+
+    IDS = ("CTL-3#2", "CTL-3#3", "MRG-1#2", "MRG-5#1", "MRG-5#2", "MRG-5#5",
+           "P0-a", "P0-b", "P0-c")
+
+    def registry(self):
+        return json.loads(
+            (_ROOT / "docs" / "traceability" / "at-registry.json")
+            .read_text(encoding="utf-8"))["entries"]
+
+    def test_the_nine_live_parts_carry_a_receipt_and_no_remaining(self):
+        entries = self.registry()
+        for part_id in self.IDS:
+            at_id, _, index = part_id.partition("#")
+            entry = entries[at_id]
+            if not index:
+                self.assertIn("receipt", entry, part_id)
+                continue
+            part = entry["parts"][int(index) - 1]
+            self.assertIn("receipt", part, part_id)
+            self.assertNotIn("remaining", part, part_id)
+            for field_name in report.receipt_module.REQUIRED:
+                self.assertTrue(part["receipt"].get(field_name),
+                                (part_id, field_name))
+
+    def test_each_entered_receipt_names_why_it_is_not_standing_today(self):
+        entries = self.registry()
+        for part_id in self.IDS:
+            at_id, _, index = part_id.partition("#")
+            row = (entries[at_id]["parts"][int(index) - 1]["receipt"]
+                   if index else entries[at_id]["receipt"])
+            void, why = report.receipt_standing(
+                row, lambda rev: report.changed_since(_ROOT, rev))
+            self.assertTrue(why, part_id)
+            self.assertEqual(void, True, "%s stands today: %s" % (part_id, why))
+
+
 if __name__ == "__main__":
     unittest.main()

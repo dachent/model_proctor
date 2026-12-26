@@ -41,7 +41,7 @@ def _stamp(seconds=6):
     return moment.strftime("%Y-%m-%dT%H:%M:%S")
 
 
-class Expiry(bar_b.Base):
+class Bed(bar_b.Base):
     """One bed, one hook kept across ticks, one grant for the head's ticket."""
 
     def project(self, keys=(TICKET,)):
@@ -76,6 +76,9 @@ class Expiry(bar_b.Base):
         host = bar_b.host_for(("docs/ONBOARDING.md",))
         host.check["message"] = TICKET + ": the change"
         return host
+
+class Expiry(Bed):
+    """MRG-4: the grant's own expiry ends the approval it stood under."""
 
     def test_an_expired_merge_grant_revokes_the_approval(self):
         self.bed.receipt("tree-head")
@@ -137,6 +140,102 @@ class Expiry(bar_b.Base):
         self.assertEqual(report["reliance_revoked"], [])
         self.assertEqual([value[0] for value in host.approved.values()], [1],
                          host.approved)
+
+
+class Killed(Bed):
+    """MRG-4: the revoke follows the register's state, so a lost tick loses nothing."""
+
+    def approved_under(self, expires):
+        self.bed.receipt("tree-head")
+        self.grant(expires=expires)
+        host = self.host()
+        hook = self.hook_for(host)
+        report = hook.tick()
+        self.assertTrue(self.answer(report)["approved"], report)
+        self.assertEqual([value[0] for value in host.approved.values()], [1],
+                         host.approved)
+        return host, hook
+
+    def test_a_kill_between_the_expiry_and_the_revoke_loses_nothing(self):
+        host, hook = self.approved_under(_stamp(6))
+        time.sleep(7)
+        # what the top of a tick does, and then the process dies before the
+        # revoke and before the state file is written
+        ended = hook._expire_grants()
+        self.assertEqual(ended["ended"], ["G-1"], ended)
+        report = hook.tick()
+        self.assertEqual(report["expiry"]["ended"], [], report["expiry"])
+        # the revoke is the register's state, not this tick's ending list
+        self.assertEqual([row["code"] for row in report["reliance_revoked"]],
+                         ["grant_expired"], report["reliance_revoked"])
+        self.assertEqual([row["code"] for row in report["revokes"]],
+                         ["grant_expired"], report["revokes"])
+        self.assertEqual([one["state"] for one in
+                          report["reliance_revoked"][0]["stale_revoked"]],
+                         ["revoked"])
+        self.assertEqual(host.approved, {}, "the approval outlived its grant")
+        third = hook.tick()
+        self.assertFalse(self.answer(third)["approved"], third)
+        self.assertIn("grant_expired", self.answer(third)["codes"], third)
+        self.assertEqual(host.approved, {})
+
+    def test_a_kill_between_the_revoke_and_the_save_repeats_the_withdraw(self):
+        host, hook = self.approved_under(_stamp(6))
+        time.sleep(7)
+        report = hook.tick()
+        self.assertEqual([row["code"] for row in report["reliance_revoked"]],
+                         ["grant_expired"], report["reliance_revoked"])
+        self.assertEqual(host.approved, {})
+        # the state file as it stood before that tick: the row still says the
+        # reliance is open, although the host already showed the approval gone
+        path = hook.state_path
+        body = json.loads(Path(path).read_text(encoding="utf-8"))
+        for row in body["bar"]["reliance"]:
+            row[3] = False
+        Path(path).write_text(json.dumps(body, sort_keys=True), encoding="utf-8",
+                              newline="\n")
+        again = self.hook_for(host)            # a restart reads that file
+        report = again.tick()
+        self.assertEqual([row["code"] for row in report["reliance_revoked"]],
+                         ["grant_expired"], report["reliance_revoked"])
+        self.assertEqual(host.approved, {}, "the retried withdraw left it standing")
+
+
+class Unread(Bed):
+    """MRG-4 R24: an unreadable register is its own code and withdraws nothing."""
+
+    def orphan(self):
+        """A grant event whose row is gone: the register refuses its grants."""
+        import ledger as ledger_module
+        store = ledger_module.Ledger(conn=self.bed.conn)
+        store.append(self.bed.conn, ifc.Event(
+            event_id="grant:G-gone:create:1", kind="grant", entity_type="grant",
+            entity_id="G-gone", at="2026-12-26T00:00:00", state_from=None,
+            state_to="pending",
+            payload={"scope": TICKET, "source_id": "jira:comment:9",
+                     "source_kind": "owner_comment",
+                     "expires_at": "2999-01-01T00:00:00"}), 0)
+
+    def test_the_register_s_own_code_and_no_withdrawal(self):
+        self.bed.receipt("tree-head")
+        self.grant(expires=_stamp(3600))
+        host = self.host()
+        hook = self.hook_for(host)
+        report = hook.tick()
+        self.assertTrue(self.answer(report)["approved"], report)
+        self.orphan()
+        time.sleep(7)
+        report = hook.tick()
+        one = self.answer(report)
+        self.assertFalse(one["approved"], one)
+        self.assertIn("schema_refused", one["codes"], one)
+        self.assertNotIn("grant_expired", one["codes"], one)
+        self.assertEqual(one["register"]["state"], "unread", one)
+        self.assertEqual(host.approved,
+                         {key: value for key, value in host.approved.items()},
+                         host.approved)
+        self.assertEqual([value[0] for value in host.approved.values()], [1],
+                         "a read that failed withdrew the approval")
 
 
 if __name__ == "__main__":

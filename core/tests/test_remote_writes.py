@@ -228,6 +228,31 @@ class OwnLeaseTest(_Base):
         send(self.project.writer_for(lane="s1/b"), self.project.adapter)
         self.assertEqual(len(self.project.remote.objects()), 1)
 
+    def test_a_killed_writers_lease_is_reclaimed_before_its_end(self):
+        """LED-4 R24: the restart's one lookup does not wait out the lease.
+
+        A governor killed inside a write leaves a remote-write lease with a
+        minute left. Its owner is shown dead (the pid plus its creation time),
+        so the next writer reclaims it at once: an end time in the future is not
+        a live owner, and only a living process (or a descendant) is
+        `lease_held`.
+        """
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        ident = ifc.ProcessIdentity(dead.pid, "1")
+        lease = self.project.leases.acquire_remote_write(
+            REPO, "governor/dead", (ident,), 600)
+        self.assertEqual(lease.state, "held")
+        self.project.clock.now += 5
+        outcome = send(self.project.writer_for(lane="s1/b"),
+                       self.project.adapter, key="bvh:killed-lease")
+        self.assertEqual(outcome.intent.state, "CONFIRMED", outcome.why)
+        self.assertEqual(self.project.writer_for(lane="s1/b").result(
+            outcome.intent.intent_id).outcome, "LANDED")
+        state = [row for row in self.project.leases.held(scope=REPO)
+                 if row.lease_id == lease.lease_id]
+        self.assertEqual(state, [], "the killed writer's lease still stands")
+
 
 class ReturnMarkTest(_Base):
     """2: written_at is set when the call returns; a kill has no mark."""
@@ -437,6 +462,220 @@ class KindTableTest(_Base):
                        self.project.gate.gated_tracker(remote), key="bvh:kind")
         self.assertEqual(outcome.intent.state, "OUTCOME_UNKNOWN")
         self.assertIn("remote kind", outcome.why)
+
+
+def kind_case(kind, case, key):
+    """(adapter, target, body, options, call, double) for one write kind.
+
+    One entry per kind of `remote_writes.KIND_TABLE`, and the table is the
+    authority: a kind it gains without a case raises here, and
+    `KillAfterTheWrite` walks every kind of the table, so that kind is red. A
+    kind's two adapters (a status write is a `check` on a code host and a
+    `transition` on a tracker) and its two methods (an approval is approved and
+    revoked) are named beside the case that shows them.
+    """
+    tracker = adapter_doubles.StrictTracker()
+    host = adapter_doubles.StrictCodeHost()
+    seed = host.contract_seed()
+    target = adapter_doubles.TICKET
+    body = "a note"
+    options = {}
+    if kind in ("comment", "prompt", "anchor_post", "page"):
+        adapter, double = case.gate.gated_tracker(tracker), tracker
+
+        def call(a, k):
+            return a.comment(target, remote_writes.body_with_key(body, k), k)
+    elif kind == "plan_publish":
+        adapter, double = case.gate.gated_tracker(tracker), tracker
+
+        def call(a, k):
+            return a.publish_plan(
+                target, ifc.PlanView(locator="comment:1", digest="d",
+                                     version="v1"), "v1", k)
+    elif kind == "field_write":
+        adapter, double = case.gate.gated_tracker(tracker), tracker
+        version = tracker.read_field(target, "assignment").version
+        options = {"expected_version": version,
+                   "key_placement": "field:assignment"}
+
+        def call(a, k):
+            return a.set_field(target, "assignment", body, version, k)
+    elif kind == "push":
+        target = "s1/feature"
+        adapter, double = case.gate.gated_code_host(host), host
+
+        def call(a, k):
+            return a.create_branch(target, seed["head_sha"], k)
+    elif kind == "status_write":
+        target = "build"
+        adapter, double = case.gate.gated_code_host(host), host
+
+        def call(a, k):
+            return a.post_check(seed["base_sha"], "build", "success", "ok", k)
+    elif kind in ("pr_open", "pr_merge", "approval"):
+        head = "s1/head-" + kind
+        host.create_branch(head, seed["head_sha"], "bvh:pre-" + kind)
+        adapter, double = case.gate.gated_code_host(host), host
+        if kind == "pr_open":
+            target = "the pr"
+
+            def call(a, k):
+                return a.open_pr(head, seed["base_ref"], "a title",
+                                 remote_writes.body_with_key(body, k), k)
+        else:
+            number = host.open_pr(head, seed["base_ref"], "a title", "a body",
+                                  "bvh:pre-pr-" + kind)
+            view = host.pr_state(number)
+            target = str(number)
+            if kind == "pr_merge":
+                body = "the train's batch b-1 merges this pr"
+
+                def call(a, k):
+                    return a.merge(number, view.head_sha, view.base_sha, body, k)
+            else:
+                def call(a, k):
+                    return a.approve(number, view.head_sha, k)
+    elif kind == "custody_export":
+        custody = Remote(case.remote_path, kind="custody")
+        adapter, double = case.gate.gated_tracker(custody), custody
+
+        def call(a, k):
+            return a.comment(target, remote_writes.body_with_key(body, k), k)
+    else:
+        raise LookupError("%r has no case in kind_case: the writer's table "
+                          "gained a kind and this one did not" % (kind,))
+    return adapter, target, body, options, call, double
+
+
+def objects_under(double, key):
+    """How many objects the adapter's own look-up can answer for this key."""
+    if hasattr(double, "keys"):
+        return len([one for one in double.keys if one == key])
+    return len([one for one in double.objects().values()
+                if one.get("key") == key])
+
+
+def all_objects(double):
+    """How many objects the adapter holds at all (a resend adds one)."""
+    if hasattr(double, "keys"):
+        return len(double.keys)
+    return len(double.objects())
+
+
+class KillAfterTheWrite(_Base):
+    """LED-4: killed after each kind's write landed and before its result row.
+
+    The kill is in-process: the write is sent through the gate, and the call
+    returns into a writer that then dies — no return mark, no settle. What a
+    separate process would add is only the dead owner of the lease, and that
+    rule has its own nodes (`OwnLeaseTest`, `ProcessesTest`); here the lease is
+    given back the way the dead-owner sweep gives it, and the rows are the
+    kill's. The restart is a writer that never saw the attempt: its one lookup
+    must find the object and complete the row, never send a second one.
+    """
+
+    def test_each_kind_killed_after_its_write_leaves_one_object_and_one_row(self):
+        for kind in sorted(remote_writes.KIND_TABLE):
+            with self.subTest(kind=kind):
+                self.killed(kind)
+
+    def killed(self, kind):
+        root = Path(tempfile.mkdtemp(dir=self.tmp, prefix="kill-" + kind + "-"))
+        case = Project(root)
+        self.addCleanup(case.close)
+        key = "bvh:killed-" + kind
+        adapter, target, body, options, call, double = kind_case(kind, case, key)
+        intent, mode, _ = case.writer.begin(adapter, kind, target, body=body,
+                                            key=key, **options)
+        self.assertEqual(mode, "new", kind)
+        with case.writer.holding() as lease:
+            claimed = case.writer.claim(intent, lease)
+            call(adapter, claimed.key)
+        row = case.writer.result(claimed.intent_id)
+        self.assertIsNone(row.written_at, (kind, "a killed call has no mark"))
+        self.assertEqual(row.outcome, "OUTCOME_UNKNOWN", kind)
+        self.assertEqual(objects_under(double, key), 1, (kind, "one object"))
+        before = all_objects(double)
+        case.clock.now += 1000
+        outcomes = case.writer.reconcile(adapter)
+        self.assertEqual(len(outcomes), 1, (kind, outcomes))
+        outcome = outcomes[0]
+        self.assertEqual(outcome.intent.state, "CONFIRMED", (kind, outcome.why))
+        self.assertEqual(outcome.result.outcome, "LANDED", (kind, outcome.why))
+        self.assertEqual(all_objects(double), before,
+                         (kind, "the restart sent nothing"))
+        self.assertEqual(objects_under(double, key), 1, kind)
+        intents = case.writer.intents()
+        self.assertEqual(len(intents), 1, (kind, intents))
+        if kind == "pr_merge":
+            # the landed merge is attributed to the batch's own entry: the
+            # completed row and its remote object name the PR the batch merges
+            number = int(target)
+            self.assertEqual(intents[0].target, str(number), kind)
+            self.assertEqual(outcome.result.remote_id, str(number), kind)
+            self.assertEqual(double.prs[number].state, "merged", kind)
+
+
+    def test_the_trackers_status_kind_confirms_on_its_transition(self):
+        """A status write on a tracker is a `transition` (KIND_TABLE's other
+        column); killed after it landed, the restart reads the key and confirms."""
+        root = Path(tempfile.mkdtemp(dir=self.tmp, prefix="kill-transition-"))
+        case = Project(root)
+        self.addCleanup(case.close)
+        tracker = adapter_doubles.StrictTracker()
+        adapter = case.gate.gated_tracker(tracker)
+        key = "bvh:killed-transition"
+        intent, _, _ = case.writer.begin(
+            adapter, "status_write", adapter_doubles.TICKET, body="CODING",
+            key=key, state_before="In Progress")
+        with case.writer.holding() as lease:
+            claimed = case.writer.claim(intent, lease)
+            adapter.transition(adapter_doubles.TICKET, "CODING", "src",
+                               claimed.key)
+        case.clock.now += 1000
+        outcomes = case.writer.reconcile(adapter)
+        self.assertEqual(outcomes[0].intent.state, "CONFIRMED", outcomes[0].why)
+        self.assertEqual(tracker.tickets[adapter_doubles.TICKET].state, "CODING")
+        self.assertEqual(objects_under(tracker, key), 1)
+
+    def test_the_revokes_landed_write_is_an_absence_never_a_confirmation(self):
+        """The approval kind's other method: a revoke leaves no object to find.
+
+        `revoke_approval` answers a delivery and the host indexes no key for it
+        (the approval is gone, and the interface has no revoke object), so after
+        the kill the restart's lookup misses. The writer must not call that
+        landed: the row is in doubt at once and NOT_FOUND only after the settle
+        window — "the key may be written again", which for a revoke is the same
+        one act, never a second approval.
+        """
+        root = Path(tempfile.mkdtemp(dir=self.tmp, prefix="kill-revoke-"))
+        case = Project(root)
+        self.addCleanup(case.close)
+        host = adapter_doubles.StrictCodeHost()
+        seed = host.contract_seed()
+        head = "s1/head-revoke"
+        host.create_branch(head, seed["head_sha"], "bvh:pre-revoke")
+        number = host.open_pr(head, seed["base_ref"], "a title", "a body",
+                              "bvh:pre-pr-revoke")
+        view = host.pr_state(number)
+        host.approve(number, view.head_sha, "bvh:pre-approve")
+        adapter = case.gate.gated_code_host(host)
+        key = "bvh:killed-revoke"
+        intent, _, _ = case.writer.begin(adapter, "approval", str(number),
+                                         body="", key=key)
+        with case.writer.holding() as lease:
+            claimed = case.writer.claim(intent, lease)
+            adapter.revoke_approval(number, claimed.key)
+        self.assertEqual(objects_under(host, key), 0,
+                         "a revoke leaves no object this key can be found by")
+        case.clock.now += 1000
+        first = case.writer.reconcile(adapter)
+        self.assertEqual(first[0].intent.state, "OUTCOME_UNKNOWN", first[0].why)
+        case.clock.now += 200
+        second = case.writer.reconcile(adapter)
+        self.assertNotEqual(second[0].intent.state, "CONFIRMED", second[0].why)
+        self.assertEqual(second[0].result.outcome, "NOT_FOUND", second[0].why)
+        self.assertEqual(objects_under(host, key), 0, "no object appeared")
 
 
 class SameKeyTest(_Base):

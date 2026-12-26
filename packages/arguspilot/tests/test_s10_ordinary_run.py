@@ -47,6 +47,58 @@ def readings():
             for name, entry in lock["components"].items()}
 
 
+def sha256(path):
+    import hashlib
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def tree_hash(directory):
+    """The lock's whole-tree hash, computed here independently of the module."""
+    import hashlib
+    digest = hashlib.sha256()
+    entries = []
+    for dirpath, _dirs, names in os.walk(str(directory)):
+        for name in names:
+            path = Path(dirpath) / name
+            entries.append((str(path.relative_to(directory)).replace(os.sep, "/"),
+                            sha256(path)))
+    for rel, sha in sorted(entries):
+        digest.update(rel.encode("utf-8"))
+        digest.update(bytes([0]))
+        digest.update(sha.encode("utf-8"))
+        digest.update(bytes([10]))
+    return digest.hexdigest()
+
+
+def pinned(root):
+    """`(lock_path, environ)` for a run whose skills source is this fixture.
+
+    RUN-4 pins every child's skills; the test brings an invented skills tree and
+    a lock that states its hashes (the repository's own lock, its pins replaced),
+    so nothing here reads the plugin installed on the machine.
+    """
+    skills_root = root / "kimi" / "skills"
+    source = (skills_root.parent / "plugins" / "managed" / "superpowers"
+              / "skills")
+    lock = json.loads(LOCK.read_text(encoding="utf-8"))
+    skills = {}
+    for name in sorted(lock["pins"]["skills"]):
+        folder = source / name
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "SKILL.md").write_text(
+            "---\nname: %s\ndescription: a fixture skill\n---\n\n# %s\n\n"
+            "An invented body: no workstation's plugin is read.\n"
+            % (name, name), encoding="utf-8", newline="\n")
+        skills[name] = {"sha256": sha256(folder / "SKILL.md"),
+                        "tree_sha256": tree_hash(folder)}
+    lock["pins"] = {"roles": lock["pins"]["roles"], "skills": skills}
+    path = root / "versions.fixture.json"
+    path.write_text(json.dumps(lock, indent=2, sort_keys=True),
+                    encoding="utf-8", newline="\n")
+    return path, dict(os.environ, PYTHONIOENCODING="utf-8",
+                      BVH_PATH_SKILLS=str(skills_root))
+
+
 def run(args, cwd):
     return subprocess.run([sys.executable, "-B", str(PKG / args[0]), *args[1:]],
                           cwd=str(cwd), capture_output=True, text=True, timeout=600,
@@ -62,11 +114,13 @@ class OrdinaryRun(unittest.TestCase):
             tree.mkdir()
             out = root / "out"
             database = root / "control.db"
+            lock, environ = pinned(root)
             report = run_lease.start(
                 [sys.executable, str(PKG / "replay_outputs.py"), "produce",
                  "--corpus", str(CORPUS), "--out", str(out)],
                 kind="suite", owner="lane-s10", db=database, tree=tree,
-                ttl_seconds=600, observed=readings())
+                ttl_seconds=600, observed=readings(), lock=lock,
+                environ=environ)
             self.assertTrue(report["ok"], report)
             self.assertTrue(report["released"], report)
 

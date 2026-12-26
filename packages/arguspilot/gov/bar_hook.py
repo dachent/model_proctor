@@ -24,6 +24,7 @@ kept and retried until the host shows it gone.
 import json
 import os
 import sys
+import time
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _PKG = os.path.dirname(_HERE)
@@ -126,6 +127,13 @@ class Hook:
         #: bool}`). Only a typed grant for merging the ticket is such a grant.
         self.reliance = {}
         self.evaluated = {}
+        #: MRG-3: per base, the instant this hook began watching it (written on
+        #: the first read and never re-taken) and the newest merge the last
+        #: completed read compared; and every PR number the train's own record
+        #: said it landed, so a landed merge is never paged as an outside one.
+        self._merged_from = {}
+        self._merged_through = {}
+        self._landed = set()
         self.last = {}
 
     # -- the one state file, both bodies ----------------------------------
@@ -198,6 +206,9 @@ class Hook:
             return
         body = {"bar": {"pending_revokes": [list(one) for one in
                                             self.pending_revokes],
+                        "merged_from": dict(self._merged_from),
+                        "merged_through": dict(self._merged_through),
+                        "landed": sorted(int(one) for one in self._landed),
                         "seen": [list(one) for one in
                                  getattr(self, "_seen", []) or []],
                         "evaluated": [[int(number), str(head)] for number, head
@@ -233,6 +244,21 @@ class Hook:
                 except (TypeError, ValueError, IndexError):
                     continue
             self.evaluated = loaded
+            through = bar.get("merged_through")
+            if isinstance(through, dict):
+                self._merged_through = {str(key): str(value)
+                                        for key, value in through.items()
+                                        if isinstance(value, str)}
+            from_at = bar.get("merged_from")
+            if isinstance(from_at, dict):
+                self._merged_from = {str(key): str(value)
+                                     for key, value in from_at.items()
+                                     if isinstance(value, str)}
+            for one in bar.get("landed") or ():
+                try:
+                    self._landed.add(int(one))
+                except (TypeError, ValueError):
+                    continue
             reliance = {}
             for one in bar.get("reliance") or ():
                 try:
@@ -250,7 +276,8 @@ class Hook:
             now = None
         out = {"refs": list(self.refs), "prs": [], "revokes": [], "drift": None,
                "refused": None, "prs_unread": None, "train": None,
-               "merged": [], "expiry": None, "reliance_revoked": []}
+               "merged": [], "merged_outside": [], "expiry": None,
+               "reliance_revoked": []}
         try:
             reader = self.reader()
             # MRG-4: the register ends every grant past its expiry, once a tick,
@@ -285,6 +312,19 @@ class Hook:
             train_reasons = ()
             if self.train is not None:
                 out["train"], train_reasons = self._train()
+            # MRG-3: the merged side is read on every tick no train is running
+            # in — one listing per base, bounded by the two stored facts
+            # while a train runs its landed merge is in no record yet: the read
+            # waits for the record, and the bound stays where it is
+            running = (out.get("train") or {}).get("state") == "running"
+            outside = self._outside(now=now, hold=running)
+            if outside:
+                out["merged_outside"] = [one.as_dict() for one in outside]
+                if isinstance(out.get("train"), dict):
+                    out["train"] = dict(
+                        out["train"],
+                        outside_train=[one.as_dict() for one in outside])
+                train_reasons = tuple(train_reasons) + tuple(outside)
             # K1: a condition this hook saw last tick and does not see now was
             # cured; the record ends its episode, and the next one pages again
             seen_now = set()
@@ -368,11 +408,16 @@ class Hook:
                 answer["report"] = report
             return answer, (reason,)
         if state == "done" and isinstance(report, dict):
-            outside = self._outside(report)
-            if outside:
-                report = dict(report,
-                              outside_train=[one.as_dict() for one in outside])
-            return report, outside
+            # MRG-3: every number this record says landed is kept, so a merge
+            # that landed in an earlier batch — or in an earlier process — is
+            # never read as one outside the train
+            for batch in report.get("batches") or ():
+                for number in train_module._batch_numbers(batch):
+                    try:
+                        self._landed.add(int(number))
+                    except (TypeError, ValueError):
+                        continue
+            return report, ()
         stop = train_module.guard_regeneration(
             None, bool(body.get("derived")))
         if stop is not None:
@@ -468,21 +513,80 @@ class Hook:
         except Exception:                          # noqa: BLE001 - unknown
             return None
 
-    def _outside(self, report):
+    def _outside(self, now=None, hold=False):
+        """Merged outside the train: one bounded read of the merged side (MRG-3).
+
+        `list_prs` answers the open side, so a merge is never in that feed: the
+        merged side is `host.merged_into(base, since=bound)`, read **once per
+        tick per base**, except while a train runs (its own merge is in no record
+        yet) — a merge made between trains is the case the rule is for. Two facts keep the read bounded, both
+        in the state file:
+
+        * `merged_from` — the instant this hook began watching the base, written
+          on the first read and never re-taken. The first read therefore pages
+          nothing older than that starting point, and a restart reads the stored
+          fact instead of taking its own clock (which would skip everything
+          between the real start and the restart);
+        * `merged_through` — the newest merge the last completed read compared,
+          moved only after every row was compared and its pages queued. A kill
+          between page and save costs a second read, never a lost merge.
+
+        Cost per tick: one listing per base, and one `pr_state` per row merged
+        since the bound. A landed merge is compared with everything the train's
+        own record ever said it landed (`_landed`), not with this report alone.
+        """
+        import hosts as hosts_module
+        import train as train_module
+        bases = []
         branch = str((self.train or {}).get("branch") or "")
-        reasons = ()
-        try:
-            listed, _why = self._listed(branch)
-        except Exception:                          # noqa: BLE001 - not read
-            listed = None
-        if listed:
-            import train as train_module
-            reasons = train_module.outside_train(
-                report, [one for one in listed
-                         if pr_words.is_merged(getattr(one, "state", ""))],
+        if isinstance(self.train, dict) and branch:
+            bases.append(branch)
+        reasons = []
+        landed = {"landed": [sorted(self._landed)] if self._landed else []}
+        for base in bases:
+            start = self._merged_from.get(base)
+            if not start:
+                start = hosts_module.iso_at(
+                    now if now is not None else time.time())
+                # the starting point: this read's own instant, kept, and the
+                # answer says so rather than passing off a page as history
+                self._merged_from[base] = start
+            if hold:
+                continue
+            through = self._merged_through.get(base) or start
+            # the later of the two facts, compared as instants: a restart's
+            # clock never moves the bound backwards
+            start_at = hosts_module.stamp(start)
+            through_at = hosts_module.stamp(through)
+            bound = (through if (start_at is not None and through_at is not None
+                                 and through_at >= start_at) else start)
+            try:
+                rows = tuple(self.host.merged_into(base, since=bound) or ())
+            except Exception as exc:               # noqa: BLE001 - one named read
+                self._note_read_refused(base, exc)
+                continue
+            reasons.extend(train_module.outside_train(
+                landed, rows,
                 page=lambda reason: self._page(
-                    reason, "outside_train:%s" % reason.subject))
+                    reason, "outside_train:%s" % reason.subject)))
+            # every row compared and its pages queued: only now does the
+            # watermark move, and it is compared as a time, not as text
+            stamps = [hosts_module.stamp(getattr(one, "merged_at", ""))
+                      for one in rows]
+            stamps = [one for one in stamps if one is not None]
+            if stamps:
+                newest = max(stamps)
+                self._merged_through[base] = newest.isoformat()
         return tuple(reasons)
+
+    def _note_read_refused(self, base, exc):
+        """A merged listing that failed is named, never read as "nothing merged"."""
+        import refusal
+        self._page(refusal.make(
+            "adapter_unknown", base,
+            "the merged side of %r was not read (%s)" % (base,
+                                                        type(exc).__name__)),
+            "outside_train:unreadable:%s" % (base,))
 
     def _open(self, base):
         listed, why = self._listed(base)
@@ -525,7 +629,7 @@ class Hook:
         return grant_register.AuthorityRegister(authority)
 
     def _reliance_grants(self, texts):
-        """The live typed grants for this head's ticket, or None (unread).
+        """The live typed grants for this head's ticket: `read` or `unread`.
 
         MRG-4's rule is about an approval that **relied** on a grant. The
         register's grants carry their scope, their source and their expiry (the
@@ -533,12 +637,12 @@ class Hook:
         of a ticket's PR can rely on is a live grant the owner typed for **that
         ticket** (`<key>` or `ticket:<key>`); a grant for another scope — a Done
         grant names the record — is not one. A ticket the head's texts do not
-        name has no grant, and an unreadable register answers None (nothing is
-        claimed about it).
+        name has no grant. A register that cannot be read is `unread` with its own
+        code: it is never "no grant" and never `grant_expired`.
         """
         ticket = self._ticket(texts)
         if ticket is None:
-            return []
+            return {"state": "read", "grants": []}
         try:
             register = self._register()
             out = []
@@ -546,34 +650,95 @@ class Hook:
                 for one in register.grants(scope) or ():
                     if one.grant_id not in out:
                         out.append(str(one.grant_id))
-            return out
-        except Exception:                          # noqa: BLE001 - unread, not empty
-            return None
+            return {"state": "read", "grants": out}
+        except Exception as exc:                   # noqa: BLE001 - unread, not empty
+            return {"state": "unread",
+                    "code": getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN,
+                    "detail": str(exc)[:300], "grants": []}
+
+    #: The states a withdraw is "done" in: the host showed it gone, or the
+    #: failure is queued (`pending_revokes`) and paged for the next call.
+    WITHHELD = ("revoked", "already", "revoke_failed")
+
+    @staticmethod
+    def _grant_ended(one, register):
+        """Is this grant past the register's own state or its own expiry?"""
+        if str(getattr(one, "state", "") or "") in ("expired", "revoked"):
+            return True
+        if getattr(one, "consumed_at", None):
+            return True
+        expires = getattr(one, "expires_at", None)
+        if not isinstance(expires, str) or not expires.strip():
+            return False
+        try:
+            return expires <= str(register.now())
+        except Exception:                          # noqa: BLE001 - no clock, no claim
+            return False
+
+    def _ended_grants(self, row, register):
+        """(ended ids, unread code): the register's state for this row's grants.
+
+        **The register's state decides, every tick** — not the ids this tick's
+        `expire_grants` call happened to end. A kill between that call's commit
+        and this one therefore loses nothing: the next tick reads the same ended
+        grants and withdraws the approval. A grant whose row is gone is not live
+        either, so it counts as ended; any other unreadable row is the unread
+        code, and no claim is made about it.
+        """
+        ended, unread = [], None
+        for grant_id in row.get("grants") or ():
+            try:
+                one = register.grant(grant_id)
+            except Exception as exc:               # noqa: BLE001 - named below
+                code = getattr(exc, "code", None) or type(exc).__name__
+                if code == ifc.GRANT_MISSING:
+                    ended.append(str(grant_id))
+                else:
+                    unread = code
+                continue
+            if self._grant_ended(one, register):
+                ended.append(str(grant_id))
+        return ended, unread
 
     def _expired_reliance(self, out):
-        """MRG-4: revoke the approvals of ours that an ended grant stood under.
+        """MRG-4: revoke every approval of ours that stands under an ended grant.
 
-        The register ended those grants at the top of this tick; the approval is
-        withdrawn now, after the PR loop, so a tick cannot write the approval it
-        is about to withdraw. The row is kept, marked ended: the next tick does
-        not re-approve that head until a new grant for the merge is live.
+        Every tick, from the register's state (`_ended_grants`), not from the ids
+        this tick ended: that is what makes a kill between the expiry and this
+        call lose nothing. A row is marked ended only when the withdraw was read
+        back or queued (`WITHHELD`); a register that cannot be read is its own
+        code in `reliance_unread` and withdraws nothing. The row is kept so the
+        next tick does not re-approve that head until a new grant is live.
         """
-        ended = set(str(one) for one in
-                    (out.get("expiry") or {}).get("ended") or ())
-        if not ended:
+        rows = [(number, head, row)
+                for (number, head), row in sorted(self.reliance.items())
+                if not row.get("ended")]
+        if not rows:
             return []
-        revoked = []
-        for (number, head), row in sorted(self.reliance.items()):
-            if row.get("ended") or not ended.intersection(row.get("grants") or ()):
+        try:
+            register = self._register()
+        except Exception as exc:                   # noqa: BLE001 - named, no claim
+            out["reliance_unread"] = [{"state": "unread",
+                                       "code": getattr(exc, "code", None)
+                                       or ifc.ADAPTER_UNKNOWN,
+                                       "detail": str(exc)[:300]}]
+            return []
+        revoked, unread = [], []
+        for number, head, row in rows:
+            ended, code = self._ended_grants(row, register)
+            if code:
+                unread.append({"number": int(number), "head": str(head),
+                               "code": code})
+            if not ended:
                 continue
             record = {"number": int(number), "code": "grant_expired",
-                      "stale_revoked": [],
-                      "grants": [one for one in row.get("grants") or ()
-                                 if one in ended]}
-            self._revoke(number, "grant_expired", record, head)
-            row["ended"] = True
+                      "stale_revoked": [], "grants": ended}
+            answer = self._revoke(number, "grant_expired", record, head)
+            if str(getattr(answer, "state", "")) in self.WITHHELD:
+                row["ended"] = True          # read back, or queued and paged
             revoked.append(record)
         out["revokes"].extend(revoked)
+        out["reliance_unread"] = unread
         return revoked
 
     def _ticket(self, texts):
@@ -733,29 +898,40 @@ class Hook:
         elif scope_reason is not None:
             entry["scope"] = scope_reason.as_dict()
         held = self.reliance.get((number, head)) if head else None
-        if approved and held and held.get("ended"):
+        relied = self._reliance_grants(bar.get("texts")) if head else {
+            "state": "read", "grants": []}
+        if relied["state"] == "unread":
+            # MRG-4 R24: a register that cannot be read is its **own** code. No
+            # approval is written and nothing is withdrawn — the standing
+            # approval is not touched on a read that failed, and the head is not
+            # told it stood under an ended grant
+            codes = list(codes) + [relied["code"]]
+            entry["approved"] = False
+            entry["codes"] = list(codes)
+            entry["register"] = {key: relied[key]
+                                 for key in ("state", "code", "detail")}
+            return entry
+        live = list(relied["grants"])
+        if approved and held and held.get("ended") and not live:
             # MRG-4: this head's approval came under a grant that has ended; the
             # bar gives no approval for this head until a new grant for the
             # merge of the ticket is live, so the withdrawal stands
-            live = self._reliance_grants(bar.get("texts"))
-            if not live:
-                codes = list(codes) + ["grant_expired"]
-                approved = False
-                entry["approved"] = False
-                entry["codes"] = list(codes)
-                entry["grant_expired"] = {
-                    "grants": list(held.get("grants") or ()), "live": live}
+            codes = list(codes) + ["grant_expired"]
+            approved = False
+            entry["approved"] = False
+            entry["codes"] = list(codes)
+            entry["grant_expired"] = {
+                "grants": list(held.get("grants") or ()), "live": live}
         if approved:
             attempt = approval.approve_one(
                 self._gated(), read_for, verdict, writer=self.writer,
                 outcome_path=self._outcome_path(), settle=self.settle,
                 account=self.account)
             entry["attempt"] = attempt.as_dict()
-            relied = self._reliance_grants(bar.get("texts"))
-            if relied:
-                self.reliance[(number, head)] = {"grants": list(relied),
+            if live:
+                self.reliance[(number, head)] = {"grants": list(live),
                                                  "ended": False}
-                entry["grants"] = list(relied)
+                entry["grants"] = list(live)
             elif held and held.get("grants"):
                 entry["grants"] = list(held["grants"])
         if not approved:

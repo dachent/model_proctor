@@ -93,7 +93,9 @@ def _batch_numbers(batch):
     numbers: the numbers are in its `merges`. Reading the word as an iterable
     raised on the first train that really landed.
     """
-    for name in ("merges", "landed_numbers", "prs"):
+    names = ("merges",) if isinstance(batch.get("merges"), list) else (
+        "landed_numbers",)
+    for name in names:
         value = batch.get(name)
         if not isinstance(value, list):
             continue
@@ -105,8 +107,7 @@ def _batch_numbers(batch):
                     out.append(number)
             elif isinstance(one, (int, str)) and not isinstance(one, bool):
                 out.append(one)
-        if out:
-            return out
+        return out
     return []
 
 
@@ -128,7 +129,12 @@ def outside_train(report, open_prs, *, page=None):
     reasons = []
     for pr in open_prs or ():
         number = int(getattr(pr, "number", 0) or 0)
-        if not number or not pr_words.is_merged(getattr(pr, "state", "")):
+        # a merged listing (hosts.MergedPr) states its word on its view; the
+        # feed is the merged side now, not the open one
+        word = getattr(pr, "state", None)
+        if word is None:
+            word = getattr(getattr(pr, "view", None), "state", "")
+        if not number or not pr_words.is_merged(word):
             continue
         if number in landed:
             continue
