@@ -237,8 +237,7 @@ class OwnerChannel(GovCase):
         told = [one for one in governor._raw_tracker.comments[TICKET]
                 if "bvh:ownerchan:" in (getattr(one, "body", "") or "")]
         self.assertEqual(len(told), 1, told)
-        self.assertIn("GO", told[0].body)
-        self.assertIn("LAND", told[0].body)
+        self.assertIn("GO " + TICKET, told[0].body)
 
 
     def test_11_a_shared_account_takes_nothing_and_writes_one_answer(self):
@@ -287,42 +286,131 @@ class OwnerChannel(GovCase):
         self.assertEqual(self._state().state, "released")
 
 
-    def _ask(self, subject=TICKET, question="q-1"):
-        """One ask through the product's own recorder (what `ask_done` calls)."""
-        import ask as ask_module
-        import ledger as ledger_module
-        ask_module.record_ask({"connection": self.conn,
-                               "ledger": ledger_module.Ledger(conn=self.conn)},
-                              [{"id": question, "subject": subject,
-                                "kind": "authority", "action": "done",
-                                "options": ["approve", "leave"],
-                                "text": "May %s be marked done?" % subject}],
-                              ask_id=question)
+    LANE = "s7a/lane-a"
+    SHA = "a" * 40
+    BRANCH = "step/s7a/lane-a"
 
-    def test_14_ask_page_line_grant_through_real_ticks(self):
+    class Host:
+        """The platform double the closure reads: a branch, one PR, at one sha."""
+
+        def __init__(self, sha, branch):
+            self.sha, self.branch = sha, branch
+
+        def read_head(self, branch):
+            if branch != self.branch:
+                raise ifc.InterfaceRefused("CodeHost", "read_head",
+                                           ifc.ADAPTER_UNKNOWN, branch)
+            return self.sha
+
+        def _view(self, number, base_ref):
+            return ifc.PrView(number=number, repo="example/repo",
+                              head_ref=self.branch, head_sha=self.sha,
+                              base_ref=base_ref, base_sha="b" * 40,
+                              author_id="acct-agent", state="OPEN")
+
+        def list_prs(self, base_ref):
+            return [self._view(7, base_ref)]
+
+        def pr_state(self, number):
+            return self._view(number, "integration/s1")
+
+    def _ask(self, governor, subject=TICKET, acceptance="acceptance one"):
+        """One Done ask through `dispatch.ask_done`, the product's own recorder."""
+        import dispatch
+        return dispatch.ask_done(
+            governor.store(), self.conn, subject,
+            code_host=self.Host(self.SHA, self.BRANCH),
+            leases=governor.leases(), repo="example/repo",
+            base_ref="integration/s1", lane=self.LANE, branch=self.BRANCH,
+            verified_sha=self.SHA, acceptance=acceptance)
+
+    def test_14_ask_page_line_grant_that_the_closure_finds(self):
         governor = self._governor()
-        self._ask()
+        asked = self._ask(governor)
         self.tick(governor)                       # the page goes out
         pages = [one for one in governor._raw_tracker.comments.get(TICKET, [])
                  if "bvh:page:ask:" in (getattr(one, "body", "") or "")]
         self.assertEqual(len(pages), 1, [one.comment_id for one in
                                          governor._raw_tracker.comments.get(TICKET, [])])
-        self.assertIn("DONE " + TICKET, pages[0].body)
-        self._answer(governor, "SCOPE " + TICKET + ": tests/")
-        self.tick(governor)                       # the owner's line is read
+        # the facts are dispatch's own row, not a test's event
+        self.assertIn("pr %s" % asked["pr"], pages[0].body)
+        self.assertIn(asked["landed"], pages[0].body)
+        # exactly the line the register and the closure take, and how to say no
+        import done_ask
+        line = done_ask.done_line(TICKET, asked["acceptance_hash"])
+        self.assertIn(line, pages[0].body)
+        self.assertIn("write nothing", pages[0].body)
+        # the owner answers with that line, after the page
+        self._answer(governor, line)
+        self.tick(governor)
         acts = self._acts(governor)
         self.assertEqual([one["done"] for one in acts], ["grant"], acts)
-        self.assertEqual(acts[0]["scope"], TICKET)
-        self.assertEqual(acts[0]["action"], "done")
+        # the closure's own two calls find it, at its own scope and action
         register = self._register()
-        live = register.require_grant(TICKET)
-        self.assertIsNotNone(live)
+        scope = done_ask.grant_scope(TICKET, asked["acceptance_hash"])
+        live = register.require_grant(scope)
+        self.assertEqual(live.scope, scope)
         self.assertTrue(live.expires_at, live)
-        self.assertTrue(acts[0]["source"].startswith("jira:comment:"), acts)
-        # and the ask is answered once
-        answers = [row[0] for row in self.conn.execute(
-            "SELECT entity_id FROM events WHERE entity_type='answer'")]
-        self.assertEqual(answers, [TICKET])
+        self.assertTrue(live.source_id.startswith("jira:comment:"), live)
+        # the closure's own consume, with its own action id, takes it exactly once
+        action = "done:%s:%s" % (TICKET, asked["acceptance_hash"][:12])
+        spent = register.consume_grant(live.grant_id, action_id=action,
+                                       event_id="grant:%s:1" % live.grant_id)
+        self.assertEqual(spent.consumed_at is not None, True)
+
+    def test_15_a_second_ask_on_one_ticket_is_shown_again(self):
+        governor = self._governor()
+        self._ask(governor, acceptance="acceptance one")
+        self.tick(governor)
+        pages = [one for one in governor._raw_tracker.comments.get(TICKET, [])
+                 if "bvh:page:ask:" in (getattr(one, "body", "") or "")]
+        self._answer(governor, "DONE %s %s" % (TICKET, "0" * 64))
+        self.tick(governor)
+        # a second ask, another acceptance, on the same ticket
+        self._ask(governor, acceptance="acceptance two")
+        self.tick(governor)
+        pages = [one for one in governor._raw_tracker.comments.get(TICKET, [])
+                 if "bvh:page:ask:" in (getattr(one, "body", "") or "")]
+        self.assertEqual(len(pages), 2, [one.comment_id for one in pages])
+
+
+class PortAccount(unittest.TestCase):
+    """The Jira port states its account; a declared one may only confirm it."""
+
+    def _port(self, answer):
+        import jira_adapter
+        port = jira_adapter.JiraTrackerAdapter()
+        port._principal_cache = None
+        port._myself = lambda: answer
+        return port
+
+    def test_the_platforms_own_answer_is_the_account(self):
+        port = self._port({"accountId": "5b10ac8d82e05b22cc7d4ef5"})
+        self.assertEqual(port.principal, "5b10ac8d82e05b22cc7d4ef5")
+        # cached: a second call asks nothing
+        port._myself = lambda: {}
+        self.assertEqual(port.principal, "5b10ac8d82e05b22cc7d4ef5")
+
+    def test_a_refused_or_empty_answer_is_unknown(self):
+        def refused():
+            raise RuntimeError("the platform is down")
+        port = self._port(None)
+        port._myself = refused
+        self.assertEqual(port.principal, "")
+        self.assertEqual(self._port({}).principal, "")
+
+    def test_a_declared_account_that_differs_is_refused(self):
+        port = self._port({"accountId": "5b10ac8d82e05b22cc7d4ef5"})
+        port.declared_principal = "000000000000000000000000"
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            port.principal_account()
+        self.assertEqual(caught.exception.code, ifc.ADAPTER_REFUSED)
+        self.assertEqual(port.principal, "")
+
+    def test_a_declared_account_that_agrees_is_kept(self):
+        port = self._port({"accountId": "5b10ac8d82e05b22cc7d4ef5"})
+        port.declared_principal = "5b10ac8d82e05b22cc7d4ef5"
+        self.assertEqual(port.principal_account(), "5b10ac8d82e05b22cc7d4ef5")
 
 
 if __name__ == "__main__":

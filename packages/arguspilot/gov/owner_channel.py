@@ -307,6 +307,7 @@ def figure(governor):
 
 
 # -- the items ---------------------------------------------------------
+# -- the items ---------------------------------------------------------
 def _page_comment(governor, code, parts):
     """The comment id of the page for one condition, or None when unwritten."""
     import pages
@@ -326,14 +327,91 @@ def _page_comment(governor, code, parts):
         return None
 
 
-def items_of(governor):
-    """The items the governor itself opened, each with its page and its floor.
+def _open_asks(governor):
+    """The governor's own Done asks: dispatch's `done_ask` rows, keyed by question.
 
-    `floor` is the platform comment id the item's own exchange started at: the
-    governor's page for an incident, an ask or a hold, and the PR itself for a
-    pull request. `None` means the governor has written no page for it yet — the
-    stage writes one and the next tick can read it.
+    `dispatch.ask_done` writes `ENTITY_ASK` ('done_ask') with the ticket, the PR,
+    the landed commit, the branch and the acceptance hash; that row is where the
+    facts are, not the `ask` event `filter_ask` writes. An ask is open until a
+    close for its **question id** exists.
     """
+    conn = governor.store().connection()
+    asked, closed = {}, set()
+    for row in conn.execute("SELECT entity_id, id, payload, at FROM events "
+                            "WHERE entity_type='done_ask' ORDER BY seq"):
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        body = body if isinstance(body, dict) else {}
+        ticket = str(body.get("ticket") or row["entity_id"] or "")
+        if not ticket:
+            continue
+        question = str(row["id"] or "")
+        asked[question] = dict(body, ticket=ticket, question=question,
+                              at=row["at"])
+    for row in conn.execute("SELECT entity_id FROM events WHERE "
+                            "entity_type='answer'"):
+        closed.add(str(row["entity_id"]))
+    out = []
+    for question in sorted(asked):
+        if question in closed:
+            continue
+        body = asked[question]
+        ticket = body["ticket"]
+        out.append({"id": "ask:" + question, "kind": "ask", "ticket": ticket,
+                    "subject": ticket, "scope": ticket,
+                    "floor": _page_comment(governor, "ask",
+                                           [("ask", question)]),
+                    "page_parts": [("ask", question)],
+                    "action": "done", "options": (),
+                    "evidence": {one: body.get(one) for one in
+                                 ("pr", "landed", "branch", "repo",
+                                  "acceptance_hash")},
+                    "question": question, "code": "ask",
+                    "record_hash": str(body.get("acceptance_hash") or ""),
+                    "channel": "tracker"})
+    return out
+
+
+def _ask_text(item):
+    """What the page tells the owner: the one line, and what saying no is."""
+    import done_ask
+    ticket = item["subject"]
+    record = item.get("record_hash") or "<the record's hash>"
+    evidence = ", ".join("%s %s" % (one, item["evidence"].get(one))
+                         for one in ("pr", "landed", "branch")
+                         if item["evidence"].get(one)) or "none stated"
+    return ("May %s be marked done? The evidence: %s.\n\n"
+            "To accept, answer with exactly one line:\n%s\n\n"
+            "That line marks the ticket done. To say no, write nothing: the ask "
+            "stays open." % (ticket, evidence, done_ask.done_line(ticket,
+                                                                  record)))
+
+
+def ask_items(governor):
+    """The Done asks the governor put to the owner, one per question."""
+    return _open_asks(governor)
+
+
+def pr_items(governor):
+    """The pull requests the Done asks name: the PR is its own floor."""
+    out, seen = [], set()
+    for item in _open_asks(governor):
+        number = str((item.get("evidence") or {}).get("pr") or "")
+        if not number.isdigit() or number in seen:
+            continue
+        seen.add(number)
+        out.append({"id": "pr:" + number, "kind": "pr",
+                    "ticket": item["ticket"], "subject": item["subject"],
+                    "scope": item["subject"], "number": int(number),
+                    "action": "merge", "options": (), "floor": "",
+                    "page_text": None, "channel": "code_host"})
+    return out
+
+
+def items_of(governor):
+    """The items the governor itself opened, each with its page and its floor."""
     out = []
     page = governor.config.get("page_ticket")
     try:
@@ -360,6 +438,10 @@ def items_of(governor):
                     "floor": _page_comment(governor, "hold",
                                            [("hold", str(hold.hold_id))]),
                     "page_parts": [("hold", str(hold.hold_id))],
+                    "page_text": ("The lane waits on a hold. To let it go, "
+                                  "answer with exactly one line: GO %s. "
+                                  "To keep waiting, write nothing; the "
+                                  "hold stays." % (ticket or scope)),
                     "channel": "tracker", "code": "hold"})
     try:
         open_rows = incidents_store.open_incidents(
@@ -372,89 +454,19 @@ def items_of(governor):
         if not isinstance(row, dict) or not row.get("id"):
             continue
         lane = row.get("lane")
-        floor = _page_comment(governor, "open_incident",
-                              [("incident", str(row["id"]))]
-                              + ([("lane", lane)] if lane else []))
         out.append({"id": "incident:" + str(row["id"]), "kind": "incident",
                     "ticket": page, "subject": str(row["id"]),
-                    "incident": str(row["id"]), "floor": floor,
+                    "incident": str(row["id"]),
+                    "floor": _page_comment(governor, "open_incident",
+                                           [("incident", str(row["id"]))]
+                                           + ([("lane", lane)] if lane else [])),
                     "channel": "tracker"})
-    out.extend(ask_items(governor))
+    asks = ask_items(governor)
+    for item in asks:
+        item["page_text"] = _ask_text(item)
+    out.extend(asks)
     out.extend(pr_items(governor))
     return [item for item in out if item.get("ticket")]
-
-
-def ask_items(governor):
-    """The asks the governor put to the owner and no answer closes yet.
-
-    An ask's page is the governor's own comment (code `ask`, one per question);
-    its comment id is the floor, and the stage writes the page when it is absent.
-    The ask's record names the PR it is about, which is where a PR item comes from.
-    """
-    conn = governor.store().connection()
-    asked, answered = {}, set()
-    for row in conn.execute("SELECT entity_id, payload, at FROM events WHERE "
-                            "entity_type='ask' ORDER BY seq"):
-        try:
-            body = json.loads(row["payload"] or "{}")
-        except ValueError:
-            continue
-        subject = str((body or {}).get("subject") or row["entity_id"] or "")
-        if subject:
-            asked[subject] = body or {}
-    for row in conn.execute("SELECT entity_id FROM events WHERE "
-                            "entity_type='answer'"):
-        answered.add(str(row["entity_id"]))
-    out = []
-    for subject in sorted(asked):
-        if subject in answered:
-            continue
-        body = asked[subject]
-        question = str(body.get("question_id") or subject)
-        out.append({"id": "ask:" + subject, "kind": "ask", "ticket": subject,
-                    "subject": subject, "scope": subject,
-                    "floor": _page_comment(governor, "ask",
-                                           [("ask", question)]),
-                    "page_parts": [("ask", question)],
-                    "action": str(body.get("action") or "done"),
-                    "options": list(body.get("options") or ()),
-                    "evidence": {one: body.get(one) for one in
-                                 ("pr", "landed", "branch", "repo")},
-                    "question": question, "code": "ask",
-                    "page_text": "May %s be marked done? The evidence: %s. To "
-                                 "answer write one line: `DONE %s` (or "
-                                 "`GO %s` to hold it)." % (
-                                     subject,
-                                     ", ".join("%s %s" % (one, body.get(one))
-                                               for one in ("pr", "landed",
-                                                           "branch")
-                                               if body.get(one)) or "none",
-                                     subject, subject),
-                    "channel": "tracker"})
-    return out
-
-
-def pr_items(governor):
-    """The pull requests the asks name (or the bar judged): the PR is its own floor."""
-    out, seen = [], set()
-    conn = governor.store().connection()
-    for row in conn.execute("SELECT payload FROM events WHERE "
-                            "entity_type='ask' ORDER BY seq"):
-        try:
-            body = json.loads(row["payload"] or "{}")
-        except ValueError:
-            continue
-        number = str((body or {}).get("pr") or "")
-        subject = str((body or {}).get("subject") or "")
-        if not subject or not number.isdigit() or number in seen:
-            continue
-        seen.add(number)
-        out.append({"id": "pr:" + number, "kind": "pr", "ticket": subject,
-                    "subject": subject, "scope": subject, "number": int(number),
-                    "action": "merge", "options": (), "floor": "",
-                    "page_text": None, "channel": "code_host"})
-    return out
-
 
 # -- reading one item --------------------------------------------------
 def _thread(governor, item):
@@ -511,7 +523,8 @@ def _apply(governor, act, item, comment, owner, at):
     channel = item.get("channel") or "tracker"
     if item["kind"] == "hold":
         source = source_of(governor, comment.comment_id, channel)
-        released = grant_register.AuthorityRegister(governor.store()).release_hold(
+        register = grant_register.AuthorityRegister(governor.store())
+        released = register.release_hold(
             item["hold"].hold_id,
             "the owner's %s line, %s" % (act.kind, STATED), source)
         return {"done": "hold_released", "hold": item["hold"].hold_id,
@@ -527,9 +540,16 @@ def _apply(governor, act, item, comment, owner, at):
     register = grant_register.AuthorityRegister(governor.store())
     scope = str(item.get("scope") or act.ticket)
     action = str(item.get("action") or "done")
+    if item["kind"] == "ask" and act.kind == "DONE":
+        # the shape the closure itself asks for: `done_ask.grant_scope`, and the
+        # action id its `_spend_grant` consumes
+        import done_ask
+        record = str(act.value or "")
+        scope = done_ask.grant_scope(str(act.ticket), record)
+        action = "done:%s:%s" % (act.ticket, record[:12])
     done = {"scope": scope, "source": source, "via": item["kind"],
             "item": item["id"], "action": action}
-    if act.kind in GRANTS:
+    if item["kind"] in ("ask", "pr") or act.kind in GRANTS:
         grant = register.record_grant(ifc.Grant(
             grant_id="grant-" + str(comment.comment_id), scope=scope,
             state="pending", source_id=source, source_kind="owner_comment",
@@ -550,26 +570,30 @@ def _apply(governor, act, item, comment, owner, at):
 
 
 def _answer_ask(governor, item, comment, at):
+    """The ask is answered once, keyed by its **question**, not by its ticket."""
     store = governor.store()
     conn = store.connection()
-    subject = str(item.get("subject") or "")
+    question = str(item.get("question") or item.get("id") or "")
     with store.unit(conn):
         store.append(conn, ifc.Event(
-            event_id="answer:%s:%s" % (subject or "one",
+            event_id="answer:%s:%s" % (question or "one",
                                        str(comment.comment_id)),
-            kind="note", entity_type="answer", entity_id=subject, at=at,
-            payload={"subject": subject, "by": "owner channel",
+            kind="note", entity_type="answer", entity_id=question, at=at,
+            payload={"question": question,
+                     "subject": str(item.get("subject") or ""),
+                     "by": "owner channel",
                      "comment_id": str(comment.comment_id)}),
-            store.current_revision(conn, "answer", subject))
+            store.current_revision(conn, "answer", question))
 
 
 def _lines_for(item):
-    """The act lines this item accepts, for an answer that could not read one."""
-    out = []
-    for kind, kinds in ACTS.items():
-        if item["kind"] in kinds:
-            out.append(kind)
-    return out
+    """Exactly the lines this item will take — what its page may offer."""
+    if item["kind"] == "ask":
+        return ["DONE " + str(item.get("subject") or "<ticket>")
+                + " <record hash>"]
+    if item["kind"] == "incident":
+        return ["CLOSE " + str(item.get("subject") or "<incident id>")]
+    return ["GO " + str(item.get("subject") or "<ticket>")]
 
 
 def _tell(governor, item, text, key, at):
