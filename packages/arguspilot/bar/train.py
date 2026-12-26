@@ -93,7 +93,8 @@ def _batch_numbers(batch):
     numbers: the numbers are in its `merges`. Reading the word as an iterable
     raised on the first train that really landed.
     """
-    names = ("merges", "landed_numbers", "prs")
+    names = ("merges",) if isinstance(batch.get("merges"), list) else (
+        "landed_numbers",)
     for name in names:
         value = batch.get(name)
         if not isinstance(value, list):
@@ -106,8 +107,7 @@ def _batch_numbers(batch):
                     out.append(number)
             elif isinstance(one, (int, str)) and not isinstance(one, bool):
                 out.append(one)
-        if out:
-            return out
+        return out
     return []
 
 

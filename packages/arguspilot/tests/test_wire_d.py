@@ -352,6 +352,17 @@ class MergedSide(gov_kit.GovCase):
     def test_bitbucket(self):
         self.one_dialect("bitbucket")
 
+    def test_a_batch_that_landed_nothing_does_not_claim_its_candidates(self):
+        """`merges: []` is the record's own answer: the candidates are not it."""
+        _state, host, base, number = self.world("github")
+        hook, _page = self.hook_and_page(host, base)
+        report = {"batches": [{"state": "landed", "merges": [],
+                               "landed_numbers": [],
+                               "prs": [{"number": number}]}],
+                  "landed": []}
+        first = hook._outside(report)
+        self.assertEqual([str(one.subject) for one in first], [str(number)])
+
 
 class LandThroughTheTick(TrainTick):
     """MRG-3 S5: a batch that LANDS through the tick — compose, eject, recompose.
