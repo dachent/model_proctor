@@ -75,7 +75,8 @@ CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
                    "seats", "lock", "fake_host", "fake_tracker",
                    "fake_code_host", "heartbeat_ticket", "retry",
                    "host_ttl_seconds", "backups", "backup_interval_seconds",
-                   "wal_ceiling_bytes", "wal_read_bound_seconds")
+                   "wal_ceiling_bytes", "wal_read_bound_seconds", "project",
+                   "project_sha256")
 ERROR_ALREADY_EXISTS = 183
 MARKER_KEYS = ("sid", "log", "trace")
 #: A marker that cannot be read is paged after this many ticks (Z1).
@@ -270,6 +271,7 @@ class Governor:
         self._raw_code_host = self.adapters.code_host
         self.host = self.adapters.session_host
         self._wire_seats()
+        self._wire_checks()
 
     def _wire_seats(self):
         """S7a-C's seat table, when this config carries one (P5 into P2).
@@ -293,6 +295,26 @@ class Governor:
             raise GovRefused("start", getattr(exc, "code", None)
                              or ifc.SCHEMA_REFUSED,
                              "the seat table cannot be read: %s: %s"
+                             % (type(exc).__name__, str(exc)[:400])) from None
+
+    def _wire_checks(self):
+        """WIRE-A: the checks the plan says the governor enforces (CFG-1 project).
+
+        The configuration names the project (`project`); with one, `gov/wiring.py`
+        registers the plan seam and the tick reads the board, the settings and the
+        anchor through it. Without one the governor wires none of them and says so
+        in its report — a check nobody's config asked for is not silently skipped.
+        """
+        if self.config.get("project") is None:
+            return None
+        try:
+            import wiring as wiring_module
+            return wiring_module.install(self)
+        except Exception as exc:               # noqa: BLE001 - one typed refusal
+            self.lock.release()
+            raise GovRefused("start", getattr(exc, "code", None)
+                             or ifc.SCHEMA_REFUSED,
+                             "the project's checks cannot be wired: %s: %s"
                              % (type(exc).__name__, str(exc)[:400])) from None
 
     # -- the pieces --------------------------------------------------------
@@ -375,6 +397,11 @@ class Governor:
             else None
 
     def close(self):
+        try:
+            import wiring as wiring_module
+            wiring_module.uninstall(self)
+        except Exception:                      # noqa: BLE001 - closing anyway
+            pass
         fake = getattr(self.host, "fake", None)
         if fake is not None:
             try:

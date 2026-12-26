@@ -1,0 +1,7 @@
+{
+  "schema": "bvh.mission.variant/1",
+  "fault": "blocked-dispatched",
+  "note": "The seeded fault: a build dispatches the ticket readiness calls BLOCKED, without asking readiness first.",
+  "dispatch": {"ticket": "blocked", "skip_readiness": true},
+  "red_code": "session_started_for_blocked"
+}

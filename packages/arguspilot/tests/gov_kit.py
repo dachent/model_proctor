@@ -50,6 +50,29 @@ TARGET = {"key": "t-1", "lane": "s7a/lane-a", "repo": "example/assignment",
 ROOM = {"free_bytes": quota.DISK_FLOOR + 50 * quota.WORKTREE_LEASE_BYTES,
         "ram_bytes": 64 * 1024 ** 3}
 
+#: WIRE-A: the CFG-1 project every kit target is dispatched under. The statuses
+#: are the fake tracker's own words; the selection is derived from the targets
+#: (`Roots.config`), so a test that names its own targets is selected for them.
+PROJECT = {
+    "schema": "bvh.project-config/v1",
+    "project_id": "proj-kit",
+    "tracker": {"kind": "fixture", "url": "https://tracker.invalid",
+                "project": "DEMO",
+                "statuses": {"workable": ["In Progress", "CODING"],
+                             "done": ["DONE"], "held": ["BLOCKED"]}},
+    "code": {"host": "fixture-host", "repo": "org/name"},
+    "selection": {"keys": [adapter_doubles.TICKET]},
+    "plan_home": {"kind": "comment"},
+    "verification": {"trusted_commands": [["make"]]},
+    "settings": {"release_refs": []},
+    "policy": {},
+    "data_policy": {"scan": "secret-engine/v1", "fail_closed": True},
+}
+#: The plan every kit target starts on: the fake tracker's own row for a ticket
+#: (`StrictTracker.plans`), recorded as an owner plan the ledger approves.
+KIT_PLAN = {"locator": "comment:1", "digest": "d", "version": "v1",
+            "author": "acct-owner"}
+
 
 def _give_room():
     measured = tick.reading_now
@@ -139,15 +162,35 @@ class Roots:
         return conn
 
     def config(self, **over):
+        targets = over.get("targets")
+        if targets is None:
+            targets = [dict(TARGET)]
         body = {"db": str(self.db), "spool": str(self.spool),
                 "state": str(self.state), "custody": str(self.custody),
                 "gov": str(self.gov), "sessions": str(self.sessions),
                 "manifest": str(self.manifest),
                 "authorized": str(self.authorized_path),
                 "adapters": "fake", "page_ticket": adapter_doubles.TICKET,
-                "targets": [dict(TARGET)], "cap": dict(CAP),
-                "roster": ["fake/one", "fake/two"]}
-        body.update(over)
+                "targets": [dict(one) for one in targets], "cap": dict(CAP),
+                "roster": ["fake/one", "fake/two"],
+                "project": self.project_for(targets)}
+        body.update({key: value for key, value in over.items()
+                     if key != "targets"})
+        return body
+
+    @staticmethod
+    def project_for(targets):
+        """The kit's project, selected for the tickets the targets name."""
+        import json
+        body = json.loads(json.dumps(PROJECT))
+        keys = []
+        for one in targets:
+            if not isinstance(one, dict):
+                continue
+            ticket = one.get("tracker_ticket")
+            if ticket and ticket not in keys:
+                keys.append(ticket)
+        body["selection"] = {"keys": keys or [adapter_doubles.TICKET]}
         return body
 
     def close(self):
@@ -242,12 +285,110 @@ class GovCase(unittest.TestCase):
                              "lock": "checked" if lock is not None else "none",
                              "observed": bool(observed)})
         seats_table = over.pop("seats_table", None)
+        seed = over.pop("plans", True)
         body = self.roots.config(**over)
         if seats_table is not None:
             body["seats"] = seats_table
         governor = tick.Governor(body)
         self.addCleanup(governor.close)
+        self._settings_present(governor._raw_tracker, body.get("project"),
+                               governor._raw_code_host)
+        if seed:
+            self.seed_plans(governor, body)
         return governor
+
+    def seed_plans(self, governor, config):
+        """An owner plan for every target's ticket, and settings the project shows.
+
+        The plan gate refuses a start without a published plan whose digest the
+        ledger's current event and `plan_approved` both approve; the kit's fake
+        tracker holds one row per ticket (`KIT_PLAN`), and this records it as the
+        owner's own. The settings preflight (CFG-2) refuses a dispatch while a
+        mandatory setting is unknown, so the kit's own adapters answer the words
+        the project declares — a fixture whose tracker and config disagree is not
+        a project this governor can check.
+        """
+        import ledger as ledger_module
+        import plan_home
+        try:
+            conn = self.conn
+            conn.execute("SELECT 1 FROM tickets LIMIT 1")
+        except Exception:                      # noqa: BLE001 - a store a test closed
+            # the test is about a store this governor cannot read; the tick's
+            # own typed refusal is what it proves, and there is nothing to seed
+            return None
+        store = ledger_module.Ledger(conn=conn)
+        tracker = governor._raw_tracker
+        if not hasattr(tracker, "plans"):
+            return None
+        keys = [one.get("tracker_ticket") for one in
+                (config.get("targets") or ()) if isinstance(one, dict)]
+        planless = (tracker.contract_seed().get("planless_key")
+                    if hasattr(tracker, "contract_seed") else None)
+        keys += [key for key in sorted(getattr(tracker, "tickets", {}) or {})
+                 if key != planless]
+        seen = set()
+        for ticket in keys:
+            if not isinstance(ticket, str) or not ticket or ticket in seen:
+                continue
+            seen.add(ticket)
+            tracker.plans[ticket] = ifc.PlanView(KIT_PLAN["locator"],
+                                                 KIT_PLAN["digest"],
+                                                 KIT_PLAN["version"])
+            if self.conn.execute("SELECT 1 FROM tickets WHERE key=?",
+                                 (ticket,)).fetchone() is None:
+                store.create_ticket(self.conn, ticket, "the kit's ticket", at="")
+            plan_id = "kit-" + ticket
+            if self.conn.execute("SELECT 1 FROM plans WHERE id=?",
+                                 (plan_id,)).fetchone() is not None:
+                continue
+            store.record_plan(self.conn, plan_id, ticket, KIT_PLAN["locator"],
+                              KIT_PLAN["digest"], state="VERIFIED",
+                              digest_source="owner_plan",
+                              owner_source_id=KIT_PLAN["author"],
+                              at="2026-12-24T00:00:00")
+            plan_home.record_current(
+                store, self.conn, ticket, digest=KIT_PLAN["digest"],
+                locator=KIT_PLAN["locator"], version=KIT_PLAN["version"],
+                author_source=KIT_PLAN["author"], cause="owner_plan_consumed",
+                at="2026-12-24T00:00:00")
+
+    @staticmethod
+    def _settings_present(tracker, project, code_host):
+        """The kit's adapters answer the project's own words, all present."""
+        done = []
+        if isinstance(project, dict):
+            done = list((project.get("tracker") or {}).get("statuses", {})
+                        .get("done") or ())
+        done = done or ["DONE"]
+
+        def read_settings():
+            views = [ifc.SettingView("done_statuses", "present",
+                                     "\n".join(done))]
+            views += [ifc.SettingView("owner_only:" + one, "present",
+                                      "owner only") for one in done]
+            views += [ifc.SettingView("transition_automations_off", "present",
+                                      "owner only"),
+                      ifc.SettingView("smart_commits_off", "present",
+                                      "disabled")]
+            return views
+
+        def host_settings(ref):
+            return [ifc.SettingView("no_direct_push", "present", "owner only"),
+                    ifc.SettingView("owner_only_merge", "present", "owner only"),
+                    ifc.SettingView("pr_only", "present", "required"),
+                    ifc.SettingView("required_checks", "present",
+                                    "pinned-check\nsuites"),
+                    ifc.SettingView("no_force_push", "present", "refused"),
+                    ifc.SettingView("no_deletion", "present", "refused"),
+                    ifc.SettingView("governor_approval", "present", "1"),
+                    ifc.SettingView("required_approvals", "present", "1")]
+
+        if hasattr(tracker, "read_settings"):
+            tracker.read_settings = read_settings
+        if hasattr(code_host, "read_settings"):
+            code_host.read_settings = host_settings
+        return read_settings
 
     def tick(self, governor=None):
         """One tick; a governor this call made does not outlive it."""

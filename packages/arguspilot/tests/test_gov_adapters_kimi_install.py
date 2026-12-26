@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+"""WIRE-C: the installed form — the shipped installer writes it, then it ticks.
+
+Nothing here is injected beyond what an owner writes: the installer is given the
+project's config file, the machine-local credential mapping (a name and the argv
+that prints it) and the transport names; it writes the governor's config, locks
+the release and authorizes it. Then the release's own config runs a first tick as
+a process of its own, against the host's loopback server and the recordings the
+config names.
+
+Run: python -m unittest discover -s packages/arguspilot/tests
+     -p "test_gov_adapters_kimi_install.py" -v
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+_PKG = _HERE.parent
+_REPO = _PKG.parents[1]
+_CORE = _REPO / "core"
+for _path in (_HERE, _PKG, str(_PKG / "gov"), _CORE, _CORE / "tests"):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
+
+import jira_adapter  # noqa: E402
+import selftest_gate  # noqa: E402
+import kimi_fixtures as fx  # noqa: E402
+
+LANE = "s7a/lane-a"
+TICKET = "PROJ-9"
+REVISION = "7d0d1585a2f9370078f077b50c4a4a48d2972f58"
+
+
+class Installed(unittest.TestCase):
+    """One temp governor root, the shipped installer, and its first tick.
+
+    The install exports a release and proves its lock, which costs most of a
+    minute: one install, one proof.
+    """
+
+    def setUp(self):
+        self.saved = {name: os.environ.get(name) for name in
+                      ("ARGUS_SELFTEST", "KIMI_FIXTURES_SCENE",
+                       "PYTHONPYCACHEPREFIX", "USERPROFILE", "HOME",
+                       "BVH_ROOT")}
+        os.environ.pop("PYTHONPYCACHEPREFIX", None)
+        os.environ[selftest_gate.ENV] = jira_adapter.selftest_token()
+        self.saved_prefix = sys.pycache_prefix
+        sys.pycache_prefix = None
+        self.tmp = Path(tempfile.mkdtemp(prefix="wire-c-install-"))
+        # the governor's roots move with BVH_ROOT: this install lives under it
+        self.harness = self.tmp / "harness"
+        self.root = self.harness / "gov"
+        self.root.mkdir(parents=True)
+        # the classes the cap reading measures live under the governor's roots
+        for name in ("wt", "cache", "sessions"):
+            (self.harness / name).mkdir(parents=True, exist_ok=True)
+        self.project = fx.project_file(self.tmp)
+        self.scene_path = self.tmp / "scene.json"
+        self.scene_path.write_text(json.dumps(fx.scene(key=TICKET,
+                                                       state="To Do")),
+                                   encoding="utf-8")
+        self.home = self.tmp / "home"
+        # the session adapter's own default: ~/.kimi-code/server/instances
+        self.instances = self.home / ".kimi-code" / "server" / "instances"
+        self.guest = []
+        self.host = None
+        self.addCleanup(self._tidy)
+
+    def _tidy(self):
+        for process in reversed(self.guest):
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=30)
+        if self.host is not None and self.host.poll() is None:
+            try:
+                self.host.stdin.write(json.dumps({"call": "stop"}) + "\n")
+                self.host.stdin.flush()
+                self.host.wait(timeout=30)
+            except Exception:                  # noqa: BLE001 - it went
+                self.host.kill()
+                self.host.wait(timeout=30)
+        for name, value in self.saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        sys.pycache_prefix = self.saved_prefix
+        import shutil
+        shutil.rmtree(str(self.tmp), ignore_errors=True)
+
+    # -- the world ---------------------------------------------------------
+    def env(self):
+        env = dict(os.environ)
+        env.pop("PYTHONPYCACHEPREFIX", None)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env[selftest_gate.ENV] = jira_adapter.selftest_token()
+        env["KIMI_FIXTURES_SCENE"] = str(self.scene_path)
+        # the host's own default root is the user's; this test's user is temp
+        env["USERPROFILE"] = str(self.home)
+        env["HOME"] = str(self.home)
+        env["BVH_ROOT"] = str(self.harness)
+        return env
+
+    def start_host(self):
+        self.host = subprocess.Popen(
+            [sys.executable, "-X", "utf8",
+             str(_HERE / "smoke" / "host_server.py"),
+             "--instances", str(self.instances)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, encoding="utf-8",
+            cwd=str(_REPO), env=self.env())
+        self.guest.append(self.host)
+        line = self.host.stdout.readline()
+        self.assertTrue(json.loads(line).get("ready"), line)
+        # the host publishes its bearer beside the instance records; the shipped
+        # reader looks for it one level up, where a real host keeps it
+        published = self.instances / "server.token"
+        (self.home / ".kimi-code" / "server.token").write_text(
+            published.read_text(encoding="utf-8"), encoding="utf-8")
+
+    def host_call(self, body):
+        self.host.stdin.write(json.dumps(body) + "\n")
+        self.host.stdin.flush()
+        return json.loads(self.host.stdout.readline())
+
+    def credentials(self, argv):
+        path = self.tmp / "credentials.json"
+        path.write_text(json.dumps({"profile": "code-host",
+                                    "profiles": {"code-host": argv}}),
+                        encoding="utf-8")
+        return path
+
+    def transports(self):
+        path = self.tmp / "transports.json"
+        path.write_text(json.dumps({
+            "tracker_transport": "kimi_fixtures:tracker_transport",
+            "code_transport": "kimi_fixtures:code_transport"}), encoding="utf-8")
+        return path
+
+    def settings(self):
+        """What an owner sets for this project: its targets and its roster."""
+        path = self.tmp / "settings.json"
+        path.write_text(json.dumps({
+            "targets": [{"key": "t-1", "lane": LANE,
+                         "repo": "example/assignment",
+                         "tracker_ticket": TICKET,
+                         "base_ref": "integration/s1",
+                         "data_policy": {"scan": "secret-engine/v1",
+                                         "fail_closed": True},
+                         "selection": {"keys": [TICKET]}}],
+            "roster": ["fake/one"],
+            "page_ticket": TICKET,
+            "installed": True,
+            "seats": {"seats": {"orchestrator": {
+                "model_scoped": False,
+                "routes": [{"model": "fireworks/model-a",
+                            "credential_env": "EXAMPLE_TOKEN"}]}}}}),
+            encoding="utf-8")
+        return path
+
+    def install(self, argv):
+        """The shipped installer, as an owner runs it, into the temp root.
+
+        The runtime copy is a stub (`--runtime`): copying this workstation's
+        interpreter takes minutes, and the tick below runs the repository's own
+        python over the release's config -- what is under test is the config the
+        installer writes, the manifest, the lock and the authorization.
+        """
+        runtime = self.tmp / "runtime"
+        runtime.mkdir(exist_ok=True)
+        (runtime / "python.exe").write_bytes(b"MZ")
+        done = subprocess.run(
+            [sys.executable, "-X", "utf8", str(_REPO / "scripts" / "install.py"),
+             "--governor-release", REVISION, "--gov-root", str(self.root),
+             "--repo-root", str(_REPO), "--no-first-tick",
+             "--runtime", str(runtime),
+             "--project", str(self.project),
+             "--credentials", str(self.credentials(argv)),
+             "--transports", str(self.transports()),
+             "--settings", str(self.settings())],
+            capture_output=True, text=True, encoding="utf-8", timeout=420,
+            cwd=str(_REPO), env=self.env())
+        return done
+
+    def config(self):
+        path = self.root / "releases" / REVISION / "config.json"
+        self.assertTrue(path.is_file(), "the installer wrote no config")
+        return json.loads(path.read_text(encoding="utf-8")), path
+
+    def first_tick(self, config_path):
+        """The release's own config, its own entry point, as a process."""
+        done = subprocess.run(
+            [sys.executable, "-X", "utf8", str(_HERE / "kimi_fixtures.py"),
+             "--config", str(config_path), "--once"],
+            capture_output=True, text=True, encoding="utf-8", timeout=300,
+            cwd=str(_REPO), env=self.env())
+        try:
+            return done, json.loads(done.stdout)
+        except ValueError:
+            self.fail("no JSON report: %r" % (done.stderr[-800:],))
+
+    # -- the proof ---------------------------------------------------------
+    def test_the_installed_form_starts_and_ticks(self):
+        self.start_host()
+        argv = [sys.executable, "-c", "print('an-invented-bearer')"]
+        done = self.install(argv)
+        self.assertEqual(done.returncode, 0, done.stdout[-800:] + done.stderr[-800:])
+        record = json.loads(done.stdout)
+        self.assertEqual(record.get("state"), "installed", record.get("state"))
+        body, path = self.config()
+        block = dict(body["adapters"])
+        self.assertEqual(body["targets"][0]["lane"], LANE)
+        self.assertEqual(block["family"], "kimi-code")
+        self.assertEqual(Path(body["project"]).resolve(),
+                         Path(self.project).resolve())
+        self.assertEqual(block["credential_profile"], "code-host")
+        self.assertEqual(block["credential_profiles"]["code-host"], argv,
+                         "argv only: no value is written")
+        self.assertTrue(body["project_sha256"])
+        done, report = self.first_tick(path)
+        self.assertEqual(done.returncode, 0,
+                         (done.stderr[-800:], json.dumps(report)[:1200]))
+        self.assertEqual(report["adapters"]["family"], "kimi-code")
+        self.assertEqual(report["adapters"]["tracker"], "JiraTrackerAdapter")
+        # the installed config pages once through the tracker: the whole path —
+        # family, gate, remote-write intents, the recorded platform
+        paged = [one for one in report["pages"]
+                 if one.get("code") == "release_changed"]
+        self.assertEqual(len(paged), 1, report["pages"])
+        body_scene = json.loads(self.scene_path.read_text(encoding="utf-8"))
+        comments = [row for ticket in body_scene["tickets"].values()
+                    for row in ticket.get("comments") or ()
+                    if "bvh:page:" in row["body"]]
+        self.assertEqual(len(comments), 1,
+                         "one page, written once: %s %s" % (comments, paged))
+        # and the hash the installer wrote is the rule: a changed file is refused
+        import adapters
+        import interfaces as ifc
+        changed = json.loads(Path(body["project"]).read_text(encoding="utf-8"))
+        changed["verification"]["trusted_commands"] = [["python", "-m", "json.tool"]]
+        other = self.tmp / "tampered.json"
+        other.write_text(json.dumps(changed), encoding="utf-8")
+        try:
+            adapters.build(block, config={"state": body["state"],
+                                          "project": str(other),
+                                          "project_sha256": body["project_sha256"]})
+        except adapters.AdapterRefused as exc:
+            self.assertEqual(exc.code, ifc.SCHEMA_REFUSED)
+            self.assertIn("not the one accepted", exc.detail)
+        else:
+            self.fail("a project config the installer did not accept was built")
+
+
+if __name__ == "__main__":
+    unittest.main()

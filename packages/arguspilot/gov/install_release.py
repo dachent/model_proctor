@@ -356,23 +356,47 @@ def copy_runtime(source, folder, skip=("test", "idlelib", "tkinter",
                              "the runtime copy holds no python.exe")
     return {"runtime": str(target), "files": copied, "hashes": hashes,
             "source": str(source)}
+#: The governor settings an owner sets at install (each one is the tick's own key).
+SETTINGS = ("targets", "page_ticket", "heartbeat_ticket", "roster", "cap",
+            "policy", "installed", "seats")
+
+
 def write_config(root, folder, at=None, family="kimi-code", target=None,
-                 project=None):
+                 project=None, credentials=None, transports=None,
+                 settings=None):
     """The governor's configuration; `folder` is the release it names.
 
     With `target` the file is written there but still names `folder`: a partial
     folder becomes the release under another name, and its config must already
     name the release it will live in (P2).
 
-    `project` is the project's own config file (CFG-1). A family that is built
-    from the project (`kimi-code`) is refused at start without it, so the block
-    the config carries names it as a path; the `fake` family keeps the plain
-    name it has always been.
+    `project` is the project's own config file (CFG-1): the block names it **and**
+    the SHA-256 of the bytes that were accepted, so a later lane-written file is
+    refused at start rather than becoming the rule set. `credentials` is the
+    machine-local mapping -- the profile's name and the argv lists that print each
+    credential (a dict, or a file holding one) -- copied in as names and commands,
+    never a value. `transports` names this machine's transports (`module:attr`),
+    the same keys an owner may write into the file.
     """
     root = Path(root)
     adapters = family
-    if project and family != "fake":
-        adapters = {"family": family, "project": str(Path(project).absolute())}
+    if family != "fake":
+        block = {"family": family}
+        if project is not None:
+            path = Path(project).absolute()
+            try:
+                raw = path.read_bytes()
+            except OSError as exc:
+                raise InstallRefused(
+                    "write_config", ifc.ARGUMENT_MISSING,
+                    "the project's config cannot be read (%s)"
+                    % type(exc).__name__) from None
+            # the top-level key is the one `gov/wiring.py` and the family both
+            # read: one project, one name in the configuration
+            body_project = (str(path), hashlib.sha256(raw).hexdigest())
+        block.update(_credential_block(credentials))
+        block.update(_transport_block(transports))
+        adapters = block
     body = {"db": str(root / "control.db"), "spool": str(root / "spool"),
             "state": str(root / "state"), "custody": str(root / "custody"),
             "gov": str(root), "sessions": str(root / "sessions"),
@@ -380,10 +404,29 @@ def write_config(root, folder, at=None, family="kimi-code", target=None,
             "authorized": str(root / AUTHORIZED_NAME),
             # the host adapter family the tick wires; the release's own config
             "adapters": adapters}
+    body.update(_settings_block(settings))
+    if family != "fake" and project is not None:
+        body["project"], body["project_sha256"] = body_project
     for key in ("spool", "state", "custody", "sessions"):
         Path(body[key]).mkdir(parents=True, exist_ok=True)
     import state_schema
-    state_schema.open_control(body["db"], create=True).close()
+    store = state_schema.open_control(body["db"], create=True)
+    # A fresh store is "unmigrated" and the gate refuses every outbound write
+    # from it. The installer runs as the owner (S7a), so it records the one fact
+    # a machine with no incidents.json has to state: there was nothing to import.
+    try:
+        import incidents_migrate
+        incidents_migrate.import_no_source(
+            store, actor="installer",
+            source_id="install:" + Path(folder).name, role="owner",
+            reason="a release is installed; no JSON incident store existed")
+    except Exception as exc:                   # noqa: BLE001 - one named refusal
+        raise InstallRefused(
+            "write_config", getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
+            "the store's incident import could not be recorded (%s: %s)"
+            % (type(exc).__name__, str(exc)[:200])) from None
+    finally:
+        store.close()
     where = Path(target or folder)
     where.mkdir(parents=True, exist_ok=True)
     path = where / CONFIG_NAME
@@ -392,6 +435,108 @@ def write_config(root, folder, at=None, family="kimi-code", target=None,
                         encoding="utf-8")
     os.replace(str(temporal), str(path))
     return str(path)
+
+
+def _settings_block(value):
+    """The governor settings an owner sets, by the tick's own key."""
+    if value is None:
+        return {}
+    body = value
+    if isinstance(value, (str, Path)):
+        try:
+            body = json.loads(Path(value).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            raise InstallRefused(
+                "write_config", ifc.ARGUMENT_MISSING,
+                "the settings cannot be read (%s)" % type(exc).__name__) from None
+    if not isinstance(body, dict):
+        raise InstallRefused("write_config", ifc.ARGUMENT_MISSING,
+                             "settings is an object")
+    unknown = sorted(set(body) - set(SETTINGS))
+    if unknown:
+        raise InstallRefused(
+            "write_config", ifc.REQUEST_INVALID,
+            "unknown setting(s) %s; the installer writes %s"
+            % (unknown, list(SETTINGS)))
+    return dict(body)
+
+
+def _credential_block(value):
+    """The profile's name and the commands that print each credential, as names."""
+    if value is None:
+        return {}
+    body = value
+    if isinstance(value, (str, Path)):
+        try:
+            body = json.loads(Path(value).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            raise InstallRefused(
+                "write_config", ifc.ARGUMENT_MISSING,
+                "the credential mapping cannot be read (%s)"
+                % type(exc).__name__) from None
+    if not isinstance(body, dict):
+        raise InstallRefused("write_config", ifc.ARGUMENT_MISSING,
+                             "the credential mapping is an object")
+    out = {}
+    profile = body.get("profile")
+    if profile is not None:
+        if not isinstance(profile, str) or not profile.strip():
+            raise InstallRefused("write_config", ifc.ARGUMENT_MISSING,
+                                 "profile is a name")
+        out["credential_profile"] = profile.strip()
+    profiles = body.get("profiles") or {}
+    if not isinstance(profiles, dict):
+        raise InstallRefused("write_config", ifc.ARGUMENT_MISSING,
+                             "profiles maps a name to an argv list")
+    checked = {}
+    for name, argv in profiles.items():
+        if not isinstance(name, str) or not name.strip():
+            raise InstallRefused("write_config", ifc.ARGUMENT_MISSING,
+                                 "a profile's name is text")
+        if isinstance(argv, str) or not isinstance(argv, (list, tuple))                 or not argv or any(not isinstance(part, str) or not part
+                                   for part in argv):
+            raise InstallRefused(
+                "write_config", ifc.ARGUMENT_MISSING,
+                "profiles[%r] is an argv list of non-empty texts" % (name,))
+        checked[name] = list(argv)
+    if checked:
+        out["credential_profiles"] = checked
+    if out.get("credential_profile") and             out["credential_profile"] not in checked:
+        raise InstallRefused(
+            "write_config", ifc.ARGUMENT_MISSING,
+            "the profile %r is named and the mapping holds no command for it"
+            % (out["credential_profile"],))
+    return out
+
+
+def _transport_block(value):
+    """This machine's transports, by the keys the family block reads."""
+    if value is None:
+        return {}
+    body = value
+    if isinstance(value, (str, Path)):
+        try:
+            body = json.loads(Path(value).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            raise InstallRefused(
+                "write_config", ifc.ARGUMENT_MISSING,
+                "the transport names cannot be read (%s)"
+                % type(exc).__name__) from None
+    if not isinstance(body, dict):
+        raise InstallRefused("write_config", ifc.ARGUMENT_MISSING,
+                             "the transport names are an object")
+    allowed = ("tracker_transport", "code_transport", "session_transport")
+    unknown = sorted(set(body) - set(allowed))
+    if unknown:
+        raise InstallRefused("write_config", ifc.REQUEST_INVALID,
+                             "unknown transport key(s) %s" % unknown)
+    for name, value in body.items():
+        if not isinstance(value, str) or ":" not in value:
+            raise InstallRefused("write_config", ifc.ARGUMENT_MISSING,
+                                 "%s is a module:attr name" % name)
+    return dict(body)
+
+
 def task_definition(folder, principal=None, interval="PT1M", count=999):
     """The task that starts the release's own interpreter on its own entry point.
 
@@ -712,7 +857,8 @@ def _write_manifest(folder, sha, source, files=None, at=None):
     os.replace(str(temporal), str(manifest))
     return release_module.read_manifest(str(manifest))
 def install_release(repo, revision, root, *, principal=None, runtime_source=None,
-                    first_tick=True, family="kimi-code", at=None, project=None):
+                    first_tick=True, family="kimi-code", at=None, project=None,
+                    credentials=None, transports=None, settings=None):
     """Export, check, lock, check again, authorize (or point), then one tick.
 
     A repeat is not a failure: a complete and locked release says "installed". A
@@ -771,7 +917,8 @@ def install_release(repo, revision, root, *, principal=None, runtime_source=None
     record["runtime"] = {key: runtime[key]
                          for key in ("runtime", "files", "source")}
     write_config(root, final, at=at, family=family, target=partial,
-                 project=project)
+                 project=project, credentials=credentials,
+                 transports=transports, settings=settings)
     hashes = dict(landed)              # the commit's files, hashed as they landed
     hashes.update(runtime["hashes"])
     hashes[CONFIG_NAME] = _sha256(partial / CONFIG_NAME)
@@ -1079,6 +1226,18 @@ def main(argv=None):
     parser.add_argument("--runtime", default=None,
                         help="the interpreter to copy into the release "
                              "(default: the running one)")
+    parser.add_argument("--project", default=None,
+                        help="the project's own config (CFG-1); the block names "
+                             "it and the hash of the bytes accepted")
+    parser.add_argument("--credentials", default=None,
+                        help="the machine-local mapping: a JSON file with "
+                             "{\"profile\": name, \"profiles\": {name: [argv]}}")
+    parser.add_argument("--transports", default=None,
+                        help="a JSON file naming this machine's transports "
+                             "(tracker_transport/code_transport, module:attr)")
+    parser.add_argument("--settings", default=None,
+                        help="a JSON file of the governor settings an owner "
+                             "sets (targets, page_ticket, roster, cap, ...)")
     parser.add_argument("--no-first-tick", action="store_true",
                         help="build and authorize the release, do not run its "
                              "first tick (a fixture's path; the shipped path "
@@ -1088,7 +1247,11 @@ def main(argv=None):
         record = install_release(args.repo_root, args.revision, args.gov_root,
                                  principal=args.principal,
                                  runtime_source=args.runtime,
-                                 first_tick=not args.no_first_tick)
+                                 first_tick=not args.no_first_tick,
+                                 project=args.project,
+                                 credentials=args.credentials,
+                                 transports=args.transports,
+                                 settings=args.settings)
     except InstallRefused as exc:
         print(json.dumps({"state": "refused", "code": exc.code,
                           "detail": exc.detail}, sort_keys=True))

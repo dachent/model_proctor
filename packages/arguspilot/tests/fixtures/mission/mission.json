@@ -1,0 +1,183 @@
+{
+  "schema": "bvh.mission/1",
+  "mission_id": "three-ticket-fixture",
+  "note": "SYNTHESIZED. Every ticket, name, id and text here is invented for the fixture mission of S-E2Ea; no tracker, code host or model is called.",
+  "project_config": "target.json",
+  "tickets": {
+    "owner": {
+      "key": "DEMO-11",
+      "state": "To Do",
+      "title": "the ticket with the owner's plan",
+      "lane": "mission/owner",
+      "plan": "plans/owner-plan.txt",
+      "plan_author": "owner-account-1"
+    },
+    "generated": {
+      "key": "DEMO-12",
+      "state": "To Do",
+      "title": "the ticket with the generated plan",
+      "lane": "mission/generated",
+      "draft": "plans/generated-v1.txt",
+      "revision": "plans/generated-v2.txt"
+    },
+    "blocked": {
+      "key": "DEMO-13",
+      "state": "To Do",
+      "title": "the blocked ticket",
+      "lane": "mission/blocked",
+      "blocked_by": "DEMO-14"
+    },
+    "blocker": {
+      "key": "DEMO-14",
+      "state": "To Do",
+      "title": "the ticket that stays open",
+      "lane": "mission/blocker"
+    }
+  },
+  "council": {
+    "challenge": "council/challenge.json",
+    "pass": "council/pass.json"
+  },
+  "settings": {
+    "complete": "settings/read-complete.json",
+    "missing": "settings/read-missing.json"
+  },
+  "scenes": {
+    "close": "scenes/transition-close.json",
+    "transcript": "scenes/transition-transcript.json"
+  },
+  "states": [
+    {
+      "id": "onboard",
+      "expect": "green",
+      "caller": "packages/arguspilot/ops.py:115",
+      "claim": "the fixture target is onboarded from its config file alone"
+    },
+    {
+      "id": "settings-preflight",
+      "expect": "green",
+      "caller": "core/settings_preflight.py:1041",
+      "claim": "one mandatory setting missing refuses, with its name"
+    },
+    {
+      "id": "preflight-dispatch",
+      "expect": "green",
+      "caller": "packages/arguspilot/gov/dispatch.py:794",
+      "claim": "a recorded preflight refusal stops the start; the governor reading settings itself is owed"
+    },
+    {
+      "id": "plan-gate-dispatch",
+      "expect": "green",
+      "caller": "packages/arguspilot/gov/dispatch.py:1559",
+      "claim": "the governor dispatches on the published plan and never on an unpublished one"
+    },
+    {
+      "id": "plan-publish",
+      "expect": "green",
+      "caller": "core/plan_publish.py:301",
+      "claim": "an owner plan is used as-is; a generated plan is challenged, sent back once, revised and approved"
+    },
+    {
+      "id": "blocked-readiness",
+      "expect": "green",
+      "caller": "core/readiness.py:837",
+      "claim": "the blocked ticket is not ready while its blocker stays open"
+    },
+    {
+      "id": "blocked-dispatch",
+      "expect": "green",
+      "caller": "packages/arguspilot/gov/dispatch.py:794",
+      "claim": "the governor starts nothing for a ticket readiness calls blocked"
+    },
+    {
+      "id": "kill-page",
+      "expect": "green",
+      "caller": "packages/arguspilot/gov/tick.py:1070",
+      "claim": "K1: a kill inside a page's remote write resumes to one comment"
+    },
+    {
+      "id": "page-settle",
+      "expect": "green",
+      "caller": "packages/arguspilot/gov/tick.py:1070",
+      "claim": "a page intent left open by a kill settles within a bounded number of ticks after its condition is gone"
+    },
+    {
+      "id": "kill-spool",
+      "expect": "green",
+      "caller": "packages/arguspilot/gov/tick.py:1070",
+      "claim": "K2: a kill inside the spool drain answers each request once"
+    },
+    {
+      "id": "closure-done",
+      "expect": "green",
+      "caller": "packages/arguspilot/done_ask.py:1456",
+      "claim": "the record carries its A/B verdict and the Done ask reads it back"
+    },
+    {
+      "id": "renderers",
+      "expect": "green",
+      "caller": "packages/arguspilot/ops.py:270",
+      "claim": "status and next answer from the store the ticks wrote"
+    },
+    {
+      "id": "bar-repair",
+      "expect": "green",
+      "caller": "packages/arguspilot/gov/bar_hook.py:204",
+      "claim": "no approval at the red head; exactly one at the repaired head"
+    }
+  ],
+  "owed_ids": [
+    "WIRE-A",
+    "S7a-B",
+    "bar-code-host"
+  ],
+  "kill_states": [
+    {
+      "id": "K1",
+      "where": "inside a page's remote write, reply not read",
+      "caller": "packages/arguspilot/gov/tick.py:1070"
+    },
+    {
+      "id": "K2",
+      "where": "inside the spool drain, request stored not answered",
+      "caller": "packages/arguspilot/gov/tick.py:1070"
+    }
+  ],
+  "faults": [
+    {
+      "id": "blocked-dispatched",
+      "variant": "variants/blocked-dispatched.json",
+      "red_code": "session_started_for_blocked",
+      "clean_twin": "blocked-dispatch"
+    },
+    {
+      "id": "duplicate-write",
+      "variant": "variants/duplicate-write.json",
+      "red_code": "duplicate_page",
+      "clean_twin": "kill-page"
+    },
+    {
+      "id": "unpublished-plan",
+      "variant": "variants/unpublished-plan.json",
+      "red_code": "session_started_for_unpublished_plan",
+      "clean_twin": "plan-gate-dispatch"
+    }
+  ],
+  "owed": [
+    {
+      "id": "WIRE-A",
+      "owes": "lane WIRE-A",
+      "why": "settings reading, published plan, readiness, the plan binding and the page settle have no caller in gov/ yet"
+    },
+    {
+      "id": "S7a-B",
+      "owes": "S7a-B (the reconcile on start)",
+      "why": "RemoteWriter.reconcile has no production caller; the page-settle state names WIRE-A for the same act"
+    },
+    {
+      "id": "bar-code-host",
+      "owes": "S7b-2 counterpart",
+      "why": "gov/adapters.py's fake family builds StrictCodeHost, which lives in memory and has no bar reads; it needs the key fake_code_host, a path, as fake_tracker is one"
+    }
+  ]
+}

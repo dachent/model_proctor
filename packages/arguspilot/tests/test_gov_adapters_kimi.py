@@ -38,6 +38,7 @@ for _path in (_HERE, _PKG, str(_PKG / "gov"), _CORE, _CORE / "tests"):
         sys.path.insert(0, str(_path))
 
 import adapters  # noqa: E402
+import gov_kit  # noqa: E402
 import conformance  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import jira_adapter  # noqa: E402
@@ -47,7 +48,8 @@ import selftest_gate  # noqa: E402
 import kimi_fixtures as fx  # noqa: E402
 from bar import hosts  # noqa: E402
 
-ENV = ("ARGUS_SELFTEST", "KIMI_FIXTURES_SCENE")
+ENV = ("ARGUS_SELFTEST", "KIMI_FIXTURES_SCENE",
+       "PYTHONPYCACHEPREFIX")
 
 
 def refused(case, function, *args, **kwargs):
@@ -64,7 +66,10 @@ class World(unittest.TestCase):
 
     def setUp(self):
         self.saved = {name: os.environ.get(name) for name in ENV}
+        os.environ.pop("PYTHONPYCACHEPREFIX", None)
         os.environ[selftest_gate.ENV] = jira_adapter.selftest_token()
+        self.saved_prefix = sys.pycache_prefix
+        sys.pycache_prefix = None
         self.tmp = Path(tempfile.mkdtemp(prefix="wire-c-"))
         self.addCleanup(self._tidy)
         self.project = fx.project_file(self.tmp)
@@ -83,12 +88,16 @@ class World(unittest.TestCase):
                     os.environ.pop(name, None)
                 else:
                     os.environ[name] = value
+            sys.pycache_prefix = self.saved_prefix
             import shutil
             shutil.rmtree(str(self.tmp), ignore_errors=True)
 
     # -- the one block a config carries ------------------------------------
     def block(self, **over):
+        import hashlib
         body = {"family": "kimi-code", "project": str(self.project),
+                "project_sha256": hashlib.sha256(
+                    Path(self.project).read_bytes()).hexdigest(),
                 "tracker_transport": fx.FileScene(self.scene_path),
                 "code_transport": fx.Recording(fx.github_table()),
                 "code_credential": fx.credential(),
@@ -153,14 +162,8 @@ class Build(World):
         self.assertIn("PROJ-9", offered,
                       "this build writes no 'DONE': a word in no list is not done")
 
-    def test_a_status_in_no_list_is_unknown_and_holds_that_ticket(self):
+    def test_the_one_mapping_is_the_project_s_own_words(self):
         parsed = json.loads(Path(self.project).read_text())
-        self.assertTrue(adapters.holds(parsed, "Waiting"))
-        self.assertTrue(adapters.holds(parsed, "Some Other Word"))
-        self.assertFalse(adapters.holds(parsed, "To Do"))
-        self.assertFalse(adapters.holds(parsed, "Closed"),
-                         "a finished ticket is finished, not held")
-        self.assertIsNone(adapters.state_of(parsed, "Some Other Word"))
         self.assertEqual(adapters.statuses(parsed),
                          {"workable": ("To Do", "In Progress"),
                           "done": ("Closed",), "held": ("Waiting",)})
@@ -193,7 +196,9 @@ class Refusals(World):
             config["tracker"]["kind"] = kind
             config["selection"] = {"keys": [key]}
             path = fx.project_file(self.tmp / kind, **config)
-            exc = refused(self, self.build, project=path)
+            import hashlib
+            exc = refused(self, self.build, project=path, project_sha256=
+                          hashlib.sha256(Path(path).read_bytes()).hexdigest())
             self.assertEqual(exc.code, ifc.NOT_IMPLEMENTED, kind)
             self.assertIn(kind, exc.detail)
 
@@ -201,7 +206,9 @@ class Refusals(World):
         config = json.loads(Path(self.project).read_text())
         config["code"]["host"] = "gitlab"
         path = fx.project_file(self.tmp / "gitlab", **config)
-        exc = refused(self, self.build, project=path)
+        import hashlib
+        exc = refused(self, self.build, project=path, project_sha256=
+                      hashlib.sha256(Path(path).read_bytes()).hexdigest())
         self.assertEqual(exc.code, ifc.NOT_IMPLEMENTED)
         self.assertIn("gitlab", exc.detail)
 
@@ -215,13 +222,15 @@ class Refusals(World):
         config = json.loads(Path(self.project).read_text())
         config["tracker"]["statuses"]["done"] = []
         path = fx.project_file(self.tmp / "bad", **config)
-        exc = refused(self, self.build, project=path)
+        import hashlib
+        exc = refused(self, self.build, project=path, project_sha256=
+                      hashlib.sha256(Path(path).read_bytes()).hexdigest())
         self.assertEqual(exc.code, ifc.SCHEMA_REFUSED)
 
-    def test_a_missing_code_transport_is_refused_at_start(self):
-        exc = refused(self, self.build, code_transport=None)
-        self.assertEqual(exc.code, ifc.ADAPTER_REFUSED)
-        self.assertIn("transport", exc.detail)
+    def test_a_transport_that_is_not_callable_is_refused_at_start(self):
+        exc = refused(self, self.build, code_transport="not-a-callable-name")
+        self.assertEqual(exc.code, ifc.ARGUMENT_MISSING)
+        self.assertIn("code_transport", exc.detail)
 
     def test_a_missing_credential_is_refused_at_start(self):
         exc = refused(self, self.build, code_credential=None)
@@ -515,6 +524,245 @@ class PageWrites(World):
                          % fx.TICKET)
         self.assertNotEqual([row[0] for row in self.rows()], ["CONFIRMED"],
                             "a different text under our key is doubt")
+
+
+class Transport(World):
+    """The shipped HTTP transport: https only, no redirect, the cert checked."""
+
+    def test_https_only_never_touches_a_local_server(self):
+        import http.server
+        import threading
+        import http_transport
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):                  # noqa: N802 - the server's name
+                seen.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, *args):
+                return None
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        transport = http_transport.HTTPTransport(timeout=5)
+        with self.assertRaises(http_transport.Refused) as caught:
+            transport("GET", "http://127.0.0.1:%d/x" % server.server_port,
+                      (("Authorization", "Bearer an-invented-bearer"),), None)
+        self.assertIn("https", str(caught.exception))
+        self.assertEqual(seen, [], "no request reached the local server, and so "
+                                   "no bearer did")
+
+    def test_a_redirect_is_answered_not_followed(self):
+        """A 302 hands back its status; the other address is never contacted."""
+        import http_transport
+        import hosts
+        opened = []
+
+        class Answer:
+            status = 302
+
+            def read(self, size=None):
+                return b""
+
+            def getheaders(self):
+                return (("Location", "https://elsewhere.example.test/x"),)
+
+        class Connection:
+            def __init__(self, parts):
+                self.parts = parts
+
+            def request(self, method, target, body=None, headers=None):
+                return None
+
+            def getresponse(self):
+                return Answer()
+
+            def close(self):
+                return None
+
+        def connect(parts, timeout):
+            opened.append(parts.hostname)
+            return Connection(parts)
+
+        transport = http_transport.HTTPTransport(connect=connect)
+        answer = transport("GET", "https://api.example.test/repos/x",
+                           (("Authorization", "Bearer an-invented-bearer"),), None)
+        self.assertEqual(answer.status, 302, "a redirect answers as it stands")
+        self.assertEqual(dict(answer.headers)["Location"],
+                         "https://elsewhere.example.test/x")
+        self.assertEqual(opened, ["api.example.test"],
+                         "one address opened: the Location is never followed")
+
+    def test_the_platform_s_certificate_is_checked_and_the_answer_bounded(self):
+        import ssl
+        import http_transport
+        self.assertIs(http_transport._connect.__defaults__, None)
+        context = ssl.create_default_context()
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
+        held = []
+
+        class Answer:
+            status = 200
+
+            def read(self, size=None):
+                return b"x" * (size or 0)
+
+            def getheaders(self):
+                return ()
+
+        class Connection:
+            def request(self, *args, **kwargs):
+                return None
+
+            def getresponse(self):
+                return Answer()
+
+            def close(self):
+                return None
+
+        transport = http_transport.HTTPTransport(limit=16, connect=lambda p, t: Connection())
+        with self.assertRaises(http_transport.Refused) as caught:
+            transport("GET", "https://api.example.test/x", (), None)
+        self.assertIn("past 16 bytes", str(caught.exception))
+        self.assertEqual(held, [])
+
+    def test_the_family_builds_the_shipped_transport_when_the_block_names_none(self):
+        import http_transport
+        family = self.build(code_transport=None)
+        inner = getattr(family.code_host.transport, "inner",
+                        family.code_host.transport)
+        self.assertIsInstance(inner, http_transport.HTTPTransport)
+
+
+class Binding(World):
+    """The project's config is the one that was accepted, by hash."""
+
+    def test_a_config_that_is_not_the_accepted_one_is_refused_at_start(self):
+        block = self.block()
+        body = json.loads(Path(self.project).read_text())
+        body["verification"]["trusted_commands"] = [["python", "-m", "json.tool"]]
+        Path(self.project).write_text(json.dumps(body), encoding="utf-8")
+        exc = refused(self, adapters.build, block)
+        self.assertEqual(exc.code, ifc.SCHEMA_REFUSED)
+        self.assertIn("not the one accepted", exc.detail)
+
+    def test_a_config_with_no_accepted_hash_is_refused(self):
+        body = self.block()
+        body.pop("project_sha256")
+        exc = refused(self, adapters.build, body)
+        self.assertEqual(exc.code, ifc.SCHEMA_REFUSED)
+        self.assertIn("no accepted hash", exc.detail)
+
+    def test_the_store_s_init_record_is_the_other_accepted_hash(self):
+        import hashlib
+        state = self.tmp / "state"
+        state.mkdir(exist_ok=True)
+        (state / "init.json").write_text(json.dumps({
+            "schema": "bvh.init/1", "config_sha256": hashlib.sha256(
+                Path(self.project).read_bytes()).hexdigest()}), encoding="utf-8")
+        body = self.block()
+        body.pop("project_sha256")
+        family = adapters.build(body, config={"state": str(state)})
+        self.assertIsInstance(family.tracker, jira_adapter.JiraTrackerAdapter)
+
+
+class Cache(World):
+    """A credential is kept in memory at most its life, and a 401 drops it."""
+
+    def test_an_answer_is_reused_within_its_life_and_dropped_by_a_401(self):
+        ledger = self.tmp / "runs.txt"
+        argv = [sys.executable, "-c",
+                "open(%r, 'a').write('run\\n'); print('an-invented-bearer')"
+                % str(ledger)]
+        answers = iter((401, 200, 200, 200))
+        url = ("GET", "https://api.github.com/repos/example/assignment"
+                      "/git/ref/heads/main")
+
+        def answer():
+            status = next(answers, 200)
+            body = (b"" if status == 401
+                    else json.dumps({"object": {"sha": "a" * 40}}).encode())
+            return hosts.Reply(status, body)
+
+        table = {url: answer}
+        family = self.build(code_credential=None, credential_profile="issue-editor",
+                            credential_profiles={"issue-editor": argv},
+                            code_transport=fx.Recording(table))
+        refused(self, family.code_host.read_head, "main")     # 401: dropped
+        self.assertEqual(family.code_host.read_head("main"), "a" * 40)
+        self.assertEqual(family.code_host.read_head("main"), "a" * 40)
+        self.assertEqual(len(ledger.read_text().splitlines()), 3,
+                         "start, the first call, and the one after the 401: "
+                         "nothing is fetched again within the answer's life")
+
+    def test_an_answer_older_than_its_life_is_fetched_again(self):
+        ledger = self.tmp / "runs.txt"
+        argv = [sys.executable, "-c",
+                "open(%r, 'a').write('run\\n'); print('an-invented-bearer')"
+                % str(ledger)]
+        saved = adapters.CREDENTIAL_TTL_S
+        adapters.CREDENTIAL_TTL_S = 0.0
+        try:
+            family = self.build(code_credential=None,
+                                credential_profile="issue-editor",
+                                credential_profiles={"issue-editor": argv})
+            family.code_host.read_head("main")
+            family.code_host.read_head("main")
+        finally:
+            adapters.CREDENTIAL_TTL_S = saved
+        self.assertEqual(len(ledger.read_text().splitlines()), 3,
+                         "a life that runs out at once fetches each time")
+
+
+class Slots(World):
+    """The session host's slot gate arrives with the tick, not with the build."""
+
+    def test_a_tick_gives_the_host_its_store_and_its_slot_gate(self):
+        import gov
+        import tick
+        self.write_scene()
+        conn = self.roots.migrated_store()
+        self.addCleanup(conn.close)
+        gov.register("seats", lambda target, *, models=None, lock=None,
+                     observed=None: {"ok": True, "model": "fake/one",
+                                     "state": "passed", "reason": "the test's",
+                                     "lock": "checked", "observed": True})
+        config = self.roots.config(adapters=self.block(), page_ticket=fx.TICKET,
+                                   targets=[{"key": "t-1", "lane": "s7a/lane-a",
+                                             "repo": "example/assignment",
+                                             "tracker_ticket": fx.TICKET,
+                                             "base_ref": "integration/s1",
+                                             "data_policy": {"scan": "secret-engine/v1",
+                                                             "fail_closed": True},
+                                             "selection": {"keys": [fx.TICKET]}}],
+                                   cap=dict(__import__("gov_kit").CAP),
+                                   roster=["fake/one"])
+        governor = tick.Governor(config)
+        try:
+            self.assertIsNone(governor.host.conn, "nothing is given at build")
+            self.assertIsNone(governor.host.slots, "the slot gate comes with a tick")
+            governor.run_tick()
+            self.assertIsNotNone(governor.host.conn,
+                                 "the tick's own store answers the session intents")
+            self.assertIsNotNone(governor.host.slots,
+                                 "and the cap meter's slot gate is the one it takes")
+        finally:
+            governor.close()
+
+    @property
+    def roots(self):
+        if not hasattr(self, "_roots"):
+            self._roots = gov_kit.Roots()
+            self.addCleanup(self._roots.close)
+        return self._roots
 
 
 class Suite(World):

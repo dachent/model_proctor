@@ -19,7 +19,8 @@ CFG-1), which the family's block names with `project` (a file path) — the fami
 reads `tracker.kind`, `tracker.blocks_link`, `tracker.statuses`, `code.host` and
 `code.repo` from that one file and nothing else. What this build has no adapter
 for is refused **at start, by name**: a `tracker.kind` other than `jira`, a
-`code.host` outside the bar's two, a missing transport or a missing credential.
+`code.host` outside the bar's two, a missing credential. The code host's
+transport is the one the block names, or the shipped `gov/http_transport.py`.
 
 Credentials are names here, never values: the tracker goes through
 `jira_plan._live_acli` (which admits the real `acli` and an injected one only
@@ -39,7 +40,8 @@ mapping (workable, done, held) from `tracker.statuses`, the tracker's finished
 check is the project's `done` list (never this build's `DONE`), and a status in
 no list is unknown — `core/readiness.py` holds such a ticket with the same three
 names from the same call (R1), and the hold is named once for that ticket, not
-on every tick.
+on every tick. The reader of that rule is readiness (`scan` + `judge`); this
+module keeps no second copy of it.
 
 The family's block (the value the config's `adapters` carries):
 
@@ -59,10 +61,13 @@ family does not read is refused by name, not ignored.
 
 Stdlib only, Python 3.10.
 """
+import hashlib
 import importlib
+import json
 import os
 import subprocess
 import sys
+import time
 from typing import NamedTuple, Optional
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -90,13 +95,18 @@ HOSTS = ("bitbucket", "github")
 #: The three names the project's own status words are read under (R1).
 STATUS_GROUPS = ("workable", "done", "held")
 #: Every key the `kimi-code` block reads; anything else is refused by name.
-OPTIONS = ("family", "project", "tracker_transport", "code_transport",
+OPTIONS = ("family", "project", "project_sha256", "tracker_transport",
+           "code_transport",
            "code_credential", "credential_profile", "credential_profiles",
            "session_root", "session_token", "session_transport",
            "code_principal")
 #: How long a profile's command may take, and how much of its answer is read.
 CREDENTIAL_TIMEOUT_S = 30.0
 CREDENTIAL_OUTPUT_LIMIT = 4096
+#: How long one answer is kept in this process's memory: a key-vault read costs
+#: seconds, and a tick asks several times. Never a file, a log, a record, an
+#: environment variable or an error text; a 401 drops it.
+CREDENTIAL_TTL_S = 300.0
 
 
 class AdapterRefused(RuntimeError):
@@ -171,23 +181,6 @@ def statuses(project):
     """
     import project_config
     return dict(zip(STATUS_GROUPS, project_config.statuses(project)))
-
-
-def state_of(project, text):
-    """The harness's state a tracker status carries, or None for "in no list"."""
-    if not isinstance(text, str):
-        return None
-    words = statuses(project)
-    for name in STATUS_GROUPS:
-        if text in words[name]:
-            return name
-    return None
-
-
-def holds(project, text):
-    """A status in a held list, or in none at all, holds that ticket."""
-    state = state_of(project, text)
-    return state is None or state == "held"
 
 
 def _fake(*, conn=None, leases=None, config=None, wait=None):
@@ -282,7 +275,14 @@ def _kimi_code(*, conn=None, leases=None, config=None, wait=None, options=None):
     """
     options = dict(options or {})
     _only(options, OPTIONS, "kimi-code")
-    project = _project(options)
+    # the governor's configuration names the project once (`project`, the key
+    # `gov/wiring.py` reads); the family block may name it too, and the top-level
+    # key is the one both read
+    if options.get("project") is None and (config or {}).get("project") is not None:
+        options["project"] = config["project"]
+        if options.get("project_sha256") is None:
+            options["project_sha256"] = (config or {}).get("project_sha256")
+    project = _project(config or {}, options)
     # the machine's mapping is checked at start: a profile no command answers is
     # refused here, once, and no value outlives the check
     profiles = _profiles(options.get("credential_profiles"))
@@ -298,8 +298,14 @@ def _kimi_code(*, conn=None, leases=None, config=None, wait=None, options=None):
     return Adapters("kimi-code", tracker, code_host, session)
 
 
-def _project(options):
-    """The project's config, validated by `core/project_config` (CFG-1)."""
+def _project(config, options):
+    """The project's config, validated by `core/project_config` (CFG-1).
+
+    And the one that was accepted: its SHA-256, recorded by the installer in the
+    block or by `ops init` in `<state>/init.json`, must be the file's own. A
+    config whose hash is not the accepted one is a refusal at start -- never a
+    silent new rule set (a lane can write the file).
+    """
     import project_config
     source = options.get("project")
     if source is None:
@@ -309,15 +315,58 @@ def _project(options):
             "none is named: give 'project' as the config's file or its object")
     try:
         if isinstance(source, dict):
-            return project_config.validate(dict(source))
-        if not isinstance(source, str) or not source.strip():
+            body = project_config.validate(dict(source))
+            mine = hashlib.sha256(
+                json.dumps(source, sort_keys=True).encode("utf-8")).hexdigest()
+        elif isinstance(source, str) and source.strip():
+            path = os.path.abspath(source)
+            with open(path, "rb") as handle:
+                mine = hashlib.sha256(handle.read()).hexdigest()
+            body = project_config.load(path)
+        else:
             raise AdapterRefused("build", ifc.ARGUMENT_MISSING,
                                  "project is the config's file path or its object")
-        return project_config.load(os.path.abspath(source))
+        _accepted(config, options, mine)
+        return body
+    except OSError as exc:
+        raise AdapterRefused("build", ifc.ADAPTER_UNKNOWN,
+                             "the project's config cannot be read (%s)"
+                             % type(exc).__name__) from None
     except ifc.InterfaceRefused as exc:
         raise AdapterRefused("build", exc.code,
                              "the project's config: %s" % (exc.detail or "")
                              ) from None
+
+
+def _accepted(config, options, mine):
+    """Compare the file's hash with the one that was accepted, or refuse by name."""
+    accepted = options.get("project_sha256")
+    where = "the family block's project_sha256"
+    if not isinstance(accepted, str) or not accepted.strip():
+        accepted, where = None, "the store's init record"
+        state = config.get("state")
+        if isinstance(state, str) and state.strip():
+            record = os.path.join(os.path.abspath(state), "init.json")
+            if os.path.isfile(record):
+                try:
+                    with open(record, encoding="utf-8-sig") as handle:
+                        body = json.load(handle)
+                except (OSError, ValueError):
+                    body = {}
+                if isinstance(body, dict):
+                    accepted = body.get("config_sha256")
+    if not isinstance(accepted, str) or not accepted.strip():
+        raise AdapterRefused(
+            "build", ifc.SCHEMA_REFUSED,
+            "the project's config has no accepted hash (%s names none and no "
+            "init record stands): onboard it with the installer or ops init "
+            "first, so a config a lane wrote cannot become the rule set" % where)
+    if accepted.strip() != mine:
+        raise AdapterRefused(
+            "build", ifc.SCHEMA_REFUSED,
+            "the project's config is not the one accepted (%s holds %s, the "
+            "file is %s): onboarding again is the act that changes it"
+            % (where, accepted.strip()[:12], mine[:12]))
 
 
 def _tracker(project, words, options):
@@ -359,15 +408,16 @@ def _code_host(project, options):
                              "code.repo: a code host reads one repository")
     transport = _resolve(options.get("code_transport"), "code_transport")
     if transport is None:
-        raise AdapterRefused(
-            "build", ifc.ADAPTER_REFUSED,
-            "code.host %r is reached only through an HTTP transport this process "
-            "supplies, and the block names none" % name)
+        # the shipped transport: https only, the platform's certificate checked,
+        # no redirect followed, one time limit, an answer of bounded size
+        import http_transport
+        transport = http_transport.HTTPTransport()
     if not callable(transport):
         raise AdapterRefused("build", ifc.ARGUMENT_MISSING,
                              "code_transport is a callable that answers a request, "
                              "not a value")
     credential = _credential(options)
+    transport = _observe(transport, credential)
     try:
         return hosts.build(name, transport, repo.strip(), credential=credential,
                            principal=str(options.get("code_principal") or ""))
@@ -423,15 +473,35 @@ def _profiles(value):
     return out
 
 
-def _reader(name, argv):
-    """One reader per profile: the command runs at each call, its line never kept.
+class _Profile:
+    """One profile's command, run when its answer is not in hand.
 
-    `capture_output` keeps stdout and stderr out of this process's own streams;
-    the answer is decoded, checked for exactly one line and returned for that one
-    call. Every other outcome is a refusal that names the profile and the exit
-    code -- never the command's text.
+    The answer lives in this object -- this process's memory -- for
+    `CREDENTIAL_TTL_S` at most, and `invalidate()` drops it (a 401 says the
+    credential is not the one to keep). It is never written anywhere.
     """
-    def read():
+
+    def __init__(self, name, argv, clock=None):
+        self.name = name
+        self.argv = argv
+        self._clock = clock or time.monotonic
+        self._value = None
+        self._at = None
+
+    def __call__(self):
+        now = self._clock()
+        if self._value is not None and self._at is not None                 and now - self._at < CREDENTIAL_TTL_S:
+            return self._value
+        value = self._run()
+        self._value, self._at = value, now
+        return value
+
+    def invalidate(self):
+        self._value = None
+        self._at = None
+
+    def _run(self):
+        name, argv = self.name, self.argv
         try:
             done = subprocess.run(list(argv), capture_output=True,
                                   timeout=CREDENTIAL_TIMEOUT_S, check=False)
@@ -463,7 +533,28 @@ def _reader(name, argv):
                 "credential profile %r answered %d lines; a credential is one"
                 % (name, len(lines)))
         return lines[0]
-    return read
+
+
+def _reader(name, argv):
+    return _Profile(name, argv)
+
+
+def _observe(transport, *readers):
+    """The transport a 401 passes through: the answer drops the kept credential.
+
+    Nothing is guessed from the body: the status is the platform's own word, and
+    the next call fetches the credential again.
+    """
+    def call(method, url, headers, body=None):
+        answer = transport(method, url, headers, body)
+        if int(getattr(answer, "status", 0) or 0) == 401:
+            for reader in readers:
+                drop = getattr(reader, "invalidate", None)
+                if callable(drop):
+                    drop()
+        return answer
+    call.inner = transport
+    return call
 
 
 def _resolve_once(profiles):
