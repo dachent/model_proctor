@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""LED-2 at the tick: a spool request's revision, judged where it is taken (hole 10).
+
+The rule was shown at `StateCommands` only. Here the shipped tick takes three
+requests from the spool: one carrying a revision **older** than the register's
+for its ticket, one carrying the revision of **another ticket** (newer for the
+one it names), and one carrying its own — and the answers are the tick's:
+`STALE_REVISION`, `REQUEST_INVALID`, and a taken request.
+
+Run: python -m unittest discover -s packages/arguspilot/tests -p "test_tick_spool.py" -v
+"""
+import sys
+import unittest
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, _HERE)
+
+import gov_kit  # noqa: E402
+from gov_kit import GovCase  # noqa: E402
+
+import adapter_doubles  # noqa: E402
+import interfaces as ifc  # noqa: E402
+import state_service  # noqa: E402
+
+TICKET = adapter_doubles.TICKET
+OTHER = "PROJ-3"
+
+
+class Revisions(GovCase):
+    def request(self, governor, request_id, ticket, revision):
+        request = ifc.StateRequest(request_id=request_id, sid="ops",
+                                   verb="reconcile", register_revision=revision,
+                                   ticket_key=ticket, payload={})
+        state_service.write_request(Path(governor.spool), request)
+        return request
+
+    def answer(self, governor, request):
+        return state_service.read_answer(Path(governor.spool), request.sid,
+                                         request.request_id)
+
+    def test_a_stale_and_another_tickets_revision_are_refused_a_good_one_taken(self):
+        governor = self.governor()
+        # the kit records the owner's plan for TICKET, so the two tickets'
+        # revisions differ: the standing entities count for both, TICKET's own
+        # events only for it
+        first = int(governor.register().revision(TICKET))
+        second = int(governor.register().revision(OTHER))
+        self.assertNotEqual(first, second, (first, second))
+        high_ticket, high = ((TICKET, first) if first > second
+                             else (OTHER, second))
+        low_ticket, low = ((OTHER, second) if first > second
+                           else (TICKET, first))
+        # the high ticket's request carrying the low revision is stale; the low
+        # ticket's carrying the high one is newer than its register
+        stale = self.request(governor, "tick-b-stale", high_ticket, low)
+        other = self.request(governor, "tick-b-other", low_ticket, high)
+        good = self.request(governor, "tick-b-good", low_ticket, low)
+        self.tick(governor)
+        refused_stale = self.answer(governor, stale)
+        self.assertFalse(refused_stale.ok, refused_stale)
+        self.assertEqual(refused_stale.code, ifc.STALE_REVISION, refused_stale)
+        refused_other = self.answer(governor, other)
+        self.assertFalse(refused_other.ok, refused_other)
+        self.assertEqual(refused_other.code, ifc.REQUEST_INVALID, refused_other)
+        taken = self.answer(governor, good)
+        self.assertTrue(taken.ok, taken)
+        # one bad request did not stop the others: the good one was taken in the
+        # same tick as the two refusals
+        self.assertIsNone(getattr(taken, "code", None), taken)
+
+
+if __name__ == "__main__":
+    unittest.main()
