@@ -61,13 +61,14 @@ class Base(GovCase):
         return rows[0]
 
     def rule(self, governor, text="A1: the first item"):
-        import grant_register
-        import ledger as ledger_module
-        register = grant_register.AuthorityRegister(governor.store())
-        register.record_ruling(ifc.Ruling(
-            ruling_id="RU-1", kind="directive", text=text,
-            text_hash=ledger_module.text_hash(text),
-            source_id="jira:comment:1", author_kind="owner"))
+        import definitional
+        writer = definitional.Definitional(governor.register())
+        writer.record_definitional(ifc.DefinitionalRuling(
+            ruling_id="RU-1", question="which rule governs this ticket?",
+            owner_verbatim=text, candidates=("a", "b"),
+            measurement_script="m.py",
+            measurement_script_sha256="0" * 64,
+            measurement_script_commit="c" * 40))
         return "RU-1"
 
 

@@ -159,20 +159,31 @@ def _items(governor, ticket):
 
 
 def _owner_ruling(governor, ticket, items):
-    """The owner's own ruling whose words are one of the ticket's items."""
+    """The owner's own definitional ruling whose words are one of the items.
+
+    The closure's `verbatim_rule` reads `definitional.acceptance_text` — the
+    `definitional_rulings` table's `owner_verbatim`, not the register's plain
+    `rulings` rows — so this reads the same table and the same reader.
+    """
     conn = governor.store().connection()
     try:
-        rows = conn.execute("SELECT id, text FROM rulings WHERE author_kind='owner' "
+        rows = conn.execute("SELECT id, owner_verbatim FROM definitional_rulings "
                             "ORDER BY rowid DESC").fetchall()
     except Exception as exc:                   # noqa: BLE001 - unreadable register
         raise ClosingRefused("rule", ifc.SCHEMA_REFUSED,
-                             "the register's rulings cannot be read: %s"
+                             "the definitional rulings cannot be read: %s"
                              % (str(exc)[:160],)) from None
     words = [str(one) for one in items]
+    import definitional
+    reader = definitional.Definitional(governor.register())
     for row in rows:
-        text = str(row["text"] or "")
-        if text in words:
-            return str(row["id"])
+        if str(row["owner_verbatim"] or "") not in words:
+            continue
+        try:
+            reader.acceptance_text(str(row["id"]))
+        except Exception:                      # noqa: BLE001 - not this reader's
+            continue
+        return str(row["id"])
     return None
 
 
