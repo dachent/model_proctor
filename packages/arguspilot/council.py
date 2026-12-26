@@ -560,14 +560,14 @@ def _review(reply, packet, spec, expected_lines):
 
 
 def _reply(call, round_no, packet, spec, expected_lines, opener, *,
-           url=None, extra_headers=None):
+           url=None, extra_headers=None, policy=None):
     body = {"call": call, "reviewer_id": spec["id"], "round_no": round_no,
             "packet": packet}
     headers = {"Content-Type": "application/json"}
     headers.update(extra_headers or {})
     try:
         status, raw = http_post_json(url or DEFAULT_URL, headers, body,
-                                     DEFAULT_TIMEOUT_S, opener)
+                                     DEFAULT_TIMEOUT_S, opener, policy=policy)
     except ProviderFailure as exc:
         return "failure", {"reviewer_id": spec["id"], "code": exc.code,
                            "detail": exc.detail}
