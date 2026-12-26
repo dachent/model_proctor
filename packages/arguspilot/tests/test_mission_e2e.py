@@ -3,20 +3,24 @@
 
 The mission's data is `tests/fixtures/mission/`; the runner is
 `tests/mission_runner.py`. This test runs the mission end to end — the shipped
-governor as a process of its own, the durable tracker, the durable code host and
-the host server — and reads every state from what those processes wrote.
+governor as a process of its own, the durable tracker, the recorded platform
+(double) behind the bar's real hosts, the host server — and reads every state
+from what those processes wrote.
 
-A state whose shipped caller does not exist yet is red with its `owed_by`; the
-test asserts the exact code and the step that owes it, so the red is recorded,
-never hidden and never skipped. The three seeded faults are asserted separately:
-each is red for its own reason.
+The guards are wired now (WIRE-A/WIRE-E), so every state must be green and no
+state is owed. A seeded fault must therefore **switch off or falsify the guard
+it is meant to show**: the link a board reads, the approval a plan gate trusts,
+or the occurrence number a page's key is minted from. With the guard the state
+is green; with the fault it is red for its own code.
+
+The whole mission runs twice, each from an empty folder, once per host variant.
 
 These are the step's one end-to-end CI unit, not a unit test: the run starts
 several processes and kills one of them, so it takes minutes, not seconds.
 
 Run: python -m unittest discover -s packages/arguspilot/tests -p "test_mission_e2e.py" -v
 """
-import json
+import os
 import shutil
 import sys
 import tempfile
@@ -29,20 +33,17 @@ if str(_HERE) not in sys.path:
 
 import mission_runner  # noqa: E402
 
-#: The states still owed a shipped caller, with the code each must show. WIRE-A
-#: landed readiness, the plan gate and the settings reading, so on this head
-#: none is left owed: every state below is green (WIRE-A's own report).
-OWED_TODAY = {}
-#: The states that must be green on this head.
+#: Every state must be green: the guards are wired and nothing is owed.
 GREEN_TODAY = ("onboard", "settings-preflight", "preflight-dispatch",
-               "plan-publish", "plan-gate-dispatch", "blocked-readiness",
-               "blocked-dispatch", "kill-page", "page-settle",
-               "kill-spool", "closure-done", "renderers", "bar-repair")
+               "plan-gate-dispatch", "plan-publish", "blocked-readiness",
+               "blocked-dispatch", "kill-page", "page-settle", "kill-spool",
+               "closure-done", "turn-question", "renderers", "bar-repair")
 VARIANTS = {"blocked-dispatched": ("blocked-dispatch",
                                    "session_started_for_blocked"),
             "duplicate-write": ("kill-page", "duplicate_page"),
             "unpublished-plan": ("plan-gate-dispatch",
                                  "session_started_for_unpublished_plan")}
+HOSTS = ("github", "bitbucket")
 
 
 class TheMission(unittest.TestCase):
@@ -50,25 +51,75 @@ class TheMission(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="mission-run-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
-    def test_the_mission_runs_end_to_end(self):
-        report = mission_runner.run(out=self.tmp / "clean")
+    def test_the_mission_runs_end_to_end_on_both_hosts_twice(self):
+        """Twice from an empty folder, per host variant."""
+        for host in HOSTS:
+            for attempt in (1, 2):
+                with self.subTest(host=host, attempt=attempt):
+                    report = self.run_once(host, self.tmp / (
+                        "clean-%s-%d" % (host, attempt)))
+                    by_id = {one["id"]: one for one in report["states"]}
+                    self.assertEqual(sorted(by_id), sorted(GREEN_TODAY),
+                                     by_id.keys())
+                    for name in GREEN_TODAY:
+                        entry = by_id[name]
+                        self.assertTrue(entry["ok"],
+                                        (host, attempt, name,
+                                         entry["reading"]))
+                        self.assertIsNone(entry["owed_by"],
+                                          (host, attempt, name))
+                    self.assertTrue(report["ok"], report["red"])
+
+    def run_once(self, host, out):
+        """One mission run from an empty folder."""
+        out.mkdir(parents=True, exist_ok=True)
+        return mission_runner.run(out=out, host_variant=host)
+
+    def test_an_empty_profile_refuses_every_dispatch(self):
+        """An empty USERPROFILE: the seat preflight refuses, and nothing starts.
+
+        The governor's own reading: the host-capability lock records the host
+        instance and the plugin manifest by name, and with no profile neither
+        can be read, so each target is one typed refusal (`check_refused`) and
+        no session, lease or start intent is made. That is the reading, not a
+        workaround: the states that need a started lane cannot be green here,
+        and the blocked ticket is quiet for the same reason.
+        """
+        out = self.tmp / "empty-profile"
+        out.mkdir(parents=True, exist_ok=True)
+        saved = os.environ.get("USERPROFILE")
+        try:
+            os.environ["USERPROFILE"] = ""
+            report = mission_runner.run(
+                out=out, host_variant="github",
+                only=["plan-gate-dispatch", "blocked-dispatch"])
+        finally:
+            if saved is None:
+                os.environ.pop("USERPROFILE", None)
+            else:
+                os.environ["USERPROFILE"] = saved
         by_id = {one["id"]: one for one in report["states"]}
-        self.assertEqual(sorted(by_id), sorted(list(GREEN_TODAY) + list(OWED_TODAY)),
-                         by_id.keys())
-        for name in GREEN_TODAY:
-            self.assertTrue(by_id[name]["ok"], (name, by_id[name]["reading"]))
-        for name, code in OWED_TODAY.items():
-            entry = by_id[name]
-            self.assertFalse(entry["ok"], name)
-            self.assertEqual(entry["code"], code, (name, entry["reading"]))
-            self.assertEqual(entry["owed_by"], "WIRE-A", name)
-        self.assertTrue(report["ok"], report["red"])
+        gate = by_id["plan-gate-dispatch"]
+        self.assertFalse(gate["ok"], gate["reading"])
+        self.assertEqual(gate["reading"].get("dispatch_state"), "refused",
+                         gate["reading"])
+        self.assertEqual(gate["reading"].get("lanes"), [], gate["reading"])
+        self.assertEqual(gate["reading"].get("started"), {}, gate["reading"])
+        refused = gate["reading"].get("refused") or []
+        self.assertTrue(refused, gate["reading"])
+        self.assertTrue(all(one.get("code") == "check_refused"
+                            for one in refused), refused)
+        self.assertIn("no readable host instance", str(refused))
+        # the blocked ticket is quiet for the same reason: nothing started
+        self.assertTrue(by_id["blocked-dispatch"]["ok"],
+                        by_id["blocked-dispatch"]["reading"])
 
     def test_each_seeded_fault_is_red_for_its_own_reason(self):
         for fault, (state, code) in VARIANTS.items():
             with self.subTest(fault=fault):
-                report = mission_runner.run(out=self.tmp / fault, fault=fault,
-                                            only=[state])
+                out = self.tmp / fault
+                out.mkdir(parents=True, exist_ok=True)
+                report = mission_runner.run(out=out, fault=fault, only=[state])
                 entry = {one["id"]: one for one in report["states"]}[state]
                 self.assertTrue(entry["red"], (fault, entry["reading"]))
                 self.assertEqual(entry["code"], code, (fault, entry["reading"]))

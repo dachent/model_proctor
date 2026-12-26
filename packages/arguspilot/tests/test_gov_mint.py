@@ -115,6 +115,16 @@ class Minted(GovCase):
         self.assertEqual(code, 4, answer)
         self.assertEqual(answer["code"], "grant_expired")
 
+    def test_doctor_states_the_keys_limit(self):
+        import ops
+        governor, _started = self.start()
+        answer = ops.doctor(self.roots.state, db_path=self.roots.db)
+        rows = {one["name"]: one for one in answer["rows"]}
+        self.assertIn("assignment_key", rows)
+        self.assertIn("readable", rows["assignment_key"]["value"])
+        self.assertIn("stated", rows["assignment_key"]["value"])
+        self.assertEqual(rows["assignment_key"]["state"], "OK")
+
     def test_an_assignment_for_another_ticket_is_refused(self):
         import mint
         governor, started = self.start()

@@ -253,20 +253,6 @@ def _turn_id(turn):
     return str((turn or {}).get("turn_id") or (turn or {}).get("ordinal") or "")
 
 
-def _turn_ended(governor, lane, view, at):
-    """(a) the session's newest ended turn, by its own id."""
-    turn = _newest_ended(governor, lane, view)
-    if turn is None:
-        return None
-    turn_id = _turn_id(turn)
-    if not turn_id:
-        return None
-    return {"kind": "turn_ended", "reason_id": "turn:%s:%s"
-            % (view.session_id, turn_id),
-            "text": "The lane's turn ended; the governor tells it to go on.",
-            "detail": "turn %s" % turn_id}
-
-
 def _ended_well(turn):
     """Did this ended turn finish the work it was given (K2's "ended well")?
 
@@ -455,10 +441,11 @@ def collect(governor, lane, view, ticket=None, at=None, wait_base=None):
                               wait_base=wait_base)
         if one:
             found.append(one)
-    else:
-        one = _turn_ended(governor, lane, view, at)
-        if one:
-            found.append(one)
+    # GOV-2's wake for an ended turn is the turn's own record's decision
+    # (gov/turns.py, one answer per turn): recording it here as well sent two
+    # prompts for one turn, and a question turn past GOV-3's limit was prompted
+    # in the same tick it was held. Nothing is added to the found list for a
+    # turn; the hold's release below still reads the turn itself (K2).
     found.extend(_watch_due(conn, lane, at))
     found.extend(_new_input(conn, lane, ticket, at))
     # K2: a hold ends when a later turn of this session ended well, or when the
