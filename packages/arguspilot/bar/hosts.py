@@ -150,7 +150,20 @@ def _text(value, call, name, required=True):
     return value.strip()
 
 
+def _keyed(body, intent_key):
+    """The body with the intent key's own line: the key goes **into** the object.
+
+    A lookup is evidence from the platform, not from this process's memory, so
+    the key an `open_pr` was given is written into the pull request's text
+    (`remote_writes.body_with_key`'s form: one line, last) and found there later
+    by any host, in any process.
+    """
+    import remote_writes
+    return remote_writes.body_with_key(body or "", intent_key)
+
+
 def _branch(ref):
+
     """One path segment for a branch: `integration/s1` is one ref, not two."""
     return quote(str(ref), safe="")
 
@@ -207,7 +220,6 @@ class RestHost:
         # what this host wrote under an intent key, in this process: the
         # platform's search can lag a write, and an object written with a key
         # the platform did not index is still the host's own
-        self._written = {}
 
     # -- one call ---------------------------------------------------------
     def _auth(self):
@@ -516,14 +528,12 @@ class GitHubHost(RestHost):
     def open_pr(self, head_ref, base_ref, title, body, intent_key):
         if not intent_key:
             _refuse("open_pr", ifc.INTENT_KEY_REQUIRED)
+        body = _keyed(body, intent_key)
         answer = self.json("POST", self._path("/pulls"),
                            {"head": _text(head_ref, "open_pr", "head_ref"),
                             "base": _text(base_ref, "open_pr", "base_ref"),
                             "title": title or "", "body": body or ""},
                            call="open_pr")
-        self._written[intent_key] = ifc.Found(key=intent_key,
-                                            remote_id=str(answer.get("number")),
-                                            kind="pr")
         return int(answer.get("number") or 0)
 
     @staticmethod
@@ -677,9 +687,6 @@ class GitHubHost(RestHost):
 
     def lookup_by_key(self, intent_key):
         key = _text(intent_key, "lookup_by_key", "intent_key")
-        mine = self._written.get(key)
-        if mine is not None:
-            return mine
         approval = APPROVAL_KEY.match(key)
         if approval:
             return self._approval_found(key, int(approval.group(1)),
@@ -695,8 +702,8 @@ class GitHubHost(RestHost):
             text = "%s\n%s" % (one.get("title") or "", one.get("body") or "")
             if key in text:
                 return ifc.Found(key=key, remote_id=str(one.get("number")),
-                                 kind="pull" if one.get("pull_request")
-                                 else "issue")
+                                 kind=("pr" if one.get("pull_request")
+                                       else "issue"))
         _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
                 "%r: no hit carries the key" % key)
 
@@ -1129,14 +1136,11 @@ class BitbucketHost(RestHost):
             _refuse("open_pr", ifc.INTENT_KEY_REQUIRED)
         answer = self.json("POST", "%s/pullrequests" % self.api,
                            {"title": title or "",
-                            "description": body or "",
+                            "description": _keyed(body, intent_key),
                             "source": {"branch": {"name": _text(head_ref, "open_pr", "head_ref")}},
                             "destination": {"branch": {"name": _text(base_ref, "open_pr", "base_ref")}},
                             "close_source_branch": False},
                            call="open_pr")
-        self._written[intent_key] = ifc.Found(key=intent_key,
-                                            remote_id=str(answer.get("id")),
-                                            kind="pr")
         return int(answer.get("id") or 0)
 
     @staticmethod
@@ -1281,9 +1285,6 @@ class BitbucketHost(RestHost):
 
     def lookup_by_key(self, intent_key):
         key = _text(intent_key, "lookup_by_key", "intent_key")
-        mine = self._written.get(key)
-        if mine is not None:
-            return mine
         approval = APPROVAL_KEY.match(key)
         if approval:
             return self._approval_found(key, int(approval.group(1)),
@@ -1299,7 +1300,7 @@ class BitbucketHost(RestHost):
                                one.get("description") or "")
             if key in text:
                 return ifc.Found(key=key, remote_id=str(one.get("id")),
-                                 kind="pull")
+                                 kind=("merge" if str(one.get("state") or "").upper() == "MERGED" else "pr"))
         _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
                 "%r: no hit carries the key" % key)
 

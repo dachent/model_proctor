@@ -155,7 +155,13 @@ class GitHub:
         root = "/repos/%s" % s.repo
 
         if method == "GET" and path == "/search/issues":
-            return Answer(200, {"items": []})
+            wanted = re.search(r"%22([^&]+?)%22", query)
+            key = unquote(wanted.group(1)) if wanted else ""
+            items = [{"number": one["number"], "title": one["title"],
+                      "body": one["body"], "pull_request": {"url": "x"}}
+                     for one in s.prs.values()
+                     if key and key in ("%s\n%s" % (one["title"], one["body"]))]
+            return Answer(200, {"items": items})
         if not path.startswith(root):
             raise Unrecorded("%s %s" % (method, url))
         tail = path[len(root):]
@@ -398,7 +404,13 @@ class Bitbucket:
                          "destination": {"branch": {"name": one["base_ref"]}}}
                         for one in s.prs.values() if one["state"] == "open"]
                 return Answer(200, {"values": rows})
-            return Answer(200, {"values": []})
+            wanted = re.search(r"%22([^&]+?)%22", parsed.query)
+            key = unquote(wanted.group(1)) if wanted else ""
+            rows = [{"id": one["number"], "title": one["title"],
+                     "description": one["body"]}
+                    for one in s.prs.values()
+                    if key and key in ("%s\n%s" % (one["title"], one["body"]))]
+            return Answer(200, {"values": rows})
         if method == "POST" and tail == "/pullrequests":
             head_ref = str(((body.get("source") or {}).get("branch") or {})
                            .get("name") or "")
