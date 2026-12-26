@@ -336,6 +336,9 @@ class Settle(Base):
         self.assertEqual(answer["settled"][0]["state"], "CONFIRMED",
                          answer)
         self.assertEqual(answer["settled"][0]["why"], "landed and confirmed")
+        self.assertEqual(answer["lookup"]["by"], "operator lookup")
+        self.assertEqual(answer["lookup"]["sha256"],
+                         hashlib.sha256(lookup.read_bytes()).hexdigest())
         self.assertEqual(answer["still_open"], 0)
         self.assertEqual(ops.settle(self.root)["open"], 0)
 

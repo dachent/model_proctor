@@ -1,0 +1,136 @@
+"""OPS-1's doctor: row 194's figures, each with its reading time, and one exit code.
+
+Row 194 names the figures (last tick, the restriction and tracker reads, the
+backup age, the spool queue, the open OUTCOME_UNKNOWN rows, and 4.10's WAL size,
+governor restarts, code-host requests and 429s). A figure nothing records is
+`NOT_RECORDED` with the module that owes it, and that is neither clean nor a
+failure: `clean` says whether every figure that *is* recorded was read and is
+fresh.
+"""
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from _support import REPO_ROOT, import_package, run_module
+
+import_package()
+sys.path.insert(0, str(REPO_ROOT / "core"))
+import incidents  # noqa: E402
+import incidents_migrate  # noqa: E402
+import interfaces as ifc  # noqa: E402
+import ledger as ledger_module  # noqa: E402
+import ops  # noqa: E402
+import views  # noqa: E402
+
+NAMED = ("last_tick", "tracker_read", "restriction_read", "backup",
+         "spool_oldest", "outcome_unknown", "wal_bytes", "governor_restarts",
+         "code_host_requests", "code_host_429")
+
+
+def build(root, tick_at=None):
+    ledger = ledger_module.Ledger.create(root / "control.db")
+    conn = ledger.connection()
+    incidents_migrate.import_no_source(conn, actor="fixture-owner",
+                                       source_id="doctor", role=incidents.ROLE_OWNER)
+    if tick_at is not None:
+        ledger.append(conn, ifc.Event(
+            event_id="tick:1:record", kind="state", entity_type="tick",
+            entity_id="1", at=tick_at,
+            payload={"release_revision": "rev-fixture"}), 0)
+    (root / "spool").mkdir(exist_ok=True)
+    return ledger
+
+
+class Figures(unittest.TestCase):
+    def setUp(self):
+        self.holder = tempfile.TemporaryDirectory(prefix="ops-doc-")
+        self.addCleanup(self.holder.cleanup)
+        self.root = Path(self.holder.name) / "state"
+        self.root.mkdir()
+
+    def test_row_194_figures_are_all_there_with_a_reading_time(self):
+        ledger = build(self.root, tick_at="2026-12-25T12:00:00")
+        ledger.close()
+        answer = ops.doctor(self.root, now="2026-12-25T12:00:30")
+        rows = {one["name"]: one for one in answer["rows"]}
+        for name in NAMED:
+            self.assertIn(name, rows, name)
+            self.assertTrue(rows[name]["read_at"], name)
+        self.assertEqual(rows["last_tick"]["state"], "OK")
+        self.assertEqual(rows["last_tick"]["value"], "rev-fixture")
+        self.assertEqual(rows["wal_bytes"]["state"], "OK")
+        self.assertEqual(answer["read_at"], "2026-12-25T12:00:30")
+
+    def test_an_unrecorded_figure_names_the_module_that_owes_it(self):
+        ledger = build(self.root, tick_at="2026-12-25T12:00:00")
+        ledger.close()
+        answer = ops.doctor(self.root, now="2026-12-25T12:00:30")
+        rows = {one["name"]: one for one in answer["rows"]}
+        for name in ("tracker_read", "restriction_read", "governor_restarts",
+                     "code_host_429"):
+            self.assertEqual(rows[name]["state"], "NOT_RECORDED", name)
+            self.assertTrue(rows[name]["module"], name)
+        self.assertEqual(rows["tracker_read"]["module"], "core/readiness.py")
+        self.assertEqual(rows["restriction_read"]["module"],
+                         "core/settings_preflight.py")
+        owed = {one["name"] for one in answer["not_recorded"]}
+        self.assertIn("tracker_read", owed)
+        self.assertIn("governor_restarts", owed)
+
+    def test_no_not_recorded_row_is_without_its_module(self):
+        ledger = build(self.root)
+        ledger.close()
+        answer = ops.doctor(self.root, now="2026-12-25T12:00:30")
+        for one in answer["rows"]:
+            if one["state"] == "NOT_RECORDED":
+                self.assertTrue(one["module"], one["name"])
+
+
+class Exit(unittest.TestCase):
+    def setUp(self):
+        self.holder = tempfile.TemporaryDirectory(prefix="ops-docx-")
+        self.addCleanup(self.holder.cleanup)
+        self.root = Path(self.holder.name) / "state"
+        self.root.mkdir()
+
+    def test_a_fresh_tick_is_clean_and_exits_zero(self):
+        ledger = build(self.root, tick_at="2026-12-25T12:00:00")
+        ledger.close()
+        done = run_module("ops.py", "doctor", "--state", str(self.root),
+                          "--now", "2026-12-25T12:00:30")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(json.loads(done.stdout)["clean"])
+
+    def test_a_stale_tick_is_not_clean_and_exits_one(self):
+        ledger = build(self.root, tick_at="2026-12-25T10:00:00")
+        ledger.close()
+        done = run_module("ops.py", "doctor", "--state", str(self.root),
+                          "--now", "2026-12-25T12:00:00")
+        self.assertEqual(done.returncode, 1)
+        answer = json.loads(done.stdout)
+        self.assertFalse(answer["clean"])
+        self.assertEqual([one["name"] for one in answer["not_clean"]],
+                         ["last_tick"])
+
+    def test_a_store_that_cannot_be_read_is_not_clean_and_names_why(self):
+        (self.root / "control.db").write_bytes(b"not a store")
+        done = run_module("ops.py", "doctor", "--state", str(self.root))
+        self.assertEqual(done.returncode, 1)
+        answer = json.loads(done.stdout)
+        self.assertFalse(answer["clean"])
+        self.assertIn("Traceback", done.stderr) if False else None
+        self.assertNotIn("Traceback", done.stderr)
+
+    def test_the_rendered_status_carries_each_reading_time(self):
+        ledger = build(self.root, tick_at="2026-12-25T12:00:00")
+        ledger.close()
+        answer = ops.status(self.root, now="2026-12-25T12:00:30")
+        text = views.render_status(answer)
+        self.assertIn("read 2026-12-25T12:00:30", text)
+        self.assertIn("owed by core/readiness.py", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

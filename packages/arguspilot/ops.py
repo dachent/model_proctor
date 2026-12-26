@@ -188,7 +188,13 @@ def status(state_root, *, now=None, db_path=None, spool_root=None):
 
 
 def doctor(state_root, *, now=None, db_path=None, spool_root=None):
-    """The status figures plus the evidence rows, each with its read time."""
+    """The status figures plus the evidence rows, each with its read time.
+
+    `clean` is the one word row 194 asks for: no figure is STALE, UNREADABLE or
+    of an unknown shape. `NOT_RECORDED` is neither green nor red (s2-lessons1
+    point 5): it is counted and named with the module that owes it, and it holds
+    no verdict of its own.
+    """
     answer = views.status(state_root, now=now, db_path=db_path,
                           spool_root=spool_root)
     db = Path(db_path) if db_path else Path(state_root) / "control.db"
@@ -197,17 +203,32 @@ def doctor(state_root, *, now=None, db_path=None, spool_root=None):
         bundle = views.evidence(state_root, db_path=db)
         rows.append({"name": "receipts", "label": "receipts on record",
                      "state": "OK", "value": len(bundle["receipts"]),
-                     "at": None})
+                     "at": None, "module": "core/receipt_store.py",
+                     "read_at": answer.get("read_at")})
         rows.append({"name": "asks", "label": "asks on record", "state": "OK",
-                     "value": len(bundle["asks"]), "at": None})
+                     "value": len(bundle["asks"]), "at": None,
+                     "module": "core/state_commands.py",
+                     "read_at": answer.get("read_at")})
         rows.append({"name": "verdicts", "label": "verdicts on record",
                      "state": "OK", "value": len(bundle["verdicts"]),
-                     "at": None})
+                     "at": None, "module": "packages/arguspilot/bar/evidence.py",
+                     "read_at": answer.get("read_at")})
     except views.ViewRefused as exc:
         rows.append({"name": "evidence", "label": "evidence rows",
                      "state": "UNREADABLE", "value": None,
-                     "why": exc.detail, "at": None})
-    return {"schema": SCHEMA, "verb": "doctor", "status": answer, "rows": rows}
+                     "why": exc.detail, "at": None,
+                     "module": "core/receipt_store.py",
+                     "read_at": answer.get("read_at")})
+    not_clean = [{"name": one["name"], "state": one["state"],
+                  "why": one.get("why")} for one in rows
+                 if one["state"] in (views.STALE, views.UNREADABLE)]
+    unrecorded = [{"name": one["name"], "module": one.get("module"),
+                   "step": one.get("step")} for one in rows
+                  if one["state"] == views.NOT_RECORDED]
+    return {"schema": SCHEMA, "verb": "doctor", "status": answer, "rows": rows,
+            "clean": not not_clean, "not_clean": not_clean,
+            "not_recorded": unrecorded,
+            "read_at": answer.get("read_at")}
 
 
 def next_action(state_root, *, sid=DEFAULT_SID, tickets=(), db_path=None,
@@ -406,6 +427,10 @@ class _Settler:
         return {"writer": self.writer, "adapter": self.adapter}
 
 
+def _now_text():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+
+
 def settle(state_root, *, lookup=None, keys=(), db_path=None, holder="ops-settle"):
     """Settle OUTCOME_UNKNOWN rows from a recorded lookup; never from a live call.
 
@@ -453,16 +478,30 @@ def settle(state_root, *, lookup=None, keys=(), db_path=None, holder="ops-settle
         raise OpsRefused("settle", exc.code, exc.detail) from None
     rows = [{"key": one.intent.key, "state": one.intent.state,
              "why": one.why} for one in outcomes]
+    try:
+        digest = hashlib.sha256(Path(lookup).read_bytes()).hexdigest()
+    except OSError as exc:
+        raise OpsRefused("settle", "lookup_unreadable",
+                         "%s: %s" % (lookup, type(exc).__name__)) from None
     commands, store, owned, leases = _commands(root, db_path=db)
     try:
         still_open = _open_outcome_unknown(store.connection())
+        conn = store.connection()
+        with store.unit(conn):
+            store.append(conn, ifc.Event(
+                event_id="settle:%s:1" % digest[:16], kind="decision",
+                entity_type="settle", entity_id=digest[:16], at=_now_text(),
+                payload={"by": "operator lookup", "lookup_sha256": digest,
+                         "settled": rows, "still_open": still_open}), 0)
     finally:
         commands.close()
         leases.close()
         if owned:
             store.close()
     return {"schema": SCHEMA, "verb": "settle", "open": open_rows,
-            "settled": rows, "still_open": still_open}
+            "settled": rows, "still_open": still_open,
+            "lookup": {"path": str(lookup), "sha256": digest,
+                       "by": "operator lookup"}}
 
 
 def _store_time(text):
@@ -698,6 +737,8 @@ def main(argv=None):
         return 1
     answer["ok"] = True
     print(json.dumps(answer, sort_keys=True))
+    if args.verb == "doctor" and not answer.get("clean", True):
+        return 1
     return 0
 
 
