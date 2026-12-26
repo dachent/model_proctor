@@ -532,7 +532,6 @@ class OnboardingDocument(unittest.TestCase):
             hook.parent.mkdir()
             hook.write_text(self._hooks(), encoding="utf-8",
                             newline=chr(10))
-            _git(["-C", work, "remote", "add", "probe", str(bare)], expect=0)
             (work / "README.md").write_text("clean" + NL, encoding="utf-8")
             _git(["-C", work, "add", "-A"], expect=0)
             _git(["-C", work, "commit", "-q", "-m", "one"], expect=0)
@@ -543,7 +542,7 @@ class OnboardingDocument(unittest.TestCase):
             _git(["-C", work, "add", "-A"], expect=0)
             _git(["-C", work, "commit", "-q", "-m", "two"],
                  expect=0)
-            refused = _git(["-C", work, "push", "-q", "probe",
+            refused = _git(["-C", work, "push", "-q", str(bare),
                             "HEAD:refs/heads/main"])
             self.assertNotEqual(refused.returncode, 0,
                                 "the planted marker was pushed")
@@ -553,7 +552,7 @@ class OnboardingDocument(unittest.TestCase):
             (work / "leak.txt").unlink()
             _git(["-C", work, "add", "-A"], expect=0)
             _git(["-C", work, "commit", "-q", "-m", "clean"], expect=0)
-            clean = _git(["-C", work, "push", "-q", "probe",
+            clean = _git(["-C", work, "push", "-q", str(bare),
                           "HEAD:refs/heads/main"])
             self.assertIn("pre-push", clean.stderr,
                           "a refused push names the hook: %r" % clean.stderr)
