@@ -499,6 +499,8 @@ class Governor:
         report.alarm = self._alarm(report)
         report.closure_drift = self._closure_drift(report)
         seen.extend(report.dispatch.pop("_conditions", []))
+        import receipts as receipts_module
+        report.receipts = receipts_module.stage(self, report, at=report.at)
         report.bar = self._bar(report)
         report.sweep = self._sweep()
         report.sessions = self._sessions(report)
