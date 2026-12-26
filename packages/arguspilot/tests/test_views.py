@@ -49,12 +49,16 @@ class Status(Base):
         for name in ("tracker_read", "restriction_read"):
             self.assertEqual(self.row(answer, name)["state"], "NOT_RECORDED")
             self.assertTrue(self.row(answer, name)["step"])
-        # OPS-B, 2026-12-26: a count of events that did not happen is a reading
-        # of 0, not an absent figure — a healthy install never restarts and never
-        # meets a 429, so NOT_RECORDED here was a row nobody could ever clean.
+        # a count is a reading only when the store says it was read: this
+        # fixture writes one hand-made tick event, no `governor_start` /
+        # `governor_restart` row and no `code_host_429_read`, so nothing
+        # recorded either count and neither reads as a zero nobody wrote. A real
+        # governor's tick records both (`gov/upkeep.figures`: its own process
+        # row, and the rate-limit reading zero included), and there the count is
+        # OK 0 — test_ops_b_doctor's real store holds that case.
         for name in ("governor_restarts", "code_host_429"):
-            self.assertEqual(self.row(answer, name)["state"], "OK")
-            self.assertEqual(self.row(answer, name)["value"], 0)
+            self.assertEqual(self.row(answer, name)["state"], "NOT_RECORDED")
+            self.assertTrue(self.row(answer, name)["module"], name)
         self.assertEqual(self.row(answer, "backup")["state"], "NOT_RECORDED")
         self.assertEqual(self.row(answer, "usage")["state"], "NOT_RECORDED")
         self.assertEqual(self.row(answer, "wal_bytes")["state"], "OK")
