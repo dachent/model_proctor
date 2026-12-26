@@ -401,6 +401,28 @@ class MergedSide(gov_kit.GovCase):
     def test_bitbucket(self):
         self.one_dialect("bitbucket")
 
+    def test_a_merge_while_the_train_runs_waits_for_its_record(self):
+        """The train's own merge is on the host before it is in its record."""
+        state, host, base = self.world("github")
+        folder, state_root = self.root()
+        sink = Sink(os.path.join(folder, "pages.json"))
+        hook = self.hook(host, base, state_root, sink)
+        hook._train = lambda: ({"state": "running", "batches": []}, ())
+        hook.tick(now=self.moment("2026-12-27T00:00:00Z"))
+        ours = self.merge(state, base, "2026-12-27T00:05:00Z")
+        other = self.merge(state, base, "2026-12-27T00:06:00Z")
+        held = hook.tick(now=self.moment("2026-12-27T00:10:00Z"))
+        self.assertEqual(self.lined(held), [])
+        self.assertEqual(sink.keys, [])
+
+        def recorded():
+            hook._landed.add(ours)
+            return {"batches": [{"merges": [ours]}]}, ()
+        hook._train = recorded
+        out = hook.tick(now=self.moment("2026-12-27T00:20:00Z"))
+        self.assertEqual(self.lined(out), [str(other)])
+        self.assertEqual(len(sink.keys), 1, sink.keys)
+
     def test_the_first_read_pages_nothing_older_than_its_start(self):
         """Point 2: the first read is a starting point, not the history."""
         state, host, base = self.world("github")

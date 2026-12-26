@@ -312,9 +312,12 @@ class Hook:
             train_reasons = ()
             if self.train is not None:
                 out["train"], train_reasons = self._train()
-            # MRG-3: the merged side is read on every tick, train running or
-            # not — one listing per base, bounded by the two stored facts
-            outside = self._outside(now=now)
+            # MRG-3: the merged side is read on every tick no train is running
+            # in — one listing per base, bounded by the two stored facts
+            # while a train runs its landed merge is in no record yet: the read
+            # waits for the record, and the bound stays where it is
+            running = (out.get("train") or {}).get("state") == "running"
+            outside = self._outside(now=now, hold=running)
             if outside:
                 out["merged_outside"] = [one.as_dict() for one in outside]
                 if isinstance(out.get("train"), dict):
@@ -510,13 +513,13 @@ class Hook:
         except Exception:                          # noqa: BLE001 - unknown
             return None
 
-    def _outside(self, now=None):
+    def _outside(self, now=None, hold=False):
         """Merged outside the train: one bounded read of the merged side (MRG-3).
 
         `list_prs` answers the open side, so a merge is never in that feed: the
         merged side is `host.merged_into(base, since=bound)`, read **once per
-        tick per base** whether or not a train is running — a merge made between
-        trains is the case the rule is for. Two facts keep the read bounded, both
+        tick per base**, except while a train runs (its own merge is in no record
+        yet) — a merge made between trains is the case the rule is for. Two facts keep the read bounded, both
         in the state file:
 
         * `merged_from` — the instant this hook began watching the base, written
@@ -548,6 +551,8 @@ class Hook:
                 # the starting point: this read's own instant, kept, and the
                 # answer says so rather than passing off a page as history
                 self._merged_from[base] = start
+            if hold:
+                continue
             through = self._merged_through.get(base) or start
             # the later of the two facts, compared as instants: a restart's
             # clock never moves the bound backwards
