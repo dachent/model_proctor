@@ -50,6 +50,7 @@ import lane_view  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import pages as pages_module  # noqa: E402
 import reasons  # noqa: E402
+import scope_gate  # noqa: E402
 import targets as targets_module  # noqa: E402
 import wiring  # noqa: E402
 
@@ -1114,6 +1115,17 @@ def _one_target(governor, target, views, active_holds, stamp, models=None,
                                     (cache or {}).get("readiness"))
     if verdict is not None:
         return verdict
+    # AUT-3/AUT-4: the owner's scope ruling, an unwritten directive on the
+    # ticket, an untracked "Go" and the scope text the G0 pin approved are
+    # asked once here -- after the board has said the ticket may start, before
+    # a slot is taken; each refusal is named and paged once
+    ok, scope = _guarded("scope %s" % target.key, scope_gate.check, governor,
+                         target, report=report, at=stamp)
+    if not ok:
+        return {"target": target.key, "state": "refused", "code": scope.code,
+                "detail": "the scope gate could not answer: %s" % scope.detail}
+    if scope is not None:
+        return scope
     # a start is due, if the cap has room for one: a live planner or council
     # child is a lane, and the last slot it holds starts nothing here
     room = room_left(report, cache.get("children") if cache else None)
