@@ -140,8 +140,18 @@ class JsonTracker(adapter_doubles.StrictTracker):
                     raise
                 time.sleep(0.05 * (attempt + 1))
 
+    def _read(self):
+        """The file's text; a writer's `os.replace` denies a reader for an instant."""
+        for attempt in range(10):
+            try:
+                return self.path.read_text(encoding="utf-8")
+            except PermissionError:            # the other process replaces it now
+                if attempt == 9:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
+
     def _load(self):
-        body = json.loads(self.path.read_text(encoding="utf-8"))
+        body = json.loads(self._read())
         self.tickets = {}
         for key, one in (body.get("tickets") or {}).items():
             one = dict(one)
