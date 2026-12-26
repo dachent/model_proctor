@@ -111,13 +111,28 @@ OWED = {
     "packages/arguspilot/gov/probes.py": ("WIRE-A", "gov/tick.py"),
     "packages/arguspilot/gov/stop.py": ("WIRE-A", "gov/tick.py"),
     "packages/arguspilot/gov/worker.py": ("WIRE-A", "gov/dispatch.py"),
-    "packages/arguspilot/dispatch_gate.py": ("WIRE-D", "S5 wires the kept checks into the bar evaluator"),
-    "packages/arguspilot/artifact_acceptance.py": ("WIRE-D", "called by dispatch_gate"),
-    "packages/arguspilot/jira_intake.py": ("WIRE-D", "called by dispatch_gate"),
-    "packages/arguspilot/receipts/validate_receipt.py": (
-        "WIRE-D", "called by dispatch_gate"),
-    "packages/arguspilot/selected_set.py": ("WIRE-D", "called by dispatch_gate"),
-    "packages/arguspilot/verify_board.py": ("WIRE-D", "called by selected_set"),
+}
+
+#: The ported step's own modules, without a data source in this build. Their
+#: removal is the **owner's** decision, so they are parked, by name, with the
+#: reason and the owner's queue item. A seventh needs this literal changed.
+PARKED = {
+    "packages/arguspilot/dispatch_gate.py":
+        "S-IMP's dispatch checks need a bar manifest, a task declaration and a "
+        "worktree to judge; this build has no source for them — owner queue item 10",
+    "packages/arguspilot/artifact_acceptance.py":
+        "called by dispatch_gate, which has no data source here — owner queue item 10",
+    "packages/arguspilot/jira_intake.py":
+        "the ported intake record needs a live tracker read; no source here — "
+        "owner queue item 10",
+    "packages/arguspilot/receipts/validate_receipt.py":
+        "called by dispatch_gate; receipts in this build come from the "
+        "governor's own store — owner queue item 10",
+    "packages/arguspilot/selected_set.py":
+        "the derived sprint set needs a tracker search; no source here — "
+        "owner queue item 10",
+    "packages/arguspilot/verify_board.py":
+        "called by selected_set; no source here — owner queue item 10",
 }
 
 #: Modules proposed for removal: nothing calls them and no shipped instruction
@@ -313,9 +328,10 @@ class TheTree(unittest.TestCase):
         left = walk(ROOT, named=NAMED)
         named_left = [one for one in left if one in NAMED]
         owed_left = [one for one in left if one in OWED]
+        parked_left = [one for one in left if one in PARKED]
         unexplained = [one for one in left
                        if one not in NAMED and one not in OWED
-                       and one not in TO_REMOVE]
+                       and one not in PARKED and one not in TO_REMOVE]
         self.assertEqual(unexplained, [],
                          "a shipped module nothing reaches: wire it, name the "
                          "exact command in the skill, or remove it")
@@ -324,9 +340,17 @@ class TheTree(unittest.TestCase):
                          "the module to a caller or drop the name")
         self.assertEqual(sorted(owed_left), sorted(OWED),
                          "an owed module is reached now: drop it from the list")
+        self.assertEqual(sorted(parked_left), sorted(PARKED),
+                         "a parked module is reached now: drop it from PARKED")
         removed = [one for one in left if one in TO_REMOVE]
         self.assertEqual(sorted(removed), sorted(TO_REMOVE),
                          "a removal happened: drop its entry from TO_REMOVE")
+
+    def test_the_parked_six_are_the_port_and_name_the_owner_item(self):
+        self.assertEqual(len(PARKED), 6, "a seventh parked module needs the owner")
+        for module, reason in sorted(PARKED.items()):
+            self.assertTrue(module.startswith("packages/arguspilot/"), module)
+            self.assertIn("owner queue item 10", reason, module)
 
     def test_a_name_is_a_command_and_a_moment_in_the_skill(self):
         for module, (document, text) in sorted(NAMED.items()):

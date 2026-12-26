@@ -758,6 +758,15 @@ def _check_grant_fields(body, grant):
 
 
 def _acli_stdout(args, timeout=90):
+    # A read transport only: a writing verb goes through core/outbound_gate.py,
+    # and this module holds no gated way to write, so the verb refuses here.
+    verb = next((str(one) for one in args
+                 if not str(one).startswith("-")), "")
+    if verb in ("create", "update", "delete", "edit", "transition", "assign",
+                "comment"):
+        raise ValueError(
+            "acli_write_refused: writes go through core/outbound_gate.py; this "
+            "transport reads only (the verb %r is a write)" % (verb,))
     p = subprocess.run(["acli", "jira", "workitem", *args],
                        capture_output=True, text=True, encoding="utf-8",
                        timeout=timeout)
@@ -918,6 +927,15 @@ def publish(key, plan_file, live=False, out_root=None):
     # I/O, staging write or live acli call.
     if not isinstance(key, str) or not TICKET_KEY_RE.fullmatch(key):
         raise ValueError(f"publish_key_invalid: {key!r} is not PROJ-<n>")
+    if live:
+        # the live leg is gone: a write goes through core/outbound_gate.py and
+        # core/plan_publish.py, and this module holds no gated way to a tracker.
+        # It refuses by name before the plan is read, so no caller can use it as
+        # a back door.
+        raise ValueError(
+            "publish_live_refused: writes go through core/outbound_gate.py and "
+            "core/plan_publish.py, not this module's acli leg; publish("
+            "live=False) stages the plan instead")
     plan = Path(plan_file).read_text(encoding="utf-8")
     # C6: the outbound gate runs FIRST, on the exact text just read (after
     # the C5 key validation) — before
@@ -952,17 +970,6 @@ def publish(key, plan_file, live=False, out_root=None):
         except OSError as exc:
             raise ValueError(f"staging_write_failed: {exc}") from exc
         return {"status": "STAGED", "path": str(staged), "digest": d}
-    p = subprocess.run(
-        ["acli", "jira", "workitem", "comment", "create", "--key", key,
-         "--body-file", str(Path(plan_file).resolve()), "--json"],
-        capture_output=True, text=True, encoding="utf-8", timeout=90)
-    if p.returncode != 0:
-        raise RuntimeError(f"publish failed: {p.stderr[:200]}")
-    out = json.loads(p.stdout)
-    cid = out.get("results", [{}])[0].get("comment_id") or out.get("id")
-    return {"status": "PUBLISHED", "digest": d, "comment_id": cid}
-
-
 def readback(key, expected_digest, comment_id=None, live=False, out_root=None):
     if not live:
         staged = (Path(out_root) if out_root else ROOT / "plans") / f"{key}.md"
@@ -1950,9 +1957,18 @@ def selftest():
                 ):
                     dirty_live.write_text(payload, encoding="utf-8")
                     try:
+                        # the live leg is gone: it refuses by name, before the
+                        # scanner and before any transport. The dry leg below
+                        # still proves the shape gate on the same text.
                         publish("PROJ-773", dirty_live, live=True)
                         raise AssertionError(
-                            "dirty plan live publish must refuse")
+                            "a live publish must refuse by name")
+                    except ValueError as e:
+                        assert str(e).startswith("publish_live_refused"), str(e)
+                    try:
+                        publish("PROJ-773", dirty_live, live=False,
+                                out_root=tmp / "c6_live_dry")
+                        raise AssertionError("dirty plan must refuse")
                     except ValueError as e:
                         assert str(e) == why, (why, str(e))
             finally:

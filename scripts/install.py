@@ -78,6 +78,12 @@ RUNNER_FILES = [(KIMI, "runner", "runner.py"), (KIMI, "runner", "pilot.py"),
                 (ROOT, "core", "scan_engine.py"),
                 (ROOT, "core", "skill_pins.py"),
                 (ROOT, "core", "preflight.py"),
+                # PLN-4: the runner's managed mode verifies an assignment from
+                # its text; assignment.py imports interfaces.py, which imports
+                # state_schema.py, so the three travel together.
+                (ROOT, "core", "assignment.py"),
+                (ROOT, "core", "interfaces.py"),
+                (ROOT, "core", "state_schema.py"),
                 (ROOT, "evals", "pricing.yaml"),
                 (ROOT, "", "versions.lock.json")]
 # The advancement gate and the files its loopctl needs, installed flat into
@@ -103,7 +109,8 @@ REQUIRED_AFTER_INSTALL = ["runner.py", "delegate.py", "killauthority.py", "catal
                           "seat_override.py", "task_schema.py", "timeout_stack.py",
                           "paths.py", "scan_engine.py", "skill_pins.py",
                           "preflight.py", "versions.lock.json", "pricing.yaml",
-                          "heartbeat.py", "stall_guard.py"
+                          "heartbeat.py", "stall_guard.py",
+                          "assignment.py", "interfaces.py", "state_schema.py"
                           ] + [f"loop/{name}" for _b, _s, name in LOOP_FILES]
 MANIFEST_NAME = "install-manifest.json"
 # Distinct from 1 (incomplete install) so a caller can tell a refusal from a

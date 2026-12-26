@@ -73,16 +73,21 @@ Two modules left this list in the lead's second round:
   run it once before a project's first dispatch, on the test project — not a call
   in every dispatch.
 
-## Owed by WIRE-D (S5's lane wires the ported checks)
+## Parked (the ported step, with no data source in this build)
 
-| module | plan row | why it is WIRE-D's |
+The six modules of S-IMP ported dispatch checks are parked, by name. Their
+removal is the owner decision, so they carry the reason and the owner queue
+item 10; the guard table holds exactly these six, and a seventh cannot be
+added without changing the test.
+
+| module | plan row | why it is parked |
 |---|---|---|
-| packages/arguspilot/dispatch_gate.py | RUN-1 | S-IMP: S5 wires the kept checks into the bar evaluator |
-| packages/arguspilot/artifact_acceptance.py | RUN-1 (rule 7) | called by dispatch_gate |
-| packages/arguspilot/jira_intake.py | TRK-1 | called by dispatch_gate |
-| packages/arguspilot/receipts/validate_receipt.py | LED-3 | called by dispatch_gate |
-| packages/arguspilot/selected_set.py | TRK-1 | called by dispatch_gate, jira_intake |
-| packages/arguspilot/verify_board.py | TRK-1 | called by selected_set |
+| packages/arguspilot/dispatch_gate.py | RUN-1 | the checks need a bar manifest, a task declaration and a worktree; no source here - owner queue item 10 |
+| packages/arguspilot/artifact_acceptance.py | RUN-1 (rule 7) | called by dispatch_gate - owner queue item 10 |
+| packages/arguspilot/jira_intake.py | TRK-1 | the intake record needs a live tracker read; no source here - owner queue item 10 |
+| packages/arguspilot/receipts/validate_receipt.py | LED-3 | called by dispatch_gate; receipts come from the governor store here - owner queue item 10 |
+| packages/arguspilot/selected_set.py | TRK-1 | the derived sprint set needs a tracker search; no source here - owner queue item 10 |
+| packages/arguspilot/verify_board.py | TRK-1 | called by selected_set; no source here - owner queue item 10 |
 
 
 ## Named in the skill (the exact command and its moment)

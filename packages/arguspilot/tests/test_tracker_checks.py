@@ -104,5 +104,33 @@ class IntakeChecks(unittest.TestCase):
         self.assertTrue(all(k.startswith("PROJ-") for k in keys))
 
 
+class LiveWritesAreRefused(unittest.TestCase):
+    """A write goes through core/outbound_gate.py; this module refuses its own."""
+
+    def test_the_live_publish_leg_refuses_by_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plan = Path(tmp) / "PROJ-9201.md"
+            plan.write_text("## Approved plan\n\nreviewed\n", encoding="utf-8")
+            with self.assertRaises(ValueError) as caught:
+                jira_plan.publish("PROJ-9201", plan, live=True)
+        self.assertIn("publish_live_refused", str(caught.exception))
+        self.assertIn("outbound_gate", str(caught.exception))
+
+    def test_the_dry_leg_still_stages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plan = Path(tmp) / "PROJ-9202.md"
+            plan.write_text("## Implementation Plan\nStatus: APPROVED\n"
+                            "DISPROOF: PASS\n", encoding="utf-8")
+            out = Path(tmp) / "staged"
+            answer = jira_plan.publish("PROJ-9202", plan, live=False,
+                                       out_root=out)
+        self.assertEqual(answer["status"], "STAGED")
+
+    def test_the_transport_refuses_a_writing_verb(self):
+        with self.assertRaises(ValueError) as caught:
+            jira_plan._acli_stdout(["comment", "create", "--key", "PROJ-1"])
+        self.assertIn("acli_write_refused", str(caught.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

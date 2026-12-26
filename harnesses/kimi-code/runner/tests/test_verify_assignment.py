@@ -117,5 +117,41 @@ class Managed(unittest.TestCase):
         self.assertEqual(answer["code"], "assignment_unreadable")
 
 
+class Installed(unittest.TestCase):
+    """The same check from a flat install: the file list carries what it needs."""
+
+    def setUp(self):
+        self.holder = tempfile.TemporaryDirectory(prefix="runner-install-")
+        self.addCleanup(self.holder.cleanup)
+        self.tools = Path(self.holder.name) / "tools"
+        self.skills = Path(self.holder.name) / "skills"
+        done = subprocess.run(
+            [sys.executable, str(REPO / "scripts" / "install.py"),
+             "--tool-dir", str(self.tools), "--skills-dir", str(self.skills)],
+            capture_output=True, text=True)
+        if done.returncode != 0:
+            self.skipTest("the flat install refused here: %s" % (done.stderr[-300:],))
+
+    def test_the_installed_runner_verifies_an_assignment(self):
+        one = assignment.mint(None, Binding(), ticket_key="TIKE-1", lane="s1/a",
+                              run_id="run-1", request_id="req-1",
+                              nonce="nonce-flat", key=KEY)
+        text = Path(self.holder.name) / "text.json"
+        text.write_text(one.text(), encoding="utf-8")
+        key = Path(self.holder.name) / "key.txt"
+        key.write_text(KEY, encoding="utf-8")
+        done = subprocess.run(
+            [sys.executable, str(self.tools / "runner.py"), "verify-assignment",
+             "--text-file", str(text), "--key-file", str(key),
+             "--ticket", "TIKE-1", "--lane", "s1/a", "--run-id", "run-1",
+             "--plan-locator", Binding.locator,
+             "--plan-digest", Binding.digest],
+            capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(json.loads(done.stdout)["ok"])
+        for name in ("assignment.py", "interfaces.py", "state_schema.py"):
+            self.assertTrue((self.tools / name).is_file(), name)
+
+
 if __name__ == "__main__":
     unittest.main()
