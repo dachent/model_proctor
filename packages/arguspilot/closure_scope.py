@@ -423,10 +423,8 @@ def _unwritten(register, ticket):
     return rows
 
 
-def dispatch_verdict(register, ticket, *, scope_ruling, changed, ticket_text=""):
-    """May this ticket's item be dispatched? Refuse by the first rule it breaks."""
-    ticket = _ticket_key(ticket)
-    paths, ruling = ruled_scope(register, scope_ruling, ticket=ticket)
+def _refuse_unwritten(register, ticket):
+    """AUT-3: an owner directive of the ticket must be written back first."""
     unwritten = _unwritten(register, ticket)
     if unwritten:
         raise ScopeRefused(
@@ -434,6 +432,69 @@ def dispatch_verdict(register, ticket, *, scope_ruling, changed, ticket_text="")
             "directive(s) %s are not written back to %s; AUT-3: the write-back "
             "comes before the dispatch"
             % ([row["id"] for row in unwritten], ticket))
+
+
+def _refuse_held(ticket_text):
+    """A "do not start" line in the ticket's own text is the owner's hold."""
+    holds = owner_lines.holds_in_text(ticket_text)
+    if holds:
+        raise ScopeRefused(
+            "dispatch", GO_HELD,
+            "%s stands under the owner's hold (\"do not start\"), so it is not "
+            "dispatched" % holds)
+
+
+def _go_rows(register, ticket, ticket_text):
+    """(the Go refs, the mentions, the owner-written directive rows of the ticket)."""
+    go = owner_lines.go_keys_in_text(ticket_text)
+    mentions = owner_lines.go_mentions_in_text(ticket_text)
+    rows = [row for row in register.directives(ticket)
+            if _written_by_owner(register, row)]
+    return go, mentions, rows
+
+
+def _refuse_untracked(ticket, ticket_text, go, mentions, rows):
+    """AUT-3: a word in the ticket's text is data until the register backs it."""
+    backed = [ref for ref in go
+              if any(_named(row.get("text"), ref) for row in rows)]
+    untracked = [ref for ref in mentions if ref not in backed] + \
+        [ref for ref in go if ref not in backed]
+    if untracked:
+        once = _flagged_once(ticket, ticket_text, "go", tuple(sorted(untracked)))
+        raise ScopeRefused(
+            "dispatch", GO_UNTRACKED,
+            "the ticket's text carries go %s with no owner-written register row for "
+            "%s; a word in a comment is data, not a directive%s"
+            % (untracked, ticket,
+               "" if once else " (reported once for this text)"))
+
+
+def dispatch_rules(register, ticket, *, ticket_text=""):
+    """Every dispatch rule that does not need the item's change set.
+
+    `dispatch_verdict` is this and the scope diff. A caller that has no diff yet
+    — the governor, before it leases a slot and before a lane has touched a file
+    — is judged by these: the write-back (AUT-3), the owner's hold, the untracked
+    Go (AUT-3/5.1 #53). The scope diff is never guessed from an empty list: it
+    needs the paths a change names, which only `dispatch_verdict`'s caller has.
+    """
+    ticket = _ticket_key(ticket)
+    if not isinstance(ticket_text, str):
+        raise ScopeRefused("dispatch", ifc.ARGUMENT_MISSING,
+                           "the ticket's text is text, not %s"
+                           % type(ticket_text).__name__)
+    _refuse_unwritten(register, ticket)
+    _refuse_held(ticket_text)
+    go, mentions, rows = _go_rows(register, ticket, ticket_text)
+    _refuse_untracked(ticket, ticket_text, go, mentions, rows)
+    return {"ticket": ticket, "go": go, "directives": len(rows)}
+
+
+def dispatch_verdict(register, ticket, *, scope_ruling, changed, ticket_text=""):
+    """May this ticket's item be dispatched? Refuse by the first rule it breaks."""
+    ticket = _ticket_key(ticket)
+    paths, ruling = ruled_scope(register, scope_ruling, ticket=ticket)
+    _refuse_unwritten(register, ticket)
     changed = _paths(changed)
     if not isinstance(ticket_text, str):
         raise ScopeRefused("dispatch", ifc.ARGUMENT_MISSING,
@@ -453,28 +514,9 @@ def dispatch_verdict(register, ticket, *, scope_ruling, changed, ticket_text="")
             "dispatch", SCOPE_OUTSIDE,
             "%s name(s) outside the ruled scope of %s: %s"
             % (len(violations), scope_ruling, violations))
-    holds = owner_lines.holds_in_text(ticket_text)
-    if holds:
-        raise ScopeRefused(
-            "dispatch", GO_HELD,
-            "%s stands under the owner's hold (\"do not start\"), so it is not "
-            "dispatched" % holds)
-    go = owner_lines.go_keys_in_text(ticket_text)
-    mentions = owner_lines.go_mentions_in_text(ticket_text)
-    rows = [row for row in register.directives(ticket)
-            if _written_by_owner(register, row)]
-    backed = [ref for ref in go
-              if any(_named(row.get("text"), ref) for row in rows)]
-    untracked = [ref for ref in mentions if ref not in backed] + \
-        [ref for ref in go if ref not in backed]
-    if untracked:
-        once = _flagged_once(ticket, ticket_text, "go", tuple(sorted(untracked)))
-        raise ScopeRefused(
-            "dispatch", GO_UNTRACKED,
-            "the ticket's text carries go %s with no owner-written register row for "
-            "%s; a word in a comment is data, not a directive%s"
-            % (untracked, ticket,
-               "" if once else " (reported once for this text)"))
+    _refuse_held(ticket_text)
+    go, mentions, rows = _go_rows(register, ticket, ticket_text)
+    _refuse_untracked(ticket, ticket_text, go, mentions, rows)
     return {"ticket": ticket, "scope_ruling": ruling["id"],
             "scope": list(paths), "changed": changed, "go": go,
             "directives": len(rows), "outside": []}
