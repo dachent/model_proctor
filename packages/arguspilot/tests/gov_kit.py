@@ -367,6 +367,52 @@ def plain(path):
     return os.path.normcase(text)
 
 
+#: The room a governor **child process** is given (S7b-2's shim): a sitecustomize
+#: that answers the kit's own fixture reading for `shutil.disk_usage`, never a
+#: config key of the shipped governor. GitHub's runner has about 25 GB free and
+#: the governor pauses below 50 GB, so a child without it pauses a tick the
+#: suite expects to dispatch; the kit's in-process reading is already room.
+LOW_DISK = Path(__file__).resolve().parent / "smoke" / "low_disk"
+
+
+def child_env(environ=None, *, extra=(), temp=None, low_disk=True, **overrides):
+    """The one environment a governor child process is given.
+
+    PYTHON* variables are cleared the way the suite clears them (a cache prefix
+    on this workstation would otherwise reach the child), `TEMP`/`TMP` are the
+    caller's folder when one is named, `LOW_DISK` is put first on `PYTHONPATH`
+    (with `extra` paths after it — a clock step — and any `PYTHONPATH` the
+    caller already holds last), and `overrides` are set verbatim. Every test
+    that starts `gov/tick.py` or another governor command goes through this
+    call; a second copy of it is how the runner's 25 GB turns a green suite red.
+    """
+    env = {key: value for key, value in (environ or os.environ).items()
+           if not key.upper().startswith("PYTHON")}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if temp is not None:
+        env["TEMP"] = str(temp)
+        env["TMP"] = str(temp)
+    # the room comes FIRST on the path on purpose: a shim patches after it has
+    # chained to the next one on the path, so the first is the one whose patch
+    # stands. The test's room therefore wins over a machine's or a proof's shim
+    # that comes after it (a simulation of a small disk) — 25 GB is what such a
+    # shim simulates, never what the child is asked to believe.
+    parts = []
+    #: the proof's own switch (`BVH_TEST_ROOM=off`): run the suite on a simulated
+    #: small machine *without* the room and see the tests that start a governor
+    #: child go red; nothing in the product reads it
+    if low_disk and (environ or os.environ).get("BVH_TEST_ROOM", "").lower() != "off":
+        parts.append(str(LOW_DISK))
+    parts.extend(str(one) for one in extra if one)
+    held = (environ or os.environ).get("PYTHONPATH")
+    if held:
+        parts.extend(one for one in held.split(os.pathsep) if one)
+    if parts:
+        env["PYTHONPATH"] = os.pathsep.join(parts)
+    env.update({str(key): str(value) for key, value in overrides.items()})
+    return env
+
+
 class GovCase(unittest.TestCase):
     """A temporary root, a saved environment, and the shipped start-up path."""
 

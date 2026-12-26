@@ -13,8 +13,16 @@ from _support import PKG, REPO_ROOT
 sys.path.insert(0, str(REPO_ROOT / "core"))
 sys.path.insert(0, str(PKG / "gov"))
 
+import gov_kit  # noqa: E402
+from gov_kit import GovCase  # noqa: E402
+
+import adapter_doubles  # noqa: E402
+import dispatch  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import liveness  # noqa: E402
+
+TICKET = adapter_doubles.TICKET
+REPO = "example/assignment"
 
 
 def a_turn(**over):
@@ -40,24 +48,36 @@ class Counter(unittest.TestCase):
                          "an ended turn is not in progress")
 
 
-class Artifact(unittest.TestCase):
-    def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="bvh-s7a-live-"))
-        self.addCleanup(__import__("shutil").rmtree, self.tmp, True)
+class Artifact(GovCase):
+    """GOV-2's artifact half, through the call that ships (`dispatch.ask_done`).
+
+    A completion is the artifact and nothing else: the branch at the verified
+    commit and an open pull request at its head (`complete_lane`), read from the
+    code host before the Done ask is recorded. The file-on-disk map the module
+    used to demand was a second, plan-less notion of "artifact" that no caller
+    had; the receipt the closure record demands at the landed tree is S6's
+    boundary, later than this one.
+    """
 
     def test_done_without_its_artifact_is_refused(self):
-        (self.tmp / "receipt.json").write_text("{}", encoding="utf-8")
-        with self.assertRaises(liveness.LivenessRefused) as caught:
-            liveness.require_artifact({"lane": "s1/lane"}, {})
-        self.assertEqual(caught.exception.code, ifc.RECEIPT_INCOMPLETE)
-        with self.assertRaises(liveness.LivenessRefused) as caught:
-            liveness.require_artifact({"lane": "s1/lane", "artifact": "r"},
-                                      {"r": str(self.tmp / "gone.json")})
-        self.assertEqual(caught.exception.code, ifc.RECEIPT_INCOMPLETE)
-        found = liveness.require_artifact(
-            {"lane": "s1/lane", "artifact": "receipt"},
-            {"receipt": str(self.tmp / "receipt.json")})
-        self.assertEqual(found["artifact"], "receipt")
+        governor = self.governor()
+        host = governor._raw_code_host
+        kwargs = dict(code_host=host, leases=governor.leases(), repo=REPO,
+                      base_ref=adapter_doubles.BASE_REF, lane="s7a/lane-a",
+                      branch="step/lane-a",
+                      verified_sha=adapter_doubles.HEAD_SHA,
+                      acceptance=governor.tracker.read_ticket(TICKET).body)
+        gov_kit.refused(self, dispatch.ask_done, ifc.ADAPTER_UNKNOWN,
+                        governor.store(), self.conn, TICKET, **kwargs)
+        host.create_branch("step/lane-a", adapter_doubles.HEAD_SHA, "bvh:1")
+        gov_kit.refused(self, dispatch.ask_done, ifc.ADAPTER_UNKNOWN,
+                        governor.store(), self.conn, TICKET, **kwargs)
+        host.open_pr("step/lane-a", adapter_doubles.BASE_REF, "the lane", "b",
+                     "bvh:2")
+        body = dispatch.ask_done(governor.store(), self.conn, TICKET, **kwargs)
+        self.assertEqual(body["state"], "open", body)
+        self.assertEqual(body["pr"], 1, body)
+        self.assertEqual(dispatch.asks(self.conn)[TICKET]["state"], "open")
 
 
 class Turn(unittest.TestCase):

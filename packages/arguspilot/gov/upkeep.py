@@ -89,17 +89,56 @@ def tree(conn, scope):
     return [one for one in rows if one["sid"] in chosen]
 
 
-def recorded(conn, sessions):
-    """The processes the store recorded for a session's turns.
+#: The roles a `lease_processes` row carries when the governor recorded itself:
+#: a start records its own process with no role, and a caller that names it says
+#: so. Nothing else is the governor, whatever its pid is today.
+GOVERNOR_ROLES = ("", "governor")
 
-    None, and said so: a session lease names the governor that created it
-    (`dispatch._bind_run` takes it with its own process), not the host's turn
-    processes, and this build records no per-turn process anywhere (S3's
-    observation is not a store row). The read-back therefore proves the host's
-    own answer — activity and queue — and the answer names what it could not
-    prove rather than guessing a process list.
+
+def recorded(conn, sessions):
+    """The processes a launcher recorded on the tree's session leases, if any.
+
+    No shipped code writes a lane's processes to its session lease today:
+    `LeaseStore.add_process` is called only by `core/definitional.py` for a
+    measurement, and a start records the **governor's own** process on the
+    lane's lease. So this is "the tree a launcher recorded, if one did; today
+    none does" — the read-back watches such rows when a launcher records them,
+    and the stop ends them, and with none recorded the read-back is the host's
+    own answer (activity and queue), which is what GOV-4 was accepted on.
     """
-    return []
+    return started(conn, sessions)
+
+
+def started(conn, sessions):
+    """The tree's recorded processes, with the governor's own rows left out.
+
+    The governor is left out by a **recorded fact**, never by pid: a row whose
+    role is empty or `governor` is the governor's own (the lease carries the
+    identity of the tick that started the lane, and that tick may still be
+    alive — an overlapping or hung tick, a console that called the start — so
+    killing by pid would end the governor). A row any other role names is a tree
+    a launcher recorded, and only such rows are handed to the killer.
+    """
+    lease_ids = [one.get("lease_id") for one in (sessions or ())
+                 if one.get("lease_id")]
+    if not lease_ids:
+        return []
+    placeholders = ",".join("?" for _ in lease_ids)
+    rows = conn.execute(
+        "SELECT pid, created_at, role FROM lease_processes WHERE lease_id IN "
+        "(%s)" % placeholders, tuple(lease_ids)).fetchall()
+    out, seen = [], set()
+    for row in rows:
+        role = str(row["role"] or "").strip().casefold()
+        if role in GOVERNOR_ROLES:
+            continue
+        pid = int(row["pid"])
+        created = row["created_at"]
+        if (pid, created) in seen:
+            continue
+        seen.add((pid, created))
+        out.append(ifc.ProcessIdentity(pid, created))
+    return out
 
 
 def _plain(value):
@@ -135,9 +174,10 @@ def _proven(report):
 
 def _process_note(observed):
     if observed:
-        return "the recorded processes are read back by pid and creation time"
-    return ("the store records no turn process for these sessions: the "
-            "read-back is the host's own (activity and queue)")
+        return ("the processes a launcher recorded on the lane's lease are read "
+                "back by pid and creation time")
+    return ("no shipped code records a lane's tree on its session lease today: "
+            "the read-back is the host's own (activity and queue)")
 
 
 # -- the stop that goes on ------------------------------------------------
@@ -246,8 +286,16 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
     step = STOP_STEPS[min(passes_done, len(STOP_STEPS) - 1)]
     failures, aborted, readback, quiet = [], [], {}, False
     try:
+        # the tree the launcher recorded on the lane's lease: only a job that
+        # exists is handed over (`stop()` reads an empty verdict list as "a job
+        # kill was not confirmed")
+        tree_now = started(conn, sessions)
+        killer = (lambda ones=tuple(tree_now): [stop_module.end(one)
+                                                for one in ones]
+                  if ones else None)
         one = stop_module.stop(
             host, sessions, observed=recorded(conn, sessions),
+            kill_started=killer if tree_now else None,
             steps=(step,), wait_seconds=0.0,
             deadline_s=STOP_DEADLINE_S)
         quiet = bool(one.get("quiet"))
@@ -266,8 +314,12 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
             "stepped": step, "sessions_named": [x["sid"] for x in sessions],
             "aborted": [_plain(one) for one in aborted],
             "readback": {sid: _plain(one) for sid, one in readback.items()},
-            "processes_recorded": recorded(conn, sessions),
-            "process_note": _process_note(()), "failures": failures,
+            # the store's identities, as data: the spool's answer is a file, and
+            # a ProcessIdentity is not JSON
+            "processes_recorded": [_plain(one.as_dict())
+                                   for one in recorded(conn, sessions)],
+            "process_note": _process_note(recorded(conn, sessions)),
+            "failures": failures,
             "proven": _proven(one)}
     if quiet:
         body["event"] = _stop_event(governor, scope, at, body, "closed")
@@ -489,17 +541,32 @@ READ_FIGURES = ("tracker_read", "restriction_read")
 
 
 def _event(governor, kind, at, payload, suffix=None):
-    """One figure event, idempotent by kind, instant and suffix (a re-run writes none)."""
+    """One figure event, idempotent by its **fact**, not only by its instant.
+
+    The id holds the kind, the instant and a digest of the payload (and the
+    caller's suffix). Two different facts in one second — two ticks inside one
+    second whose board changed, two restarts, two 429s — are two rows; a re-run
+    of the same fact writes none. An id that held only the instant lost the
+    second row on a fast machine, and the doctor's count under-reported it.
+    """
     store = governor.store()
     conn = store.connection()
-    event_id = "figure:%s:%s" % (kind, at)
+    import hashlib
+    import json
+    digest = hashlib.sha256(json.dumps(payload, sort_keys=True,
+                                       default=str).encode("utf-8")
+                            ).hexdigest()[:12]
+    event_id = "figure:%s:%s:%s" % (kind, at, digest)
     if suffix is not None:
         event_id = "%s:%s" % (event_id, suffix)
     if conn.execute("SELECT 1 FROM events WHERE id=?", (event_id,)).fetchone():
         return None
+    # the revision is the entity's own (kind, instant): a second fact at one
+    # instant is a second event on the same row, and appending at 0 refused it
     store.append(conn, ifc.Event(
         event_id=event_id, kind="measurement", entity_type=kind, entity_id=at,
-        at=at, actor="governor", actor_role="governor", payload=payload), 0)
+        at=at, actor="governor", actor_role="governor", payload=payload),
+        store.current_revision(conn, kind, at))
     return event_id
 
 
@@ -595,12 +662,18 @@ def _rate_limits(governor, report, at):
     import adapters as adapters_module
     taken = adapters_module.take_rate_limits()
     written = []
+    # the suffix is the fact's place in the store, not its place in this tick:
+    # two ticks in one second each taking one 429 are two rows
+    conn = governor.store().connection()
+    base = int(conn.execute(
+        "SELECT COUNT(*) FROM events WHERE entity_type='code_host_429'"
+    ).fetchone()[0] or 0)
     for number, one in enumerate(taken):
         event = _event(governor, "code_host_429", at, {
             "retry_after_s": one.get("retry_after_s"),
             "retry_after_source": one.get("retry_after_source"),
             "at": one.get("at"), "url": one.get("url"),
-            "source": "the code host's own 429 reply"}, suffix=number)
+            "source": "the code host's own 429 reply"}, suffix=base + number)
         if event:
             written.append(event)
     return {"written": written}
