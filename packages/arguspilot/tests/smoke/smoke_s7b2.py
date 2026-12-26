@@ -15,7 +15,7 @@ What each case measures, and from where:
 
 * **floor** — 12 injected work items over 12 lanes, the computed cap 3, items
   finishing, failing and holding in a seeded order. The lane count per tick is
-  read from the ledger (`cap_readings.provider_in_flight`, the reading the tick
+  read from the ledger (the cap decision's held-slot count, the reading the tick
   took itself), never from this script's own ideas: the idle ticks are counted
   from the ledger.
 * **stall** — a lane whose progress stands still (missed-progress page), a turn
@@ -414,18 +414,37 @@ def floor(root, seed, ticks):
                     done.add(item)
         readings = case.rows("SELECT at, provider_in_flight FROM cap_readings "
                              "ORDER BY rowid")
-        decisions = case.rows("SELECT at, cap FROM cap_decisions ORDER BY rowid")
+        decisions = case.rows("SELECT at, cap, terms FROM cap_decisions "
+                              "ORDER BY rowid")
+        # one decision per request and one per tick: the tick's own is the one
+        # whose terms name this reading
+        by_reading = {}
+        for one in decisions:
+            try:
+                terms = json.loads(one["terms"] or "{}")
+            except ValueError:
+                continue
+            slots = (terms or {}).get("slots") or {}
+            if slots.get("reading_at"):
+                by_reading[slots["reading_at"]] = (slots, one["cap"])
         # ready(t): the items still to be done at the start of each tick
         per_tick = []
         for index, reading in enumerate(readings):
             number = index + 1
-            busy = reading["provider_in_flight"]
+            # N1: a lane started inside the meter's window is not in the
+            # reading's in-flight count (the meter's own "used" holds it); the
+            # ledger's busy count is the held slots the tick's decision counted
+            slots, cap = by_reading.get(reading["at"], ({}, None))
+            busy = int(slots.get("held_not_pending") or 0) + \
+                int(slots.get("pending") or 0)
+            if not slots:                      # a store without the terms
+                busy = reading["provider_in_flight"]
             per_tick.append({"tick": number, "at": reading["at"],
                              "busy": busy,
+                             "reading_busy": reading["provider_in_flight"],
                              "ready": (ready_before[index]
                                        if index < len(ready_before) else 0),
-                             "cap": (decisions[index]["cap"]
-                                     if index < len(decisions) else None)})
+                             "cap": cap})
         idle = [one["tick"] for one in per_tick
                 if one["ready"] >= 3 and one["busy"] < 3]
         longest, run = 0, 0
