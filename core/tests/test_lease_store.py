@@ -212,20 +212,18 @@ class Race(LeaseCase):
     """N1: two holders of one folder, under real contention."""
 
     CHILD = r"""
-import os, sys
+import os, sys, time
 sys.path.insert(0, sys.argv[1])
 import interfaces as ifc
 import lease_store
 store = lease_store.LeaseStore(sys.argv[2])
 print("ready", flush=True)
-deadline = 120
+deadline = time.monotonic() + 120   # seconds: the other racer may start late
 while not os.path.exists(sys.argv[3]):
-    if deadline <= 0:
+    if time.monotonic() > deadline:
         print("timeout", flush=True)
         raise SystemExit(2)
-    import time
     time.sleep(0.002)
-    deadline -= 1
 names = sys.argv[4:]
 for index, folder in enumerate(names):
     try:

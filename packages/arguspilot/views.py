@@ -332,8 +332,15 @@ def _status_rows(root, db, now, spool_root=None, published=None):
     except OSError as exc:
         rows.append(_row("wal_bytes", "WAL bytes", UNREADABLE, why=str(exc)))
     try:
-        anchor = _one(conn, "SELECT payload FROM events WHERE "
-                            "entity_type='anchor_state' ORDER BY seq DESC LIMIT 1")
+        # the row's reader owns its connection: the status read's is closed by
+        # the time the rows after it are added
+        anchor_conn = _open(db)
+        try:
+            anchor = _one(anchor_conn,
+                          "SELECT payload FROM events WHERE "
+                          "entity_type='anchor_state' ORDER BY seq DESC LIMIT 1")
+        finally:
+            anchor_conn.close()
     except sqlite3.Error as exc:
         rows.append(_row("anchor", "the chain anchor", UNREADABLE,
                          why=str(exc)))

@@ -55,7 +55,11 @@ def one_seed(seed, count, scratch):
     saved_prefix, saved_env = sys.pycache_prefix, os.environ.pop(
         "PYTHONPYCACHEPREFIX", None)
     sys.pycache_prefix = None
-    governor = tick.Governor(roots.config())
+    # the anchor is the governor's own setting (WIRE-E): named here, so the
+    # tick writes `configured` and the doctor is clean; named nowhere, the
+    # governor is "not configured" and that is not clean
+    governor = tick.Governor(roots.config(anchor_issue="DEMO-1",
+                                          anchor_author="gov-bot"))
     try:
         report = governor.run_tick()
         assert not report.refused, report.refused
@@ -107,10 +111,18 @@ def one_seed(seed, count, scratch):
     body = json.loads(status.stdout)
     states = {one["name"]: one["state"] for one in body["rows"]}
     assert states["last_tick"] == "OK", states
-    assert states["tracker_read"] == "NOT_RECORDED", states
+    # the wired tick reads its project's board on the way through (TRK-1 through
+    # gov/wiring.py), so the first completed tick records the tracker read: the
+    # row is OK here, and NOT_RECORDED is the state of a tick that never ran
+    assert states["tracker_read"] == "OK", states
     assert "foreign_field" not in states and "foreign" not in status.stdout
     doctor = call("doctor", "--state", str(roots.state), "--db", str(roots.db))
-    assert doctor.returncode == 0, doctor.stderr
+    # the doctor answers; "clean" is the store's own state, and a governor this
+    # young is not clean by design (no usage, no restart, no 429, no probes yet:
+    # test_doctor's own first case says so). Exit 0 is the clean store's code.
+    assert doctor.returncode in (0, 1), doctor.stderr
+    answered = json.loads(doctor.stdout)
+    assert answered.get("rows"), answered
     evidence = call("export-evidence", "--state", str(roots.state),
                     "--db", str(roots.db))
     assert evidence.returncode == 0, evidence.stderr

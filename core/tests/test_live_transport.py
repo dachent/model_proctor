@@ -36,6 +36,9 @@ BUILT = {
     "packages/arguspilot/closure_record.py:1054": "a scene, transport injected "
                                                  "under the selftest token",
     "packages/arguspilot/transition_wrapper.py:382": "gate.gated_tracker",
+    # the family builds the raw pair at start and the governor's tick wraps it
+    # once (gov/tick.py's tracker/code_host properties, the one call path)
+    "packages/arguspilot/gov/adapters.py:417": "gate.gated_tracker, by the tick",
 }
 
 

@@ -474,8 +474,11 @@ def check(case, expect_pages=0):
         # pages: the governor wrote none by itself for a kill
         page_events = conn.execute(
             "SELECT COUNT(*) FROM events WHERE entity_type='page'").fetchone()[0]
+        # (the seat's own page about this machine's components is not one: a
+        # runner without the host app refuses the start and says so once)
         page_comments = [line for line in lines
-                         if "bvh:page:" in str(line.get("body") or "")]
+                         if "bvh:page:" in str(line.get("body") or "")
+                         and "bvh:page:host_" not in str(line.get("body") or "")]
         measured["pages"] = {"events": int(page_events),
                              "comments": len(page_comments)}
         if expect_pages is not None and len(page_comments) > expect_pages:

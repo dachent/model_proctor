@@ -79,6 +79,7 @@ class World:
         # machine's process takes it back so a tick can run (the guard's test
         # sets it again)
         self.saved_prefix = sys.pycache_prefix
+        self.saved_cache_env = os.environ.get("PYTHONPYCACHEPREFIX")
         sys.pycache_prefix = None
         os.environ.pop("PYTHONPYCACHEPREFIX", None)
         self.roots = roots or gov_kit.Roots()
@@ -184,6 +185,10 @@ class World:
         finally:
             self.roots.close()
             sys.pycache_prefix = self.saved_prefix
+            if self.saved_cache_env is None:
+                os.environ.pop("PYTHONPYCACHEPREFIX", None)
+            else:
+                os.environ["PYTHONPYCACHEPREFIX"] = self.saved_cache_env
 
     # -- the store's facts ----------------------------------------------
     def activity(self):

@@ -411,6 +411,20 @@ class Refused(GovCase):
         self.assertNotIn("moved on", page["body"])
         self.assertNotIn("receipt is void", page["body"])
 
+    def test_a_host_that_cannot_be_read_has_not_moved_on(self):
+        """Red when a closed host app is paged as a new version, or the page
+        carries the reading's own words (they name a path of the machine)."""
+        observed = json.loads(json.dumps(OBSERVED))
+        observed["kimi_code"] = {"error": "no host instance under C:/someone"}
+        with self.assertRaises(seats.SeatRefused) as caught:
+            seats.preflight("orchestrator", table=table(), models=MODELS,
+                            environ={}, read_profile=self.profile(),
+                            lock=LOCK, observed=observed)
+        page = caught.exception.record["page"]
+        self.assertEqual(page["reason"], "host_version_unreadable", page)
+        self.assertNotIn("moved on", page["body"])
+        self.assertNotIn("someone", page["body"] + page["key"])
+
     def test_an_empty_live_roster_is_refused_not_the_installed_one(self):
         """Q1: red when an empty list falls back to the roster given at install:
         a seat would count as alive on a list the catalog no longer carries."""
