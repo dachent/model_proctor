@@ -654,23 +654,178 @@
     },
     "GOV-3": {
       "step": "S7a",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 58",
+      "rows": [
+        "58"
+      ],
+      "parts": [
+        {
+          "text": "RQ5-28 stops after 1 retry",
+          "test": [
+            "packages/arguspilot/tests/test_gov_retry.py::Retry.test_rq5_28_stops_after_one_retry",
+            "packages/arguspilot/tests/test_gov_smoke_stall.py::Provider"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 26",
+            "words": "`test_gov_retry.py::Retry.test_rq5_28_stops_after_one_retry` — `retry.decide` retries at attempt 0 and at 1 answers `retry False`, `reason == \"one retry only\"`, and `resumed_session` raises `RetryRefused`; the tick half (`test_gov_smoke_stall.py::Provider`) asserts `woken[0][\"reason\"] == \"provider_e",
+            "test_hash": [
+              "fb1ebfcd43f4781e1515c2ef34b10d4d2be28f9eba4164819ffe7bdf929864c1",
+              "a0ef3679d98f1d26ec0eee9a135e8f3e479e2499fd9a4907845fc86ddbdb9613"
+            ]
+          }
+        }
+      ]
     },
     "GOV-4": {
       "step": "S3, S7a",
       "status": "pending"
     },
     "GOV-5": {
-      "step": "S7a, S9",
-      "status": "pending"
+      "step": "S7a",
+      "status": "built",
+      "source": "plan 5 rows 47 and OM1-04, 17, 18",
+      "rows": [
+        "47",
+        "OM1-04, 17, 18"
+      ],
+      "parts": [
+        {
+          "text": "dead route fails preflight",
+          "test": [
+            "packages/arguspilot/tests/test_gov_seats.py::Route.test_a_dead_route_fails_preflight",
+            "packages/arguspilot/tests/test_gov_rules.py::SeatsWire"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 27",
+            "words": "`test_gov_seats.py::Route.test_a_dead_route_fails_preflight` raises `SeatRefused` with `CHECK_REFUSED` and a `refused` record while the twin is `ok`; `Orchestrator`, `Token` exist with their claims; `test_gov_rules.py::SeatsWire` installs the configured table through `gov.hook(\"seats\")` and the tick",
+            "test_hash": [
+              "53c26bdf786b8bfed2320f4689fdd8a8903fc249b0ef4dfd5fefe4528a0fc2a7",
+              "d063ee68a7bfb89c27122dd8cd78f169cf5bfd40bd556de5f3daa42fee5c0686"
+            ]
+          }
+        },
+        {
+          "text": "orchestrator seat with a dead leg or unrecorded model fails preflight",
+          "test": [
+            "packages/arguspilot/tests/test_gov_seats.py::Orchestrator"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 27",
+            "words": "`test_gov_seats.py::Route.test_a_dead_route_fails_preflight` raises `SeatRefused` with `CHECK_REFUSED` and a `refused` record while the twin is `ok`; `Orchestrator`, `Token` exist with their claims; `test_gov_rules.py::SeatsWire` installs the configured table through `gov.hook(\"seats\")` and the tick",
+            "test_hash": [
+              "53c26bdf786b8bfed2320f4689fdd8a8903fc249b0ef4dfd5fefe4528a0fc2a7"
+            ]
+          }
+        },
+        {
+          "text": "stale inherited token cleared",
+          "test": [
+            "packages/arguspilot/tests/test_gov_seats.py::Token.test_a_stale_inherited_token_is_cleared_first"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 27",
+            "words": "`test_gov_seats.py::Route.test_a_dead_route_fails_preflight` raises `SeatRefused` with `CHECK_REFUSED` and a `refused` record while the twin is `ok`; `Orchestrator`, `Token` exist with their claims; `test_gov_rules.py::SeatsWire` installs the configured table through `gov.hook(\"seats\")` and the tick",
+            "test_hash": [
+              "53c26bdf786b8bfed2320f4689fdd8a8903fc249b0ef4dfd5fefe4528a0fc2a7"
+            ]
+          }
+        },
+        {
+          "text": "in-place seat change detected and recorded (refused only under a model-scoped profile, R20)",
+          "remaining": "S7a"
+        },
+        {
+          "text": "unreplayed seat change recorded UNPROVEN",
+          "remaining": "S7a"
+        }
+      ]
     },
     "GOV-6": {
-      "step": "S1b, S2, S7a",
-      "status": "pending"
+      "step": "S2, S7a",
+      "status": "built",
+      "source": "plan 5.1 row SoT D33",
+      "rows": [
+        "SoT D33 / GOV-6"
+      ],
+      "parts": [
+        {
+          "text": "cap follows injected readings",
+          "test": [
+            "core/tests/test_cap_meter.py::Readings.test_injected_readings_change_the_cap_in_one_tick",
+            "core/tests/test_cap_meter.py::Readings.test_the_disk_floor_pauses_in_one_tick"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 17",
+            "words": "`test_cap_meter.py` — `Readings.test_injected_readings_change_the_cap_in_one_tick` follows 1→2→1 with `reading_id` recorded per decision; `Slots.test_a_slot_request_above_the_cap_is_refused` raises `CAP_EXCEEDED`, `::test_a_dead_tree_frees_its_slot` runs three real processes and frees it, `::test_an",
+            "test_hash": [
+              "02e5fcb62d9e2a3d5a65c1e957463e08516ae1538458aa94034e2d42ab592768",
+              "02e5fcb62d9e2a3d5a65c1e957463e08516ae1538458aa94034e2d42ab592768"
+            ]
+          },
+          "note": "row 28 of the same reading adds the disk floor to this clause; the S1b leg's quota row (row 16) has no clause in the plan's GOV-6 cells"
+        },
+        {
+          "text": "over-cap dispatch refused",
+          "test": [
+            "core/tests/test_cap_meter.py::Slots.test_a_slot_request_above_the_cap_is_refused",
+            "packages/arguspilot/tests/test_gov_join.py::K4CapAfterStart"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 17",
+            "words": "`test_cap_meter.py` — `Readings.test_injected_readings_change_the_cap_in_one_tick` follows 1→2→1 with `reading_id` recorded per decision; `Slots.test_a_slot_request_above_the_cap_is_refused` raises `CAP_EXCEEDED`, `::test_a_dead_tree_frees_its_slot` runs three real processes and frees it, `::test_an",
+            "test_hash": [
+              "02e5fcb62d9e2a3d5a65c1e957463e08516ae1538458aa94034e2d42ab592768",
+              "89c6d64ea69d3f5e510f06b717608999a1954f4e57207b685fab67a60b398198"
+            ]
+          },
+          "note": "row 28 of the same reading names the tick's own pause and the cap after a start"
+        },
+        {
+          "text": "dead tree frees slot",
+          "test": [
+            "core/tests/test_cap_meter.py::Slots.test_a_dead_tree_frees_its_slot"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 17",
+            "words": "`test_cap_meter.py` — `Readings.test_injected_readings_change_the_cap_in_one_tick` follows 1→2→1 with `reading_id` recorded per decision; `Slots.test_a_slot_request_above_the_cap_is_refused` raises `CAP_EXCEEDED`, `::test_a_dead_tree_frees_its_slot` runs three real processes and frees it, `::test_an",
+            "test_hash": [
+              "02e5fcb62d9e2a3d5a65c1e957463e08516ae1538458aa94034e2d42ab592768"
+            ]
+          }
+        }
+      ]
     },
     "GOV-7": {
       "step": "S7a",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 41",
+      "rows": [
+        "41"
+      ],
+      "parts": [
+        {
+          "text": "red main opens lane in one tick",
+          "test": [
+            "packages/arguspilot/tests/test_gov_wiring.py::RedMain"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 29",
+            "words": "`test_gov_wiring.py::RedMain` — `_tick` builds `tick.Governor(body)` over the fake host and calls `run_tick()`; one failed required run beside a passed one is `state == \"red\"`, `failed == [\"suites\"]`, `opened` true and a ticket row exists; a pending run beside a finished failure stays `red` with `pe",
+            "test_hash": [
+              "9bc1aebf73f3d97b9129f405e8d031b13a2430c7f0ef0ec1b499b02092704433"
+            ]
+          }
+        }
+      ]
     },
     "LED-1": {
       "step": "S2",
@@ -915,7 +1070,46 @@
     },
     "OPS-1": {
       "step": "S9",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5.1 row R061, R109",
+      "rows": [
+        "R061, R109 / OPS-1"
+      ],
+      "parts": [
+        {
+          "text": "one legal `next` per fixture state",
+          "test": [
+            "packages/arguspilot/tests/test_ops.py::Next",
+            "packages/arguspilot/tests/test_s9_property.py::Property.test_rules_hold_after_every_step"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 37",
+            "words": "`test_ops.py` — the nine verbs are in `ops.VERBS`; `ops.py init`/`reconcile` run in a subprocess over a real store and exit 0; `Next` drives every `WORK_STATES` value to one action equal to `ACTION_OF`; `Reconcile`, `Spool`, `Doctor`, `Evidence`, `RealGovernor` exist; `test_s9_property.py::Property.",
+            "test_hash": [
+              "746e413eb6c60a83d293e28bd90c3889440de33720d727c73ec3b80d40cbc18a",
+              "329a737fcedabd0386841c4b90e7c0292b3d327ba8866c2e64501673fca1392e"
+            ]
+          }
+        },
+        {
+          "text": "`init` and `reconcile` present (R11)",
+          "test": [
+            "packages/arguspilot/tests/test_ops.py",
+            "packages/arguspilot/tests/test_ops.py::Reconcile"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 37",
+            "words": "`test_ops.py` — the nine verbs are in `ops.VERBS`; `ops.py init`/`reconcile` run in a subprocess over a real store and exit 0; `Next` drives every `WORK_STATES` value to one action equal to `ACTION_OF`; `Reconcile`, `Spool`, `Doctor`, `Evidence`, `RealGovernor` exist; `test_s9_property.py::Property.",
+            "test_hash": [
+              "746e413eb6c60a83d293e28bd90c3889440de33720d727c73ec3b80d40cbc18a",
+              "746e413eb6c60a83d293e28bd90c3889440de33720d727c73ec3b80d40cbc18a"
+            ]
+          },
+          "note": "the verbs run as the module's own CLI over a real store"
+        }
+      ]
     },
     "P0-a": {
       "step": "S0",
@@ -931,11 +1125,60 @@
     },
     "PLN-1": {
       "step": "S-PLN, S-E2Eb",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5.1 row R002/R003, R051, R019, R052, R053, R066/R067, O-§6",
+      "rows": [
+        "R002/R003, R051, R019, R052, R053, R066/R067, O-§6 / PLN-1..5"
+      ],
+      "parts": [
+        {
+          "text": "rows in S-PLN",
+          "remaining": "S-PLN"
+        },
+        {
+          "text": "generated plan challenged and sent back once in S-E2Eb, on recorded council outputs (R17",
+          "remaining": "S-E2Eb"
+        },
+        {
+          "text": "a challenge by a live provider is first seen on the live sprint)",
+          "remaining": "S-E2Eb"
+        }
+      ]
     },
     "PLN-3": {
-      "step": "S-PLN, S7a",
-      "status": "pending"
+      "step": "S7b, S2, S-PLN, S7a, S-E2Eb",
+      "status": "built",
+      "source": "plan 5.1 row R096 (R11)",
+      "rows": [
+        "R096 (R11) / GOV-1, LED-1, LED-2, PLN-3, GOV-3, GOV-5, E2E-1"
+      ],
+      "parts": [
+        {
+          "text": "covered boundaries: governor kill during a write, hang, kills at fixed fixture states (R16",
+          "remaining": "S7b"
+        },
+        {
+          "text": "owner-chosen states on the first live sprint), stale restore, plan edit race, CI failure (repair), compaction resume, classified retry",
+          "test": [
+            "packages/arguspilot/tests/test_wire_plan.py::PlanGate",
+            "core/tests/test_plan_publish.py::Publish.test_a_home_that_moved_since_the_plan_was_made_is_conflict"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 31",
+            "words": "`test_wire_plan.py::PlanGate` — no current plan / a home that moved / a lost plan / a harness plan without a pass each start nothing, the refusal code starts `plan_`, and the readiness board is still `READY`; the tick runs the real `plan_publish.dispatchable` through `wiring.plan`",
+            "test_hash": [
+              "c708bed66224af08b86729f3c3d45c160a6822692aeee67df8210b4f1104a8ee",
+              "362507a954777d0d96fa22f5acda107a11daf72c182c8e7077ef9597acb3aa6e"
+            ]
+          },
+          "note": "the plan edit race is the boundary this pair shows; row 46 of the same reading names the publish side"
+        },
+        {
+          "text": "not every state boundary: the remainder is listed as deferred in the per-id table (R20: except R096's cost-limit case, which is superseded 2026-12-04, not deferred, 3.8)",
+          "remaining": "S-E2Eb"
+        }
+      ]
     },
     "PUB-1a": {
       "step": "S10",
@@ -1296,7 +1539,28 @@
     },
     "E2E-1": {
       "step": "S-E2Ea, S-E2Eb",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5.1 row R095, R099, SoT D11(2), (3), (5)",
+      "rows": [
+        "R095, R099, SoT D11(2), (3), (5) / E2E-1"
+      ],
+      "parts": [
+        {
+          "text": "S-E2Ea and S-E2Eb rows (R16: fixture mission; the live legs are deferred to the first live sprint, 3.8)",
+          "test": [
+            "packages/arguspilot/tests/test_mission_e2e.py"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 32",
+            "words": "`test_mission_e2e.py` — all 14 `GREEN_TODAY` states `ok` with `owed_by is None` twice per host variant from empty folders; `test_each_seeded_fault_is_red_for_its_own_reason` maps each fault to its state and code; `test_an_empty_profile_refuses_every_dispatch` requires `code == \"check_refused\"` on ev",
+            "test_hash": [
+              "1df7e7ffb68ba4dc214cbfe1fdc7339519888ca86c737bb9ca061c55cfd9edb1"
+            ]
+          },
+          "note": "the fixture mission's states and its seeded faults; the mission's live legs are the deferral the cell names"
+        }
+      ]
     },
     "per-id table": {
       "step": "S11-inc, S11f",
@@ -1317,12 +1581,40 @@
       ]
     },
     "PLN-2": {
-      "step": "S-PLN",
-      "status": "pending"
+      "step": "S-PLN, S-E2Eb",
+      "status": "built",
+      "source": "plan 5.1 row R002/R003, R051, R019, R052, R053, R066/R067, O-§6",
+      "rows": [
+        "R002/R003, R051, R019, R052, R053, R066/R067, O-§6 / PLN-1..5"
+      ],
+      "parts": [
+        {
+          "text": "rows in S-PLN",
+          "remaining": "S-PLN"
+        },
+        {
+          "text": "generated plan challenged and sent back once in S-E2Eb, on recorded council outputs (R17",
+          "remaining": "S-E2Eb"
+        }
+      ]
     },
     "PLN-4": {
-      "step": "S-PLN",
-      "status": "pending"
+      "step": "S-PLN, S-E2Eb",
+      "status": "built",
+      "source": "plan 5.1 row R002/R003, R051, R019, R052, R053, R066/R067, O-§6",
+      "rows": [
+        "R002/R003, R051, R019, R052, R053, R066/R067, O-§6 / PLN-1..5"
+      ],
+      "parts": [
+        {
+          "text": "rows in S-PLN",
+          "remaining": "S-PLN"
+        },
+        {
+          "text": "generated plan challenged and sent back once in S-E2Eb, on recorded council outputs (R17",
+          "remaining": "S-E2Eb"
+        }
+      ]
     },
     "PLN-5": {
       "step": "S-PLN",

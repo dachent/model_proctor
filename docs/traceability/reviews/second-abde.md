@@ -120,6 +120,9 @@ One row per judgement of the first readers' NAMED rows: the id, the step, the re
 - step: S2
 - verdict: AGREE
 - words: `test_cap_meter.py` — `Readings.test_injected_readings_change_the_cap_in_one_tick` follows 1→2→1 with `reading_id` recorded per decision; `Slots.test_a_slot_request_above_the_cap_is_refused` raises `CAP_EXCEEDED`, `::test_a_dead_tree_frees_its_slot` runs three real processes and frees it, `::test_an_unreadable_slot_row_holds` holds with `LEASE_INVALID`; all four are `CapMeter`'s own arithmetic
+- part: GOV-6#1
+- part: GOV-6#2
+- part: GOV-6#3
 
 ## AUT-7 S2
 
@@ -189,12 +192,16 @@ One row per judgement of the first readers' NAMED rows: the id, the step, the re
 - step: S7a
 - verdict: AGREE
 - words: `test_gov_retry.py::Retry.test_rq5_28_stops_after_one_retry` — `retry.decide` retries at attempt 0 and at 1 answers `retry False`, `reason == "one retry only"`, and `resumed_session` raises `RetryRefused`; the tick half (`test_gov_smoke_stall.py::Provider`) asserts `woken[0]["reason"] == "provider_error"` in the same session and no second prompt across two further ticks; a permanent 401 is held (`policy_refused`)
+- part: GOV-3#1
 
 ## GOV-5 S7a
 
 - step: S7a
 - verdict: AGREE
 - words: `test_gov_seats.py::Route.test_a_dead_route_fails_preflight` raises `SeatRefused` with `CHECK_REFUSED` and a `refused` record while the twin is `ok`; `Orchestrator`, `Token` exist with their claims; `test_gov_rules.py::SeatsWire` installs the configured table through `gov.hook("seats")` and the tick refuses with `CHECK_REFUSED` and no session (on an unreadable lock — b.md states that)
+- part: GOV-5#1
+- part: GOV-5#2
+- part: GOV-5#3
 
 ## GOV-6 S7a
 
@@ -207,6 +214,7 @@ One row per judgement of the first readers' NAMED rows: the id, the step, the re
 - step: S7a
 - verdict: AGREE
 - words: `test_gov_wiring.py::RedMain` — `_tick` builds `tick.Governor(body)` over the fake host and calls `run_tick()`; one failed required run beside a passed one is `state == "red"`, `failed == ["suites"]`, `opened` true and a ticket row exists; a pending run beside a finished failure stays `red` with `pending == []`; the order of the runs does not change the answer
+- part: GOV-7#1
 
 ## LED-2 S7a
 
@@ -221,12 +229,14 @@ One row per judgement of the first readers' NAMED rows: the id, the step, the re
 - step: S7a
 - verdict: AGREE
 - words: `test_wire_plan.py::PlanGate` — no current plan / a home that moved / a lost plan / a harness plan without a pass each start nothing, the refusal code starts `plan_`, and the readiness board is still `READY`; the tick runs the real `plan_publish.dispatchable` through `wiring.plan`
+- part: PLN-3#2
 
 ## E2E-1 S-E2Ea
 
 - step: S-E2Ea
 - verdict: AGREE
 - words: `test_mission_e2e.py` — all 14 `GREEN_TODAY` states `ok` with `owed_by is None` twice per host variant from empty folders; `test_each_seeded_fault_is_red_for_its_own_reason` maps each fault to its state and code; `test_an_empty_profile_refuses_every_dispatch` requires `code == "check_refused"` on every refused row and no start
+- part: E2E-1#1
 
 ## CFG-1 S-E2Ea
 
@@ -259,6 +269,8 @@ One row per judgement of the first readers' NAMED rows: the id, the step, the re
 - step: S9
 - verdict: AGREE
 - words: `test_ops.py` — the nine verbs are in `ops.VERBS`; `ops.py init`/`reconcile` run in a subprocess over a real store and exit 0; `Next` drives every `WORK_STATES` value to one action equal to `ACTION_OF`; `Reconcile`, `Spool`, `Doctor`, `Evidence`, `RealGovernor` exist; `test_s9_property.py::Property.test_rules_hold_after_every_step` exists. d.md's own weaker-assertion note (exit 0 for `reconcile`, `ACTION_OF` instead of `next_action`) is accurate
+- part: OPS-1#1
+- part: OPS-1#2
 
 ## AB-1 S10
 
