@@ -67,7 +67,7 @@ class Hook:
                  expected=None, bases=(), accounts=None, receipts=None,
                  rulings=None, trees=None, page=None, posted=None,
                  state_path=None, settle=60, check_authors=None,
-                 reports=None):
+                 reports=None, conn=None, ledger=None):
         if not isinstance(account, str) or not account.strip():
             raise HookRefused("build", ifc.ARGUMENT_MISSING,
                               "the bar needs the account it approves as")
@@ -90,6 +90,9 @@ class Hook:
         self.state_path = state_path
         self.settle = settle
         self.reports = reports
+        self.conn = conn
+        self.ledger = ledger
+        self._seen = []
         self.pending_revokes = []
         self.last = {}
 
@@ -100,12 +103,48 @@ class Hook:
         def settings(ref):
             return (read or self.host.read_settings)(ref)
         kwargs = {"read": settings, "expected": self.expected, "page": self.page,
-                  "posted": self.posted}
+                  "posted": self.posted, "episode": self._episode}
         reader = drift.Reader(**kwargs)
         body = self._read_state()
         if isinstance(body.get("drift"), dict):
             reader.restore(body["drift"])
         return reader
+
+    # -- K1: the episode a bar page belongs to -----------------------------
+    def _episode(self, code):
+        """1 + the times this code's condition was cured (from the ledger)."""
+        return 1 + self._clears(code)
+
+    def _clears(self, code):
+        if self.conn is None:
+            return 0
+        try:
+            return int(self.conn.execute(
+                "SELECT COUNT(*) FROM events WHERE entity_type='bar_drift' "
+                "AND json_extract(payload, '$.code')=? AND "
+                "json_extract(payload, '$.state')='cleared'",
+                (str(code),)).fetchone()[0])
+        except Exception:                          # noqa: BLE001 - no count, one episode
+            return 0
+
+    def _clear(self, code, subject):
+        """One record: this condition was cured (the episode is over)."""
+        if self.conn is None or self.ledger is None:
+            return None
+        entity = "%s|%s" % (code, subject)
+        try:
+            import clock
+            revision = self.ledger.current_revision(self.conn, "bar_drift",
+                                                    entity)
+            body = {"code": str(code), "subject": str(subject),
+                    "state": "cleared", "episode": self._episode(code)}
+            self.ledger.append(self.conn, ifc.Event(
+                event_id="bar_drift:%s:cleared:%d" % (entity, revision + 1),
+                kind="state", entity_type="bar_drift", entity_id=entity,
+                at=clock.now(), payload=body), revision)
+            return body
+        except Exception:                          # noqa: BLE001 - a memory, not a page
+            return None
 
     def drift(self, reader, now=None, webhook=None, revokes=(), expiring=()):
         return reader.tick(now=now, webhook=webhook, refs=self.refs,
@@ -126,7 +165,9 @@ class Hook:
         if not self.state_path:
             return
         body = {"bar": {"pending_revokes": [list(one) for one in
-                                            self.pending_revokes]}}
+                                            self.pending_revokes],
+                        "seen": [list(one) for one in
+                                 getattr(self, "_seen", []) or []]}}
         if reader is not None:
             body["drift"] = reader.snapshot()
         else:
@@ -145,6 +186,7 @@ class Hook:
         if isinstance(bar, dict):
             self.pending_revokes = [tuple(one) for one in
                                     bar.get("pending_revokes") or ()]
+            self._seen = [tuple(one) for one in bar.get("seen") or []]
 
     # -- one tick ----------------------------------------------------------
     def tick(self, governor=None, report=None, now=None, webhook=None):
@@ -173,6 +215,17 @@ class Hook:
                     continue
                 for pr in listed:
                     out["prs"].append(self._one(pr, out))
+            # K1: a condition this hook saw last tick and does not see now was
+            # cured; the record ends its episode, and the next one pages again
+            seen_now = set()
+            for reason in tuple(one.reasons) + tuple(one.revokes):
+                seen_now.add((str(reason.code), str(reason.subject)))
+            for number, head, code in self.pending_revokes:
+                seen_now.add((str(code), str(number)))
+            for code, subject in getattr(self, "_seen", []) or []:
+                if (code, subject) not in seen_now:
+                    self._clear(code, subject)
+            self._seen = sorted([list(pair) for pair in seen_now])
         except Exception as exc:                   # noqa: BLE001 - one refusal
             out["refused"] = {"call": getattr(exc, "call", "bar"),
                               "code": getattr(exc, "code", None)
@@ -280,6 +333,11 @@ class Hook:
     def _page(self, reason, key):
         if self.page is None:
             return None
+        # K1: the key carries the episode, so a failure that was cured and comes
+        # back is another page (the first episode keeps the old key)
+        episode = self._episode(getattr(reason, "code", "") or "")
+        if episode not in (None, 1, "1"):
+            key = "%s:%d" % (key, episode)
         try:
             return self.page(reason, key)
         except Exception:                          # noqa: BLE001 - the page's own
@@ -322,7 +380,7 @@ def build(config, *, host=None, writer=None, page=None, posted=None,
                 bases=body.get("bases") or (), accounts=accounts,
                 receipts=receipts, rulings=rulings, trees=trees, page=page,
                 posted=posted, state_path=state_path,
-                settle=body.get("settle") or 60)
+                settle=body.get("settle") or 60, conn=conn, ledger=ledger)
     hook._load()
     return hook
 
@@ -385,10 +443,10 @@ def _receipts_reader(body, conn, ledger=None, host=None, trees=None):
                 "SELECT acceptance_item, id, terminal_status FROM receipts "
                 "WHERE tree_hash=? ORDER BY rowid DESC", (tree,)).fetchall()
         except Exception as exc:                   # noqa: BLE001 - named
-            raise ifc.InterfaceRefused("ReceiptStore", "read",
-                                       ifc.ADAPTER_UNKNOWN,
+            code = getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN
+            raise ifc.InterfaceRefused("ReceiptStore", "read", code,
                                        "the receipts are unreadable (%s)"
-                                       % type(exc).__name__)
+                                       % (code,))
         newest = {}
         for item, receipt_id, status in rows:
             newest.setdefault(item, (receipt_id, status))

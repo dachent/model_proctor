@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sqlite3
 import statistics
 import sys
@@ -48,6 +49,8 @@ import state_service  # noqa: E402
 INTERFACE = "Views"
 CONTROLS = ("ctl-s9-tracker-unreadable",)
 SCHEMA = "bvh.views/1"
+#: A tracker state that is closed: a title may be reused, as the board reads it.
+CLOSED_STATES = ("DONE", "CLOSED", "CANCELLED", "CANCELED", "REJECTED")
 OK, STALE, UNREADABLE, NOT_RECORDED, UNKNOWN = (
     "OK", "STALE", "UNREADABLE", "NOT_RECORDED", "UNKNOWN")
 #: name, label, staleness bound (None: a count), and the step that records it.
@@ -145,9 +148,23 @@ def _one(conn, sql, args=()):
     return conn.execute(sql, args).fetchone()
 
 
-def _status_rows(root, db, now, spool_root=None):
+def _wal_module():
+    """The governor's `wal` module, wherever this tree puts it (M3's caller)."""
+    try:
+        import wal as module
+        return module
+    except ImportError:
+        import importlib.util
+        path = Path(__file__).resolve().parent / "gov" / "wal.py"
+        spec = importlib.util.spec_from_file_location("_arguspilot_wal", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+
+def _status_body(conn, now):
+    """The store's rows, read inside one bounded transaction (`wal.reader`)."""
     rows = []
-    conn = _open(db)
     try:
         tick = _one(conn, "SELECT at, entity_id, payload FROM events "
                           "WHERE entity_type='tick' ORDER BY seq DESC LIMIT 1")
@@ -222,9 +239,31 @@ def _status_rows(root, db, now, spool_root=None):
             rows.append(_row("code_host_429", "code-host 429 replies (last "
                              "hour)", OK, value=replies["n"]))
     except sqlite3.Error as exc:
-        conn.close()
         raise ViewRefused("status", "store_unreadable", str(exc)) from None
-    conn.close()
+    return rows
+
+
+def _status_rows(root, db, now, spool_root=None):
+    """The status rows: one bounded read of the store, then the files beside it.
+
+    M3: the store is read through `wal.reader`, one snapshot inside one
+    transaction, which is interrupted at its bound. A reading that ran past the
+    bound is a void reading, and a void reading is an unreadable status for
+    every source, never half a status.
+    """
+    rows = []
+    conn = _open(db)
+    wal_module = _wal_module()
+    try:
+        with wal_module.reader(conn, "status",
+                               wal_module.DEFAULT_READ_BOUND_SECONDS) as read:
+            rows = read(lambda open_conn: _status_body(open_conn, now))
+    except Exception as exc:                   # noqa: BLE001 - one unreadable status
+        if isinstance(exc, (wal_module.ReadingVoid, sqlite3.Error)):
+            raise ViewRefused("status", "store_unreadable", str(exc)) from None
+        raise
+    finally:
+        conn.close()
     spool = Path(spool_root) if spool_root else Path(root) / "spool"
     if spool.is_dir():
         stamps = []
@@ -432,6 +471,43 @@ def tracker_view(ledger_rows, tracker_rows):
             "divergent": [one["ticket"] for one in entries if one["divergent"]]}
 
 
+TITLE_SPACE = re.compile(r"\s+")
+
+
+def normalise_title(title):
+    """One title's whole form: casefolded, runs of whitespace collapsed, trimmed.
+
+    Nothing else is touched: a word dropped or a synonym guessed would make two
+    different titles equal, and this check refuses, it never guesses.
+    """
+    if not isinstance(title, str) or not title.strip():
+        raise ViewRefused("propose", "title_missing", "a new ticket needs a title")
+    return TITLE_SPACE.sub(" ", title.casefold()).strip()
+
+
+def propose(title, tracker_rows, *, ledger_rows=None):
+    """Refuse a new ticket whose normalised title equals an open ticket's.
+
+    The board is the tracker view's own reading: an open ticket is one whose
+    tracker state is not a closed state. The refusal names the ticket it found.
+    """
+    wanted = normalise_title(title)
+    if not isinstance(tracker_rows, list) or any(
+            not isinstance(one, dict) or not isinstance(one.get("ticket"), str)
+            or not isinstance(one.get("title"), str)
+            for one in tracker_rows):
+        raise ViewRefused("propose", "view_shape",
+                          "a tracker row is {ticket, title, state}")
+    for one in tracker_rows:
+        if str(one.get("state") or "").upper() in CLOSED_STATES:
+            continue
+        if normalise_title(one["title"]) == wanted:
+            raise ViewRefused("propose", "duplicate_title",
+                              "open ticket %s already carries this title"
+                              % one["ticket"])
+    return {"schema": SCHEMA, "proposed": wanted, "duplicate": None}
+
+
 def render_tracker(answer):
     if not isinstance(answer, dict) or not isinstance(answer.get("entries"), list):
         raise ViewRefused("render", "view_shape", "not a tracker answer")
@@ -484,6 +560,9 @@ def main(argv=None):
     status_parser.add_argument("--state", required=True)
     status_parser.add_argument("--db")
     status_parser.add_argument("--now")
+    propose_parser = sub.add_parser("propose")
+    propose_parser.add_argument("--tracker", required=True)
+    propose_parser.add_argument("--title", required=True)
     tracker = sub.add_parser("tracker")
     tracker.add_argument("--ledger", required=True)
     tracker.add_argument("--tracker", required=True)
@@ -496,6 +575,16 @@ def main(argv=None):
     try:
         if args.verb == "status":
             print(render_status(status(args.state, args.now, args.db)), end="")
+        elif args.verb == "propose":
+            rows = json.loads(Path(args.tracker).read_text(encoding="utf-8"))
+            try:
+                answer = propose(args.title, rows)
+            except ViewRefused as exc:
+                print(json.dumps({"ok": False, "code": exc.code,
+                                  "detail": exc.detail}), flush=True)
+                return 1
+            print(json.dumps(dict(answer, ok=True)), flush=True)
+            return 0
         elif args.verb == "tracker":
             ledger = json.loads(Path(args.ledger).read_text(encoding="utf-8"))
             rows = json.loads(Path(args.tracker).read_text(encoding="utf-8"))

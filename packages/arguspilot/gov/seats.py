@@ -391,6 +391,16 @@ def _host_page(problems, lock, observed):
                         "step with the lock." % ("; ".join(problems),)}
     locked = ((lock or {}).get("components") or {}).get("kimi_code") or {}
     seen = (observed or {}).get("kimi_code") or {}
+    if not seen.get("version"):
+        # a host that is closed or unreadable has not moved on: nothing is known.
+        # The body carries no detail: it would name a path of this machine.
+        return {"reason": "host_version_unreadable",
+                "key": "bvh:host-version-unreadable-%s" % (locked.get("version"),),
+                "once": True, "locked": locked.get("version"), "observed": None,
+                "body": "The host app's version cannot be read (it may be "
+                        "closed); the lock names %s. The start is refused until "
+                        "it can be read; the receipt is not void."
+                        % (locked.get("version"),)}
     return {"reason": "host_capability_moved",
             "key": "bvh:host-capability-%s-%s"
                    % (locked.get("version"), seen.get("version")),

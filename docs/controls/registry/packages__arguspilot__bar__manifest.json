@@ -14,13 +14,16 @@
         "prepush",
         "--root",
         "{tree}",
-        "--run"
+        "--run",
+        "--paths",
+        "{tree}/paths.json"
       ],
       "seed": {
         "files": {
           "docs/ab/manifest.json": "{\n  \"schema\": \"bvh.ab.manifest/1\",\n  \"workflows\": [\n    \"CI\"\n  ]\n}",
           ".github/workflows/ci.yml": "name: CI\non:\n  pull_request:\njobs:\n  suites:\n    runs-on: windows-latest\n    steps:\n      - run: echo ok\n",
-          ".bvh/prepush.json": "{\n  \"schema\": \"bvh.prepush/1\",\n  \"python\": \"3.99\",\n  \"workflows\": {\n    \"CI\": [\n      \".github/workflows/ci.yml\"\n    ]\n  },\n  \"jobs\": [\n    {\n      \"job\": \"CI\",\n      \"name\": \"scope\",\n      \"cost_s\": 1,\n      \"command\": [\n        \"python\",\n        \"-c\",\n        \"pass\"\n      ]\n    }\n  ]\n}"
+          ".bvh/prepush.json": "{\n  \"schema\": \"bvh.prepush/1\",\n  \"python\": \"3.99\",\n  \"workflows\": {\n    \"CI\": [\n      \".github/workflows/ci.yml\"\n    ]\n  },\n  \"jobs\": [\n    {\n      \"job\": \"CI\",\n      \"name\": \"scope\",\n      \"cost_s\": 1,\n      \"command\": [\n        \"python\",\n        \"-c\",\n        \"pass\"\n      ]\n    }\n  ]\n}",
+          "paths.json": "[]"
         },
         "expect_exit": 1,
         "expect_code": "environment_failure"
@@ -29,12 +32,54 @@
         "files": {
           "docs/ab/manifest.json": "{\n  \"schema\": \"bvh.ab.manifest/1\",\n  \"workflows\": [\n    \"CI\"\n  ]\n}",
           ".github/workflows/ci.yml": "name: CI\non:\n  pull_request:\njobs:\n  suites:\n    runs-on: windows-latest\n    steps:\n      - run: echo ok\n",
-          ".bvh/prepush.json": "{\n  \"schema\": \"bvh.prepush/1\",\n  \"python\": \"3.10\",\n  \"workflows\": {\n    \"CI\": [\n      \".github/workflows/ci.yml\"\n    ]\n  },\n  \"jobs\": [\n    {\n      \"job\": \"CI\",\n      \"name\": \"scope\",\n      \"cost_s\": 1,\n      \"command\": [\n        \"python\",\n        \"-c\",\n        \"pass\"\n      ]\n    }\n  ]\n}"
+          ".bvh/prepush.json": "{\n  \"schema\": \"bvh.prepush/1\",\n  \"python\": \"3.10\",\n  \"workflows\": {\n    \"CI\": [\n      \".github/workflows/ci.yml\"\n    ]\n  },\n  \"jobs\": [\n    {\n      \"job\": \"CI\",\n      \"name\": \"scope\",\n      \"cost_s\": 1,\n      \"command\": [\n        \"python\",\n        \"-c\",\n        \"pass\"\n      ]\n    }\n  ]\n}",
+          "paths.json": "[]"
         },
         "expect_exit": 0
       },
       "acceptance_test": "packages/arguspilot/tests/test_bar_manifest.py::Environment::test_another_python_is_an_environment_failure_and_no_code_finding",
       "note": "the manifest's Python is the project's: another one is an environment failure and no code finding, and the twin under the named interpreter passes"
+    },
+    {
+      "id": "ctl-plan-1-3-commit-denylist",
+      "requirement": "STO-1",
+      "owner_step": "S5",
+      "module": "packages/arguspilot/bar/manifest.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/bar/manifest.py",
+        "prepush",
+        "--root",
+        "{tree}",
+        "--paths",
+        "{tree}/paths.json",
+        "--denylist",
+        "{tree}/list.json"
+      ],
+      "seed": {
+        "files": {
+          "docs/ab/manifest.json": "{\"schema\": \"bvh.ab.manifest/1\", \"workflows\": [\"CI\"]}",
+          ".github/workflows/ci.yml": "name: CI\njobs:\n  suites:\n    runs-on: x\n",
+          ".bvh/prepush.json": "{\"schema\": \"bvh.prepush/1\", \"python\": \"3.10\", \"workflows\": {\"CI\": [\".github/workflows/ci.yml\"]}, \"jobs\": []}",
+          "paths.json": "[\"secrets/id_rsa\", \"README.md\"]",
+          "list.json": "{\"paths\": [\"secrets/\"]}"
+        },
+        "expect_exit": 1,
+        "expect_code": "commit_denied"
+      },
+      "twin": {
+        "files": {
+          "docs/ab/manifest.json": "{\"schema\": \"bvh.ab.manifest/1\", \"workflows\": [\"CI\"]}",
+          ".github/workflows/ci.yml": "name: CI\njobs:\n  suites:\n    runs-on: x\n",
+          ".bvh/prepush.json": "{\"schema\": \"bvh.prepush/1\", \"python\": \"3.10\", \"workflows\": {\"CI\": [\".github/workflows/ci.yml\"]}, \"jobs\": [{\"job\": \"CI\", \"name\": \"scope\", \"cost_s\": 1, \"command\": [\"python\", \"-c\", \"pass\"]}]}",
+          "paths.json": "[\"README.md\"]",
+          "list.json": "{\"paths\": [\"secrets/\"]}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_pend_bar_views.py::Prepush::test_a_path_on_the_local_denylist_is_commit_denied",
+      "note": "plan 1.3's machine-local denylist: the pre-push manifest refuses a commit that adds a path the list names, before any step runs; the list's place comes from core/paths.py and a missing list refuses nothing and says so in the report"
     }
   ]
 }
