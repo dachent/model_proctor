@@ -60,6 +60,7 @@ for _path in (str(_REPO / "core"), str(_HERE), str(_HERE / "gov")):
 import falsifier  # noqa: E402
 import gate_base  # noqa: E402
 import interfaces  # noqa: E402
+from tier import REVIEWERS, ROUND_CAP  # noqa: E402
 
 CONTROLS = (
     "cou-2-verdict-without-hash-refused",
@@ -70,8 +71,6 @@ VERDICTS = ("PASS", "FAIL", "NOT CONVERGED", "VOID")
 REVIEW_VERDICTS = ("PASS", "FAIL")
 SEVERITIES = ("blocker", "note")
 
-REVIEWERS = {"T0": 0, "T1": 1, "T2": 2, "T3": 3}
-ROUND_CAP = {"T0": 0, "T1": 1, "T2": 1, "T3": 2}
 MIN_FAMILIES = {"T0": 0, "T1": 1, "T2": 2, "T3": 2}
 CHAIR = {"T0": False, "T1": False, "T2": True, "T3": True}
 
