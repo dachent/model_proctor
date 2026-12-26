@@ -481,17 +481,64 @@ def _read_runs(module, host, repo, landed_commit):
     return out
 
 
+def _full(host, governor, rev):
+    """The full commit a (possibly short) revision names, or "" when not proved.
+
+    Bitbucket states `source.commit.hash` in twelve characters and GitHub in
+    forty; J-a's reader asks the host and then the checkout, and a revision
+    neither proves is not a commit (`item_receipts._full_commit`).
+    """
+    try:
+        full, _why = item_receipts._full_commit(host, governor, str(rev or ""))
+    except Exception:                          # noqa: BLE001 - not proved
+        return ""
+    return str(full or "")
+
+
+def _merged(view):
+    """Is the pull request merged, in the host's own word (GitHub vs Bitbucket)?"""
+    if view is None:
+        return False
+    try:
+        import pr_words
+        return pr_words.is_merged(getattr(view, "state", ""))
+    except Exception:                          # noqa: BLE001 - no words, no merge
+        return False
+
+
+def _known(host, rev):
+    """Does the host hold this commit? A refusal is "not known", never "landed"."""
+    handler = getattr(host, "commit_of", None)
+    if not callable(handler):
+        return True                        # a host that cannot be asked is not proof
+    try:
+        full = handler(str(rev))
+    except Exception:                      # noqa: BLE001 - not known
+        return False
+    return isinstance(full, str) and bool(full.strip())
+
+
+def _contained(host, base, rev):
+    """Does the base's head contain `rev`? An answer the host cannot give is no."""
+    try:
+        return getattr(host.compare(base, rev), "ahead", None) == 0
+    except Exception:                          # noqa: BLE001 - not read
+        return False
+
+
 def _branch_state(module, conn, host, governor, ticket):
     """The branch question, with a branch the platform deleted after the merge.
 
     A merged PR states its own head; a branch the host says is *absent* (a
     stated 404, never another failure) therefore answers the branch question
-    for a merged PR: everything landed. Where the branch stands, the landed
-    commit containing it is the test -- and a squash merge leaves the branch at
-    the PR's head with `compare` ahead, so "the branch head is the merged PR's
-    head" is contained too. A commit pushed to the branch after the merge is
-    the residual neither test covers. The lane's own folder, where it stands,
-    gives the local head and the dirt.
+    for a merged PR -- but only the head that equals the PR's own head, or one
+    the base already contains: a lane's folder holding a later commit is not
+    landed, and the commit the host does not know is a named residual. Where
+    the branch stands, the landed commit containing it is the test; a squash
+    merge leaves it at the PR's head with `compare` ahead, so "the branch head
+    is the merged PR's head" (both in full, Bitbucket states twelve) is
+    contained too. A commit pushed after the merge is neither. The lane's own
+    folder, where it stands, gives the local head and the dirt.
     """
     row = conn.execute("SELECT branch FROM tickets WHERE key=?",
                        (str(ticket),)).fetchone()
@@ -503,8 +550,8 @@ def _branch_state(module, conn, host, governor, ticket):
             "check", "sources_not_given",
             "no branch or no code host: the branch is not read")
     pr = _merged_pr(governor, ticket)
-    merged = (pr is not None and str(getattr(pr, "state", "") or "")
-              .lower() == "merged")
+    merged = _merged(pr)
+    pr_head = _full(host, governor, getattr(pr, "head_sha", "")) if pr else ""
     local, dirty = _local_state(governor, target)
     try:
         remote = host.read_head(branch)
@@ -516,18 +563,25 @@ def _branch_state(module, conn, host, governor, ticket):
                 "the branch %r is %s and the pull request is %s"
                 % (branch, getattr(exc, "code", "unreadable"),
                    "merged" if merged else "not merged")) from None
-        # the branch went with the merge; the PR's own head is what landed
-        head = local or str(getattr(pr, "head_sha", "") or "")
-        return module.BranchState(head=str(head), remote="", dirty=bool(dirty),
-                                  local_landed=True, remote_landed=True)
-    heard = str(remote)
-    contained = getattr(host.compare(base, branch), "ahead", None) == 0
-    if not contained and merged and heard == str(getattr(pr, "head_sha", "")
-                                                 or ""):
+        # the branch went with the merge: the PR's own head is what landed, and
+        # a local head that is not that head (or in the base) is not landed
+        if local:
+            landed_local = (bool(pr_head) and local == pr_head) or (
+                _known(host, local) and _contained(host, base, local))
+            return module.BranchState(head=str(local), remote="",
+                                      dirty=bool(dirty),
+                                      local_landed=landed_local,
+                                      remote_landed=True)
+        return module.BranchState(head=str(pr_head), remote="", dirty=False,
+                                  local_landed=bool(pr_head),
+                                  remote_landed=bool(pr_head))
+    heard = _full(host, governor, remote) or str(remote)
+    contained = _contained(host, base, branch)
+    if not contained and merged and pr_head and heard == pr_head:
         contained = True                   # a squash or a rebase: the PR head
-    if local and local != heard:
-        local_contained = (getattr(host.compare(base, local), "ahead", None)
-                           == 0)
+    if local:
+        local_contained = (bool(pr_head) and local == pr_head) or (
+            _known(host, local) and _contained(host, base, local))
     else:
         local_contained = contained
     return module.BranchState(head=str(local or heard), remote=heard,
@@ -567,9 +621,18 @@ def _merged_pr(governor, ticket):
     if row is None or row["pr_number"] is None or host is None:
         return None
     try:
-        return host.pr_state(int(row["pr_number"]))
+        view = host.pr_state(int(row["pr_number"]))
     except Exception:                          # noqa: BLE001 - not read
         return None
+    # Bitbucket states the merge and the head in twelve characters: the record
+    # carries the full commit, so the comparison is made in full
+    merge = _full(host, governor, getattr(view, "merge_sha", ""))
+    head = _full(host, governor, getattr(view, "head_sha", ""))
+    if merge or head:
+        import dataclasses
+        view = dataclasses.replace(view, merge_sha=merge or None,
+                                   head_sha=head or view.head_sha)
+    return view
 
 
 def _open_occurrence(governor, ticket, record_hash):

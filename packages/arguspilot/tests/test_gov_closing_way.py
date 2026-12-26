@@ -59,7 +59,7 @@ class Base(KitBase):
 
     # -- the platform -----------------------------------------------------
     def prepare(self, body=None, merged=True, verdict=True, sprint=SPRINT,
-                child_sprint=None, root_sprint=True):
+                child_sprint=None, root_sprint=True, dialect="github"):
         """The one platform, ticket and governor, ready for a real tick."""
         one, numbers = kit.platform()
         self.number = numbers["step/" + LANE]
@@ -81,7 +81,7 @@ class Base(KitBase):
             self.session("sid-child", child_sprint, parent="sid-7" if
                          root_sprint else "sid-0")
         self.start_run(sid="sid-7" if root_sprint else "sid-child")
-        governor = self.governor_for(one)
+        governor = self.governor_for(one, dialect=dialect)
         self.tracker_state(governor, "INTEGRATE")
         governor.leases().acquire_slot(LANE, "sid-7", MINE, 14400)
         self.one = one
@@ -90,18 +90,22 @@ class Base(KitBase):
         self.governor = governor
         return governor
 
-    def governor_for(self, one):
+    def governor_for(self, one, dialect="github"):
         documents = [dict(gov_kit.TARGET, key="t-7", lane=LANE, repo=kit.REPO,
                           tracker_ticket=TICKET, base_ref=BASE,
                           selection={"keys": [TICKET]})]
         body = self.roots.config(targets=documents, roster=[], cap=None,
                                  project=self.project(),
                                  policy=gov_kit.TARGET["data_policy"])
+        if dialect == "bitbucket":
+            host = hosts.BitbucketHost(platform_double.bitbucket(one), kit.REPO,
+                                       principal="acc-gov")
+        else:
+            host = hosts.GitHubHost(platform_double.github(one), kit.REPO,
+                                    principal=platform_double.APP)
         family = adapters.Adapters(
             "closing-way",
-            durable_tracker.JsonTracker(str(self.tracker_path)),
-            hosts.GitHubHost(platform_double.github(one), kit.REPO,
-                             principal=platform_double.APP), None)
+            durable_tracker.JsonTracker(str(self.tracker_path)), host, None)
         governor = tick_module.Governor(body, adapters=family)
         self.addCleanup(governor.close)
         governor._raw_tracker.author = MINE
@@ -779,3 +783,101 @@ class AskedAgain(Base):
             "SELECT intent_id FROM remote_write_intents WHERE "
             "kind='status_write' AND target=?", (TICKET,))
         self.assertEqual(len(transitions), 1, transitions)
+class LocalAhead(Base):
+    """Correction 1: a folder holding a later commit is not landed."""
+
+    def folder(self, governor):
+        import lane_workspace
+        root = Path(self.roots.tmp) / "wt"
+        os.environ["BVH_PATH_WT"] = str(root)
+        path = Path(lane_workspace.folder_path(governor, LANE))
+        path.mkdir(parents=True, exist_ok=True)
+        for args in (("init", "-q"), ("config", "user.name", "lane"),
+                     ("config", "user.email", "lane@example.invalid")):
+            subprocess.run(["git", "-C", str(path)] + list(args),
+                           capture_output=True, text=True, timeout=60)
+        (path / "README.md").write_text("unpushed work\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(path), "add", "-A"],
+                       capture_output=True, text=True, timeout=60)
+        subprocess.run(["git", "-C", str(path), "commit", "-q", "-m",
+                        "not landed"], capture_output=True, text=True,
+                       timeout=60)
+        return subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"],
+                              capture_output=True, text=True, timeout=60
+                              ).stdout.strip()
+
+    def test_a_folder_at_a_commit_the_base_does_not_know_is_not_landed(self):
+        governor = self.prepare(merged=False)
+        self.completion(governor)
+        self.merge()
+        first = self.tick(governor)
+        asked = self.row(first)
+        self.assertEqual(asked["state"], "asked", asked)
+        # the platform deletes the branch with the merge; the lane's folder
+        # stands at a commit that is neither the PR's head nor in the base
+        self.one.branches.pop("step/" + LANE, None)
+        local = self.folder(governor)
+        self.answer(governor, done_ask.done_line(TICKET, asked["record"]))
+        second = self.tick(governor)
+        row = self.row(second)
+        self.assertIn(row["state"], ("record_refused", "named"), second.closing)
+        self.assertIn(local, json.dumps(row), row)
+        self.assertEqual(self.ticket_state(), "INTEGRATE")
+
+    def test_a_dirty_folder_is_not_landed(self):
+        governor = self.prepare(merged=False)
+        self.completion(governor)
+        self.merge()
+        first = self.tick(governor)
+        asked = self.row(first)
+        self.one.branches.pop("step/" + LANE, None)
+        local = self.folder(governor)
+        import lane_workspace
+        path = Path(lane_workspace.folder_path(governor, LANE))
+        (path / "README.md").write_text("changed again\n", encoding="utf-8")
+        self.answer(governor, done_ask.done_line(TICKET, asked["record"]))
+        second = self.tick(governor)
+        row = self.row(second)
+        self.assertIn(row["state"], ("record_refused", "named"), second.closing)
+        self.assertIn(local, json.dumps(row), row)
+        self.assertEqual(self.ticket_state(), "INTEGRATE")
+
+
+class ShortHash(Base):
+    """Correction 2: Bitbucket states the PR head in twelve characters."""
+
+    def short_host(self, governor):
+        """A Bitbucket host whose PR view states the head as the platform does."""
+        inner = platform_double.bitbucket_treeful(self.one, principal="acc-gov")
+        number = self.number
+
+        class Short:
+            repo = inner.repo
+
+            def __getattr__(self, name):
+                return getattr(inner, name)
+
+            def pr_state(self, value):
+                import dataclasses
+                view = inner.pr_state(value)
+                full = str(getattr(view, "head_sha", "") or "")
+                return dataclasses.replace(view, head_sha=full[:12])
+
+            def commit_of(self, rev):
+                full = str(inner.pr_state(number).head_sha or "")
+                if str(rev) == full[:12] or str(rev) == full:
+                    return full
+                return inner.commit_of(rev)
+        governor._raw_code_host = Short()
+
+    def test_a_short_head_hash_on_a_squash_still_closes(self):
+        governor = self.prepare(merged=False, dialect="bitbucket")
+        self.completion(governor)
+        Squash.squash(self)
+        self.short_host(governor)
+        first = self.tick(governor)
+        self.assertEqual(self.row(first)["state"], "asked", first.closing)
+        self.answer(governor, done_ask.done_line(TICKET, self.row(first)["record"]))
+        second = self.tick(governor)
+        self.assertEqual(self.row(second)["state"], "done", second.closing)
+        self.assertEqual(self.ticket_state(), "DONE")
