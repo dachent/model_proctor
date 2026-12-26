@@ -139,65 +139,9 @@ def scan(op, target, body=None, policy=None, scanner=None):
     return _coerce(value)
 
 
-#: The gate this module is, as `docs/controls/calibration.json` names it.
-GATE = "outbound-scan"
-
-
-def calibration_path():
-    """The calibration records, beside the repository's controls (CTL-6)."""
-    here = Path(__file__).resolve().parent
-    return here.parent / "docs" / "controls" / "calibration.json"
-
-
-def blocking(records=None):
-    """May this gate block? (CTL-6: only a calibrated gate blocks.)
-
-    The record is the one `docs/controls/calibration.json` names for
-    `outbound-scan`; a gate whose record is missing, uncalibrated, advisory, or
-    bound to another digest of `scan_engine.py` does **not** block. The answer
-    is the record's own verdict, or the reason it is not one.
-    """
-    import gate_calibration
-    path = Path(records) if records is not None else calibration_path()
-    try:
-        loaded = gate_calibration.load(str(path))
-    except Exception as exc:                     # noqa: BLE001 - by its own words
-        return False, "%s: %s" % (getattr(exc, "code", None)
-                                  or type(exc).__name__, exc)
-    mine = [one for one in loaded if one.get("gate") == GATE]
-    if not mine:
-        return False, ("gate_uncalibrated: %s names no %s record"
-                       % (path, GATE))
-    try:
-        # `gate_file` is repo-relative (S11f-B's builder writes it that way), so
-        # the base is the repository root the records sit under: <root>/docs/controls
-        verdict = gate_calibration.evaluate(
-            mine[-1], base_dir=str(Path(path).resolve().parent.parent.parent))
-    except Exception as exc:                     # noqa: BLE001 - by its own words
-        return False, "%s: %s" % (getattr(exc, "code", None)
-                                  or type(exc).__name__, exc)
-    if verdict["blocking"] and verdict["calibrated"]:
-        return True, ""
-    return False, "%s: %s" % (verdict["code"], verdict["detail"])
-
-
-def require_allowed(op, target, body=None, policy=None, scanner=None,
-                    records=None):
-    """scan() plus the refusal — from a calibrated gate, or not at all (CTL-6).
-
-    Only a gate whose calibration says it may block raises `OutboundRefused`.
-    An uncalibrated one lets the write through and says so in the verdict's own
-    reason (`gate_uncalibrated`, `gate_advisory`, `gate_changed_since_
-    calibration`, or the record's reader refusing); the plan's rule is "only
-    owner-ruled, calibrated gates block", so the refusal is the calibrated
-    gate's act, never its absence.
-    """
+def require_allowed(op, target, body=None, policy=None, scanner=None):
+    """scan() plus the refusal. Returns the Verdict when allowed."""
     verdict = scan(op, target, body=body, policy=policy, scanner=scanner)
     if verdict.allowed is not True:
-        may_block, why = blocking(records)
-        if not may_block:
-            return Verdict(True, "%s: the %s gate may not block (%s); the write "
-                                 "is allowed and this is recorded"
-                           % (verdict.reason, GATE, why))
         raise OutboundRefused(op, target, verdict.reason)
     return verdict

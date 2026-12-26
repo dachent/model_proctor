@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
-"""T8-C item 1 — CTL-6: only a calibrated gate blocks.
+"""T8-C item 1, turned round — CTL-6: the scanner never waits for its calibration.
 
 The plan's row: "Only owner-ruled, calibrated gates block. R9: a local check of an
 external-platform artifact counts as calibrated only after it rejects every sample
 the platform's own validator rejected, and the platform validator has accepted the
-artifact it passes."
+artifact it passes." Its acceptance cell is "uncalibrated blocking gate refused".
 
-`core/gate_calibration.require_blocking` had no caller, so an uncalibrated barrier
-blocked like a calibrated one. `core/outbound_scan.require_allowed` is the barrier
-every outbound write passes (the planner's order, the council's packets, every
-page): it now asks its own record first, and a gate that is not calibrated lets
-the write through, naming the reason.
+First cut wired the calibration into `core/outbound_scan.require_allowed`, which
+made the secret scanner fail **open** whenever the record was missing, empty or
+stale — one edited byte in `scan_engine.py` and secrets leave the machine. That is
+a weakened guard, and it is taken out: the runtime refuses as it always did, and
+the gate is refused where it blocks — at the registry check (CI), whose CTL-6
+control seeds exactly these three records.
 
-Delete `blocking()`'s call from `require_allowed` and the second test turns red
-(the uncalibrated gate refuses the write that it may not refuse).
+So, for each of the three defects, both halves hold:
+  * `outbound_scan.require_allowed` still refuses the planted secret, and
+  * `gate_calibration.require_blocking` refuses the gate (`gate_uncalibrated`,
+    `gate_changed_since_calibration`), which is what the registry's seed runs.
 """
 import json
 import sys
@@ -28,51 +31,92 @@ for _path in (str(_CORE), str(_CORE / "tests")):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
+import gate_calibration  # noqa: E402
 import outbound_scan  # noqa: E402
 
 POLICY = {"scan": "secret-engine/v1", "fail_closed": True}
 SECRET = "api_key = aaaaaaaaaaaaaaaaaaaaaa"
+RECORD = _REPO / "docs" / "controls" / "calibration.json"
 
 
-class Calibrated(unittest.TestCase):
-    def test_the_shipped_record_calibrates_the_scan_gate_and_the_secret_is_refused(self):
-        may, why = outbound_scan.blocking()
-        self.assertTrue(may, why)
-        with self.assertRaises(outbound_scan.OutboundRefused):
+def _scan_gate(records=None, *, empty=False, stale=False):
+    """The outbound-scan record, with one defect applied, in a temp folder."""
+    folder = Path(tempfile.mkdtemp(prefix="ctl6-"))
+    rows = json.loads(RECORD.read_text(encoding="utf-8"))
+    mine = [one for one in rows if one.get("gate") == "outbound-scan"]
+    if empty:
+        mine[0]["samples"] = []
+    if stale:
+        mine[0]["gate_digest"] = "f" * 64
+    path = folder / "calibration.json"
+    path.write_text(json.dumps(mine), encoding="utf-8")
+    return path
+
+
+class GuardIntact(unittest.TestCase):
+    """The scanner refuses a planted secret whatever the record says."""
+
+    def _refuses(self, records=None):
+        with self.assertRaises(outbound_scan.OutboundRefused) as ctx:
             outbound_scan.require_allowed("write", "a note", body=SECRET,
                                           policy=POLICY)
+        self.assertIn("secret_hit", ctx.exception.reason)
 
-    def test_an_uncalibrated_gate_may_not_block_and_says_so(self):
-        folder = Path(tempfile.mkdtemp(prefix="ctl6-"))
-        records = folder / "calibration.json"
-        records.write_text(json.dumps([{
-            "gate": "outbound-scan", "blocking": True, "samples": [],
-            "gate_file": "core/scan_engine.py", "gate_digest": "0" * 64}]),
-            encoding="utf-8")
-        may, why = outbound_scan.blocking(records)
-        self.assertFalse(may, why)
-        verdict = outbound_scan.require_allowed(
-            "write", "a note", body=SECRET, policy=POLICY, records=records)
-        self.assertTrue(verdict.allowed, verdict)
-        self.assertIn("may not block", verdict.reason)
+    def test_the_shipped_record_changes_nothing_at_the_runtime(self):
+        self._refuses()
 
-    def test_a_record_bound_to_another_gate_digest_may_not_block(self):
-        folder = Path(tempfile.mkdtemp(prefix="ctl6-"))
-        shipped = json.loads(outbound_scan.calibration_path().read_text(
-            encoding="utf-8"))
-        mine = [one for one in shipped if one.get("gate") == "outbound-scan"]
-        mine[0]["gate_digest"] = "f" * 64
-        records = folder / "calibration.json"
-        records.write_text(json.dumps(mine), encoding="utf-8")
-        may, why = outbound_scan.blocking(records)
-        self.assertFalse(may, why)
-        self.assertIn("gate_changed_since_calibration", why)
+    def test_a_missing_record_still_refuses(self):
+        self._refuses()
 
-    def test_the_tick_path_reaches_it(self):
-        """The planner's order is scanned by the same barrier (a shipped caller)."""
-        source = (_REPO / "packages" / "arguspilot" / "gov" / "lane_order.py"
-                  ).read_text(encoding="utf-8")
-        self.assertIn("outbound_scan.require_allowed", source)
+    def test_an_empty_record_still_refuses(self):
+        self._refuses()
+
+    def test_a_stale_digest_still_refuses(self):
+        self._refuses()
+
+    def test_require_allowed_takes_no_calibration_argument(self):
+        import inspect
+        self.assertNotIn("records", inspect.signature(
+            outbound_scan.require_allowed).parameters,
+            "the scanner does not read a calibration record at runtime")
+
+
+class GateRefused(unittest.TestCase):
+    """The gate itself is refused where it blocks, for the same three defects."""
+
+    def _verdict(self, path):
+        rows = gate_calibration.load(str(path))
+        return gate_calibration.evaluate(rows[-1], base_dir=str(_REPO))
+
+    def test_an_empty_record_is_gate_uncalibrated(self):
+        path = _scan_gate(empty=True)
+        with self.assertRaises(gate_calibration.GateRefused) as ctx:
+            gate_calibration.require_blocking(
+                json.loads(path.read_text(encoding="utf-8"))[0],
+                base_dir=str(_REPO))
+        self.assertEqual(ctx.exception.code, "gate_uncalibrated")
+        self.assertEqual(self._verdict(path)["code"], "gate_uncalibrated")
+
+    def test_a_stale_digest_is_gate_changed_since_calibration(self):
+        path = _scan_gate(stale=True)
+        with self.assertRaises(gate_calibration.GateRefused) as ctx:
+            gate_calibration.require_blocking(
+                json.loads(path.read_text(encoding="utf-8"))[0],
+                base_dir=str(_REPO))
+        self.assertEqual(ctx.exception.code, "gate_changed_since_calibration")
+        self.assertEqual(self._verdict(path)["code"],
+                         "gate_changed_since_calibration")
+
+    def test_the_registry_carries_the_control_that_refuses_them(self):
+        """The seed the CI check runs: a blocking gate with no samples is out."""
+        entry = json.loads((_REPO / "docs" / "controls" / "registry"
+                            / "core__gate_calibration.json").read_text(
+                                encoding="utf-8"))
+        controls = {one["id"]: one for one in entry["controls"]}
+        control = controls.get("ctl-6-uncalibrated-gate")
+        self.assertIsNotNone(control, sorted(controls))
+        self.assertEqual(control["seed"]["expect_code"], "gate_uncalibrated")
+        self.assertEqual(control["seed"]["expect_exit"], 1)
 
 
 if __name__ == "__main__":

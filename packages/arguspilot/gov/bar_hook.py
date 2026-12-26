@@ -381,9 +381,13 @@ class Hook:
                 entries.append({"number": number, "ref": "",
                                 "invalid": "the PR could not be read"})
                 continue
-            entries.append({"number": int(getattr(view, "number", number)),
-                            "ref": str(getattr(view, "head_ref", "") or ""),
-                            "head_sha": str(getattr(view, "head_sha", "") or "")})
+            entry = {"number": int(getattr(view, "number", number)),
+                     "ref": str(getattr(view, "head_ref", "") or ""),
+                     "head_sha": str(getattr(view, "head_sha", "") or "")}
+            run_id = self._entry_run(view)
+            if run_id:
+                entry["entry_run"] = run_id
+            entries.append(entry)
         queue = train_module.queue_of(entries)
         document = train_module.queue_document(queue)
         if not document.get("prs"):
@@ -398,6 +402,26 @@ class Hook:
         self._train_proc = started
         return {"state": "started", "branch": branch, "pid": started.pid,
                 "batches": [], "landed": []}, ()
+
+    def _entry_run(self, view):
+        """The run that was green on this PR's own head (MRG-3 rule 1), or ""."""
+        head = str(getattr(view, "head_sha", "") or "")
+        repo = str(getattr(view, "repo", "") or "")
+        reader = getattr(self.host, "runs_for_commit", None)
+        if not head or reader is None:
+            return ""
+        try:
+            runs = tuple(reader(repo, head) or ())
+        except Exception:                      # noqa: BLE001 - unreadable is none
+            return ""
+        for one in runs:
+            if str(getattr(one, "sha", "")) != head:
+                continue
+            if str(getattr(one, "status", "")).lower() not in (
+                    "success", "passed", "green"):
+                continue
+            return str(getattr(one, "run_id", "") or "")
+        return ""
 
     def _stop_train(self, identity):
         """Kill this script **and its children** when this process started it.
