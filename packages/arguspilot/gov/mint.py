@@ -153,4 +153,5 @@ def mint_for_start(governor, target, digest, lease_id, run_id, *, branch=None,
             revision)
     return {"assignment_id": one.assignment_id, "path": str(text),
             "locator": locator, "digest": digest, "lease_id": lease_id,
+            "branch": branch or "", "worktree": worktree or "",
             "expires_at": one.expires_at}

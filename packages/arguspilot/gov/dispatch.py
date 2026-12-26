@@ -47,6 +47,7 @@ import caps  # noqa: E402
 import clock  # noqa: E402
 import hold_eval  # noqa: E402
 import lane_view  # noqa: E402
+import lane_workspace  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import pages as pages_module  # noqa: E402
 import reasons  # noqa: E402
@@ -348,8 +349,17 @@ def ask_after_close(governor, sid, at=None):
                        repo=target.repo, base_ref=target.base_ref,
                        lane=target.lane, branch=branch, verified_sha=head,
                        acceptance=acceptance, at=at)
+        # the lane is complete: its folder goes only when its work is on the
+        # remote at its HEAD and the tree is clean (STO-1); anything else stays
+        released = None
+        if lane_workspace.placed(governor, clone=_prepared(governor)):
+            try:
+                released = lane_workspace.release(governor, target.lane, at=at)
+            except lane_workspace.WorkspaceRefused as exc:
+                released = {"state": "refused", "code": exc.code,
+                            "detail": exc.detail}
         return {"state": "asked", "ticket": target.tracker_ticket,
-                "pr": ask.get("pr"), "land": land}
+                "pr": ask.get("pr"), "land": land, "workspace": released}
     except (DispatchRefused, ifc.InterfaceRefused) as exc:
         return {"state": "refused", "code": getattr(exc, "code",
                                                     type(exc).__name__),
@@ -1168,14 +1178,36 @@ def _one_target(governor, target, views, active_holds, stamp, models=None,
                       plan=plan.get("digest"))
 
 
+def _prepared(governor):
+    """The checkout the start places lanes from, read by name (STO-1).
+
+    The key is read here, in the dispatcher, so `tick.CONFIG_OPTIONAL`'s entry
+    and its reader are the same list (J4); `lane_workspace` validates the path.
+    """
+    return governor.config.get("repo_checkout")
+
+
 def _start_new(governor, target, stamp, model=None, plan=None):
-    """A start: one lease, its slot key, the intent, then the adapter's bind."""
+    """A start: one lease, its slot key, the lane's folder, the intent, the bind."""
     ok, made = _guarded("start %s" % target.key, _lease, governor, stamp,
                         target.lane)
     if not ok:
         return {"target": target.key, "state": "refused", "code": made.code,
                 "detail": str(made.detail)[:400]}
     slot_key, lease = made
+    workspace = None
+    clone = _prepared(governor)
+    if lane_workspace.placed(governor, clone=clone):
+        ok, prepared = _guarded("workspace %s" % target.key,
+                                lane_workspace.prepare, governor, target,
+                                lease.lease_id, stamp, clone)
+        if not ok:
+            dropped = _drop_lease(governor, lease, slot_key, target.lane)
+            return {"target": target.key, "state": "refused",
+                    "code": prepared.code,
+                    "detail": "the lane's folder was refused: %s"
+                              % (prepared.detail,), "dropped": dropped}
+        workspace = prepared
     ok, _intent_body = _guarded("intent %s" % target.key, _record_intent,
                                governor, target.lane, lease.lease_id, slot_key,
                                "open", stamp)
@@ -1185,8 +1217,10 @@ def _start_new(governor, target, stamp, model=None, plan=None):
                 "code": _intent_body.code,
                 "detail": "the intent was not recorded (%s); the lease went "
                           "back: %r" % (_intent_body.detail, dropped)}
-    ok, binding = _guarded("bind %s" % target.key, governor.host.bind,
-                           target.lane, lease.lease_id, slot_key, model=model)
+    ok, binding = _guarded(
+        "bind %s" % target.key, governor.host.bind, target.lane,
+        lease.lease_id, slot_key, model=model,
+        workspace_root=workspace["path"] if workspace else None)
     if not ok and binding.origin in ("release", "release_slot"):
         # the create was answered plainly and only its clean-up failed: the
         # start did not happen, so the intent closes and everything goes back
@@ -1205,12 +1239,32 @@ def _start_new(governor, target, stamp, model=None, plan=None):
                 "code": binding.code,
                 "detail": "the start did not answer: %s" % binding.detail,
                 "lease_id": lease.lease_id, "slot_key": slot_key}
+    if workspace is not None and getattr(binding, "state", None) == "done":
+        ok, shown = _guarded("confirm %s" % target.key, lane_workspace.confirm,
+                             governor.host, binding.session_id,
+                             workspace["path"])
+        if not ok:
+            _record_intent(governor, target.lane, lease.lease_id, slot_key,
+                           "not_landed", stamp,
+                           session_id=getattr(binding, "session_id", None))
+            back_ok, back = _guarded("abandon %s" % target.key,
+                                     lane_workspace.abandon, governor,
+                                     target.lane, stamp)
+            dropped = _drop_lease(governor, lease, slot_key, target.lane)
+            return {"target": target.key, "state": "refused",
+                    "code": shown.code,
+                    "detail": "the host did not confirm the folder: %s"
+                              % (shown.detail,),
+                    "session_id": getattr(binding, "session_id", None),
+                    "workspace": back if back_ok else {"code": back.code,
+                                                       "detail": back.detail},
+                    "dropped": dropped}
     return _bound(governor, target, binding, lease.lease_id, slot_key, stamp,
-                  plan=plan, model=model)
+                  plan=plan, model=model, workspace=workspace)
 
 
 def _bound(governor, target, binding, lease_id, slot_key, stamp, plan=None,
-           model=None):
+           model=None, workspace=None):
     """The rest of a start whose create the host answered yes to."""
     state = getattr(binding, "state", None) or (
         "done" if getattr(binding, "done", False) else "unknown")
@@ -1257,6 +1311,7 @@ def _bound(governor, target, binding, lease_id, slot_key, stamp, plan=None,
            "lane": target.lane, "session_id": binding.session_id,
            "slot": binding.slot_id, "renamed": renamed["renamed"],
            "name": binding.read_back, "model": model,
+           "workspace": workspace,
            "assignment": minted if ok else None,
            "assignment_error": None if ok else minted.code,
            "model_read_back": read_back, "prompt": sent}
@@ -1266,11 +1321,18 @@ def _bound(governor, target, binding, lease_id, slot_key, stamp, plan=None,
 
 
 def _mint_for_start(governor, target, plan, lease_id, run_id, at=None):
-    """PLN-4: the assignment the run is bounded by, written where the runner reads it."""
+    """PLN-4: the assignment the run is bounded by, written where the runner reads it.
+
+    The assignment names the lane's own folder and branch (STO-1): the folder
+    when the governor places lanes, the branch always (`step/<lane>`).
+    """
     import mint
+    folder = lane_workspace.folder_of(governor, target.lane)
+    worktree = folder["path"] if lane_workspace.placed(
+        governor, clone=_prepared(governor)) else str(target.repo)
     return mint.mint_for_start(governor, target, plan, lease_id, run_id,
-                               branch="step/" + str(target.lane).strip("/"),
-                               worktree=str(target.repo), at=at)
+                               branch=folder["branch"],
+                               worktree=worktree, at=at)
 
 
 def _record_run_plan(governor, run_id, target, plan, at=None):
@@ -1919,6 +1981,9 @@ def _bind_run(governor, binding, target, plan=None, at=None):
     call = getattr(ledger, "bind_run", None)
     body = {"run_id": run_id, "branch": branch, "session_id": binding.session_id,
             "plan": plan}
+    if lane_workspace.placed(governor, clone=_prepared(governor)):
+        body["worktree"] = lane_workspace.folder_of(governor,
+                                                    target.lane)["path"]
     if not callable(call):
         body["bound"] = False
         body["why"] = "this ledger has no bind_run (S6-A's seam)"

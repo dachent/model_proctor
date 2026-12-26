@@ -77,7 +77,7 @@ CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
                    "host_ttl_seconds", "backups", "backup_interval_seconds",
                    "wal_ceiling_bytes", "wal_read_bound_seconds", "project",
                    "project_sha256", "anchor_issue", "anchor_author",
-                   "planner")
+                   "planner", "repo_checkout")
 ERROR_ALREADY_EXISTS = 183
 MARKER_KEYS = ("sid", "log", "trace")
 #: A marker that cannot be read is paged after this many ticks (Z1).
