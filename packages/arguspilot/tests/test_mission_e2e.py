@@ -125,5 +125,74 @@ class TheMission(unittest.TestCase):
                 self.assertEqual(entry["code"], code, (fault, entry["reading"]))
 
 
+class GeneratedPlan(unittest.TestCase):
+    """PLN-1/2/4[1] (sprint 3, order 3): the generated plan is challenged, sent
+    back exactly once, revised, and the revised text is the one that dispatches.
+
+    The state is the mission's own (`plan-publish`), run by the shipped
+    `plan_publish.publish` and the council's own CLI over recorded outputs; the
+    reading's hook (`challenged_dispatch`) is the gate asked on the sent-back text
+    after the challenge and before the revision.
+    """
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="mission-order3-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def digests(self):
+        """The two fixture texts' own digests, as the publisher hashes them."""
+        import jira_plan
+        import plan_home
+        mission, root = mission_runner.load()
+        row = mission["tickets"]["generated"]
+        out = []
+        for name in (row["draft"], row["revision"]):
+            text = jira_plan.document_text(
+                (root / name).read_text(encoding="utf-8"))
+            out.append(plan_home.digest_of(text))
+        return out
+
+    def test_the_sent_back_plan_is_not_dispatched_and_the_revision_is(self):
+        draft, revision = self.digests()
+        self.assertNotEqual(draft, revision)
+        report = mission_runner.run(out=self.tmp / "order3",
+                                    host_variant="github",
+                                    only=["plan-publish"])
+        entry = {one["id"]: one for one in report["states"]}["plan-publish"]
+        self.assertTrue(entry["ok"], entry["reading"])
+        reading = entry["reading"]
+        # the challenge ran, on the recorded outputs, and it did not pass
+        self.assertEqual(reading["challenge_rc"], 0, reading)
+        self.assertIn(reading["challenge_verdict"], ("FAIL", "NOT CONVERGED"),
+                      reading)
+        # it was sent back exactly once: of the two texts the ticket ever
+        # published (the draft and its revision) exactly one is not a PASS, and
+        # every non-PASS round on a published text is on the draft (the council's
+        # own rounds; the "changed after the cap" text was never published)
+        published = {draft, revision}
+        sent_back = [one for one in reading["rounds"]
+                     if one["artifact_hash"] in published
+                     and one["verdict"] != "PASS"]
+        self.assertTrue(sent_back, reading["rounds"])
+        self.assertEqual(sorted({one["artifact_hash"] for one in sent_back}),
+                         [draft], reading["rounds"])
+        # one revision followed, and it is approved: one PASS, at the revision
+        at_revision = [one for one in reading["rounds"]
+                       if one["artifact_hash"] == revision]
+        self.assertEqual([one["verdict"] for one in at_revision], ["PASS"],
+                         reading["rounds"])
+        passes = [one for one in reading["rounds"] if one["verdict"] == "PASS"]
+        self.assertEqual([one["artifact_hash"] for one in passes], [revision],
+                         reading["rounds"])
+        # the sent-back plan does not dispatch; the revised one is what the gate
+        # binds -- the chain the dispatch state then starts
+        self.assertNotIn("dispatched", reading["challenged_dispatch"],
+                         reading["challenged_dispatch"])
+        self.assertEqual(reading["challenged_dispatch"].get("code"),
+                         "plan_publish_refused", reading["challenged_dispatch"])
+        self.assertEqual(reading["dispatchable"].get("digest"), revision,
+                         reading["dispatchable"])
+
+
 if __name__ == "__main__":
     unittest.main()
