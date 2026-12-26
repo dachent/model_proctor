@@ -176,7 +176,7 @@ class Owner(Base):
         self.assertEqual([one.get("code") for one in second.pages], [],
                          second.pages)
 
-    def test_the_accounts_figure_is_fresh_then_configured_then_unknown(self):
+    def test_the_accounts_figure_is_fresh_then_configured_then_the_last_judgement(self):
         import grant_register
         governor = self.governor(project=self.project())
         self.tick(governor)
@@ -193,14 +193,19 @@ class Owner(Base):
         self.tick(governor)
         self.assertEqual(owner_channel.figure(governor).get("state"),
                          "configured")
-        # the hold gone: no channel to judge, and a figure already written
+        # the hold gone: no channel to judge, and a named owner keeps the last
+        # judgement (the join's rule: `fresh` and the last word are a named
+        # owner's; a project with no owner reads `not_configured`)
         governor.register().release_hold(hold.hold_id, "the test ends the hold",
                                          "jira:comment:9001")
         self.tick(governor)
-        self.assertEqual(owner_channel.figure(governor).get("state"), "unknown")
+        self.assertEqual(owner_channel.figure(governor).get("state"),
+                         "configured")
         rows = [one for one in views.status(self.roots.state, db_path=self.roots.db)["rows"]
                 if one["name"] == "owner_account"]
-        self.assertNotEqual([one["state"] for one in rows], [views.OK], rows)
+        # the last judgement stands and it was a verified one: the doctor reads
+        # it as OK (the no-owner case is the one that must not be OK)
+        self.assertEqual([one["state"] for one in rows], [views.OK], rows)
 
 
 class Register(Base):

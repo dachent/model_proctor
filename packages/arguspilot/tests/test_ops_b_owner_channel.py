@@ -43,22 +43,28 @@ PLACED = 900
 class OwnerChannel(GovCase):
     """One governor, kept across ticks; its tracker holds the owner's answers."""
 
-    def _project(self, owner=JIRA_OWNER):
+    def _project(self, owner=JIRA_OWNER, code_owner="acct-code-owner"):
         body = dict(gov_kit.PROJECT)
-        body["code"] = dict(body["code"], owner="acct-code-owner")
+        body["code"] = dict(body["code"])
+        if code_owner:
+            body["code"]["owner"] = code_owner
+        else:
+            body["code"].pop("owner", None)
         body["tracker"] = dict(body["tracker"], kind="jira", project="PROJ")
         if owner:
             body["tracker"]["owner"] = owner
         return body
 
-    def _governor(self, owner=JIRA_OWNER, mine="svc-agent"):
+    def _governor(self, owner=JIRA_OWNER, mine="svc-agent",
+                  code_owner="acct-code-owner"):
         """The governor; the platform states its account on the comments it wrote.
 
         The channel learns the governor's account from the `author_id` the
         platform gives its own page — nothing declared counts. The double states
         `mine` there, which is not the owner's.
         """
-        governor = self.governor(project=self._project(owner))
+        governor = self.governor(project=self._project(owner,
+                                                       code_owner=code_owner))
         # the tracker double answers the author it states for a comment it
         # received, the way the platform does
         governor._raw_tracker.author = mine
@@ -170,6 +176,45 @@ class OwnerChannel(GovCase):
             "SELECT payload FROM events WHERE entity_type='owner_account' "
             "ORDER BY seq DESC LIMIT 1").fetchone()[0])
         self.assertEqual(body["state"], "not_configured")
+
+    def test_6b_no_owner_and_never_judged_is_not_configured_not_fresh(self):
+        """A project with no owner has no channel: `fresh` is a named owner's."""
+        import owner_channel
+        governor = self._governor(owner="", code_owner="")
+        self.tick(governor)
+        conn = governor.store().connection()
+        row = conn.execute(
+            "SELECT payload FROM events WHERE entity_type='owner_account' "
+            "ORDER BY seq DESC LIMIT 1").fetchone()
+        self.assertIsNotNone(row, "no owner_account row was written")
+        body = json.loads(row[0] or "{}")
+        self.assertEqual(body["state"], "not_configured", body)
+        self.assertNotEqual(body["state"], owner_channel.FRESH, body)
+        # and the doctor's own row is not OK for a project with no owner
+        import views
+        rows = [one for one in views.status(self.roots.state,
+                                            db_path=self.roots.db)["rows"]
+                if one["name"] == "owner_account"]
+        self.assertNotEqual([one["state"] for one in rows], [views.OK], rows)
+
+    def test_6c_an_owner_taken_out_after_configured_reads_not_configured(self):
+        """Whatever was judged before, no owner now is `not_configured`."""
+        import owner_channel
+        governor = self._governor()
+        first = owner_channel._figure(governor, governor.now(),
+                                      (JIRA_OWNER, "acct-code-owner"), None,
+                                      {"tracker": "ok"})
+        self.assertNotEqual(first.get("state"), "unchanged", first)
+        conn = governor.store().connection()
+
+        def newest():
+            row = conn.execute(
+                "SELECT payload FROM events WHERE entity_type='owner_account' "
+                "ORDER BY seq DESC LIMIT 1").fetchone()
+            return json.loads(row[0] or "{}")
+        self.assertEqual(newest()["state"], "configured")
+        owner_channel._figure(governor, governor.now(), None, None, None)
+        self.assertEqual(newest()["state"], "not_configured")
 
     # -- 3. lost act ----------------------------------------------------
     def test_7_a_transient_failure_keeps_the_word_for_the_next_tick(self):

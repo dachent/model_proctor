@@ -297,9 +297,13 @@ def _figure(governor, at, configured, why, states=None):
             last = json.loads(row[0] or "{}")
         except ValueError:
             last = {}
-    if states:
-        state = "configured" if configured and not bad else (
-            bad[0] if bad else "not_configured")
+    if configured is None:
+        # no owner is named: there is no channel to judge, whatever was judged
+        # before (or never). `fresh` is a named owner's word only (J-c).
+        state = "not_configured"
+        why = why or ("the project names no owner, so no channel can be judged")
+    elif states:
+        state = "configured" if not bad else bad[0]
         why = why
     elif not last or last.get("state") == FRESH:
         # OPS-B: nothing written yet is no fault, and its own word says so; it
@@ -308,8 +312,9 @@ def _figure(governor, at, configured, why, states=None):
         why = why or ("nothing is written yet: no owner item has been paged "
                       "and no channel compared")
     else:
-        state = "unknown"
-        why = why or "no channel was judged this tick: nothing was compared"
+        # a named owner and no judgement this tick: the last judgement stands
+        state = last.get("state") or "unknown"
+        why = why or "no channel was judged this tick: the last judgement stands"
     body = {"state": state,
             "tracker_owner": configured[0] if configured else "",
             "code_owner": configured[1] if configured else "",

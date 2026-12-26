@@ -11,6 +11,7 @@ if str(_HERE) not in sys.path:
 import test_gov_item_receipts as kit  # noqa: E402
 
 import definitional  # noqa: E402
+import gov_kit  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import owner_rule  # noqa: E402
 
