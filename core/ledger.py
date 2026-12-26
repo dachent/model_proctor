@@ -999,16 +999,21 @@ class Ledger:
                 current)
             return self._row(conn, "runs", "id", run_id)
 
-    def record_pr(self, conn, ticket, number, at=""):
+    def record_pr(self, conn, ticket, number, at="",
+                  was_closed_unmerged=False):
         """Record the ticket's own pull request: the one writer of `tickets.pr_number`.
 
         A ticket's PR is a fact about the ticket (CLO-1): the receipts stage finds
         the open PR while the lane runs and records it here, so a later tick can
-        read it back after the merge, when the host no longer lists it as open. A
-        ticket that already names a number keeps it — a different number is
-        `illegal_transition` (a second PR is another act, and the ticket's own
-        record is what a closure binds) — and naming the same number again is the
-        same fact and writes nothing.
+        read it back after the merge, when the host no longer lists it as open.
+
+        A number is kept **once**: naming the same number again is the same fact
+        and writes nothing, and a different number needs the host's proof that the
+        recorded PR is **closed and not merged** — the caller reads the host and
+        passes `was_closed_unmerged=True`, and without it the replacement is
+        `illegal_transition`. A merged PR's number is never replaced: a ticket's
+        closure binds to the PR that landed. A proven replacement keeps both
+        numbers in the event trail (`pr_number` and `replaces`).
         """
         at = _clock(at)
         _check_text("record_pr", "ticket", ticket, required=True)
@@ -1017,26 +1022,35 @@ class Ledger:
             _refuse("record_pr", ifc.ARGUMENT_MISSING,
                     "a pull request number is a positive whole number")
         number = int(number)
+        if not isinstance(was_closed_unmerged, bool):
+            _refuse("record_pr", ifc.ARGUMENT_MISSING,
+                    "was_closed_unmerged is the host's proven answer, True or False")
         with _Unit(conn):
             row = self._row(conn, "tickets", "key", ticket)
             if row is None:
                 _refuse("record_pr", ifc.ARGUMENT_MISSING,
                         f"no ticket {ticket!r}")
             held = row["pr_number"]
+            replaced = None
             if held is not None:
                 if int(held) == number:
                     return row
-                _refuse("record_pr", ifc.ILLEGAL_TRANSITION,
-                        f"ticket {ticket!r} names PR {int(held)}, not {number}: "
-                        f"a ticket's own PR is recorded once")
-            conn.execute("UPDATE tickets SET pr_number=? WHERE key=?",
-                         (number, ticket))
+                if was_closed_unmerged is not True:
+                    _refuse("record_pr", ifc.ILLEGAL_TRANSITION,
+                            f"ticket {ticket!r} names PR {int(held)}, not {number}: "
+                            f"a replacement needs the host's proof that the "
+                            f"recorded PR is closed and not merged")
+                replaced = int(held)
+            conn.execute("UPDATE tickets SET pr_number=? WHERE key=?", (number, ticket))
             current = self.current_revision(conn, "ticket", ticket)
+            payload = {"pr_number": number, "source": "code_host"}
+            if replaced is not None:
+                payload["replaces"] = replaced
+                payload["why"] = "the recorded PR was closed and not merged"
             self.append(conn, ifc.Event(
                 event_id=self._event_id("ticket", ticket, "pr", current + 1),
                 kind="note", entity_type="ticket", entity_id=ticket, at=at,
-                ticket_key=ticket,
-                payload={"pr_number": number, "source": "code_host"}), current)
+                ticket_key=ticket, payload=payload), current)
             return self._row(conn, "tickets", "key", ticket)
 
     def record_attempt(self, conn, attempt_id, run_id, seq, state, at="",

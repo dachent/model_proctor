@@ -397,6 +397,94 @@ class Later(Base):
         self.assertEqual([row["input_hash"] for row in second], ["d" * 40] * 2)
 
 
+
+class Replace(Base):
+    def events(self, ticket=TICKET):
+        return [dict(seq=row["seq"], payload=json.loads(row["payload"]))
+                for row in self.conn.execute(
+                    "SELECT seq, payload FROM events WHERE entity_type='ticket' "
+                    "AND entity_id=? ORDER BY seq", (ticket,))
+                if "pr_number" in json.loads(row["payload"])]
+
+    def test_a_closed_pr_is_replaced_by_the_one_open_pr_from_its_branch(self):
+        one, _ = platform(merged=(), opened=())
+        one.branches["step/" + LANE] = HEAD
+        first = one.add_pr("step/" + LANE, BASE, "the first attempt", "")
+        one.prs[first]["state"] = "closed"
+        second = one.add_pr("step/" + LANE, BASE, "the second attempt", "")
+        one.branches[BASE] = platform_double.BASE_SHA
+        self.ticket(number=first)
+        governor = self.governor(one)
+        report = governor.run_tick()
+        self.assertIn("pr_not_merged",
+                      [one["code"] for one in report.item_receipts["named"]],
+                      report.item_receipts)
+        recorded = self.conn.execute(
+            "SELECT pr_number FROM tickets WHERE key=?", (TICKET,)).fetchone()
+        self.assertEqual(recorded["pr_number"], second)
+        trail = self.events()
+        self.assertEqual([one["payload"].get("pr_number") for one in trail],
+                         [second])
+        self.assertEqual(trail[-1]["payload"].get("replaces"), first)
+        self.assertEqual(self.items(), [])
+
+    def test_a_merged_pr_s_number_is_never_replaced(self):
+        one, numbers = platform(merged=("step/" + LANE,))
+        one.add_pr("step/" + LANE, BASE, "another attempt", "")
+        self.ticket(number=numbers["step/" + LANE])
+        governor = self.governor(one)
+        report = governor.run_tick()
+        self.assertEqual(len(report.item_receipts["issued"]), 2,
+                         report.item_receipts)
+        recorded = self.conn.execute(
+            "SELECT pr_number FROM tickets WHERE key=?", (TICKET,)).fetchone()
+        self.assertEqual(recorded["pr_number"], numbers["step/" + LANE])
+        self.assertEqual([one for one in self.events()
+                          if one["payload"].get("replaces")], [])
+
+    def test_the_ledger_refuses_a_replacement_without_the_proof(self):
+        self.ticket(number=1)
+        with self.assertRaises(__import__("interfaces").InterfaceRefused) as caught:
+            self.ledger.record_pr(self.conn, TICKET, 2, at=NOW)
+        self.assertEqual(caught.exception.code, "illegal_transition")
+        row = self.conn.execute("SELECT pr_number FROM tickets WHERE key=?",
+                                (TICKET,)).fetchone()
+        self.assertEqual(row["pr_number"], 1)
+        replaced = self.ledger.record_pr(self.conn, TICKET, 2, at=NOW,
+                                         was_closed_unmerged=True)
+        self.assertEqual(replaced["pr_number"], 2)
+        trail = self.events()
+        self.assertEqual([one["payload"].get("pr_number") for one in trail],
+                         [2])
+        self.assertEqual(trail[-1]["payload"].get("replaces"), 1)
+
+    def test_two_ticks_open_then_merged_is_the_ordinary_way(self):
+        one, _ = platform(merged=(), opened=())
+        one.branches["step/" + LANE] = HEAD
+        number = one.add_pr("step/" + LANE, BASE, "the lane's change", "")
+        one.branches[BASE] = platform_double.BASE_SHA
+        self.ticket(number=None)
+        governor = self.governor(one)
+        first = governor.run_tick()
+        self.assertIn("pr_not_merged",
+                      [one["code"] for one in first.item_receipts["named"]],
+                      first.item_receipts)
+        recorded = self.conn.execute(
+            "SELECT pr_number FROM tickets WHERE key=?", (TICKET,)).fetchone()
+        self.assertEqual(recorded["pr_number"], number)
+        self.assertEqual(self.items(), [])
+        # the PR merges, on the head the branch already carries
+        one.commits[HEAD]["tree"] = TREE
+        one.merge_now(number)
+        second = governor.run_tick()
+        self.assertEqual(len(second.item_receipts["issued"]), 2,
+                         second.item_receipts)
+        self.assertEqual([row["tree_hash"] for row in self.items()],
+                         [TREE, TREE])
+        self.assertEqual([row["input_hash"] for row in self.items()],
+                         [HEAD, HEAD])
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -423,7 +511,7 @@ class Landing(Base):
         self.ticket(number=numbers["step/" + LANE])
         governor = self.governor(one)
         report = governor.run_tick()
-        self.assertIn("pr_not_merged",
+        self.assertIn("not_landed",
                       [one["code"] for one in report.item_receipts["named"]],
                       report.item_receipts)
         self.assertEqual(self.items(), [])
