@@ -289,10 +289,24 @@ def _figure(governor, at, configured, why, states=None):
     conn = governor.store().connection()
     states = states or {}
     bad = [one for one in states.values() if one != "ok"]
+    last = {}
+    if row := conn.execute("SELECT payload FROM events WHERE entity_type=? "
+                           "ORDER BY seq DESC LIMIT 1",
+                           (FIGURE,)).fetchone():
+        try:
+            last = json.loads(row[0] or "{}")
+        except ValueError:
+            last = {}
     if states:
         state = "configured" if configured and not bad else (
             bad[0] if bad else "not_configured")
         why = why
+    elif not last or last.get("state") == FRESH:
+        # OPS-B: nothing written yet is no fault, and its own word says so; it
+        # stays the word until a channel is first judged (READ7-B, T7-E)
+        state = FRESH
+        why = why or ("nothing is written yet: no owner item has been paged "
+                      "and no channel compared")
     else:
         state = "unknown"
         why = why or "no channel was judged this tick: nothing was compared"
@@ -300,22 +314,9 @@ def _figure(governor, at, configured, why, states=None):
             "tracker_owner": configured[0] if configured else "",
             "code_owner": configured[1] if configured else "",
             "channels": dict(states), "why": why}
-    row = conn.execute("SELECT payload FROM events WHERE entity_type=? "
-                       "ORDER BY seq DESC LIMIT 1", (FIGURE,)).fetchone()
-    if row is None:
-        if not states and configured:
-            # OPS-B: nothing written yet is no fault, and it says so in its own word
-            body.update(state=FRESH,
-                        why="nothing is written yet: no owner item has been "
-                            "paged and no channel compared")
-    else:
-        try:
-            last = json.loads(row[0] or "{}")
-        except ValueError:
-            last = {}
-        if isinstance(last, dict) and all(last.get(k) == body.get(k) for k in
-                                          ("state", "tracker_owner", "code_owner")):
-            return {"state": "unchanged"}
+    if last and all(last.get(k) == body.get(k) for k in
+                    ("state", "tracker_owner", "code_owner")):
+        return {"state": "unchanged"}
     store = governor.store()
     with store.unit(conn):
         store.append(conn, ifc.Event(
