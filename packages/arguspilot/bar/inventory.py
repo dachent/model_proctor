@@ -346,9 +346,10 @@ def parse(manifest_body, prepush_body=None, source=PATH,
     problems = list(problems)
     python, steps, found = "", [], []
     listed_jobs = []
-    # a project with no pre-push file has no hooks either: the variable is the
-    # parse's, not the file's (the merge's one repair -- with no file, the
-    # return below read an unbound name)
+    # a base with no pre-push file (a stated 404) carries no hook facts either;
+    # the name is bound before the block so `parse(manifest, None)` reads it,
+    # and with no file the parse names no hooks (the merge's one repair: an
+    # unbound name here was read by the return below)
     hooks = None
     files, file_problems = mapping(prepush_body, prepush_source)
     problems.extend(file_problems)

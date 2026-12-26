@@ -154,6 +154,16 @@ def read(governor, ticket, *, at=None):
                                "why": "no landed tree is recorded for %s@%s"
                                       % (target.repo, target.base_ref)})
             continue
+        if not record.get("complete"):
+            # the record kept the last complete tree, but this read failed: the
+            # fact is not met and the reason says when the tree was last read
+            unreadable.append({"fact": "at_green", "at": at_id,
+                               "tree": record.get("tree"),
+                               "code": ifc.ADAPTER_UNKNOWN,
+                               "unreadable": True,
+                               "why": "landed tree not readable now, last read %s"
+                                      % (record.get("last_read") or "never")})
+            continue
         try:
             green = hold_eval.at_green(conn, at_id, record["tree"])
         except Exception as exc:                   # noqa: BLE001 - not read

@@ -351,16 +351,39 @@ def landed(conn, repo, base_ref):
 
 
 def record_landed(ledger, conn, repo, base_ref, *, head, tree, digest, verdict,
-                  complete, run="", at=None):
-    """One event when the base's observation changed; the newest row is the state."""
+                  complete, run="", at=None, error=""):
+    """One event when the base's observation changed; the newest row is the state.
+
+    An **incomplete** observation (a read that failed, a write deferred) never
+    replaces the last complete tree with an empty one: it carries on that tree
+    and the time of the **last complete** read (`last_read`) beside the error, so
+    a hold can say "landed tree not readable now, last read <when>" and stay held
+    instead of reading the empty record as "no landed tree is recorded". The
+    carry lasts across failures, not for one: the previous record may itself be a
+    failed read, and it still holds the tree and the time (`last_read`) of the
+    last complete one. A failure that changes nothing but the clock writes no new
+    event. A caller that has a *complete* observation always writes the tree it
+    read.
+    """
     entity = _entity(repo, base_ref)
     last = landed(conn, repo, base_ref)
-    now = {"head": str(head), "tree": str(tree or ""), "runs": str(digest),
-           "verdict": str(verdict or ""), "complete": bool(complete),
-           "run": str(run or ""), "at": clock.now(at)}
+    kept = None
+    if not complete and isinstance(last, dict) and last.get("tree"):
+        kept = last
+    last_read = ""
+    if kept is not None:
+        last_read = str(kept.get("at") or "") if kept.get("complete") \
+            else str(kept.get("last_read") or "")
+    now = {"head": str(head), "tree": str(tree or (kept or {}).get("tree") or ""),
+           "runs": str(digest), "verdict": str(verdict or ""),
+           "complete": bool(complete),
+           "run": str(run or ""), "at": clock.now(at),
+           "error": str(error or ""),
+           "last_read": last_read}
     if last is not None and all(last.get(key) == now[key]
                                 for key in ("head", "tree", "runs", "verdict",
-                                            "complete", "run")):
+                                            "complete", "run", "error",
+                                            "last_read")):
         return None
     revision = ledger.current_revision(conn, BASE_ENTITY, entity)
     event = ifc.Event(event_id="%s:%d" % (entity, revision + 1),
@@ -483,6 +506,15 @@ def stage(governor, report=None, at=None):
             entry.update(state="not_observed", code=why["code"],
                          detail=why["detail"])
             body["named"].append(why)
+            # a read that failed is recorded: the last complete tree is kept,
+            # the record says it is not this tick's answer, so a hold cannot
+            # read a stale tree as today's
+            last = landed(conn, str(target.repo), str(target.base_ref)) or {}
+            record_landed(ledger, conn, target.repo, target.base_ref,
+                          head=str(last.get("head") or ""),
+                          tree="", digest=str(last.get("runs") or ""),
+                          verdict="", complete=False, at=at,
+                          error=str(why["code"] or ""))
             continue
         entry["head"] = head
         read_runs, why = receipts_module._runs(host, str(target.repo), head)
@@ -507,7 +539,7 @@ def stage(governor, report=None, at=None):
             body["named"].append(why)
             record_landed(ledger, conn, target.repo, target.base_ref, head=head,
                           tree="", digest=digest, verdict="", complete=False,
-                          at=at)
+                          at=at, error=str(why.get("code") or ""))
             continue
         chosen, why = receipts_module._verdict(read_runs, head, required)
         status = "passed" if chosen is not None else "failed"
@@ -517,7 +549,7 @@ def stage(governor, report=None, at=None):
             body["named"].append(why)
             record_landed(ledger, conn, target.repo, target.base_ref, head=head,
                           tree="", digest=digest, verdict="", complete=False,
-                          at=at)
+                          at=at, error=str(why.get("code") or ""))
             continue
         answer = receipts_module.tree_of(host, head,
                                          checkout=receipts_module.checkout_of(
@@ -529,7 +561,7 @@ def stage(governor, report=None, at=None):
             body["named"].append(why)
             record_landed(ledger, conn, target.repo, target.base_ref, head=head,
                           tree="", digest=digest, verdict="", complete=False,
-                          at=at)
+                          at=at, error=str(why.get("code") or ""))
             continue
         tree = answer.tree
         entry["tree"] = tree
