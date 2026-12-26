@@ -265,16 +265,67 @@ def approve_one(host, read, verdict, *, writer=None, outcome_path=None,
                                         delivery))
 
 
-def revoke(host, number, head, *, reason):
-    """Withdraw the governor's approval at a head; a failed revoke is its own state."""
-    key = key_for(number, head)
-    delivery, why = _revoke(host, number, key)
-    if delivery is None:
+def revoke_key_for(number, head):
+    """One intent key per PR and head for the **withdrawal** (LED-4).
+
+    Not the approval's key: a revoke recorded under it would settle as the
+    approval it removes. The host posts its withdrawal under this key, so the
+    key's own look-up is what settles a lost reply.
+    """
+    head = str(head or "")
+    if not head:
+        raise refusal.BarRefused("revoke_key_for", ifc.ARGUMENT_MISSING,
+                                 "a revoke needs the head it withdraws at")
+    return "%s-revoke:%s:%s" % (KEY_PREFIX, int(number), head[:40])
+
+
+#: The text a withdrawal posts; the hosts' own `revoke_approval` posts a check,
+#: and the writer's look-up settles the intent by the object under its key.
+REVOKE_BODY = "the bar withdrew its verdict %s"
+
+
+def revoke(host, number, head, *, reason, writer=None, settle=None):
+    """Withdraw the governor's approval at a head, through the one writer.
+
+    LED-4: the revoke is a remote write like the others. It carries its own
+    intent key (`revoke_key_for`), the row is written **before** the call, and a
+    reply lost to a kill is settled by the look-up of that key on the next tick
+    (`RemoteWriter.settle`), never guessed. Without a writer (a scene with no
+    store) the call is the host's own and no row is claimed.
+    """
+    key = revoke_key_for(number, head)
+    if writer is None:
+        delivery, why = _revoke(host, number, key)
+        if delivery is None:
+            return Attempt("revoke_failed", key, head,
+                           (reason, refusal.make("revoke_failed", number,
+                                                 "the revoke did not answer (%s): "
+                                                 "it is retried and paged" % why)))
+        return Attempt("revoked", key, head, (reason,), {}, False, delivery)
+
+    def call(gated, intent_key):
+        return gated.revoke_approval(int(number), intent_key)
+
+    try:
+        outcome = writer.send(host, call, kind="status_write",
+                              target=str(number), body=REVOKE_BODY % key, key=key,
+                              ttl_seconds=settle or 60)
+    except Exception as exc:                       # noqa: BLE001 - one refusal
+        code = getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN
         return Attempt("revoke_failed", key, head,
                        (reason, refusal.make("revoke_failed", number,
-                                             "the revoke did not answer (%s): "
-                                             "it is retried and paged" % why)))
-    return Attempt("revoked", key, head, (reason,), {}, False, delivery)
+                                             "the writer refused before the host "
+                                             "was entered (%s: %s)"
+                                             % (code, str(exc)[:300]))))
+    settled = str(getattr(getattr(outcome, "result", None), "outcome", "") or "")
+    if settled not in ("CONFIRMED", "LANDED"):
+        return Attempt("revoke_failed", key, head,
+                       (reason, refusal.make("revoke_failed", number,
+                                             "the revoke is %s: %s"
+                                             % (settled or "unrecorded",
+                                                getattr(outcome, "why", "")
+                                                or "no reason stated"))))
+    return Attempt("revoked", key, head, (reason,), {}, True, outcome)
 
 
 FINDINGS_CHECK = "governor-bar-findings"

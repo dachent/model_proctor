@@ -655,7 +655,8 @@ def approval_trouble():
 
     host.revoke_approval = broken
     one = approval.revoke(host, host.number, host.head_sha,
-                          reason=refusal.make("base_moved", host.number, "x"))
+                          reason=refusal.make("base_moved", host.number, "x"),
+                          writer=Writer(), settle=30)
     out.append({"name": "a failed revoke has its own state",
                 "ok": one.state == "revoke_failed" and "revoke_failed" in one.codes,
                 "codes": one.codes})

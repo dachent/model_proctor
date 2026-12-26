@@ -976,7 +976,8 @@ class Hook:
         import refusal
         try:
             answer = approval.revoke(self._gated(), int(number), str(head),
-                                     reason=refusal.make(code, str(number), ""))
+                                     reason=refusal.make(code, str(number), ""),
+                                     writer=self.writer, settle=self.settle)
         except Exception as exc:                   # noqa: BLE001 - kept
             answer = approval.Attempt(
                 "revoke_failed", "", str(head),

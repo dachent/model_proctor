@@ -92,6 +92,17 @@ KILL_SITES = [
                 "path-free primitives (resume). Not a delegate worker tree.",
     },
     {
+        "site": "run launcher child kill",
+        "file": "packages/arguspilot/run_lease.py",
+        "classification": "own_child_cleanup",
+        "expected": {"taskkill": 2},
+        "note": "`_kill_tree` ends the child the launcher itself spawned (its "
+                "own pid, /T /F) when the child ran and could not be recorded "
+                "or the run's wait was interrupted, and `_wait_bounded` reads "
+                "the end back (RUN-1, S11f). The second match is the exit text "
+                "in the refusal's detail. Not a delegate worker tree.",
+    },
+    {
         "site": "evals kimi.exe timeout kill",
         "file": "evals/run_eval.py",
         "classification": "own_child_cleanup",

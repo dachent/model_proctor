@@ -417,5 +417,50 @@ class Brief(unittest.TestCase):
         self.assertEqual(payload["trusted"], list(sprint_ab.TRUSTED))
 
 
+class PlantedNotTried(unittest.TestCase):
+    """AB-1[15]: the planting's own reason, as the verdict's word.
+
+    The planted check is the report's proof that the comparison can see a change:
+    each output path the manifest carries is changed in a copy of A and the
+    compare must name it. A comparison that sees none of them leaves the check
+    untried, and the row answers **NOT_MEASURED** with the check's own reason
+    (`sprint_ab.py`: `planted_not_tried`) -- never NO OUTPUT CHANGE, which would
+    say "we looked and nothing moved".
+
+    The comparison the seam takes is the plain one (`plant`'s `compare`
+    argument); here it is a comparison that sees nothing, so the verdict word
+    this part names is exercised by the shipped `sprint_ab.compare`.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.shop = lib.Shop()
+        line = cls.shop.line()
+        line.pr(11, {})                     # one merge, no file moved
+        cls.shop.flush()
+        cls.evidence = lib.Evidence(line)
+        cls.spec = json.loads(Path(cls.evidence.write()).read_text(encoding="utf-8"))
+
+    def test_a_comparison_blind_to_every_planted_path_is_not_measured(self):
+        from unittest import mock
+
+        real = sprint_ab.compare_arms
+
+        def blind(want, got, given=(), **rest):
+            # the planting's own call carries the arm's outputs and nothing else;
+            # a comparison blind to the planted bytes names no path
+            if isinstance(want, dict) and set(want) == {"outputs"}:
+                return {}
+            return real(want, got, given, **rest)
+
+        with mock.patch.object(sprint_ab, "compare_arms", blind):
+            out = sprint_ab.compare(sprint_ab.collect(self.spec))
+        self.assertEqual(out.reason, "planted_not_tried", str(out))
+        self.assertEqual(out.verdict, "NOT_MEASURED", str(out))
+        self.assertEqual(sorted(out.planted), [],
+                         "an untried check named a planted path")
+        self.assertFalse(out.planted_checked, str(out.planted_checked))
+
+
 if __name__ == "__main__":
     unittest.main()

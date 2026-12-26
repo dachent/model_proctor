@@ -1678,15 +1678,19 @@ class TestStallGuardLifecycle(DelegateTestBase):
                                      maximum_timeout=300),
         }, extra={"default_kill_grace_seconds": 1,
                   "stall_guard": dict(self._SG)})
-        t0 = time.monotonic()
         out, err, rc = self._run("test-agent", task="ignored", config=cfg,
                                  timeout_wrap=90)
-        wall = time.monotonic() - t0
         result = self._assert_result(out, err, rc, "timeout", 124)
         self.assertEqual(result["error"], "wall_clock_backstop")
         self.assertEqual(result["kill_evidence"]["predicate"]["abstain"],
                          "unobservable_payload")
-        self.assertLess(wall, 45)
+        # The backstop's own time, not the machine's: `duration_seconds` starts
+        # inside the delegate, after its interpreter and imports, so a loaded
+        # runner cannot turn a prompt backstop into a failure. A hung ladder or
+        # a waiting child would still blow the bound (the child's timeout is 3 s
+        # and the grace 1 s).
+        self.assertIsNotNone(result["duration_seconds"])
+        self.assertLess(result["duration_seconds"], 20)
 
     def test_stall_guard_disabled_preserves_legacy_timeout(self):
         sleeper = self._script("sg_off", _PID_SLEEPER)

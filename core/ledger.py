@@ -819,6 +819,11 @@ class Ledger:
         at = _clock(at)
         _check_text("create_ticket", "key", key, required=True)
         _check_text("create_ticket", "title", title, required=True)
+        # the one ticket-key rule (core/ticket_key.py): the closure reads a
+        # ticket by the same shape, so a key the store writes is one it can judge
+        import ticket_key
+        ticket_key.check(key, "create_ticket",
+                         lambda call, code, detail: _refuse(call, code, detail))
         with _Unit(conn):
             if self._row(conn, "tickets", "key", key) is not None:
                 _refuse("create_ticket", ifc.DUPLICATE_EVENT,

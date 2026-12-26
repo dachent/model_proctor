@@ -355,8 +355,13 @@ class FakeCodeHost:
         if not intent_key:
             raise ifc.InterfaceRefused("CodeHost", "revoke_approval",
                                        ifc.INTENT_KEY_REQUIRED)
-        self.pr_state(number)
+        view = self.pr_state(number)
         self.approvals.pop(number, None)
+        # the real hosts post their withdrawal as a check under the intent key
+        # (hosts.py `revoke_approval`), so the key answers a look-up here too
+        self.checks.append((view.head_sha, "bar-withdrawn", "failure"))
+        self.keys[intent_key] = ifc.Found(intent_key, f"check-revoke-{number}",
+                                          "check")
         return ifc.Delivery("read_back", key=intent_key,
                             remote_id=f"revoke-{number}")
 
