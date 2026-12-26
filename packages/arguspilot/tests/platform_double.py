@@ -17,7 +17,10 @@ The file is reusable: `platform()` gives the state, `github(state)` and
 adapter wraps the same state.
 """
 import json
+import base64
+import os
 import re
+import time
 from urllib.parse import unquote, urlparse
 
 BASE_BRANCH = "integration/s1"
@@ -27,6 +30,11 @@ HEAD_SHA = "b" * 40
 RUN_ONE = "run-1"
 RUN_TWO = "run-2"
 APP = "svc-bvh-gov"
+#: GitHub's numeric app id, as a check run and a bound required check state it.
+APP_ID = 4711
+#: Another app that can post a check of the same name, and its own id.
+OTHER_APP = "other-ci"
+OTHER_APP_ID = 4712
 PATTERN = "release/*"
 #: When the double's clock says a PR was created and merged (after a ticket
 #: opened on the fixtures' NOW), so a merge is never older than its ticket.
@@ -102,6 +110,14 @@ class Platform:
         self.next_comment = 90
         self.next_ruleset = 100
         self.rulesets = {}
+        #: The app a required check is bound to on this repository, as a ruleset
+        #: states it (`app_id`). None: the rule names the context alone, and any
+        #: app's green check of that name satisfies it. The harness repository
+        #: binds it, so a test that seeds that rule sets this.
+        self.required_app = None
+        #: The app the caller posts as: a token belongs to one app on GitHub.
+        self.posting_app = APP
+        self.app_ids = {APP: APP_ID, OTHER_APP: OTHER_APP_ID}
         #: Whether the caller may see a ruleset's bypass list (GitHub states it
         #: only to a caller allowed to see it; a test can hide it).
         self.bypass_visible = True
@@ -142,7 +158,13 @@ class Platform:
             if "required_checks" in here:
                 contexts.append({"context": "suites"})
             if "governor_approval" in here:
-                contexts.append({"context": GOVERNOR_CHECK})
+                context = {"context": GOVERNOR_CHECK}
+                if self.required_app is not None:
+                    # the harness repository binds this context to the App that
+                    # writes it: another app's green check of the same name is
+                    # not the required check
+                    context["app_id"] = self.required_app
+                contexts.append(context)
             rules.append({"type": "required_status_checks", "source": "repo",
                           "parameters": {"required_status_checks": contexts}})
         if "no_deletion" in here:
@@ -203,9 +225,50 @@ class Platform:
                 "settle_seconds": 0}
 
     # -- the state's own moves ---------------------------------------------
+    def required_checks_unsatisfied(self, number):
+        """The required contexts the head does not satisfy, as GitHub merges.
+
+        Only a context **bound to an app** (`app_id` on the rule) is judged here:
+        then a completed green check run **of that app** is the only thing that
+        satisfies it, which is the harness repository's rule and the one this
+        double answers for. An unbound context is left to the state's own answer
+        (`mergeable`): the frozen contract suite merges a pull request of a
+        repository whose rules name contexts with no app, and re-deriving that
+        answer would make this double refuse a merge the fixture itself states.
+        """
+        pr = self.prs[int(number)]
+        contexts = []
+        for rule in self.rules_for(pr["base_ref"]):
+            if rule.get("type") != "required_status_checks":
+                continue
+            contexts.extend((rule.get("parameters") or {}).get(
+                "required_status_checks") or ())
+        head = pr["head"]
+        runs = [one for one in self.checks.get(head, [])
+                if one.get("status") == "completed"
+                and str(one.get("conclusion")) in ("success", "neutral",
+                                                   "skipped")]
+        missing = []
+        for context in contexts:
+            name = str(context.get("context") or "")
+            bound = context.get("app_id")
+            if bound is None:
+                continue
+            if not any(one.get("name") == name
+                       and (one.get("app") or {}).get("id") == bound
+                       for one in runs):
+                missing.append(name)
+        return missing
+
+    def mergeable_of(self, number):
+        """What GitHub's `mergeable` says: the flag and the branch's rule."""
+        pr = self.prs[int(number)]
+        return bool(pr["mergeable"]
+                    and not self.required_checks_unsatisfied(number))
+
     def merges_cleanly(self, number):
         pr = self.prs[int(number)]
-        return (pr["state"] == "open" and pr["mergeable"]
+        return (pr["state"] == "open" and self.mergeable_of(number)
                 and pr["head"] in self.commits and pr["base"] in self.commits)
 
     def merge_now(self, number, merged_at=MERGED_AT):
@@ -359,7 +422,7 @@ class GitHub:
                 "title": one["title"], "body": one["body"],
                 "merged": merged,
                 "merged_at": "2026-12-24T12:00:00Z" if merged else None,
-                "mergeable": one["mergeable"],
+                "mergeable": s.mergeable_of(int(tail.split("/")[-1])),
                 "head": {"ref": one["head_ref"], "sha": one["head"]},
                 "base": {"ref": one["base_ref"], "sha": one["base"]},
                 "user": one["author"],
@@ -376,6 +439,10 @@ class GitHub:
                 return Answer(409, {"message": "Head branch was modified"})
             if one["state"] != "open":
                 return Answer(405, {"message": "Pull Request is not mergeable"})
+            unsatisfied = s.required_checks_unsatisfied(number)
+            if unsatisfied:
+                return Answer(405, {"message": "Required status check %r is "
+                                               "expected" % unsatisfied[0]})
             sha = s.merge_now(number)
             return Answer(200, {"merged": True, "sha": sha})
         if method == "GET" and re.fullmatch(r"/pulls/\d+/reviews", tail):
@@ -388,7 +455,8 @@ class GitHub:
                    "head_sha": sha, "status": "completed",
                    "conclusion": body.get("conclusion"),
                    "output": body.get("output") or {},
-                   "app": {"slug": APP},
+                   "app": {"slug": s.posting_app,
+                           "id": s.app_ids.get(s.posting_app, 0)},
                    "started_at": "2026-12-24T10:00:0%dZ" % (s.next_check % 10)}
             s.checks.setdefault(sha, []).append(run)
             return Answer(201, run)
@@ -835,3 +903,133 @@ def bitbucket_treeful(state, *, principal="", owner=""):
 
     return Treeful(bitbucket(state), state.repo, principal=principal,
                    owner=owner)
+
+
+# ---------------------------------------------------------------------------
+# the state in a file: a governor process of its own reads and writes it
+#
+# S3-O10's first missing fact: the fake family built its code host in the
+# process, so a killed governor left no object behind. The state is written
+# *before* the answer is returned and held for the delay a test arms, so a
+# governor killed inside a write leaves the object the platform holds while its
+# reply was never read -- the case the settle exists for.
+# ---------------------------------------------------------------------------
+_DELAY_SUFFIX = ".delay.json"
+
+
+def delay_path(path):
+    """The file a test arms with `{"seconds": n}`: the host holds each answer."""
+    return str(path) + _DELAY_SUFFIX
+
+
+def _delay_seconds(path):
+    try:
+        with open(delay_path(path), encoding="utf-8") as handle:
+            body = json.load(handle) or {}
+        return float(body.get("seconds") or 0.0)
+    except (OSError, ValueError, TypeError):
+        return 0.0
+
+
+def to_dict(state):
+    """The state as JSON: blobs base64, sets as sorted lists, PR keys as text."""
+    return {
+        "repo": state.repo,
+        "branches": dict(state.branches),
+        "commits": dict(state.commits),
+        "trees": dict(state.trees),
+        "blobs": {key: base64.b64encode(value).decode("ascii")
+                  for key, value in state.blobs.items()},
+        "prs": {str(key): value for key, value in state.prs.items()},
+        "reviews": {str(key): value for key, value in state.reviews.items()},
+        "comments": {str(key): value for key, value in state.comments.items()},
+        "checks": dict(state.checks),
+        "statuses": dict(state.statuses),
+        "present": {ref: sorted(names) for ref, names in state.present.items()},
+        "runs": dict(state.runs),
+        "next_pr": state.next_pr, "next_check": state.next_check,
+        "next_comment": state.next_comment, "next_ruleset": state.next_ruleset,
+        "rulesets": dict(state.rulesets), "required_app": state.required_app,
+        "posting_app": state.posting_app, "app_ids": dict(state.app_ids),
+        "bypass_visible": state.bypass_visible, "owner": state.owner,
+        "default_reviewers": list(state.default_reviewers),
+        "calls": [list(one) for one in state.calls],
+    }
+
+
+def from_dict(data):
+    """A state from `to_dict`'s text; absent keys keep the fixture's defaults."""
+    state = Platform(present={})
+    state.repo = str(data.get("repo") or state.repo)
+    state.branches = dict(data.get("branches") or {})
+    state.commits = dict(data.get("commits") or {})
+    state.trees = dict(data.get("trees") or {})
+    state.blobs = {key: base64.b64decode(value)
+                   for key, value in (data.get("blobs") or {}).items()}
+    state.prs = {int(key): value for key, value in (data.get("prs") or {}).items()}
+    state.reviews = {int(key): value
+                     for key, value in (data.get("reviews") or {}).items()}
+    state.comments = {int(key): value
+                      for key, value in (data.get("comments") or {}).items()}
+    state.checks = dict(data.get("checks") or {})
+    state.statuses = dict(data.get("statuses") or {})
+    state.present = {ref: set(names)
+                     for ref, names in (data.get("present") or {}).items()}
+    state.runs = dict(data.get("runs") or {})
+    state.next_pr = int(data.get("next_pr") or 1)
+    state.next_check = int(data.get("next_check") or 900)
+    state.next_comment = int(data.get("next_comment") or 90)
+    state.next_ruleset = int(data.get("next_ruleset") or 100)
+    state.rulesets = {int(key): value
+                      for key, value in (data.get("rulesets") or {}).items()}
+    state.required_app = data.get("required_app")
+    state.posting_app = str(data.get("posting_app") or APP)
+    state.app_ids = {str(key): value
+                     for key, value in (data.get("app_ids") or {}).items()}
+    state.bypass_visible = bool(data.get("bypass_visible", True))
+    state.owner = str(data.get("owner") or "owner")
+    state.default_reviewers = list(data.get("default_reviewers") or [])
+    state.calls = [tuple(one) for one in (data.get("calls") or [])]
+    return state
+
+
+def save(state, path):
+    """Write the state atomically: a process killed mid-write leaves a whole file."""
+    text = json.dumps(to_dict(state), indent=1, sort_keys=True) + "\n"
+    temporary = str(path) + ".tmp"
+    with open(temporary, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+    os.replace(temporary, path)
+
+
+def load(path):
+    with open(path, encoding="utf-8") as handle:
+        return from_dict(json.load(handle))
+
+
+class FileGitHub(GitHub):
+    """GitHub's dialect over one file: the write is saved, then the answer held.
+
+    The save lands before the answer, so a governor killed while it waits leaves
+    the object the platform holds and its intent `OUTCOME_UNKNOWN` -- the state
+    the restart's lookup settles. The delay is read from `delay_path` on every
+    write, so a test arms it from outside the process.
+    """
+
+    def __init__(self, path):
+        self.path = str(path)
+        super().__init__(load(self.path))
+
+    def __call__(self, method, url, headers, payload):
+        answer = super().__call__(method, url, headers, payload)
+        if method != "GET":
+            save(self.state, self.path)
+            seconds = _delay_seconds(self.path)
+            if seconds:
+                time.sleep(seconds)
+        return answer
+
+
+def github_in_file(path):
+    """The GitHub dialect whose state is the file at `path` (read, saved, held)."""
+    return FileGitHub(path)

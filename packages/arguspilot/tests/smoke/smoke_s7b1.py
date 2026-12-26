@@ -683,12 +683,14 @@ NOT_REACHED_HERE = {
                "scripted lane never lands, so no tick here reaches it",
     "field_write": "the closure record is written for a landed run; the scripted "
                    "lane never lands",
-    "approval": "the bar approves a green PR; this world's code host is the "
-                "in-process double with no file behind it, so no process can be "
-                "killed inside that write",
-    "status_write": "a tick's status write is the bar's findings check on the "
-                    "same in-process code host; the tracker's transition is a "
-                    "caller's act (transition_wrapper), not a tick",
+    "approval": "the kill is shown on the file-backed double "
+                "(`test_e2eb_writer_kills`): one `governor-bar` check, one row, "
+                "and the row can never end CONFIRMED -- `_approval_found` states "
+                "no content hash and the writer confirms only on one; the repair "
+                "is the lead's to rule",
+    "status_write": "a tick's status write is the bar's findings check, on the "
+                    "same stage as `approval`; the file-backed world writes no "
+                    "findings check (the bar's decide answers no finding here)",
 }
 #: Kinds of the writer's table no tick writes: each one's owner is named.
 NO_TICK_KIND = {
