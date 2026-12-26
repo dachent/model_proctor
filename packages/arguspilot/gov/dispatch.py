@@ -57,9 +57,8 @@ INTERFACE = "Dispatch"
 ENTITY_PREFLIGHT = "preflight"
 ENTITY_ASK = "done_ask"
 ENTITY_RED = "red_main"
-#: The one text a start or a wake sends: why the session exists. A real
-#: brief arrives with the plan gate's digest; this is the constant until then.
-START_TEXT = "The governor resumes this lane."
+#: A start's text is its own order (`gov/lane_order.py`), built from facts; no
+#: constant is sent to a lane. A wake says what happened and names that order.
 DONE_ASK = "done_ask:%s:%d"
 PASSED = ("success", "passed", "green")
 PENDING = ("queued", "pending", "in_progress", "waiting", "requested")
@@ -1313,28 +1312,69 @@ def first_prompt_id(sid):
 
 
 def _first_prompt(governor, lane, sid, at=None):
-    """The start's own prompt: a new session is told why it exists, once."""
+    """The start's own prompt: the lane's order, once, with its digest kept.
+
+    The text is `gov/lane_order.py`'s: the ticket, the published plan and the
+    file holding its full text, the folder and branch, the assignment and the
+    command that verifies it, the tests, the spool, the rules. A fact the order
+    needs and the governor cannot read refuses the prompt, naming it — and an
+    order already written is sent again byte for byte, so a crash between the
+    start and this prompt sends the same text under the same id.
+    """
     if sid is None or governor.host is None:
         return None
+    import lane_order
     prompt_id = first_prompt_id(sid)
+    target = _target_for_lane(governor, lane)
+    if target is None:
+        return {"state": "refused", "code": "order_no_target",
+                "detail": "no target names the lane %r" % (lane,)}
+    try:
+        order = lane_order.stored(governor.config, target.tracker_ticket) \
+            or lane_order.text(governor, target)
+    except lane_order.LaneOrderRefused as exc:
+        return {"state": "refused", "code": exc.code, "detail": exc.detail}
     ok, sent = _guarded("prompt %s" % sid, governor.host.prompt, sid,
-                        START_TEXT, prompt_id)
+                        order["text"], prompt_id)
     if not ok:
         return {"state": "refused", "code": sent.code, "detail": sent.detail}
     state = getattr(sent, "state", "unknown")
     if state in ("done", "unknown"):
         # an unknown reply is recorded too: the id makes the retry the same
         # prompt, and "never prompted" must not read true after it went
-        _note_prompt(governor, lane, sid, prompt_id, "start", at)
+        _note_prompt(governor, lane, sid, prompt_id, "start", at,
+                     order_digest=order["digest"], order_file=order["file"])
     return {"state": state, "prompt_id": prompt_id,
+            "order_digest": order["digest"], "order_file": order["file"],
             "detail": getattr(sent, "detail", "")}
 
 
-def _note_prompt(governor, lane, sid, prompt_id, kind, at=None):
-    """One prompt, recorded: the fact a lane's first prompt is asked of (X1)."""
+def _target_for_lane(governor, lane):
+    """The target document that names this lane, as the tick reads them."""
+    for document in getattr(governor, "targets", ()) or ():
+        try:
+            one = targets_module.read(document)
+        except targets_module.TargetRefused:
+            continue
+        if str(one.lane) == str(lane):
+            return one
+    return None
+
+
+def _note_prompt(governor, lane, sid, prompt_id, kind, at=None, *,
+                 order_digest=None, order_file=None):
+    """One prompt, recorded: the fact a lane's first prompt is asked of (X1).
+
+    A start's note carries the order's own digest and file, so the text a lane
+    was sent is named by what it hashed to, not by when it was sent.
+    """
     conn = governor.store().connection()
     body = {"sid": sid, "prompt_id": prompt_id, "kind": kind,
             "at": clock.now(at)}
+    if order_digest:
+        body["order_digest"] = order_digest
+    if order_file:
+        body["order_file"] = str(order_file)
     revision = governor.store().current_revision(conn, "prompt", lane)
     try:
         governor.store().append(conn, ifc.Event(
@@ -1455,8 +1495,26 @@ def _wake(governor, target, view, reason, stamp, model=None):
     record = {"target": target.key, "state": "woken", "lane": target.lane,
               "session_id": view.session_id, "reason_id": reason["reason_id"],
               "reason": reason.get("kind"), "prompt_id": prompt_id}
+    # a lane that never had its first prompt is sent the **same order** the
+    # start would have sent, under the same id; any other wake says what
+    # happened and names the order file in one line
+    first = str(reason.get("reason_id") or "").startswith("first:")
+    try:
+        import lane_order
+        if first:
+            order = lane_order.stored(governor.config,
+                                      target.tracker_ticket) \
+                or lane_order.text(governor, target)
+            text = order["text"]
+            record["order_digest"] = order["digest"]
+            record["order_file"] = order["file"]
+        else:
+            text = lane_order.wake_text(governor, target, reason)
+    except lane_order.LaneOrderRefused as exc:
+        record.update(state="refused", code=exc.code, detail=exc.detail)
+        return record
     ok, sent = _guarded("wake %s" % target.lane, governor.host.wake,
-                        view.session_id, reason.get("text") or START_TEXT,
+                        view.session_id, text,
                         prompt_id, lane=target.lane, slot_key=slot_key,
                         lease_id=lease_id, model=model)
     if not ok:
@@ -1476,7 +1534,8 @@ def _wake(governor, target, view, reason, stamp, model=None):
         _note_wake(governor, target.lane, reason, prompt_id, view.session_id,
                    stamp)
         _note_prompt(governor, target.lane, view.session_id, prompt_id,
-                     "wake", stamp)
+                     "wake", stamp, order_digest=record.get("order_digest"),
+                     order_file=record.get("order_file"))
         reasons.consume(governor.store(), conn, target.lane,
                         reason["reason_id"], prompt_id, at=stamp)
         record["delivery"] = getattr(sent, "detail", "")
