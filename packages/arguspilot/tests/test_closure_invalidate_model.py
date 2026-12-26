@@ -265,7 +265,8 @@ class ModelWorld:
         body = self.tracker.read_ticket(self.ticket).body
         verdict = (closure_verdict.assess(self.conn, record.verdict_id)
                    if record.verdict_id else None)
-        ok, why = closure_record.is_current(record, body, verdict, rule)
+        ok, why = closure_record.is_current(record, body, verdict, rule,
+                                            conn=self.conn)
         return ok, why, verdict
 
     def verdict_moved(self, record):

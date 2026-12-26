@@ -33,6 +33,7 @@ import closure_record  # noqa: E402
 import closure_store  # noqa: E402
 import durable_tracker  # noqa: E402
 import hosts  # noqa: E402
+import interfaces as ifc  # noqa: E402
 import item_receipts as module  # noqa: E402
 import ledger as ledger_module  # noqa: E402
 import platform_double  # noqa: E402
@@ -40,6 +41,9 @@ import receipt_store  # noqa: E402
 import tick as tick_module  # noqa: E402
 
 NOW = "2026-12-26T00:00:00Z"
+#: One A/B verdict a closure record can bind (the real writer records it).
+VERDICT = {"id": "V-1", "verdict": "PASS", "paths": ["pkg/a.py"],
+           "a_tree": "a" * 40, "b_tree": "b" * 40}
 TICKET = "DEMO-11"
 TICKET2 = "DEMO-12"
 LANE = "7"
@@ -561,6 +565,24 @@ class Read7(Base):
         self.assertFalse(ok)
         self.assertIn("land the branch again", why)
 
+    def test_a_comment_on_an_old_merged_pr_does_not_make_it_young(self):
+        """Lead 3: Bitbucket's `updated_on` is the last comment's; the merge
+        time is the merge commit's own date, compared as a time."""
+        checkout, head = self.git_commit()
+        one, _ = platform(merged=(), opened=(), head=head)
+        one.branches["step/" + LANE] = head
+        old = one.add_pr("step/" + LANE, BASE, "an older ticket's change", "")
+        one.merge_now(old, merged_at="2026-12-01T00:00:00Z")
+        # a comment written today moves Bitbucket's updated_on, not the merge
+        one.prs[old]["touched_on"] = NOW
+        self.ticket(number=None)
+        governor = self.governor(one, dialect="bitbucket", checkout=checkout)
+        report = governor.run_tick()
+        self.assertIn("not_landed",
+                      [one["code"] for one in report.item_receipts["named"]],
+                      report.item_receipts)
+        self.assertEqual(self.items(), [])
+
     def git_commit(self):
         """A real commit in a real checkout: Bitbucket states no tree, git proves it."""
         checkout = Path(tempfile.mkdtemp(prefix="t7a-checkout-"))
@@ -683,6 +705,96 @@ class Read7(Base):
             "SELECT pr_number FROM tickets WHERE key=?", (TICKET,)).fetchone()
         self.assertIsNone(recorded["pr_number"])
         self.assertEqual(self.items(), [])
+
+
+class DoneLine(Base):
+    """The real way: a record issued, the ask, a moved Proof, no Done."""
+
+    RULE = "the owner's rule, verbatim"
+
+    def witnessed(self):
+        """A governor with item receipts, a record over them, and the ask."""
+        one, numbers = platform()
+        self.ticket(text=body(["1: " + NODE_ONE, "2: " + AT_A,
+                               "RULE: " + NODE_ONE],
+                              items=(ITEM_ONE, ITEM_TWO, self.RULE)),
+                    number=numbers["step/" + LANE])
+        governor = self.governor(one)
+        # the owner's rule is recorded before the tick: the producer finds a
+        # rule by its words in the ticket, so the RULE line has an item to bind
+        register = governor.register()
+        register.record_ruling(ifc.Ruling(
+            ruling_id="RU-1", kind="owner_rule", text=self.RULE, text_hash="",
+            author_kind="owner", source_id="github:comment:1"))
+        register.record_definitional(ifc.DefinitionalRuling(
+            ruling_id="RU-1", question="what the rule means",
+            owner_verbatim=self.RULE, candidates=("as written", "as summarised"),
+            measurement_script="scripts/measure_example.py",
+            measurement_script_sha256="0" * 64,
+            measurement_script_commit="a" * 40))
+        governor.run_tick()
+        self.assertEqual(len(self.items()), 3, self.items())
+        closure_record._scene_verdict(self.ledger, VERDICT)
+        records = closure_record.ClosureRecord(
+            self.ledger, governor.adapters.tracker, register)
+        issued = records.issue(TICKET, HEAD, TREE, "RU-1",
+                               verdict_id=VERDICT["id"],
+                               residual=closure_record.scene_residual(()),
+                               at=NOW)
+        return governor, records, issued
+
+    def test_a_swapped_proof_withdraws_the_ask_and_never_closes(self):
+        import done_ask
+        import gov.owner_channel as owner_channel
+        governor, records, issued = self.witnessed()
+        page = owner_channel.done_page(governor, TICKET, issued.record)
+        self.assertIn("May %s be marked done?" % TICKET, page)
+        self.assertIn(done_ask.done_line(TICKET, issued.record.record_hash), page)
+        # the store is not optional: without it nobody re-read the Proof
+        with self.assertRaises(TypeError):
+            closure_record.is_current(
+                issued.record,
+                governor.tracker.read_ticket(TICKET).body or "", None)
+        with self.assertRaises(ValueError):
+            closure_record.is_current(
+                issued.record,
+                governor.tracker.read_ticket(TICKET).body or "", None,
+                conn=None)
+        # the Proof for item 2 is edited to another valid node
+        moved_body = body(["1: " + NODE_ONE, "2: " + NODE_ONE,
+                           "RULE: " + NODE_ONE],
+                          items=(ITEM_ONE, ITEM_TWO, self.RULE))
+        self.bodies[TICKET] = moved_body
+        self.flush()
+        # the ask is withdrawn: no page at all, and the reason is nameable
+        self.assertEqual(owner_channel.done_page(governor, TICKET,
+                                                issued.record), "")
+        ok, why = closure_record.is_current(issued.record, moved_body, None,
+                                            conn=self.conn)
+        self.assertFalse(ok)
+        self.assertIn("land the branch again", why)
+        # and the record cannot be issued again on the moved Proof
+        with self.assertRaises(closure_record.RecordRefused) as caught:
+            records.issue(TICKET, HEAD, TREE, "RU-1",
+                          verdict_id=VERDICT["id"],
+                          residual=closure_record.scene_residual(()), at=NOW)
+        self.assertEqual(caught.exception.code, "proof_changed")
+
+    def test_a_receipt_the_store_no_longer_holds_is_not_current(self):
+        """The store is append-only, so a row it does not hold is the record
+        that names one — the same question, asked of the same store."""
+        governor, records, issued = self.witnessed()
+        record = closure_store.Record(**issued.record.as_dict())
+        items = [dict(one) for one in record.items]
+        items[0]["receipt_id"] = "R-IT-DEMO-11-gone"
+        record.items = tuple(items)
+        ok, why = closure_record.is_current(
+            record, body(["1: " + NODE_ONE, "2: " + AT_A,
+                          "RULE: " + NODE_ONE],
+                         items=(ITEM_ONE, ITEM_TWO, self.RULE)),
+            None, conn=self.conn)
+        self.assertFalse(ok)
+        self.assertIn("no longer holds", why)
 
 
 if __name__ == "__main__":

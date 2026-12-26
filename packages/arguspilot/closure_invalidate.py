@@ -253,7 +253,8 @@ def _facts(conn, ticket, adapter, ruling_id, records, store):
 def _moved(conn, record, body, verdict, rule, landed):
     """The facts that no longer match the record: a list of what moved."""
     moved = []
-    current, why = closure_record.is_current(record, body, verdict, rule)
+    current, why = closure_record.is_current(record, body, verdict, rule,
+                                              conn=conn)
     if not current:
         moved.append(why)
     if record.verdict_id and verdict is not None and verdict.sprint:

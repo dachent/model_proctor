@@ -334,10 +334,11 @@ class OwnerChannel(GovCase):
 
     def test_14_done_page_prints_text_items_and_the_one_line(self):
         import closure_record
+        import closure_verdict
         import item_receipts
         governor = self._governor()
         saved = (closure_record.is_current, closure_record.acceptance_text,
-                 item_receipts.items_for)
+                 item_receipts.items_for, closure_verdict.assess)
         try:
             closure_record.is_current = lambda *a, **k: (True, "")
             closure_record.acceptance_text = lambda body, rule=None, **k: "The words."
@@ -346,11 +347,15 @@ class OwnerChannel(GovCase):
                     {"item": "A1", "number": 1, "text": "the suite passes",
                      "proof": ["tests/test_alpha.py::test_one"],
                      "receipt": "R-1", "problem": None, "detail": None}]}, None)
+            # the page reads the record's verdict first; this test is the layout's
+            closure_verdict.assess = lambda conn, verdict_id: type(
+                "Usable", (), {"usable": True, "verdict_id": verdict_id,
+                               "codes": (), "sprint": "s2"})()
             import owner_channel
             page = owner_channel.done_page(governor, TICKET, self.Rec())
         finally:
             (closure_record.is_current, closure_record.acceptance_text,
-             item_receipts.items_for) = saved
+             item_receipts.items_for, closure_verdict.assess) = saved
         self.assertIn("The words.", page)
         self.assertIn("tests/test_alpha.py::test_one", page)
         self.assertIn("receipt: R-1", page)
@@ -359,11 +364,16 @@ class OwnerChannel(GovCase):
 
     def test_16_no_page_when_the_text_moved_or_an_item_is_unproved(self):
         import closure_record
+        import closure_verdict
         import item_receipts
         governor = self._governor()
-        saved = (closure_record.is_current, item_receipts.items_for)
+        saved = (closure_record.is_current, item_receipts.items_for,
+                 closure_verdict.assess)
         try:
             import owner_channel
+            closure_verdict.assess = lambda conn, verdict_id: type(
+                "Usable", (), {"usable": True, "verdict_id": verdict_id,
+                               "codes": (), "sprint": "s2"})()
             closure_record.is_current = lambda *a, **k: (False, "text")
             self.assertEqual(owner_channel.done_page(governor, TICKET,
                                                      self.Rec()), "")
@@ -375,7 +385,8 @@ class OwnerChannel(GovCase):
             self.assertEqual(owner_channel.done_page(governor, TICKET,
                                                      self.Rec()), "")
         finally:
-            (closure_record.is_current, item_receipts.items_for) = saved
+            (closure_record.is_current, item_receipts.items_for,
+             closure_verdict.assess) = saved
 
 
 class PortAccount(unittest.TestCase):

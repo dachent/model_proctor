@@ -359,13 +359,16 @@ class Current(Base):
         world = self.world()
         issued = world.issue()
         verdict = closure_verdict.assess(world.conn, "V-1")
-        ok, why = closure_record.is_current(issued.record, BODY, verdict, RULE)
+        ok, why = closure_record.is_current(issued.record, BODY, verdict, RULE,
+                                            conn=world.conn)
         self.assertTrue(ok, why)
         changed = BODY.replace(GREEN, "the suite is red")
-        ok, why = closure_record.is_current(issued.record, changed, verdict, RULE)
+        ok, why = closure_record.is_current(issued.record, changed, verdict,
+                                            RULE, conn=world.conn)
         self.assertFalse(ok)
         self.assertIn("acceptance text changed", why)
-        ok, why = closure_record.is_current(issued.record, BODY, None, RULE)
+        ok, why = closure_record.is_current(issued.record, BODY, None, RULE,
+                                            conn=world.conn)
         self.assertFalse(ok)
         self.assertIn("was not read", why)
 
@@ -430,7 +433,8 @@ class Mutants(Base):
         record = world.store.current(world.conn, TICKET)
         verdict = closure_verdict.assess(world.conn, "V-1")
         self.assertFalse(verdict.usable)
-        ok, why = closure_record.is_current(record, BODY, verdict, RULE)
+        ok, why = closure_record.is_current(record, BODY, verdict, RULE,
+                                            conn=world.conn)
         self.assertFalse(ok)
         self.assertIn("no longer closes", why)
 

@@ -413,6 +413,7 @@ def done_page(governor, ticket, record):
     Silence is stated: the ask stays open and nothing is marked done.
     """
     import closure_record
+    import closure_verdict
     import done_ask
     import item_receipts
     ticket = str(ticket)
@@ -423,13 +424,18 @@ def done_page(governor, ticket, record):
     except Exception:                          # noqa: BLE001 - unreadable
         return ""
     try:
-        rule = closure_record.ClosureRecord(
-            governor.store(), governor.tracker, governor.register()
-        )._definitional.acceptance_text(record.verdict_id)
+        rule = _rule_for(governor, record)
     except Exception:                          # noqa: BLE001 - no rule, none
         rule = None
     try:
-        fresh, _why = closure_record.is_current(record, body, None, rule=rule)
+        verdict = (closure_verdict.assess(governor.store().connection(),
+                                          record.verdict_id)
+                   if getattr(record, "verdict_id", "") else None)
+    except Exception:                          # noqa: BLE001 - not read
+        return ""              # a verdict nobody can read closes nothing
+    try:
+        fresh, _why = closure_record.is_current(record, body, verdict, rule=rule,
+                                                conn=governor.store().connection())
     except Exception:                          # noqa: BLE001 - unreadable
         return ""
     if not fresh:
@@ -462,6 +468,34 @@ def done_page(governor, ticket, record):
              "That line marks the ticket done. Silence means no: the ask "
              "stays open and nothing is marked done."]
     return NL.join(rows)
+
+
+def _rule_for(governor, record):
+    """The owner's words the record was issued with, read back by its source.
+
+    `ClosureRecord.issue` takes the rule from the ruling it binds (`ruling_id`)
+    and hashes the acceptance text with it, so the ask reads the same words back:
+    the ruling row that carries the record's `source_id`, whose definitional
+    ruling is the register's own reader's. No source, or more than one ruling
+    from it, is no rule — the ask is silent rather than asked on words nobody
+    proved.
+    """
+    import closure_record
+    source = str(getattr(record, "source_id", "") or "")
+    if not source:
+        return None
+    try:
+        rows = governor.store().connection().execute(
+            "SELECT id FROM rulings WHERE source_id=? AND author_kind='owner' "
+            "AND kind='owner_rule' ORDER BY id", (source,)).fetchall()
+    except Exception:                          # noqa: BLE001 - unreadable
+        return None
+    if len(rows) != 1:
+        return None
+    words = closure_record.ClosureRecord(
+        governor.store(), governor.tracker, governor.register()
+    )._definitional.acceptance_text(rows[0]["id"])
+    return closure_record.canonical_text(words)
 
 
 def _ask_pr(governor, ticket):
