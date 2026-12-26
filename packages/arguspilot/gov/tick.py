@@ -187,6 +187,7 @@ class TickReport:
     #: The owner channel's own answer for this tick (items, acts, refused,
     #: relayed, waiting, unclear): the stage's return, kept in the record.
     owner: dict = field(default_factory=dict)
+    plan_pause: dict = field(default_factory=dict)
     drain: dict = field(default_factory=dict)
     moved_aside: list = field(default_factory=list)
     named: list = field(default_factory=list)
@@ -511,6 +512,8 @@ class Governor:
         import council_gate
         council_gate.reset_cache(self)
         report.standing = standing_rules.read(self, report, at=report.at)
+        import plan_pause
+        report.plan_pause = plan_pause.stage(self, report, at=report.at)
         # the turn end runs **before** the dispatch: a turn's own record decides
         # what the lane is told once, and a turn the scan has not seen gets no
         # wake this tick (one answer per ended turn, decided in one place)

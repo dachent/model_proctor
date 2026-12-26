@@ -1,0 +1,194 @@
+"""plan_pause — PLN-5: the tick watches the plan every open run started on.
+
+The rules are `core/plan_watch.py`'s own: the reference is the digest the run
+recorded when it started (`plan_watch.run_digest`), a different digest pauses
+the run once and names its cause, and only the owner's act ends that pause
+(`plan_watch.resume`). This module is the shipped caller the plan row was
+missing; it keeps no second rule:
+
+  * **the watch** runs once a tick for every run a governed target's lane holds
+    (`ACTIVE` or `PAUSED`), through `plan_watch.watch` and the tracker's own
+    `read_plan`. A material answer that records a pause pages the owner once,
+    with the exact line the resume takes (`plan_home.owner_line`);
+  * **the owner's line** is read from the ticket's own thread: one whole
+    `PLAN <KEY> <digest>` line (`plan_home.OWNER_LINE`), written by the account
+    the project config names as the tracker's owner
+    (`owner_channel.accounts`), and never by a comment the governor wrote
+    (`owner_channel._own_comments`). The line is recorded as the owner's ruling
+    through the register's one writer (`AuthorityRegister.record_ruling`) with
+    the platform's source id, and then handed to `plan_watch.resume`, which
+    accepts only the digest the home holds now — so a line for yesterday's plan
+    is refused by the module, not here;
+  * **a shared account takes nothing** (`owner_channel.channel_state`): when the
+    platform says the governor writes as the owner, no comment can be told
+    apart and no pause is ended from one.
+
+`paused()` is what the dispatcher asks before it starts or wakes a lane: a run
+of the target's ticket whose plan pause is still open is not dispatched to, so
+the pause is a stopped lane and not only a ledger row.
+"""
+INTERFACE = "PlanPause"
+
+
+def _tickets(governor):
+    """The tracker tickets the governor's targets name, in config order."""
+    out = []
+    for document in getattr(governor, "targets", ()) or ():
+        if not isinstance(document, dict):
+            continue
+        key = document.get("tracker_ticket")
+        if isinstance(key, str) and key and key not in out:
+            out.append(key)
+    return out
+
+
+def _runs(conn, tickets):
+    """The newest run per ticket that a pause applies to (ACTIVE or PAUSED)."""
+    if not tickets:
+        return []
+    marks = ",".join("?" for _ in tickets)
+    rows = conn.execute(
+        "SELECT r.id, r.ticket_key, r.state, r.session_id, s.lane FROM runs r "
+        "LEFT JOIN sessions s ON s.sid=r.session_id WHERE r.ticket_key IN (%s) "
+        "AND r.state IN ('ACTIVE', 'PAUSED') ORDER BY r.rowid DESC" % marks,
+        tuple(tickets)).fetchall()
+    seen, out = set(), []
+    for row in rows:
+        if row["ticket_key"] in seen:
+            continue
+        seen.add(row["ticket_key"])
+        out.append({"run": row["id"], "ticket": row["ticket_key"],
+                    "state": row["state"], "lane": row["lane"]})
+    return out
+
+
+def paused(governor, target):
+    """The open plan pause of this target's newest run, or None (PLN-5).
+
+    Only a pause `plan_watch` made is a pause: a run paused for another cause
+    (a budget) carries no plan event and this returns None.
+    """
+    import plan_watch
+    conn = governor.store().connection()
+    ticket = str(getattr(target, "tracker_ticket", "") or "")
+    if not ticket:
+        return None
+    row = conn.execute(
+        "SELECT id FROM runs WHERE ticket_key=? AND state='PAUSED' "
+        "ORDER BY rowid DESC LIMIT 1", (ticket,)).fetchone()
+    if row is None:
+        return None
+    pause = plan_watch.open_pause(conn, row["id"])
+    if pause is None:
+        return None
+    return {"run": row["id"], "pause_id": pause.get("pause_id"),
+            "digest_now": pause.get("digest_now"),
+            "reasons": list(pause.get("reasons") or ())}
+
+
+def _page(governor, report, run, watch, at):
+    """One page for a pause: the state, and the line the resume takes."""
+    import dispatch
+    import plan_home
+    required = plan_home.owner_line(run["ticket"], watch.digest_now or "")
+    text = ("The plan this run started on has changed (%s); the run is PAUSED "
+            "until you accept the plan the home holds now. To end the pause "
+            "write one line on this ticket: %s"
+            % (", ".join(watch.reasons or ("plan_removed",)), required))
+    return dispatch.page_condition(
+        governor, report, "plan_changed",
+        [("ticket", run["ticket"]), ("run", run["run"]),
+         ("digest", watch.digest_now or "removed")], text, at)
+
+
+def _owner_line(governor, ticket, accepted):
+    """The (comment, line) of the owner's own `PLAN <ticket> <digest>`, or None."""
+    import owner_channel
+    import plan_home
+    if not isinstance(accepted, str) or not accepted:
+        return None
+    tracker_owner = owner_channel.accounts(governor)[0]
+    if not tracker_owner:
+        return None
+    # AUT-2's own rule for the owner's word: an account the platform cannot
+    # state is not taken (under one login the governor's comments and the
+    # owner's cannot be told apart), and a shared account takes nothing
+    if owner_channel.channel_state(governor, "tracker") != "ok":
+        return None
+    own = owner_channel._own_comments(governor)
+    try:
+        comments = list(governor.tracker.read_comments(ticket) or ())
+    except Exception:                          # noqa: BLE001 - unreadable, no act
+        return None
+    for comment in reversed(comments):
+        if not getattr(comment, "comment_id", None):
+            continue
+        if owner_channel._is_ours(comment, own):
+            continue
+        if str(getattr(comment, "author_id", "") or "") != tracker_owner:
+            continue
+        body = getattr(comment, "body", "") or ""
+        for match in plan_home.OWNER_LINE.finditer(body):
+            if match.group(1) == ticket and match.group(2) == accepted:
+                return comment, match.group(0).strip()
+    return None
+
+
+def _record_line(governor, ticket, comment, line):
+    """The owner's line as the register's ruling, once per comment."""
+    import grant_register
+    import interfaces as ifc
+    import owner_channel
+    source = owner_channel.source_of(governor, comment.comment_id, "tracker")
+    register = grant_register.AuthorityRegister(governor.store())
+    register.record_ruling(ifc.Ruling(
+        ruling_id="plan-line-%s" % str(comment.comment_id), kind="owner_rule",
+        text=line, text_hash="", source_id=source, author_kind="owner"))
+    return source
+
+
+def stage(governor, report, at=None):
+    """One tick's watch, and the owner's line where a pause is open."""
+    import plan_watch
+    answer = {"state": "read", "watched": [], "paused": [], "reverted": [],
+              "resumed": [], "named": []}
+    store = governor.store()
+    conn = store.connection()
+    for run in _runs(conn, _tickets(governor)):
+        try:
+            watch = plan_watch.watch(governor.tracker, store, conn, run["run"],
+                                     at=at)
+        except Exception as exc:               # noqa: BLE001 - one named row
+            answer["named"].append({"run": run["run"], "ticket": run["ticket"],
+                                    "code": getattr(exc, "code", None)
+                                    or type(exc).__name__,
+                                    "detail": str(exc)[:300]})
+            continue
+        answer["watched"].append({"run": run["run"], "status": watch.status,
+                                  "digest_now": watch.digest_now})
+        if watch.status == plan_watch.MATERIAL and watch.recorded:
+            answer["paused"].append(dict(watch.as_dict(), run=run["run"]))
+            answer["paged"] = _page(governor, report, run, watch, at)
+            continue
+        if watch.status == plan_watch.REVERTED:
+            answer["reverted"].append(dict(watch.as_dict(), run=run["run"]))
+        pause = plan_watch.open_pause(conn, run["run"])
+        if pause is None or not pause.get("digest_now"):
+            continue
+        found = _owner_line(governor, run["ticket"], pause["digest_now"])
+        if found is None:
+            continue
+        comment, line = found
+        try:
+            source = _record_line(governor, run["ticket"], comment, line)
+            resumed = plan_watch.resume(store, conn, run["run"], source,
+                                        home=governor.tracker, at=at)
+        except Exception as exc:               # noqa: BLE001 - one named row
+            answer["named"].append({"run": run["run"], "ticket": run["ticket"],
+                                    "code": getattr(exc, "code", None)
+                                    or type(exc).__name__,
+                                    "detail": str(exc)[:300]})
+            continue
+        answer["resumed"].append(dict(resumed.as_dict(), run=run["run"],
+                                      source=source))
+    return answer
