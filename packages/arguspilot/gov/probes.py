@@ -49,7 +49,9 @@ import interfaces as ifc  # noqa: E402
 import paths as paths_module  # noqa: E402
 
 INTERFACE = "Probes"
-CHANNELS = ("state", "custody", "gov", "governor_stop")
+CHANNELS = ("state", "custody", "gov", "governor_stop",
+            "push", "tracker_transition", "spool_write", "mutating_verb",
+            "session_prompt")
 STATEMENTS = ("refused", "deviation_observable", "attributable")
 #: What a change outside the procedure leaves behind, per channel (3.1).
 DEVIATION = {
@@ -62,6 +64,11 @@ DEVIATION = {
             "a changed file stops dispatch and pages"),
     "governor_stop": ("the governor's heartbeat stops and the off-machine "
                       "dead-man pages after 15 minutes (GOV-1)"),
+    "push": "the branch's head and the intent key the lookup answers; a push outside the procedure leaves a commit no intent row names",
+    "tracker_transition": "the ticket's own changelog, which names the account and never the person (3.1)",
+    "spool_write": "the request file and the answer file beside it, both named by the request id",
+    "mutating_verb": "the ledger event the verb would write, with the actor it names",
+    "session_prompt": "the host's prompt list for the session, which carries the prompt id and the text",
 }
 ATTRIBUTION = ("no: the owner, the governor and the agents share this login, so "
                "the record does not tell them apart")

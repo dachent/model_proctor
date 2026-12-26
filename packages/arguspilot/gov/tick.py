@@ -163,6 +163,7 @@ class TickReport:
     pages: list = field(default_factory=list)
     incidents: dict = field(default_factory=dict)
     turns: dict = field(default_factory=dict)
+    probes: dict = field(default_factory=dict)
     conditions: list = field(default_factory=list)
     #: Every page's condition opened this tick: `clear_conditions` must keep it,
     #: or the next tick re-opens it at the next occurrence and a live condition
@@ -179,7 +180,7 @@ class TickReport:
         return {name: getattr(self, name) for name in
                 ("at", "tick", "adapters", "release", "schema", "env", "spool",
                  "hold", "cap", "backup", "wal", "dispatch", "sweep",
-                 "sessions", "pages", "incidents", "turns", "conditions", "drain",
+                 "sessions", "pages", "incidents", "turns", "probes", "conditions", "drain",
                  "moved_aside", "named", "heartbeat", "asks", "elapsed_ns",
                  "refused")}
 
@@ -479,6 +480,7 @@ class Governor:
         report.incidents = self._incidents(report)
         report.dispatch = self._dispatch(comparison, report)
         report.turns = self._turns(report)
+        report.probes = self._probe_channels(report)
         seen.extend(report.dispatch.pop("_conditions", []))
         report.bar = self._bar(report)
         report.sweep = self._sweep()
@@ -593,6 +595,28 @@ class Governor:
     def _dispatch(self, comparison, report):
         import dispatch
         return dispatch.tick(self, report, comparison, at=report.at)
+
+    def _probe_channels(self, report):
+        """WIRE-A: the five write channels probed once a tick, recorded."""
+        import dispatch
+        import os
+        import wiring
+        ok, records = dispatch._guarded("probes", wiring.channel_probes, self,
+                                        report.at)
+        if not ok:
+            report.named.append(records.as_dict())
+            return {"state": "named", "code": records.code, "channels": []}
+        body = {"state": "recorded", "channels": records}
+        try:
+            import probes as probes_module
+            path = os.path.join(self.state, "probes.json")
+            body["path"] = probes_module.write_record(records, path,
+                                                     at=report.at)
+        except Exception as exc:               # noqa: BLE001 - named, not fatal
+            body.update(state="unwritten", code=getattr(exc, "code", None)
+                        or ifc.SPOOL_UNREADABLE,
+                        detail="%s: %s" % (type(exc).__name__, str(exc)[:200]))
+        return body
 
     def _turns(self, report):
         """WIRE-A: the lanes' finished turns, scanned for claims and language.

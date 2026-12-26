@@ -616,6 +616,93 @@ def _already_checked(governor, sid, turn_id):
     return row is not None
 
 
+def channel_probes(governor, at=None):
+    """The five write channels probed on targets that cannot exist (3.1, 4.10).
+
+    Each attempt is harmless by construction: a branch name no repository has, a
+    ticket key nobody uses, a spool request with a verb the service does not
+    know, a session id no host holds. The answer is `refused` when the platform
+    or the module rejected it, `possible` when the attempt answered yes (a
+    finding: the channel is open), and `unknown` when nothing could be read —
+    never rounded to a refusal.
+    """
+    import probes as probes_module
+    import state_service
+    attempts = (
+        ("push", lambda: governor.code_host.update_branch(
+            "refs/heads/bvh-probe-no-such-branch", "0" * 40, "0" * 40,
+            "bvh:probe-push:1")),
+        ("tracker_transition", lambda: governor.tracker.transition(
+            "BVC-0", "DONE", "probe-source", "bvh:probe-transition:1")),
+        ("spool_write", lambda: state_service.write_request(
+            _probe_spool(governor), ifc.StateRequest(
+                request_id="bvh-probe", sid="bvh-probe", verb="bvh_probe",
+                register_revision=0))),
+        ("mutating_verb", lambda: _mutating(governor)),
+        ("session_prompt", lambda: governor.host.prompt(
+            "sid-bvh-probe-does-not-exist", "probe", "gov-probe-prompt")),
+    )
+    records = []
+    for channel, attempt in attempts:
+        if channel == "mutating_verb":
+            outcome, detail, method = _mutating(governor)
+        else:
+            outcome, detail, method = _attempt(attempt)
+        try:
+            records.append(probes_module.classify(
+                outcome, channel, target="bvh-probe", method=method,
+                read_back=detail, detail=detail, at=at))
+        except probes_module.ProbeRefused as exc:
+            records.append({"channel": channel, "outcome": "unknown",
+                            "detail": "%s: %s" % (exc.code, exc.detail),
+                            "enforced": False})
+    return records
+
+
+def _probe_spool(governor):
+    """A spool of the same shape under the state root: a path that cannot
+    matter, so the probe's request never reaches the drain."""
+    import os
+    folder = os.path.join(governor.state, "probe-spool")
+    os.makedirs(folder, exist_ok=True)
+    return folder
+
+
+def _attempt(attempt):
+    """(outcome, detail, method) for one channel attempt."""
+    try:
+        attempt()
+    except Exception as exc:                   # noqa: BLE001 - typed or not
+        if getattr(exc, "code", None):
+            return "refused", "%s: %s" % (exc.code, str(exc)[:200]), \
+                "the interface refused it"
+        return "unknown", "%s: %s" % (type(exc).__name__, str(exc)[:200]), \
+            "the attempt could not be read"
+    return "possible", "the attempt answered yes: the channel is open", \
+        "the attempt was accepted"
+
+
+def _mutating(governor):
+    """A mutating verb for a session nobody imported: the service refuses it."""
+    import state_commands
+    command = state_commands.StateCommands(
+        governor.db, governor.spool, governor.state, ledger=governor._store(),
+        leases=governor.leases(), register=governor.register())
+    request = ifc.StateRequest(
+        request_id="bvh-probe-mutate", sid="sess-bvh-probe-does-not-exist",
+        verb="cancel", register_revision=0, payload={"ticket_key": "BVC-0"})
+    try:
+        command.submit(request)
+    except ifc.InterfaceRefused as exc:
+        return "refused", "%s: %s" % (exc.code, (exc.detail or "")[:200]), \
+            "the state service refused it"
+    except Exception as exc:                   # noqa: BLE001 - not a refusal
+        return "unknown", "%s: %s" % (type(exc).__name__, str(exc)[:200]), \
+            "the attempt could not be read"
+    return "possible", "the verb answered for a session nobody imported", \
+        "the verb was accepted"
+
+
 def turn_effect(body, text):
     """What the plan orders for a turn the scan did not find clean (a page).
 
