@@ -142,7 +142,7 @@ class Passes(Generated):
         planner = self.scripts()
         governor = self.governor(planner=planner)
         self.run_until(governor, "published")
-        folder = Path(self.roots.state) / "planner" / TICKET
+        folder = Path(self.roots.state) / "planner" / TICKET / "round-0"
         self.assertTrue((folder / "brief.md").is_file())
         self.assertIn("no tests, no git writes",
                       (folder / "brief.md").read_text(encoding="utf-8"))

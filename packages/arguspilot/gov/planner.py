@@ -357,10 +357,15 @@ def _advance(governor, target, request, command, timeout_s, planner, at):
     return _outcome(governor, target, state, planner, at)
 
 
+def round_folder(config, ticket, round_no):
+    """One folder per round: a second child cannot read the first one's draft."""
+    return folder(config, ticket) / ("round-%d" % int(round_no))
+
+
 def _draft(governor, target, request, command, timeout_s, planner, state, at):
     ticket = target.tracker_ticket
     path = marker(governor.config, ticket)
-    work = folder(governor.config, ticket)
+    work = round_folder(governor.config, ticket, state.get("rounds") or 0)
     if state.get("pid") is None:
         work.mkdir(parents=True, exist_ok=True)
         output = work / DRAFT_NAME
@@ -443,7 +448,7 @@ def _draft(governor, target, request, command, timeout_s, planner, state, at):
 def _council(governor, target, state, planner, at):
     ticket = target.tracker_ticket
     path = marker(governor.config, ticket)
-    work = folder(governor.config, ticket)
+    work = round_folder(governor.config, ticket, state.get("rounds") or 0)
     digest = state.get("digest")
     if state.get("pid") is None:
         work.mkdir(parents=True, exist_ok=True)
@@ -543,7 +548,8 @@ def _publish(governor, target, state, planner, at, digest):
         return {"ticket": ticket, "state": "paged",
                 "code": "planner_pass_not_publishable"}
     import plan_publish
-    body = (folder(governor.config, ticket) / DRAFT_NAME).read_text(
+    body = (round_folder(governor.config, ticket,
+                         state.get("rounds") or 0) / DRAFT_NAME).read_text(
         encoding="utf-8-sig")
     try:
         answer = plan_publish.publish(
