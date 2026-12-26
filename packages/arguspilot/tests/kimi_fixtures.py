@@ -385,6 +385,13 @@ def github_table(repo="example/assignment", main=None, rules=None,
                 {"id": 1, "name": "suites", "status": "completed",
                  "conclusion": "success", "started_at": "2026-12-24T10:01:00Z",
                  "completed_at": "2026-12-24T10:04:00Z"}]}),
+        # the bar reads the run itself (BAR-B's stage), not only the list
+        ("GET", "%s/actions/runs/55" % root):
+            reply({"id": 55, "head_sha": main, "status": "completed",
+                   "conclusion": "success", "name": "CI",
+                   "created_at": "2026-12-24T10:00:00Z",
+                   "updated_at": "2026-12-24T10:05:00Z",
+                   "run_started_at": "2026-12-24T10:01:00Z"}),
         ("GET", "%s/branches/integration%%2Fs1/protection" % root):
             reply({"enforce_admins": {"enabled": True},
                    "required_status_checks": {"strict": True,
@@ -427,6 +434,33 @@ def github_table(repo="example/assignment", main=None, rules=None,
     }
     for number in (1, 2, 3, 4, 5):
         table[("GET", "%s/rulesets/%d" % (root, number))] = reply(bypass)
+    # the governed project's own files, as the bar and the standing rules read
+    # them through the contents API (the harness repository's valid register, a
+    # manifest, its prepush file and the workflow it names — invented text)
+    files = {
+        "docs/ab/manifest.json":
+            b'{"schema": "bvh.ab.manifest/1", "workflows": ["suites"]}',
+        ".bvh/prepush.json":
+            b'{"schema": "bvh.prepush/1", "python": "3.10", '
+            b'"workflows": {"suites": [".github/workflows/suites.yml"]}, '
+            b'"jobs": []}',
+        ".github/workflows/suites.yml":
+            b"name: suites\non:\n  pull_request:\njobs:\n  suites:\n"
+            b"    runs-on: fixture\n    steps:\n      - run: |\n"
+            b"          $suites = @(\n"
+            b'            "core/tests",\n'
+            b'            "packages/arguspilot/tests"\n'
+            b"          )\n",
+        "docs/controls/rule-register.json":
+            (_PKG.parents[1] / "docs" / "controls" / "rule-register.json"
+             ).read_bytes(),
+        "docs/traceability/at-registry.json":
+            b'{"entries": {}}',
+    }
+    for ref in ("main", "integration/s1", "integration%2Fs1", main):
+        for path, body in files.items():
+            table[("GET", "%s/contents/%s?ref=%s" % (root, path, ref))] = \
+                reply(body)
     return table
 
 
@@ -456,6 +490,30 @@ def bitbucket_table(repo="example/assignment", main=None):
     for ref in ("main", "integration%2Fs1", "integration/s1"):
         table[("GET", "%s/refs/branches/%s" % (api, ref))] = reply(
             {"name": ref, "target": {"hash": sha}})
+    # the bar's inventory: the manifest, the prepush file and the workflow it
+    # names; the standing rules read the project's own register. All are text at
+    # each ref (the harness repository's valid register, as invented text).
+    files = {
+        "docs/ab/manifest.json":
+            b'{"schema": "bvh.ab.manifest/1", "workflows": ["suites"]}',
+        ".bvh/prepush.json":
+            b'{"schema": "bvh.prepush/1", "python": "3.10", '
+            b'"workflows": {"suites": [".github/workflows/suites.yml"]}, '
+            b'"jobs": []}',
+        ".github/workflows/suites.yml":
+            b"name: suites\non:\n  pull_request:\njobs:\n  suites:\n"
+            b"    runs-on: fixture\n    steps:\n      - run: |\n"
+            b"          $suites = @(\n"
+            b'            "core/tests",\n'
+            b'            "packages/arguspilot/tests"\n'
+            b"          )\n",
+        "docs/controls/rule-register.json":
+            (_PKG.parents[1] / "docs" / "controls" / "rule-register.json"
+             ).read_bytes(),
+    }
+    for ref in ("main", "integration%2Fs1", "integration/s1"):
+        for path, body in files.items():
+            table[("GET", "%s/src/%s/%s" % (api, ref, path))] = reply(body)
     for base in ("main", "integration/s1", "integration%2Fs1"):
         table[("GET", "%s/pullrequests?state=OPEN&pagelen=50&q=%s"
                % (api, base))] = reply({"values": []})
