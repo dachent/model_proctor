@@ -165,6 +165,45 @@ class OwnerChannel(GovCase):
         self.tick(governor)
         self.assertEqual(self._state().state, "released")
 
+    def _ask(self, subject=TICKET, question="q-1", text="May this land?"):
+        """One ask, through the product's own recorder."""
+        import ask as ask_module
+        import ledger as ledger_module
+        ledger = ledger_module.Ledger(conn=self.conn)
+        ask_module.record_ask({"connection": self.conn, "ledger": ledger},
+                              [{"id": question, "subject": subject,
+                                "kind": "decision", "text": text}],
+                              ask_id=question)
+
+    def test_8_an_ask_is_answered_by_the_act_that_names_it(self):
+        governor = self._governor()
+        self._ask()
+        self.tick(governor)
+        self._answer(governor, "SCOPE " + TICKET + ": tests/")
+        self.tick(governor)
+        acts = [one for body in self._events(governor)
+                for one in body.get("acts") or ()]
+        self.assertEqual([one["done"] for one in acts], ["grant"], acts)
+        self.assertEqual(acts[0]["scope"], TICKET)
+        self.assertTrue(acts[0]["source"].startswith("jira:comment:"), acts)
+        conn = self.conn
+        answers = [row[0] for row in conn.execute(
+            "SELECT entity_id FROM events WHERE entity_type='answer'")]
+        self.assertEqual(answers, [TICKET])
+
+    def test_9_an_act_for_another_ticket_answers_no_ask(self):
+        governor = self._governor()
+        self._ask()
+        self.tick(governor)
+        self._answer(governor, "SCOPE " + OTHER + ": tests/")
+        self.tick(governor)
+        acts = [one for body in self._events(governor)
+                for one in body.get("acts") or ()]
+        self.assertEqual(acts, [])
+        conn = self.conn
+        self.assertEqual([row[0] for row in conn.execute(
+            "SELECT entity_id FROM events WHERE entity_type='answer'")], [])
+
     @staticmethod
     def _events(governor):
         import json

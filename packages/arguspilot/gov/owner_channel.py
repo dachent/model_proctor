@@ -202,7 +202,58 @@ def items_of(governor):
         out.append({"id": "incident:" + str(row["id"]), "kind": "incident",
                     "ticket": page, "subject": str(row["id"]),
                     "incident": str(row["id"])})
+    out.extend(ask_items(governor))
+    out.extend(pr_items(governor))
     return [item for item in out if item.get("ticket")]
+
+
+def ask_items(governor):
+    """The asks this governor put to the owner and no answer closes yet."""
+    conn = governor.store().connection()
+    asked, answered = {}, set()
+    for row in conn.execute("SELECT entity_id, payload, at FROM events WHERE "
+                            "entity_type='ask' ORDER BY seq"):
+        try:
+            body = json.loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        subject = str((body or {}).get("subject") or row["entity_id"] or "")
+        if subject:
+            asked[subject] = {"at": row["at"], "question": body}
+    for row in conn.execute("SELECT entity_id FROM events WHERE "
+                            "entity_type='answer'"):
+        answered.add(str(row["entity_id"]))
+    out = []
+    for subject in sorted(asked):
+        if subject in answered:
+            continue
+        out.append({"id": "ask:" + subject, "kind": "ask", "ticket": subject,
+                    "subject": subject, "scope": subject})
+    return out
+
+
+def pr_items(governor):
+    """The pull requests this governor opened, where the host can read their
+    comments; a host that cannot is one named row, never a silent skip."""
+    conn = governor.store().connection()
+    out = []
+    try:
+        rows = conn.execute(
+            "SELECT i.target, i.ticket_key, r.remote_id FROM "
+            "remote_write_intents i JOIN remote_write_results r ON "
+            "r.intent_id = i.intent_id WHERE i.kind='pr_open' AND "
+            "i.state='CONFIRMED'").fetchall()
+    except Exception as exc:                   # noqa: BLE001 - named, not skipped
+        return [{"id": "prs", "kind": "unreadable", "ticket": None,
+                 "why": "%s: %s" % (type(exc).__name__, str(exc)[:160])}]
+    for row in rows:
+        ticket = str(row["ticket_key"] or "")
+        number = str(row["remote_id"] or "")
+        if not ticket or not number.isdigit():
+            continue
+        out.append({"id": "pr:" + number, "kind": "pr", "ticket": ticket,
+                    "subject": ticket, "scope": ticket, "number": int(number)})
+    return out
 
 
 def _answers(act, item):
@@ -213,9 +264,14 @@ def _answers(act, item):
 
 
 def _apply(governor, act, item, comment, owner, at):
-    """One act, one record, with the comment id as the source."""
-    source = source_of(governor, comment.comment_id)
+    """One act, one record, with the comment id as the source.
+
+    The source is the platform form (`jira:comment:1001`) for the register, which
+    refuses any other shape; the incident store keeps the comment's own id, which
+    is what its close records.
+    """
     if item["kind"] == "hold":
+        source = source_of(governor, comment.comment_id)
         register = grant_register.AuthorityRegister(governor.store())
         released = register.release_hold(
             item["hold"].hold_id,
@@ -228,24 +284,47 @@ def _apply(governor, act, item, comment, owner, at):
         closed = incident_close.close_one(
             governor, item["incident"], comment, owner, at)
         return {"done": "incident_closed", "incident": item["incident"],
-                "source": source, "row": closed}
-    if item["kind"] == "ask":
+                "source": "comment:" + str(comment.comment_id), "row": closed}
+    if item["kind"] in ("ask", "pr"):
+        source = source_of(governor, comment.comment_id)
         register = grant_register.AuthorityRegister(governor.store())
         scope = item.get("scope") or act.ticket
+        done = {"scope": scope, "source": source, "via": item["kind"],
+                "item": item["id"]}
         if act.kind in GRANTS:
             grant = register.record_grant(ifc.Grant(
                 grant_id="grant-" + str(comment.comment_id),
-                scope=scope, source=source, expires_at=""))
+                scope=scope, state="pending", source_id=source,
+                source_kind="owner_comment"))
             active = register.activate_grant(grant.grant_id)
-            return {"done": "grant", "scope": scope, "state": active.state,
-                    "source": source}
-        ruling = register.record_ruling(ifc.Ruling(
-            ruling_id="ruling-" + str(comment.comment_id), text=act.value or act.kind,
-            author_kind="owner", source=source, scope=scope))
-        return {"done": "ruling", "scope": scope, "state": ruling.state,
-                "source": source}
+            done.update(done="grant", state=active.state)
+        else:
+            text = act.value or act.kind
+            ruling = register.record_ruling(ifc.Ruling(
+                ruling_id="ruling-" + str(comment.comment_id), kind=act.kind,
+                text=text, text_hash=_hash(text), source_id=source,
+                author_kind="owner"))
+            done.update(done="ruling", state=ruling.kind)
+        if item["kind"] == "ask":
+            _answer_ask(governor, item, comment, at)
+        return done
     return {"done": "none", "why": "%r answers no item of this kind"
                                    % (act.kind,)}
+
+
+def _answer_ask(governor, item, comment, at):
+    """The ask is answered: one event, so it stops being open."""
+    store = governor.store()
+    conn = store.connection()
+    subject = str(item.get("subject") or "")
+    with store.unit(conn):
+        store.append(conn, ifc.Event(
+            event_id="answer:%s:%s" % (subject or "one",
+                                       str(comment.comment_id)),
+            kind="note", entity_type="answer", entity_id=subject, at=at,
+            payload={"subject": subject, "by": "owner channel",
+                     "comment_id": str(comment.comment_id)}),
+            store.current_revision(conn, "answer", subject))
 
 
 def stage(governor, at=None):
