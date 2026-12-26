@@ -109,31 +109,6 @@ def complete(turn, alive_children=None):
     return not [one for one in alive_children if one]
 
 
-def require_artifact(claim, artifacts):
-    """The artifact a "done" names, or a refusal (GOV-2: no status words).
-
-    `claim` is the lane's row: `{"lane", "artifact"}`. `artifacts` maps the key
-    the claim names to a path on disk; a claim that names nothing, or names
-    something that is not there, is refused and its own word is never evidence.
-    """
-    if not isinstance(claim, dict):
-        raise LivenessRefused("require_artifact", ifc.REQUEST_INVALID,
-                              "a completion claim is an object")
-    key = claim.get("artifact")
-    if not key or not isinstance(key, str):
-        raise LivenessRefused("require_artifact", ifc.RECEIPT_INCOMPLETE,
-                              "the claim names no artifact; a status word is "
-                              "not evidence")
-    path = (artifacts or {}).get(key)
-    if path is None:
-        raise LivenessRefused("require_artifact", ifc.RECEIPT_INCOMPLETE,
-                              f"no artifact is declared as {key!r}")
-    if not Path(path).is_file():
-        raise LivenessRefused("require_artifact", ifc.RECEIPT_INCOMPLETE,
-                              f"the artifact {key!r} is not on disk")
-    return {"artifact": key, "path": str(path)}
-
-
 def resume(turn, now, event_seen=False):
     """One resume for an ended turn with an open dependency and no watch.
 
