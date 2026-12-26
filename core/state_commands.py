@@ -1569,6 +1569,19 @@ class StateCommands:
                             if "lane_blocked" in str(one.get("why"))],
                 "parts": dict(parts, leases=leases_part)}
 
+    # -- public names for the readers (S9 OPS-1) ---------------------------
+    def init(self, request):
+        """`_init` under its public name; ops and the spool call the same body."""
+        return self._init(request)
+
+    def reconcile(self, request):
+        """`_reconcile` under its public name; one reconcile, two callers."""
+        return self._reconcile(request)
+
+    def next_action(self, request):
+        """`_next` under its public name; no second decision table."""
+        return self._next(request)
+
     def _session_lane(self, sid):
         """The lane as the stores spell it: "<sprint>/<lane>" (N1)."""
         row = self._conn.execute("SELECT lane, sprint FROM sessions WHERE "

@@ -1,0 +1,203 @@
+"""Status from the store's own tables, ETA from finished runs, evidence by hash."""
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from _support import REPO_ROOT, import_package, run_module
+
+import_package()
+sys.path.insert(0, str(REPO_ROOT / "core"))
+import interfaces as ifc  # noqa: E402
+import ledger as ledger_module  # noqa: E402
+import state_schema  # noqa: E402
+import views  # noqa: E402
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="views-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / "state"
+        self.root.mkdir()
+        (self.root / "spool").mkdir()
+        self.ledger = ledger_module.Ledger.create(self.root / "control.db")
+        self.addCleanup(self.ledger.close)
+        self.conn = self.ledger.connection()
+
+    def row(self, answer, name):
+        return next(one for one in answer["rows"] if one["name"] == name)
+
+    def tick(self, at="2026-12-25T10:00:00", revision="abc123"):
+        self.ledger.append(self.conn, ifc.Event(
+            event_id="tick:1:record", kind="state", entity_type="tick",
+            entity_id="1", at=at, payload={"release_revision": revision}), 0)
+
+    def ticket(self, key="TIKE-1"):
+        self.ledger.create_ticket(self.conn, key, "fixture",
+                                  at="2026-12-25T09:00:00")
+        return key
+
+
+class Status(Base):
+    def test_a_figure_nobody_records_is_not_recorded_not_unreadable(self):
+        self.tick()
+        answer = views.status(self.root, now="2026-12-25T10:00:30")
+        tick = self.row(answer, "last_tick")
+        self.assertEqual(tick["state"], "OK")
+        for name in ("tracker_read", "restriction_read", "governor_restarts"):
+            self.assertEqual(self.row(answer, name)["state"], "NOT_RECORDED")
+            self.assertTrue(self.row(answer, name)["step"])
+        self.assertEqual(self.row(answer, "backup")["state"], "NOT_RECORDED")
+        self.assertEqual(self.row(answer, "usage")["state"], "NOT_RECORDED")
+        self.assertEqual(self.row(answer, "wal_bytes")["state"], "OK")
+        text = views.render_status(answer)
+        self.assertIn("NOT_RECORDED", text)
+        self.assertNotIn("last completed tick: UNREADABLE", text)
+
+    def test_an_missing_store_is_unreadable_in_every_figure(self):
+        empty = Path(self.tmp.name) / "empty"
+        empty.mkdir()
+        answer = views.status(empty, now="2026-12-25T10:00:00")
+        self.assertTrue(all(one["state"] == "UNREADABLE"
+                            for one in answer["rows"]))
+        self.assertIn("UNREADABLE", views.render_status(answer))
+
+    def test_the_store_tables_are_read_where_they_are(self):
+        self.tick()
+        self.ticket()
+        self.conn.execute(
+            "INSERT INTO backups(id, at, path, sha256, bytes, integrity_ok) "
+            "VALUES('b1','2026-12-25T09:30:00','x',?,10,1)", ("a" * 64,))
+        self.conn.execute(
+            "INSERT INTO usage(id, scope, usage_state, reported_at, source, input_tokens) "
+            "VALUES('u1','lane','reported','2026-12-25T09:40:00','host',10)")
+        self.conn.commit()
+        answer = views.status(self.root, now="2026-12-25T10:00:00")
+        self.assertEqual(self.row(answer, "backup")["state"], "OK")
+        self.assertEqual(self.row(answer, "usage")["state"], "OK")
+        self.assertEqual(self.row(answer, "tickets")["value"], 1)
+
+    def test_a_stale_reading_is_stale_with_its_bound(self):
+        self.tick(at="2026-12-25T08:00:00")
+        answer = views.status(self.root, now="2026-12-25T10:00:00")
+        self.assertEqual(self.row(answer, "last_tick")["state"], "STALE")
+        self.assertIn("older than 60s", self.row(answer, "last_tick")["why"])
+
+
+    def test_the_last_hour_counts_and_outcome_unknown_are_exact(self):
+        from datetime import datetime, timedelta
+
+        now = datetime.utcnow()
+        fresh = now.strftime("%Y-%m-%dT%H:%M:%S")
+        old = (now - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%S")
+        for number, stamp, state in ((1, fresh, "OUTCOME_UNKNOWN"),
+                                     (2, fresh, "INTENDED"),
+                                     (3, old, "INTENDED")):
+            self.conn.execute(
+                "INSERT INTO remote_write_intents(intent_id, key, kind, state, "
+                "target, key_placement, body_hash, created_by, created_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
+                ("i%d" % number, "bvh:%d" % number, "comment", state, "t",
+                 "body", "a" * 64, "governor", stamp))
+        self.conn.commit()
+        answer = views.status(self.root, now=now.isoformat())
+        rows = {one["name"]: one for one in answer["rows"]}
+        self.assertEqual(rows["outcome_unknown"]["value"], 1)
+        self.assertEqual(rows["code_host_requests"]["value"], 2)
+        self.assertIn("read ", views.render_status(answer))
+
+    def test_the_spool_folder_is_the_one_named_not_state_slash_spool(self):
+        other = Path(self.tmp.name) / "other-spool"
+        other.mkdir()
+        answer = views.status(self.root, now="2026-12-25T10:00:00",
+                              spool_root=other)
+        rows = {one["name"]: one for one in answer["rows"]}
+        self.assertEqual(rows["spool_oldest"]["state"], "OK")
+        (self.root / "spool").rmdir()
+        answer = views.status(self.root, now="2026-12-25T10:00:00")
+        rows = {one["name"]: one for one in answer["rows"]}
+        self.assertEqual(rows["spool_oldest"]["state"], "UNREADABLE")
+
+
+class Eta(Base):
+    def test_eta_comes_from_finished_runs_and_has_no_file_basis(self):
+        empty = views.eta(self.root, 2)
+        self.assertFalse(empty["shown"])
+        self.assertIn("not shown", views.render_eta(empty))
+        self.ticket()
+        rows = (("r1", "2026-12-25T08:00:00", "2026-12-25T08:01:40"),
+                ("r2", "2026-12-25T08:10:00", "2026-12-25T08:13:20"),
+                ("r3", None, None))
+        for number, start, end in rows:
+            self.conn.execute(
+                "INSERT INTO runs(id, ticket_key, attempt_no, state, created_at, "
+                "started_at, ended_at) VALUES(?,?,?,?,?,?,?)",
+                (number, "TIKE-1", int(number[1:]), "COMPLETE",
+                 "2026-12-25T07:00:00", start, end))
+        self.conn.commit()
+        answer = views.eta(self.root, 2, now="2026-12-25T10:00:00")
+        self.assertTrue(answer["shown"])
+        self.assertEqual(answer["basis"]["n"], 2)
+        self.assertEqual(answer["basis"]["median_seconds"], 150)
+        self.assertEqual(answer["estimate_seconds"], 300)
+        text = views.render_eta(answer, actual_seconds=400)
+        self.assertIn("median 150s", text)
+        self.assertIn("error", text)
+
+
+class Tracker(unittest.TestCase):
+    def test_the_board_shows_the_ledger_state_and_flags_divergence(self):
+        ledger = [{"ticket": "TIKE-1", "state": "CODING"},
+                  {"ticket": "TIKE-2", "state": "VERIFY"}]
+        tracker = [{"ticket": "TIKE-1", "state": "DONE"},
+                   {"ticket": "TIKE-2", "state": "VERIFY"}]
+        answer = views.tracker_view(ledger, tracker)
+        self.assertEqual(answer["divergent"], ["TIKE-1"])
+        self.assertIn("TIKE-1: ledger=CODING tracker=DONE DIVERGENT",
+                      views.render_tracker(answer))
+
+    def test_a_missing_tracker_row_is_divergent(self):
+        answer = views.tracker_view([{"ticket": "TIKE-1", "state": "CODING"}],
+                                    [])
+        self.assertTrue(answer["entries"][0]["divergent"])
+
+
+class Evidence(Base):
+    def test_evidence_lists_asks_and_verdicts_by_id_and_hash(self):
+        self.ledger.append(self.conn, ifc.Event(
+            event_id="ask:q-1:abc", kind="note", entity_type="ask",
+            entity_id="TIKE-1", at="2026-12-25T09:00:00",
+            payload={"text_hash": "b" * 64}), 0)
+        self.ledger.append(self.conn, ifc.Event(
+            event_id="verdict:1", kind="note", entity_type="verdict",
+            entity_id="TIKE-1", at="2026-12-25T09:10:00",
+            payload={"artifact_hash": "c" * 64}), 0)
+        answer = views.evidence(self.root)
+        self.assertEqual(answer["asks"][0]["id"], "ask:q-1:abc")
+        self.assertEqual(answer["asks"][0]["text_hash"], "b" * 64)
+        self.assertEqual(answer["verdicts"][0]["hash"], "c" * 64)
+        self.assertEqual(answer["receipts"], [])
+
+
+class Shipped(Base):
+    def test_the_cli_renders_status_and_eta_from_the_store(self):
+        ledger = ledger_module.Ledger.create(self.root / "control.db")
+        ledger.append(ledger.connection(), ifc.Event(
+            event_id="tick:1:record", kind="state", entity_type="tick",
+            entity_id="1", at="2026-12-25T10:00:00",
+            payload={"release_revision": "abc"}), 0)
+        ledger.close()
+        done = run_module("views.py", "status", "--state", str(self.root),
+                          "--now", "2026-12-25T10:00:30")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("last completed tick: abc", done.stdout)
+        done = run_module("views.py", "eta", "--state", str(self.root),
+                          "--remaining", "1")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("not shown", done.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

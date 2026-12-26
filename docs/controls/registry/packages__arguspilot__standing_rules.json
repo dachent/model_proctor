@@ -1,0 +1,35 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "packages/arguspilot/standing_rules.py",
+  "controls": [
+    {
+      "id": "ctl-s9-language-halt",
+      "requirement": "GOV-5",
+      "owner_step": "S9",
+      "module": "packages/arguspilot/standing_rules.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/standing_rules.py",
+        "check",
+        "--turn",
+        "{tree}/turn.txt"
+      ],
+      "seed": {
+        "files": {
+          "turn.txt": "Der Bericht ist fertig und die Datei ist geschrieben.\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "model_fault"
+      },
+      "twin": {
+        "files": {
+          "turn.txt": "The log said \"Danke schön\" and the run ended.\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_standing_rules.py::Language::test_a_foreign_turn_halts_and_counts_a_model_fault",
+      "note": "a foreign turn halts as a model fault; an English turn quoting a foreign word does not"
+    }
+  ]
+}
