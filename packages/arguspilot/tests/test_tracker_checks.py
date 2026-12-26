@@ -126,10 +126,12 @@ class LiveWritesAreRefused(unittest.TestCase):
                                        out_root=out)
         self.assertEqual(answer["status"], "STAGED")
 
-    def test_the_transport_refuses_a_writing_verb(self):
-        with self.assertRaises(ValueError) as caught:
-            jira_plan._acli_stdout(["comment", "create", "--key", "PROJ-1"])
-        self.assertIn("acli_write_refused", str(caught.exception))
+    def test_the_transport_itself_judges_no_verb(self):
+        """It is the gate above it that judges a write; see test_live_transport."""
+        import inspect
+        source = inspect.getsource(jira_plan._acli_stdout)
+        self.assertNotIn("acli_write_refused", source)
+        self.assertNotIn("raise ValueError", source)
 
 
 if __name__ == "__main__":

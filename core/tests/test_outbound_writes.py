@@ -22,17 +22,20 @@ ROOT = Path(__file__).resolve().parents[2]
 TREES = ("core", "packages/arguspilot", "scripts", "harnesses")
 SKIP = ("tests", "fixtures", "__pycache__")
 
-#: file:line -> what gates the write there ("gated by: ..." or a named refusal)
+#: file:line -> what gates the write there. Every row says one of: "gated by",
+#: "ACCEPTED" (a plan row accepts the exception), "OWED" (another lane's), "RED".
 GATED = {
-    "packages/arguspilot/jira_plan.py:770":
-        "the transport refuses a writing verb (acli_write_refused) and its "
-        "callers pass `view`, a read",
+    "packages/arguspilot/jira_plan.py:766":
+        "gated by GatedTrackerAdapter: gov/adapters.py builds the transport and "
+        "gov/tick.py wraps it in gate.gated_tracker(...) before any call; "
+        "jira_plan.publish(live=True) refuses by name",
     "core/merge_train.py:1328":
-        "RED: `git push` from the merge train (MRG-3), not through "
-        "OutboundGate and not through the code-host adapter",
+        "ACCEPTED by plan row MRG-3: the merge train runs the S2 script on its "
+        "own clone; the push is the train's own act, not a caller's",
     "packages/arguspilot/council.py:145":
-        "RED: a model POST through `urllib` (COU-2), not through OutboundGate, "
-        "which names the tracker and the code host and no model provider",
+        "OWED by WIRE-A: the council's model POST (COU-2) reaches the bar when "
+        "the governor's plan path calls the council; OutboundGate names the "
+        "tracker and the code host, not a model provider",
 }
 
 #: `["acli", ...]` with a verb, or a pass-through (`*args`) that can carry one
@@ -94,12 +97,17 @@ class Table(unittest.TestCase):
         stale = sorted(set(GATED) - set(found))
         self.assertEqual(stale, [], "a listed transport moved or went away")
 
-    def test_a_red_row_says_red(self):
+    def test_every_row_says_which_kind_it_is(self):
+        """Each row is gated, accepted by a plan row, owed, or RED — nothing else."""
         for place, gate in sorted(GATED.items()):
+            self.assertTrue(gate.startswith(("gated by", "ACCEPTED", "OWED",
+                                             "RED")), (place, gate))
+            if gate.startswith("ACCEPTED"):
+                self.assertIn("plan row", gate, place)
+            if gate.startswith("OWED"):
+                self.assertIn("WIRE-", gate, place)
             if gate.startswith("RED"):
                 self.assertIn("not through", gate, place)
-            else:
-                self.assertTrue(gate.strip(), place)
 
     def test_the_scan_sees_a_write_it_must(self):
         """The scanner is fed a sample of each shape first."""

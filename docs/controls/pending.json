@@ -3753,6 +3753,28 @@
         "b_run_without_record": "scripts/tests/test_check_sprint_manifest.py::Record::test_a_finished_b_without_its_record_is_refused"
       },
       "reason": "the sprint's own manifest and the B run's record are read from a repository and the code host's runs, so no seed's files make them; the checks are shown by the tests above, one per leg, and the generator-digest control is the registered row of the same module; the lane is S11-s2, whose workflow work the plan runs as S11-inc"
+    },
+    {
+      "id": "ctl-6-calibration-input-missing",
+      "requirement": "CTL-6",
+      "module": "core/gate_calibration.py",
+      "owner_step": "S11f",
+      "codes": [
+        "records_none"
+      ],
+      "acceptance_test": "core/tests/test_gate_calibration.py::Blocking::test_a_gate_with_no_record_is_refused",
+      "reason": "the missing input: the calibration record the checker reads (a JSON array of {gate, blocking, samples}, core/gate_calibration.py load/evaluate_all) is shipped by no step, so core/control_registry.py --check has nothing to read and no blocking gate it could refuse; plan row CTL-6 says Registry rule. S11f ships docs/controls/calibration.json and the three-line wire in control_registry --check"
+    },
+    {
+      "id": "pub-1a-count-corpus-missing",
+      "requirement": "PUB-1a",
+      "module": "packages/arguspilot/counts.py",
+      "owner_step": "S11f",
+      "codes": [
+        "count_corpus_unfit"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_counts.py::Contract::test_the_corpus_must_hold_a_duplicate_a_contrary_and_an_unclassifiable_row",
+      "reason": "the missing input: the control corpus counts.registration/check_record read (expected.json, rows.jsonl, classes.json) is shipped by no step, so the publish gate has no count row to judge; plan row PUB-1a says Publish gate. S11f ships the corpus and the wire that has publish_gate.decide call counts.check_record before publishing"
     }
   ]
 }

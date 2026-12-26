@@ -92,6 +92,12 @@ added without changing the test.
 
 ## Named in the skill (the exact command and its moment)
 
+For two of them the plan names a gate that cannot be wired yet: `gate_calibration`
+(CTL-6, "Registry rule") and `counts` (PUB-1a, "Publish gate"). Each lacks one
+shipped input — the calibration record, the control corpus — and
+`docs/controls/pending.json` carries both rows with owner step S11f and the missing
+input in words.
+
 `harnesses/kimi-code/skill/model-proctor/SKILL.md`, section "The harness's own
 commands (run them, and here is when)": `run_lease.py start`, `falsifier.py
 check`, `perf_claim.py check`, `traceability_report.py`, `gate_calibration.py`,

@@ -758,15 +758,11 @@ def _check_grant_fields(body, grant):
 
 
 def _acli_stdout(args, timeout=90):
-    # A read transport only: a writing verb goes through core/outbound_gate.py,
-    # and this module holds no gated way to write, so the verb refuses here.
-    verb = next((str(one) for one in args
-                 if not str(one).startswith("-")), "")
-    if verb in ("create", "update", "delete", "edit", "transition", "assign",
-                "comment"):
-        raise ValueError(
-            "acli_write_refused: writes go through core/outbound_gate.py; this "
-            "transport reads only (the verb %r is a write)" % (verb,))
+    # The live transport: reads and writes both. A *write* through it is gated
+    # by `core/outbound_gate.py` above it (`gov/adapters.py` builds the tracker
+    # inside `gate.gated_tracker(...)`), so this function does not judge the
+    # verb: refusing one here refused `comment list` too, and would have stopped
+    # every governor write that had already passed the gate.
     p = subprocess.run(["acli", "jira", "workitem", *args],
                        capture_output=True, text=True, encoding="utf-8",
                        timeout=timeout)
