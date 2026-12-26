@@ -19,6 +19,7 @@ gives that input's own code (`diff_unread`, `tree_unread`, `receipts_unread`,
 value and is not the same thing.
 """
 import os
+import re
 import sys
 from typing import NamedTuple
 
@@ -100,6 +101,33 @@ def _call(reader, *args):
 
 
 LISTS = ("agent", "owner", "governor")
+#: A step PR's own tier declaration, in the head's texts (the plan's R13: each
+#: step PR pre-registers what it changes); the diff decides the truth, so an
+#: under-declared line is what `tier_retiered` names.
+DECLARED = re.compile(r"(?im)^\s*tier\s*:\s*(T[0-3])\b")
+#: The two diff terms no path list states: the step PR declares them (plan 3.3,
+#: S8: "data and undo cost are caller-stated"); `tier` gives an absent one T3.
+DATA_LINE = re.compile(r"(?im)^\s*data\s*:\s*([a-z_]+)\s*$")
+UNDO_LINE = re.compile(r"(?im)^\s*undo\s*:\s*([<>=0-9._]+|not_undoable)\s*$")
+
+
+def _declaration(texts):
+    """The rows the head's texts declare: tier, and the diff terms it states."""
+    found = {}
+    for _source, text in texts or ():
+        body = str(text or "")
+        for hit in DECLARED.finditer(body):
+            found["tier"] = hit.group(1).upper()
+        for hit in DATA_LINE.finditer(body):
+            found["data"] = hit.group(1)
+        for hit in UNDO_LINE.finditer(body):
+            found["undo_hours"] = hit.group(1)
+    return found
+
+
+def _declared_tier(texts):
+    """The last tier the head's texts declare, or None."""
+    return _declaration(texts).get("tier")
 
 
 def _accounts(stores):
@@ -228,6 +256,13 @@ def read_all(host, number, stores=None, *, cfg=None):
         texts, why = _call(stores.texts, pr)
         if texts is not None:
             bar["texts"] = tuple(texts)
+            declared = _declaration(texts)
+            if declared.get("tier"):
+                bar["declared_tier"] = declared["tier"]
+            if declared.get("data"):
+                bar["diff_data"] = declared["data"]
+            if declared.get("undo_hours"):
+                bar["diff_undo"] = declared["undo_hours"]
         else:
             unread.append("texts: %s" % why)
     rulings, why = _call(stores.rulings)

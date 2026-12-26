@@ -128,17 +128,21 @@ def job_states(jobs):
     return out
 
 
-def tier_of(paths, declared="T3", classes=None):
+def tier_of(paths, declared="T3", classes=None, rows=None):
     """COU-1: the tier the diff reaches, from S8's one computation (`tier.merge`).
 
     The project's `extend` rows are passed in as `classes` (`tier.path_classes`
     reads them from the config), so a class a project adds is judged at merge the
-    way the table says. An under-declared change is **re-tiered** to T3 by
-    `tier._result` and comes back with `retiered: True`; the caller records it.
-    An unknown answer is T3, so a path the classifier cannot read is never low.
+    way the table says. `rows` states the diff-level terms the paths cannot
+    (data, undo cost); an absent one is `tier`'s own T3, never a default here.
+    An under-declared change is **re-tiered** to T3 by `tier._result` and comes
+    back with `retiered: True`; the caller records it.
     """
-    return tier_module.merge(declared, {"paths": [str(one) for one in paths or ()]},
-                             classes=classes)
+    diff = {"paths": [str(one) for one in paths or ()]}
+    for name in ("data", "undo_hours"):
+        if isinstance(rows, dict) and rows.get(name):
+            diff[name] = str(rows[name])
+    return tier_module.merge(declared, diff, classes=classes)
 
 
 def reached_tier(paths):
@@ -418,7 +422,9 @@ def evaluate(read, cfg=None):
         log.add(getattr(exc, "code", None) or "tier_declaration_refused",
                 "the project's path classes", str(exc)[:200])
     reached_result = tier_of(paths, declared if declared in TIERS else "T3",
-                             classes)
+                             classes,
+                             {"data": cfg.get("diff_data"),
+                              "undo_hours": cfg.get("diff_undo")})
     reached = reached_result.get("tier")
     if reached_result.get("retiered"):
         # COU-1: the diff is recomputed at merge; an under-declared change is

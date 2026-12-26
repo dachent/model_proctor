@@ -71,7 +71,7 @@ class Hook:
                  rulings=None, trees=None, page=None, posted=None,
                  state_path=None, settle=60, check_authors=None,
                  reports=None, conn=None, ledger=None, train=None,
-                 verdict=None, registered_branch=""):
+                 verdict=None, registered_branch="", path_classes=None):
         if not isinstance(account, str) or not account.strip():
             raise HookRefused("build", ifc.ARGUMENT_MISSING,
                               "the bar needs the account it approves as")
@@ -99,6 +99,7 @@ class Hook:
         self.train = train
         self.verdict = verdict
         self.registered_branch = str(registered_branch or "")
+        self.path_classes = path_classes
         self._seen = []
         self.pending_revokes = []
         self.evaluated = {}
@@ -212,9 +213,14 @@ class Hook:
             now = None
         out = {"refs": list(self.refs), "prs": [], "revokes": [], "drift": None,
                "refused": None, "prs_unread": None, "train": None,
-               "merged": []}
+               "merged": [], "expiry": None}
         try:
             reader = self.reader()
+            # MRG-4: the register ends every grant past its expiry, once a tick,
+            # before the read: a grant the owner channel wrote with an expiry
+            # stops being live here, and the drift call below revokes what relied
+            # on it.
+            out["expiry"] = self._expire_grants()
             one = self.drift(reader, now=now, webhook=webhook,
                              revokes=self.pending_revokes)
             self._reader = reader
@@ -422,6 +428,30 @@ class Hook:
                  if str(getattr(one, "state", "")).lower() in ("open",
                                                                "opened")], "")
 
+    def _expire_grants(self):
+        """The register's own expiry writer, called once; a fault is named.
+
+        `core/grant_register.AuthorityRegister.expire_grants` is the one place a
+        grant stops being live; the bar does not keep a second clock and does not
+        write a grant row itself. The count is the register's answer, so the tick
+        can say what ended.
+        """
+        if self.conn is None:
+            return {"state": "not_read", "ended": [],
+                    "code": ifc.ADAPTER_UNKNOWN}
+        try:
+            import grant_register
+            import ledger as ledger_module
+            authority = self.ledger
+            if authority is None or not hasattr(authority, "connection"):
+                authority = ledger_module.Ledger(conn=self.conn)
+            ended = grant_register.AuthorityRegister(authority).expire_grants()
+        except Exception as exc:                   # noqa: BLE001 - named
+            return {"state": "refused", "ended": [],
+                    "code": getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN,
+                    "detail": str(exc)[:300]}
+        return {"state": "read", "ended": [str(one) for one in ended or ()]}
+
     def _merged(self, opened):
         """MRG-1: a PR merged at a head other than the evaluated one pages once.
 
@@ -475,6 +505,9 @@ class Hook:
             accounts=self.accounts, texts=self._texts, check_authors=self.check_authors,
             expected_contains=bool(self._expect_tree(pr)))
         cfg = {"contains": None}
+        if self.path_classes is not None:
+            # COU-1: the project's own tier rows, read from the project config
+            cfg["path_classes"] = dict(self.path_classes)
         read_for, verdict, admission_row = None, None, None
         if self._expect_tree(pr):
             # MRG-5: a PR into `main` is the sprint's admission; only the A/B
@@ -607,6 +640,7 @@ def build(config, *, host=None, writer=None, page=None, posted=None,
     if not isinstance(body, dict):
         raise HookRefused("build", ifc.REQUEST_INVALID,
                           "the bar block is not an object")
+    path_classes = _path_classes_reader(body)()
     # the governor's own store; a second copy of the path in the bar block is
     # not needed for the A/B verdict to be read
     body = dict(body, db=body.get("db") or config.get("db"))
@@ -642,9 +676,59 @@ def build(config, *, host=None, writer=None, page=None, posted=None,
                 posted=posted, state_path=state_path,
                 settle=body.get("settle") or 60, conn=conn, ledger=ledger,
                 train=train, verdict=_verdict_reader(body, conn),
-                registered_branch=registered)
+                registered_branch=registered,
+                path_classes=path_classes)
     hook._load()
     return hook
+
+
+def _path_classes_reader(body):
+    """The project's tier rows, from the project config the governor read.
+
+    The bar's config names the project's config (a path) or the block itself; a
+    path is validated by `core/project_config` (so the project's file is the one
+    the governor read), and either way the rows go through `tier.path_classes` —
+    the one table — so a project can extend the classes and never shorten or
+    lower them.
+    """
+    def read():
+        import tier
+        source = body.get("path_classes")
+        if not source:
+            return None
+        if isinstance(source, str):
+            import project_config
+            loaded = project_config.load(source)
+            value = loaded.get("path_classes")
+            return _plain(value) if value else None
+        if not isinstance(source, dict):
+            raise ifc.InterfaceRefused("ProjectConfig", "path_classes",
+                                       ifc.SCHEMA_REFUSED,
+                                       "the path classes are not an object")
+        value = _plain(source)
+        try:
+            tier.path_classes(value)
+        except tier.TierRefused as exc:
+            raise ifc.InterfaceRefused("ProjectConfig", "path_classes",
+                                       ifc.SCHEMA_REFUSED,
+                                       getattr(exc, "code", "tier_refused")) \
+                from None
+        return value
+    return read
+
+
+def _plain(value):
+    """A validated config's frozen value as plain JSON: dicts, lists, strings.
+
+    `project_config.Validated` is frozen in depth (a mapping is a proxy), and
+    `tier.path_classes` takes the shape it documents, so the one rule is applied
+    to a plain copy and never to a proxy it would refuse for its type.
+    """
+    if isinstance(value, dict) or hasattr(value, "items"):
+        return {str(key): _plain(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
+    return value
 
 
 def _accounts_reader(body, conn):

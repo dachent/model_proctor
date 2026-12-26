@@ -356,5 +356,137 @@ class Override(Base):
         self.assertEqual(one["override"], [])
 
 
+class TierRules(Base):
+    """RULES COU-1: the project's tier rows reach the bar, at merge, from the config."""
+
+    CONFIG = {
+        "schema": "bvh.project-config/v1",
+        "project_id": "proj-fixture",
+        "tracker": {"kind": "fixture", "url": "https://tracker.invalid",
+                    "project": "DEMO",
+                    "statuses": {"workable": ["CODING", "READY"],
+                                 "done": ["DONE"], "held": ["BLOCKED"]}},
+        "code": {"host": "fixture-host", "repo": "org/name"},
+        "selection": {"keys": ["DEMO-1", "DEMO-2"]},
+        "plan_home": {"kind": "comment", "allowed_authors": ["owner"]},
+        "verification": {"trusted_commands": [["make"]],
+                         "verify_timeout_s": 600,
+                         "stagnation_threshold": 3,
+                         "max_dispatches": 3},
+        "settings": {"release_refs": ["refs/heads/release/*"]},
+        "policy": {},
+        "data_policy": {"scan": "secret-engine/v1", "fail_closed": True,
+                        "publish": {"surfaces": ["plan"]}},
+    }
+
+    def project(self, extend=None):
+        """A real project config file; `extend` adds the tier rows when given."""
+        import project_config
+        body = json.loads(json.dumps(self.CONFIG))
+        if extend is not None:
+            body["path_classes"] = {"extend": extend}
+        path = self.bed.roots.tmp / "project.json"
+        path.write_text(json.dumps(body), encoding="utf-8", newline="\n")
+        project_config.load(str(path))
+        return str(path)
+
+    def platform(self, *, vendor=True):
+        """The platform double's state, seeded with the repository's pipeline."""
+        import platform_double
+        state = platform_double.platform()
+        for name, rel in (("blob-prepush", ".bvh/prepush.json"),
+                          ("blob-manifest", "docs/ab/manifest.json"),
+                          ("blob-ci", ".github/workflows/ci.yml"),
+                          ("blob-pinned", ".github/workflows/pinned-check.yml")):
+            state.blobs[name] = repo_bytes(rel)
+            state.trees["tree-base"][rel] = name
+            state.trees["tree-head"][rel] = name
+        if vendor:
+            state.blobs["blob-vendor"] = b"a vendor drop\n"
+            state.trees["tree-head"]["vendor/lib.py"] = "blob-vendor"
+        state.branches["step/1"] = platform_double.HEAD_SHA
+        state.add_pr("step/1", platform_double.BASE_BRANCH, "a change",
+                     "Tier: T1\nData: repo_code\nUndo: <=2\n")
+        state.runs[platform_double.RUN_ONE]["jobs"] = [
+            {"name": "suites", "conclusion": "success"},
+            {"name": "pinned", "conclusion": "success"}]
+        state.runs.pop(platform_double.RUN_TWO, None)
+        return state
+
+    def hook(self, state, project):
+        import bar_hook
+        import hosts
+        import platform_double
+        import suite
+        host = hosts.build("github", platform_double.github(state),
+                           platform_double.REPO,
+                           principal=platform_double.APP,
+                           owner=platform_double.APP)
+        body = {"bases": [platform_double.BASE_BRANCH],
+                "refs": [platform_double.BASE_BRANCH],
+                "expected": {platform_double.BASE_BRANCH: {"pr_only": "present"}},
+                "accounts": {"agent": ["gh:11"], "owner": ["gh:12"],
+                             "governor": ["gh-app:svc-bvh-gov"]},
+                "account": "gh-app:svc-bvh-gov", "settle": 30,
+                "path_classes": project}
+        return bar_hook.build({"bar": body}, host=host, conn=self.bed.conn,
+                              writer=suite.Writer(), ledger=self.bed.conn,
+                              page=self.page, posted=self.posted,
+                              state_root=str(self.bed.roots.state))
+
+    def test_the_project_row_makes_the_change_t3_and_it_is_not_approved(self):
+        self.bed.receipt("tree-head")
+        state = self.platform()
+        project = self.project([{"tier": "T3", "pattern": "^vendor/"}])
+        report = self.hook(state, project).tick()
+        one = self.answer(report)
+        self.assertIn("tier_retiered", one["codes"], one)
+        self.assertFalse(one["approved"], one)
+        self.assertEqual(state.calls and [one for one in state.calls
+                                          if one[0] == "POST"], [])
+
+    def test_without_the_row_the_same_change_is_approved(self):
+        self.bed.receipt("tree-head")
+        state = self.platform()
+        report = self.hook(state, self.project()).tick()
+        one = self.answer(report)
+        self.assertTrue(one["approved"], one)
+        self.assertEqual(one["attempt"]["state"], "approved")
+
+
+class Expiry(Base):
+    """MRG-4: the tick calls the register's own expiry writer once."""
+
+    def grant(self, grant_id="G-1", expires="2000-01-01T00:00:00"):
+        self.bed.conn.execute(
+            "INSERT INTO grants(id, scope, state, source_id, source_kind, "
+            "expires_at, created_at) VALUES(?,?,?,?,?,?,?)",
+            (grant_id, "s2", "active", "github:comment:1", "owner_comment",
+             expires, "2000-01-01T00:00:00"))
+        self.bed.conn.commit()
+
+    def test_a_grant_past_its_expiry_is_ended_by_the_tick(self):
+        self.bed.receipt("tree-head")
+        self.grant()
+        report = self.tick(host_for(("docs/ONBOARDING.md",)))
+        self.assertEqual(report["expiry"]["ended"], ["G-1"], report["expiry"])
+        row = self.bed.conn.execute(
+            "SELECT state FROM grants WHERE id='G-1'").fetchone()
+        self.assertEqual(row[0], "expired")
+        events = self.bed.conn.execute(
+            "SELECT COUNT(*) FROM events WHERE entity_type='grant' AND "
+            "entity_id='G-1' AND state_to='expired'").fetchone()[0]
+        self.assertEqual(events, 1)
+
+    def test_a_grant_still_in_force_is_left_alone(self):
+        self.bed.receipt("tree-head")
+        self.grant(expires="2999-01-01T00:00:00")
+        report = self.tick(host_for(("docs/ONBOARDING.md",)))
+        self.assertEqual(report["expiry"]["ended"], [])
+        row = self.bed.conn.execute(
+            "SELECT state FROM grants WHERE id='G-1'").fetchone()
+        self.assertEqual(row[0], "active")
+
+
 if __name__ == "__main__":
     unittest.main()
