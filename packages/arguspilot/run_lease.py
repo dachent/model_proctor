@@ -371,7 +371,8 @@ def _start(argv, *, kind, owner, ttl_seconds, config, db, tree, out, brief_text,
         brief_path = out_path / f"brief-{relay_id}.md"
     argv_list = _child_argv(document, brief_path, argv)
     gate_report = launch_gate.require_launch(cfg, lock=lock, observed=observed,
-                                             environ=environ)
+                                             environ=environ,
+                                             repo=str(tree_path))
     try:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_handle = open(log_path, "ab")

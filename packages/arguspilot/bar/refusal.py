@@ -99,6 +99,9 @@ MEANINGS = {
     "inventory_empty": ("read", "the required-job manifest names no job"),
     "inventory_item": ("read", "one entry of the manifest is malformed; the "
                                "others were read and the entry is named"),
+    "hooks_refused": ("rule", "the repository's git hook is not in force (CTL-4): "
+                              "the push or the run is refused, with the hook's "
+                              "own code in the detail"),
     # -- the host's own rule ---------------------------------------------
     "approval_missing": ("rule", "the rule the repo states is not met by the "
                                  "approvals on the head"),
