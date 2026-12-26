@@ -1,0 +1,36 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "scripts/ci_hooks_check.py",
+  "controls": [
+    {
+      "id": "ctl-4-ci-repeat-of-the-hooks-check",
+      "requirement": "CTL-4",
+      "owner_step": "S4",
+      "module": "scripts/ci_hooks_check.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/scripts/ci_hooks_check.py",
+        "--hook-file",
+        "{tree}/hook.sh"
+      ],
+      "seed": {
+        "files": {
+          "hook.sh": "#!/bin/sh\nexit 0\n"
+        },
+        "args": [],
+        "expect_exit": 1,
+        "expect_code": "hook_did_not_refuse"
+      },
+      "twin": {
+        "files": {
+          "hook.sh": "#!/bin/sh\ndata=$(cat)\ncase \"$data\" in\n  *SEEDED*) echo \"seeded\"; exit 1 ;;\nesac\nexit 0\n"
+        },
+        "args": [],
+        "expect_exit": 0
+      },
+      "acceptance_test": "scripts/tests/test_ci_hooks_check.py::Repeat::test_a_good_hook_passes_and_an_empty_one_is_refused",
+      "note": "the CI repeat of the hooks check: the hook it is given must refuse the seeded file, and an empty hook must be refused by the check"
+    }
+  ]
+}

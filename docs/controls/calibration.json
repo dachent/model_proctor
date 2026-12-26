@@ -1,0 +1,48 @@
+[
+  {
+    "blocking": false,
+    "gate": "council-review",
+    "gate_digest": "b3f28e3d5e43dda8ec139dfb0648d91baabff25dd96c1af51cba40ef7301e1b3",
+    "gate_file": "packages/arguspilot/council.py",
+    "reason": "a reviewer's verdict is a model's judgement, so no recorded answer calibrates it and it blocks nothing here; the live measurement is named in docs/steps/S11f-B.md and the record is advisory until that run exists",
+    "samples": []
+  },
+  {
+    "blocking": true,
+    "gate": "outbound-scan",
+    "gate_digest": "b7971accefef544ac657c6f63f6b4d24e00552cf0c029c79c069cb4213fcd434",
+    "gate_file": "core/scan_engine.py",
+    "samples": [
+      {
+        "artifact_id": "clean-report",
+        "local": "accepted",
+        "platform": "accepted",
+        "source": "recorded: a clean status note the host's content filter accepts (invented body)"
+      },
+      {
+        "artifact_id": "clean-citation",
+        "local": "accepted",
+        "platform": "accepted",
+        "source": "recorded: a note citing a ticket key and a commit digest, both whole-token allow rules on the host (invented body)"
+      },
+      {
+        "artifact_id": "secret-aws",
+        "local": "rejected",
+        "platform": "rejected",
+        "source": "recorded: the host's content filter rejects a provider key id in a note (invented key shape, no real credential)"
+      },
+      {
+        "artifact_id": "secret-bearer",
+        "local": "rejected",
+        "platform": "rejected",
+        "source": "recorded: the host's content filter rejects a bearer token in a note (invented token)"
+      },
+      {
+        "artifact_id": "secret-assignment",
+        "local": "rejected",
+        "platform": "rejected",
+        "source": "recorded: the host's content filter rejects a key assigned to client_secret (invented value)"
+      }
+    ]
+  }
+]

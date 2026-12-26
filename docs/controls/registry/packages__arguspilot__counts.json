@@ -138,6 +138,42 @@
       },
       "acceptance_test": "packages/arguspilot/tests/test_counts.py::Contract::test_the_corpus_must_hold_a_duplicate_a_contrary_and_an_unclassifiable_row",
       "note": "a corpus with no awkward row cannot tell a miscounting script from a counting one, so it is refused; one with all three is not"
+    },
+    {
+      "id": "pub-1a-count-corpus-missing",
+      "requirement": "PUB-1a",
+      "owner_step": "S11f",
+      "module": "packages/arguspilot/counts.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/packages/arguspilot/counts.py",
+        "--corpus",
+        "{tree}/corpus",
+        "--script",
+        "{repo}/scripts/count_rows.py",
+        "--register",
+        "{tree}/registered.json"
+      ],
+      "seed": {
+        "files": {
+          "corpus/rows.jsonl": "{\"id\": \"c1\", \"class\": \"unit\", \"result\": \"pass\"}\n{\"id\": \"c1\", \"class\": \"unit\", \"result\": \"pass\", \"mark\": \"duplicate\"}\n{\"id\": \"c2\", \"class\": \"unit\", \"result\": \"pass\", \"mark\": \"contrary\"}\n{\"id\": \"c2\", \"class\": \"unit\", \"result\": \"fail\", \"mark\": \"duplicate\"}\n{\"id\": \"c3\", \"class\": \"elsewhere\", \"result\": \"pass\", \"mark\": \"unclassifiable\"}\n{\"note\": \"not a row\", \"mark\": \"unclassifiable\"}\n",
+          "corpus/classes.txt": "unit\nintegration\n",
+          "corpus/expected.json": "{\n  \"schema\": \"bvh.counts.expected/1\",\n  \"classes\": [\n    \"unit\",\n    \"integration\"\n  ],\n  \"rows\": 6,\n  \"per_class\": {\n    \"unit\": 1\n  },\n  \"total\": 1,\n  \"duplicate\": 0,\n  \"contrary\": 1,\n  \"unclassifiable\": 2\n}\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "count_corpus_unfit"
+      },
+      "twin": {
+        "files": {
+          "corpus/rows.jsonl": "{\"id\": \"c1\", \"class\": \"unit\", \"result\": \"pass\"}\n{\"id\": \"c1\", \"class\": \"unit\", \"result\": \"pass\", \"mark\": \"duplicate\"}\n{\"id\": \"c2\", \"class\": \"unit\", \"result\": \"pass\", \"mark\": \"contrary\"}\n{\"id\": \"c2\", \"class\": \"unit\", \"result\": \"fail\", \"mark\": \"duplicate\"}\n{\"id\": \"c3\", \"class\": \"elsewhere\", \"result\": \"pass\", \"mark\": \"unclassifiable\"}\n{\"note\": \"not a row\", \"mark\": \"unclassifiable\"}\n",
+          "corpus/classes.txt": "unit\nintegration\n",
+          "corpus/expected.json": "{\n  \"schema\": \"bvh.counts.expected/1\",\n  \"classes\": [\n    \"unit\",\n    \"integration\"\n  ],\n  \"rows\": 6,\n  \"per_class\": {\n    \"unit\": 1\n  },\n  \"total\": 1,\n  \"duplicate\": 2,\n  \"contrary\": 1,\n  \"unclassifiable\": 2\n}\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "packages/arguspilot/tests/test_counts.py::Contract::test_the_corpus_must_hold_a_duplicate_a_contrary_and_an_unclassifiable_row",
+      "note": "the shipped control corpus is judged by the shipped count script: a corpus whose own answer disagrees with its rows is refused, and the same corpus with the answer its rows carry registers"
     }
   ]
 }

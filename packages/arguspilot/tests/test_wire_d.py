@@ -62,6 +62,7 @@ class Pr:
         self.head_sha = head_sha
         self.state = state
         self.base_ref = base_ref
+        self.repo = "org/name"
         self.base_sha = "b" * 40
         self.author_id = "1"
         self.approvals = ()
@@ -89,6 +90,16 @@ class Host:
 
     def read_settings(self, ref):
         return ()
+
+    #: The runs the host has per head: (repo, sha) -> a green run's id.
+    runs = {}
+
+    def runs_for_commit(self, repo, sha):
+        run_id = self.runs.get((repo, sha))
+        if run_id is None:
+            return ()
+        return (ifc.RunView(run_id=run_id, sha=sha, status="success",
+                            jobs=("suites",)),)
 
 
 class Page:
@@ -238,6 +249,80 @@ class TrainTick(gov_kit.GovCase):
         self.assertEqual(first["train"]["base_ref"], "integration/t")
         self.assertEqual(second["train"]["state"], "started")
         self.wait(hook)
+
+
+class LandThroughTheTick(TrainTick):
+    """MRG-3 S5: a batch that LANDS through the tick — compose, eject, recompose.
+
+    Every tick test before this one is a dry run with a single PR; the train's own
+    rules (a conflicting PR left out at once, the rest composed again, one batch
+    pushed) were only exercised by `core/merge_train.py`'s own tests. Here two PRs
+    reach the queue through `Hook.tick`, the second conflicts with the first, and
+    the batch that lands is the one composed again without it.
+    """
+
+    def conflicting_repo(self, folder):
+        """A bare remote with the base, pr/1 and a pr/2 that edits the same line."""
+        remote, sha = bare_repo(folder)
+        work = os.path.join(folder, "work")
+        base = git(work, "rev-parse", "integration/t")
+        git(work, "checkout", "-q", "-b", "pr/2", base)
+        Path(work, "src.py").write_text("print('the other change')\n",
+                                        encoding="utf-8")
+        git(work, "add", "-A")
+        git(work, "commit", "-q", "-m", "a change to the same line")
+        git(work, "push", "-q", "origin", "pr/2")
+        return remote, sha, git(work, "rev-parse", "HEAD")
+
+    def test_a_conflicting_pr_is_ejected_and_the_rest_lands(self):
+        folder = tempfile.mkdtemp(prefix="wire-d-land-")
+        self.addCleanup(shutil.rmtree, folder, True)
+        remote, one_sha, two_sha = self.conflicting_repo(folder)
+        work = os.path.join(folder, "scratch")
+        os.makedirs(work)
+        host_runs = {}
+        # the run each PR entered on: a green answer on its own head
+        runs_dir = os.path.join(folder, "runs")
+        os.makedirs(runs_dir)
+        for number, sha in ((1, one_sha), (2, two_sha)):
+            run_id = "run-%d" % (number,)
+            host_runs[("org/name", sha)] = run_id
+            Path(runs_dir, run_id + ".json").write_text(json.dumps(
+                {"run_id": run_id, "sha": sha, "status": "success",
+                 "log": "green"}), encoding="utf-8")
+        Host.runs = host_runs
+        host = self.host_with([Pr(1, "pr/1", one_sha),
+                               Pr(2, "pr/2", two_sha)])
+        hook = self.hook(host, {"branch": "integration/t", "app": "svc-bvh-gov",
+                                "remote": remote, "work": work,
+                                "run_cmd": "python -c pass", "land": True,
+                                "runs": runs_dir,
+                                "lease": os.path.join(folder, "train-lease.json")})
+        first = hook.tick(now=1000.0)
+        self.assertEqual(first["train"]["state"], "started", first["train"])
+        self.wait(hook)
+        report = hook.tick(now=1060.0)["train"]
+        self.assertFalse(report.get("dry_run"), report)
+        self.assertIn([1], report.get("landed") or [], report)
+        batch = (report.get("batches") or [])[0]
+        self.assertEqual(batch.get("state"), "landed", batch)
+        decisions = {one["number"]: one["decision"] for one in batch["prs"]}
+        self.assertIn("conflict", decisions[2], decisions)
+        self.assertEqual(batch["merges"][0]["number"], 1, batch["merges"])
+        # the batch that landed is one ref, tested once, composed again without
+        # pr/2 — and the integration branch moved by the platform's merge, not
+        # by the train, so the batch ref is what the train pushed
+        pushes = report.get("pushes") or []
+        self.assertEqual(len(pushes), 1, pushes)
+        self.assertTrue(pushes[0]["ref"].startswith("train/"), pushes)
+        self.assertEqual(git(remote, "rev-parse",
+                             "refs/heads/%s" % pushes[0]["ref"]),
+                         pushes[0]["sha"])
+        self.assertIn("print('ok')",
+                      git(remote, "show", "%s:src.py" % pushes[0]["ref"]),
+                      "pr/1's change is in the batch")
+        self.assertTrue(report["batches"][0]["readback"]["on_base"],
+                        report["batches"][0]["readback"])
 
 
 class Child(unittest.TestCase):

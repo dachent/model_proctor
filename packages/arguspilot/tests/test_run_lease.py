@@ -287,6 +287,132 @@ class Launcher(unittest.TestCase):
                                 "the new run took the dead run's lease")
 
 
+class Pins(unittest.TestCase):
+    """RUN-4 on the launcher's own path: the child's home, with its pin record."""
+
+    def test_the_launcher_seeds_the_child_home_and_the_report_says_so(self):
+        with _temp(prefix="lease-pins-") as tmp:
+            work = Harness(tmp)
+            (work.root / "brief.txt").write_text(TEXT, encoding="utf-8")
+            run = work.cli(work.start_args(
+                extra=["--out", "out", "--brief-file", "brief.txt",
+                       "--session-id", "s-1", "--output", "report.json",
+                       "--limit", "timeout_s=60"],
+                child=work.child() + ["{brief}"]), cwd=work.root)
+            out, err = run.communicate(timeout=180)
+            self.assertEqual(run.returncode, 0, out + err)
+            payload = json.loads(out)
+            home = payload.get("child_home") or {}
+            self.assertEqual(home.get("state"), "seeded", home)
+            self.assertTrue(home.get("skills_pinned"),
+                            "the report names the pinned skills (RUN-4)")
+            record = (work.root / "out" / "home" / "skills.pins.json")
+            self.assertTrue(record.is_file(), "the home's own record")
+            saved = json.loads(record.read_text(encoding="utf-8"))
+            self.assertEqual(saved.get("role"), "worker", saved.get("role"))
+            self.assertEqual(sorted(saved.get("skills") or ()),
+                             sorted(home.get("skills_pinned") or ()))
+            # the child ran with its own home in the environment
+            marker = work.marker()
+            self.assertEqual(marker.get("kimi_code_home"),
+                             str(work.root / "out" / "home"), marker)
+
+
+class Perf(unittest.TestCase):
+    """PUB-1d: a performance claim read from the run's own store, by the reader."""
+
+    def _measurement(self, db):
+        """One measurement row as the runner writes it: a ruling, its row, its event."""
+        import state_schema
+        conn = state_schema.open_control(Path(db), create=True)
+        try:
+            conn.execute(
+                "INSERT INTO definitional_rulings(id, question, owner_verbatim, "
+                "condition_state, created_at) VALUES(?,?,?,?,?)",
+                ("R-1", "which arm is faster", "the owner's words", "OPEN",
+                 "2026-12-26T00:00:00Z"))
+            conn.execute(
+                "INSERT INTO measurements(id, definitional_id, attempt_no, "
+                "script_path, script_sha256, script_commit, run_by, "
+                "started_at, ended_at, results, discriminating, "
+                "refused_reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("M-fixture", "R-1", 2, "tests/fixtures/perf/time_pair.py",
+                 "0" * 64, "1" * 40, "a fixture",
+                 "2026-12-26T00:00:00Z", "2026-12-26T00:00:01Z",
+                 json.dumps({"slow": {"steps": 2}, "fast": {"steps": 1}}),
+                 1, None))
+            conn.execute(
+                "INSERT INTO events(id, seq, kind, entity_type, entity_id, at, "
+                "payload) VALUES(?,?,?,?,?,?,?)",
+                ("measurement:M-fixture:1", 1, "decision", "measurement",
+                 "M-fixture", "2026-12-26T00:00:01Z",
+                 json.dumps({"origin": "runner"})))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_the_run_reads_its_measurement_with_perf_claim(self):
+        with _temp(prefix="lease-perf-") as tmp:
+            work = Harness(tmp)
+            work.store(create=True)
+            self._measurement(work.db)
+            run = work.cli(work.start_args(
+                extra=["--out", "out", "--perf-claim", "M-fixture",
+                       "--perf-statement", "the fixture's pair differs"],
+                child=work.child()), cwd=work.root)
+            out, err = run.communicate(timeout=180)
+            self.assertEqual(run.returncode, 0, out + err)
+            payload = json.loads(out)
+            claim = payload.get("perf_claim") or {}
+            # the reader ran over THIS store's row and answered about it; the
+            # verdict is the fixture's business (the product path is the point)
+            self.assertIn("ok", claim, claim)
+            self.assertFalse(claim.get("ok"), claim)
+            # the reader's own reason, about the document THIS run built: the
+            # fixture tree is not a git commit, so the claim cannot stand
+            self.assertIn("script commit", claim.get("detail") or "", claim)
+
+
+class PinsWithoutOut(unittest.TestCase):
+    """RUN-4 has no exception for a run without --out."""
+
+    def test_a_run_with_no_out_seeds_its_home_under_the_state_folder(self):
+        with _temp(prefix="lease-pins-stat-") as tmp:
+            work = Harness(tmp)
+            run = work.cli(work.start_args(child=work.child()), cwd=work.root)
+            out, err = run.communicate(timeout=180)
+            self.assertEqual(run.returncode, 0, out + err)
+            payload = json.loads(out)
+            home = payload.get("child_home") or {}
+            self.assertEqual(home.get("state"), "seeded", home)
+            self.assertEqual(home.get("where"), "state", home)
+            path = Path(home.get("path") or "")
+            self.assertEqual(path.parent.parent, work.db.parent,
+                             "the home sits under the run's store folder")
+            self.assertTrue((path / "skills.pins.json").is_file(), path)
+            self.assertTrue(home.get("skills_pinned"), home)
+            marker = work.marker()
+            self.assertEqual(marker.get("kimi_code_home"), str(path), marker)
+
+    def test_a_pin_that_cannot_be_seeded_refuses_the_run(self):
+        import skill_pins
+        import run_lease as launcher
+        with _temp(prefix="lease-pins-ref-") as tmp:
+            work = Harness(tmp)
+            real = skill_pins.seed_from_shipped_lock
+
+            def refuses(home, role, **kwargs):
+                raise skill_pins.PinRefused("the lock names no %s" % (role,))
+
+            skill_pins.seed_from_shipped_lock = refuses
+            try:
+                with self.assertRaises(launcher.RunRefused) as seen:
+                    launcher._child_home(None, "suite", {}, db_path=work.db)
+            finally:
+                skill_pins.seed_from_shipped_lock = real
+            self.assertEqual(seen.exception.code, "skill_pins")
+
+
 class Hooks(unittest.TestCase):
     """CTL-4 at a run's start: the tree's hook is checked before the lease."""
 

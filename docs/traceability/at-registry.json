@@ -434,7 +434,7 @@
         },
         {
           "text": "a process tries to write a control file (works), a locked file (refused) and a locked file that also carries OWNER RIGHTS full control (refused)",
-          "test": "core/tests/test_paths_gate.py::GatePathsTest"
+          "test": "scripts/tests/test_lock_release.py::ThreeTries"
         },
         {
           "text": "the same three tries are repeated on the real release files",

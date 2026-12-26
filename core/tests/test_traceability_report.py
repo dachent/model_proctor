@@ -1185,6 +1185,24 @@ class CommittedData(unittest.TestCase):
         self.assertEqual(len(index["req"]), 116)
         self.assertEqual(len(index["ac"]), 28)
 
+    def test_a_committed_gap_is_named_and_never_counts_as_coverage(self):
+        """Per-id table rows 22/23: a  row is not coverage.
+
+        The report already reads a  row as GAP (it lands in ,
+        Issue121::test_a_gap_disposition_is_reported_and_fails); what the
+        committed table must not do is let one stand silently for a disposition
+        the plan gives. The four this table carries are named here, with their
+        reason, so a fifth is red until it is named too.
+        """
+        rows = tr.load_dispositions(
+            _ROOT / "docs/traceability/issue121-dispositions.json")
+        gaps = {row_id: row.get("about") for row_id, row in rows.items()
+                if row.get("kind") == "gap"}
+        self.assertEqual(sorted(gaps), ["AC15", "AC16", "R089", "R102"],
+                         sorted(gaps))
+        for row_id, about in sorted(gaps.items()):
+            self.assertTrue(about, row_id)
+
     def test_every_committed_registry_entry_resolves_or_is_pending(self):
         entries = tr.load_registry(
             _ROOT / "docs/traceability/at-registry.json")["entries"]
