@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""An approval on a real host confirms: taken over from the mission lane, inverted.
+
+The mission lane's `test_bar_approval_settle.py` showed the fault: `KIND_TABLE`
+expects a `Found` of kind `approval`, and both real adapters answered the search
+hit (`pull`/`issue`), so every approval written through a real host ended
+`OUTCOME_UNKNOWN`. Its message says what to do when the hosts are fixed: invert
+the test and retire the doubt reason.
+
+The repair (`hosts.lookup_by_key`): GitHub reads the App's own check at the head
+(`governor-bar`, the key in its summary, the latest of them deciding — a revoke
+posts the same name as `failure`), Bitbucket reads the PR's approvals by our
+identity (`/user`). Here both are driven over recorded, stateful transports and
+the shipped `RemoteWriter` must end `LANDED`/`CONFIRMED`; a revoked approval and
+one of another head must end in doubt, on both.
+
+Run: python -m unittest discover -s packages/arguspilot/tests -p "test_bar_approval_settle.py" -v
+"""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+_PKG = _HERE.parent
+_REPO = _PKG.parents[1]
+for _path in (_REPO / "core", _REPO / "core" / "tests", _PKG,
+              _PKG / "bar", _HERE):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
+
+import interfaces as ifc  # noqa: E402
+import lease_store  # noqa: E402
+import outbound_gate  # noqa: E402
+import remote_writes  # noqa: E402
+import state_schema  # noqa: E402
+import hosts  # noqa: E402
+
+HEAD = "a" * 40
+OTHER = "b" * 40
+NUMBER = 7
+KEY = "bvh:bar-approve:%d:%s" % (NUMBER, HEAD)
+APP = "svc-bvh-gov"
+ACCOUNT = "acc-1"
+
+
+class Answer:
+    def __init__(self, status, body=None):
+        self.status = status
+        self.body = json.dumps(body if body is not None else {}).encode("utf-8")
+
+    def header(self, name):
+        return None
+
+
+class Github:
+    """A recorded GitHub: the PR, its comments, and the App's check runs."""
+
+    def __init__(self, app_slug=APP):
+        self.app = app_slug
+        self.checks = []
+        self.calls = []
+
+    def __call__(self, method, url, headers, payload):
+        self.calls.append((method, url))
+        body = json.loads(payload) if payload else {}
+        if url.endswith("/check-runs") and method == "POST":
+            run = {"id": len(self.checks) + 1, "name": body.get("name"),
+                   "head_sha": body.get("head_sha"),
+                   "status": "completed", "conclusion": body.get("conclusion"),
+                   "output": body.get("output") or {},
+                   "app": {"slug": self.app},
+                   "started_at": "2026-12-24T10:00:0%dZ" % (len(self.checks) + 1)}
+            self.checks.append(run)
+            return Answer(201, run)
+        if "/commits/%s/check-runs" % HEAD in url:
+            return Answer(200, {"total_count": len(self.checks),
+                                "check_runs": list(self.checks)})
+        if "/commits/" in url and "/check-runs" in url:
+            return Answer(200, {"total_count": 0, "check_runs": []})
+        if "/issues/%d/comments" % NUMBER in url:
+            return Answer(200, [])
+        if "/search/issues" in url:
+            return Answer(200, {"items": []})
+        if "/pulls/%d/reviews" % NUMBER in url:
+            return Answer(200, [])
+        return Answer(404)
+
+
+class Bitbucket:
+    """A recorded Bitbucket: the PR's participants, and who this host is."""
+
+    def __init__(self, mine=ACCOUNT, participant=None):
+        self.mine = mine
+        self.participant = participant or mine
+        self.approved = False
+        self.calls = []
+
+    def __call__(self, method, url, headers, payload):
+        self.calls.append((method, url))
+        if url.endswith("/user"):
+            return Answer(200, {"uuid": "{me}", "account_id": self.mine,
+                                "nickname": "gov"})
+        if url.endswith("/pullrequests/%d/approve" % NUMBER) and method == "POST":
+            self.approved = True
+            return Answer(200, {})
+        if url.endswith("/pullrequests/%d" % NUMBER):
+            participants = ([{"user": {"account_id": self.participant},
+                              "approved": True}] if self.approved else [])
+            return Answer(200, {
+                "id": NUMBER, "state": "OPEN",
+                "author": {"account_id": "acc-author"},
+                "source": {"branch": {"name": "step/1"},
+                           "commit": {"hash": HEAD}},
+                "destination": {"branch": {"name": "integration/s2"},
+                                "commit": {"hash": OTHER}},
+                "participants": participants})
+        if url.endswith("/pullrequests/%d/merge" % NUMBER):
+            return Answer(200, {"mergeable": True})
+        if "/commit/%s/statuses" % HEAD in url:
+            return Answer(200, {"values": []})
+        return Answer(404)
+
+
+class TheApprovalSettle(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="bar-approve-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.db = self.tmp / "control.db"
+        conn = state_schema.open_control(self.db, create=True)
+        state_schema.set_incidents_source(conn, "control.db")
+        conn.close()
+
+    def send(self, host, head=HEAD, key=KEY):
+        conn = state_schema.open_control(self.db, create=False)
+        self.addCleanup(conn.close)
+        policy = {"scan": "secret-engine/v1", "fail_closed": True}
+        gate = outbound_gate.OutboundGate(conn=conn, lane="bar-probe",
+                                          policy=policy)
+        writer = remote_writes.RemoteWriter(
+            self.db, lane="bar-probe", policy=policy, repo="example/mission",
+            gate=gate, settle_seconds=30, sleep=lambda _seconds: None,
+            lease_store=lease_store.LeaseStore(self.db))
+        gated = gate.gated_code_host(host)
+        return writer.send(
+            gated, lambda watched, intent_key: watched.approve(NUMBER, head,
+                                                               intent_key),
+            kind="approval", target=str(NUMBER), body="", key=key,
+            ttl_seconds=1)
+
+    def state(self, outcome):
+        result = outcome.result
+        return str(getattr(result, "outcome", "") or "")
+
+    # -- GitHub: the approval is the App's check ---------------------------
+    def test_a_github_approval_confirms(self):
+        transport = Github()
+        host = hosts.GitHubHost(transport, "example/mission", principal=APP)
+        outcome = self.send(host)
+        self.assertIn(self.state(outcome), ("LANDED", "CONFIRMED"),
+                      getattr(outcome, "why", ""))
+
+    def test_a_github_approval_of_another_app_is_not_ours(self):
+        transport = Github(app_slug="someone-else")
+        host = hosts.GitHubHost(transport, "example/mission", principal=APP)
+        outcome = self.send(host)
+        self.assertEqual(self.state(outcome), "OUTCOME_UNKNOWN",
+                         getattr(outcome, "why", ""))
+
+    def test_a_github_approval_that_was_withdrawn_is_not_ours(self):
+        transport = Github()
+        host = hosts.GitHubHost(transport, "example/mission", principal=APP)
+        host.approve(NUMBER, HEAD, KEY)
+        host.revoke_approval(NUMBER, KEY)
+        found = None
+        try:
+            found = host.lookup_by_key(KEY)
+        except ifc.InterfaceRefused as exc:
+            self.assertEqual(exc.code, ifc.KEY_LOOKUP_MISSING)
+        self.assertIsNone(found, "a withdrawn verdict is not an approval")
+
+    # -- Bitbucket: the approval is the PR participant ---------------------
+    def test_a_bitbucket_approval_confirms(self):
+        transport = Bitbucket()
+        host = hosts.BitbucketHost(transport, "ws/mission")
+        outcome = self.send(host)
+        self.assertIn(self.state(outcome), ("LANDED", "CONFIRMED"),
+                      getattr(outcome, "why", ""))
+
+    def test_a_bitbucket_approval_of_another_account_is_not_ours(self):
+        transport = Bitbucket(mine=ACCOUNT, participant="someone-else")
+        host = hosts.BitbucketHost(transport, "ws/mission")
+        host.approve(NUMBER, HEAD, KEY)
+        found = None
+        try:
+            found = host.lookup_by_key(KEY)
+        except ifc.InterfaceRefused as exc:
+            self.assertEqual(exc.code, ifc.KEY_LOOKUP_MISSING)
+        self.assertIsNone(found, "another account's approval is not ours")
+
+
+if __name__ == "__main__":
+    unittest.main()

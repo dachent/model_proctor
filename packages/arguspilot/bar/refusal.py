@@ -62,6 +62,14 @@ MEANINGS = {
     "revoke_failed": ("write", "the revoke was refused or did not answer: an "
                                "approval stands on a moved head until it does"),
     "ref_unknown": ("rule", "the ref is spelled in a way this bar cannot read"),
+    "train_main_refused": ("rule", "the train's branch is main; the train merges "
+                                   "into an integration branch only"),
+    "train_identity_unknown": ("rule", "the train writes as the governor App and "
+                                       "the config names none"),
+    "train_unwired": ("rule", "the train's block names no branch, remote, work "
+                              "directory or run command"),
+    "train_timeout": ("rule", "the train's run outlived its limit, so nothing it "
+                              "composed is read as landed"),
     "setting_changed": ("rule", "a setting's value differs from the one the "
                                 "project was onboarded with"),
     "setting_unonboarded": ("rule", "a ref the project relies on has no "

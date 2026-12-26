@@ -16,8 +16,11 @@ The rest of the plan's train sentences are the train's own tests
 (`core/tests/test_merge_train.py`, MRG-3); S5 passes the queue through and says
 so in its report rather than repeating them.
 """
+import json
 import os
+import subprocess
 import sys
+import time
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
@@ -122,3 +125,207 @@ def queue_of(entries):
             raise refusal.BarRefused("queue_of", ifc.REQUEST_INVALID,
                                      "a queue entry is not an entry or a mapping")
     return tuple(out)
+
+
+# -- the shipped script, driven from the governor's tick ----------------------
+#
+# The composition is `core/merge_train.py`'s own CLI: the hook writes the queue
+# and reads the report, and re-implements none of it.
+
+SCRIPT = os.path.join(_REPO, "core", "merge_train.py")
+MAIN_NAMES = ("main", "refs/heads/main", "origin/main")
+
+
+def config_problem(body):
+    """Why a config's `train` block cannot run, as its own refusal, or None."""
+    import refs as refs_module
+    if not isinstance(body, dict):
+        return refusal.make("train_unwired", "train",
+                            "the train block is not an object")
+    branch = str(body.get("branch") or "").strip()
+    if not branch:
+        return refusal.make("train_unwired", "train", "no branch is named")
+    try:
+        normal = refs_module.normalise(branch, "train")
+    except Exception:                              # noqa: BLE001 - unreadable
+        return refusal.make("train_unwired", branch,
+                            "the branch is not a ref this bar can read")
+    if normal in MAIN_NAMES:
+        return refusal.make("train_main_refused", normal,
+                            "the train merges into an integration branch and "
+                            "never into main")
+    if not str(body.get("app") or "").strip():
+        return refusal.make(
+            "train_identity_unknown", "train",
+            "the train writes as the governor App and the config names none: "
+            "the human account is never the train")
+    for name in ("remote", "work", "run_cmd"):
+        if not str(body.get(name) or "").strip():
+            return refusal.make("train_unwired", name,
+                                "the train's %s is not named" % name)
+    return None
+
+
+def queue_document(queue):
+    """The queue JSON the shipped script reads: only entries that carry a ref."""
+    prs = []
+    for one in queue or ():
+        if not getattr(one, "ref", ""):
+            continue
+        prs.append({"number": int(one.number), "ref": str(one.ref),
+                    "head_sha": str(getattr(one, "head_sha", "") or "")})
+    return {"prs": prs}
+
+
+def command(body, queue_path, *, python=None):
+    """The argv of the shipped script for one tick's queue."""
+    argv = [python or sys.executable, SCRIPT,
+            "--remote", str(body["remote"]),
+            "--work", str(body["work"]),
+            "--queue", str(queue_path),
+            "--base-ref", str(body["branch"]),
+            "--run-cmd", str(body["run_cmd"])]
+    if body.get("lease"):
+        argv += ["--lease", str(body["lease"])]
+    if body.get("land"):
+        argv += ["--land"]
+    return argv
+
+
+def run_script(body, queue_path, *, timeout_s=300, environ=None, run=None):
+    """Run the shipped train script once, in the foreground; `(report, why)`.
+
+    The governor's tick does not use this: it starts the script and reads the
+    report on a later tick (`start_script`/`read_script`). This is the one-shot
+    form a CLI or a test uses.
+    """
+    argv = command(body, queue_path)
+    try:
+        if run is not None:
+            code, stdout, why = run(argv)
+        else:
+            done = subprocess.run(argv, cwd=_REPO, capture_output=True,
+                                  text=True, timeout=timeout_s,
+                                  env=dict(os.environ, **(environ or {})))
+            code, stdout, why = done.returncode, done.stdout or "", ""
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, "the train script did not answer (%s)" % type(exc).__name__
+    return _parsed(code, stdout, why)
+
+
+def _parsed(code, stdout, why):
+    text = (stdout or "").strip()
+    try:
+        report = json.loads(text)
+    except ValueError:
+        first = text.splitlines()[0] if text else ""
+        return None, ("the train script exited %s: %s"
+                      % (code, (first or why or "no report")[:300]))
+    return (report, "") if isinstance(report, dict) else (
+        None, "the train's report is not an object")
+
+
+RUN_NAME = "train-run.json"
+REPORT_NAME = "train-report.json"
+
+
+def start_script(body, queue_path, state_root, *, now=None, timeout_s=300,
+                 python=None):
+    """Start the shipped script and remember it; the tick goes on.
+
+    The process writes its report beside the marker file. Nothing here waits:
+    the next tick reads `read_script`, so a train that takes a minute does not
+    hold the governor's tick, and a run that outlives its limit is named.
+    """
+    report_path = os.path.join(state_root, REPORT_NAME)
+    argv = command(body, queue_path, python=python)
+    with open(report_path, "wb") as sink:
+        proc = subprocess.Popen(argv, cwd=_REPO, stdout=sink,
+                                stderr=subprocess.STDOUT)
+    _write_json(os.path.join(state_root, RUN_NAME),
+                {"pid": int(proc.pid), "started_at": float(now or time.time()),
+                 "timeout_s": float(timeout_s), "report": report_path})
+    return proc
+
+
+def read_script(state_root, *, now=None, kill=None):
+    """`(state, report, why)`: `none`, `running`, `done`, `timeout`, `unreadable`.
+
+    A run that outlived its limit is `timeout`; it is killed only when this
+    process holds its handle (`kill(pid)`), because a pid from a marker file may
+    be a process this governor did not start.
+    """
+    marker = os.path.join(state_root, RUN_NAME)
+    if not os.path.isfile(marker):
+        return "none", None, ""
+    try:
+        with open(marker, encoding="utf-8-sig") as handle:
+            body = json.load(handle)
+    except (OSError, ValueError):
+        return "unreadable", None, "the train's marker cannot be read"
+    pid = int(body.get("pid") or 0)
+    started = float(body.get("started_at") or 0)
+    limit = float(body.get("timeout_s") or 0)
+    report_path = str(body.get("report") or "")
+    alive = _alive(pid)
+    moment = float(now or time.time())
+    if alive and limit and moment - started > limit:
+        if kill is not None:
+            kill(pid)
+        _drop(marker)
+        return "timeout", None, "the train ran past %ss" % int(limit)
+    if alive:
+        return "running", None, ""
+    _drop(marker)
+    if not report_path or not os.path.isfile(report_path):
+        return "unreadable", None, "the train ended without a report"
+    try:
+        with open(report_path, encoding="utf-8-sig") as handle:
+            text = handle.read()
+    except OSError:
+        return "unreadable", None, "the train's report cannot be read"
+    report, why = _parsed(0, text, "")
+    return ("done", report, "") if report is not None else ("unreadable", None, why)
+
+
+def _alive(pid):
+    """Is this pid a running process? Windows needs its own answer.
+
+    `os.kill(pid, 0)` reports a dead pid as alive on Windows, so the platform's
+    own `GetExitCodeProcess` decides there; a POSIX host uses the signal-0
+    probe. A pid we may not open is not a process we can call ours.
+    """
+    if not pid:
+        return False
+    if os.name == "nt":
+        import ctypes
+        kernel = ctypes.windll.kernel32
+        handle = kernel.OpenProcess(0x1000, False, int(pid))
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return code.value == 259          # STILL_ACTIVE
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def _drop(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _write_json(path, body):
+    aside = path + ".tmp"
+    with open(aside, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps(body, sort_keys=True))
+    os.replace(aside, path)

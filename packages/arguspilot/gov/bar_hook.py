@@ -67,7 +67,7 @@ class Hook:
                  expected=None, bases=(), accounts=None, receipts=None,
                  rulings=None, trees=None, page=None, posted=None,
                  state_path=None, settle=60, check_authors=None,
-                 reports=None, conn=None, ledger=None):
+                 reports=None, conn=None, ledger=None, train=None):
         if not isinstance(account, str) or not account.strip():
             raise HookRefused("build", ifc.ARGUMENT_MISSING,
                               "the bar needs the account it approves as")
@@ -92,6 +92,7 @@ class Hook:
         self.reports = reports
         self.conn = conn
         self.ledger = ledger
+        self.train = train
         self._seen = []
         self.pending_revokes = []
         self.last = {}
@@ -194,7 +195,7 @@ class Hook:
         if isinstance(now, str):
             now = None
         out = {"refs": list(self.refs), "prs": [], "revokes": [], "drift": None,
-               "refused": None, "prs_unread": None}
+               "refused": None, "prs_unread": None, "train": None}
         try:
             reader = self.reader()
             one = self.drift(reader, now=now, webhook=webhook,
@@ -215,10 +216,13 @@ class Hook:
                     continue
                 for pr in listed:
                     out["prs"].append(self._one(pr, out))
+            train_reasons = ()
+            if self.train is not None:
+                out["train"], train_reasons = self._train()
             # K1: a condition this hook saw last tick and does not see now was
             # cured; the record ends its episode, and the next one pages again
             seen_now = set()
-            for reason in tuple(one.reasons) + tuple(one.revokes):
+            for reason in tuple(one.reasons) + tuple(one.revokes) + train_reasons:
                 seen_now.add((str(reason.code), str(reason.subject)))
             for number, head, code in self.pending_revokes:
                 seen_now.add((str(code), str(number)))
@@ -244,13 +248,141 @@ class Hook:
         return out
 
     def _open(self, base):
+        listed, why = self._listed(base)
+        if listed is None:
+            return None, why
+        return ([one for one in listed
+                 if str(getattr(one, "state", "")).lower() in ("open",
+                                                               "opened")], "")
+
+    def _listed(self, base):
+        """Every PR the host lists for a base, or `(None, why)`."""
         try:
-            return ([one for one in self.host.list_prs(base) or ()
-                     if str(getattr(one, "state", "")).lower() in ("open",
-                                                                   "opened")],
-                    "")
+            return list(self.host.list_prs(base) or ()), ""
         except Exception as exc:                   # noqa: BLE001 - named
             return None, getattr(exc, "code", None) or type(exc).__name__
+
+    def _train(self):
+        """The shipped train script, started on one tick and read on a later one.
+
+        Nothing is composed here: the script's own CLI does the composition, the
+        eject and the recompose, and its JSON report is what the hook reads. A
+        missing App identity, a `main` branch, an unwired block, a run past its
+        limit and a report that cannot be read are **this part's named states** —
+        each pages once and leaves the rest of the tick alone. A PR merged and
+        missing from the batch record is paged once, through the same episode
+        rule.
+        """
+        import refusal
+        import train as train_module
+        body = self.train if isinstance(self.train, dict) else {}
+        branch = str(body.get("branch") or "")
+        folder = os.path.dirname(self.state_path) if self.state_path else None
+        if not folder or not os.path.isdir(folder):
+            reason = refusal.make("train_unwired", "state",
+                                  "the train needs the hook's state root for its "
+                                  "queue and its report")
+            self._page(reason, "train:no_state")
+            return {"refused": reason.as_dict(), "batches": [], "landed": [],
+                    "pages": [reason.as_dict()]}, (reason,)
+        state, report, why = train_module.read_script(
+            folder, kill=self._stop_train)
+        if state == "running":
+            return {"state": "running", "branch": branch, "batches": [],
+                    "landed": []}, ()
+        if state in ("timeout", "unreadable"):
+            code = "train_timeout" if state == "timeout" else "adapter_unknown"
+            reason = refusal.make(code, branch, why)
+            self._page(reason, "train:%s" % code)
+            return {"refused": reason.as_dict(), "batches": [], "landed": [],
+                    "pages": [reason.as_dict()]}, (reason,)
+        if state == "done" and isinstance(report, dict):
+            outside = self._outside(report)
+            if outside:
+                report = dict(report,
+                              outside_train=[one.as_dict() for one in outside])
+            return report, outside
+        stop = train_module.guard_regeneration(
+            None, bool(body.get("derived")))
+        if stop is not None:
+            self._page(stop, "train:regenerated_in_governor")
+            return {"refused": stop.as_dict(), "batches": [], "landed": [],
+                    "pages": [stop.as_dict()]}, (stop,)
+        problem = train_module.config_problem(body)
+        if problem is not None:
+            self._page(problem, "train:%s" % problem.code)
+            return {"refused": problem.as_dict(), "batches": [], "landed": [],
+                    "pages": [problem.as_dict()]}, (problem,)
+        listed, listing_why = self._listed(branch)
+        if listed is None:
+            reason = refusal.make("adapter_unknown", branch,
+                                  "the PRs of the train branch were not read (%s)"
+                                  % listing_why)
+            self._page(reason, "train:prs_unread")
+            return {"refused": reason.as_dict(), "batches": [], "landed": [],
+                    "pages": [reason.as_dict()]}, (reason,)
+        entries = []
+        for pr in listed:
+            number = int(getattr(pr, "number", 0) or 0)
+            if not number:
+                continue
+            try:
+                view = self.host.pr_state(number)
+            except Exception:                      # noqa: BLE001 - by name
+                entries.append({"number": number, "ref": "",
+                                "invalid": "the PR could not be read"})
+                continue
+            entries.append({"number": int(getattr(view, "number", number)),
+                            "ref": str(getattr(view, "head_ref", "") or ""),
+                            "head_sha": str(getattr(view, "head_sha", "") or "")})
+        queue = train_module.queue_of(entries)
+        document = train_module.queue_document(queue)
+        if not document.get("prs"):
+            return {"state": "idle", "branch": branch, "batches": [],
+                    "landed": []}, ()
+        queue_path = os.path.join(folder, "train-queue.json")
+        _write_json(queue_path, document)
+        started = train_module.start_script(
+            body, queue_path, folder,
+            timeout_s=float(body.get("timeout_s") or 300))
+        self._train_proc = started
+        return {"state": "started", "branch": branch, "pid": started.pid,
+                "batches": [], "landed": []}, ()
+
+    def _stop_train(self, pid):
+        """Kill the script only when this process started it."""
+        proc = getattr(self, "_train_proc", None)
+        if proc is None or int(getattr(proc, "pid", 0)) != int(pid):
+            return None
+        try:
+            proc.terminate()
+        except Exception:                          # noqa: BLE001 - already gone
+            return None
+        return True
+
+    def _outside(self, report):
+        branch = str((self.train or {}).get("branch") or "")
+        reasons = ()
+        try:
+            listed, _why = self._listed(branch)
+        except Exception:                          # noqa: BLE001 - not read
+            listed = None
+        if listed:
+            import train as train_module
+            reasons = train_module.outside_train(
+                report, [one for one in listed
+                         if str(getattr(one, "state", "")).lower() == "merged"],
+                page=lambda reason: self._page(
+                    reason, "outside_train:%s" % reason.subject))
+        return tuple(reasons)
+
+    def _open(self, base):
+        listed, why = self._listed(base)
+        if listed is None:
+            return None, why
+        return ([one for one in listed
+                 if str(getattr(one, "state", "")).lower() in ("open",
+                                                               "opened")], "")
 
     def _one(self, pr, out):
         import approval
@@ -349,6 +481,17 @@ class Hook:
         return os.path.join(os.path.dirname(self.state_path), OUTCOMES_NAME)
 
 
+def _write_json(path, body):
+    """One JSON file, written aside and replaced: no half a queue."""
+    folder = os.path.dirname(os.path.abspath(path))
+    if folder and not os.path.isdir(folder):
+        os.makedirs(folder, exist_ok=True)
+    aside = path + ".tmp"
+    with open(aside, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps(body, sort_keys=True))
+    os.replace(aside, path)
+
+
 def build(config, *, host=None, writer=None, page=None, posted=None,
           state_root=None, gate=None, conn=None, ledger=None):
     """The hook a governor's config names, with every reader built here."""
@@ -374,13 +517,21 @@ def build(config, *, host=None, writer=None, page=None, posted=None,
     trees = _trees_reader(body, conn)
     receipts = _receipts_reader(body, conn, ledger, host, trees)
     rulings = _rulings_reader(body, conn, ledger)
+    train = None
+    if body.get("train"):
+        import train as train_module
+        if not isinstance(body["train"], dict):
+            raise HookRefused("build", ifc.REQUEST_INVALID,
+                              "the train block is not an object")
+        train = dict(body["train"])
     state_path = os.path.join(str(state_root), STATE_NAME) if state_root else None
     hook = Hook(host=host, account=account, writer=writer, gate=gate,
                 refs=body.get("refs") or (), expected=body.get("expected") or {},
                 bases=body.get("bases") or (), accounts=accounts,
                 receipts=receipts, rulings=rulings, trees=trees, page=page,
                 posted=posted, state_path=state_path,
-                settle=body.get("settle") or 60, conn=conn, ledger=ledger)
+                settle=body.get("settle") or 60, conn=conn, ledger=ledger,
+                train=train)
     hook._load()
     return hook
 
