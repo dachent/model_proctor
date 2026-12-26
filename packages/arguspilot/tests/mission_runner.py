@@ -114,12 +114,18 @@ def _json_stdout(text):
         return _last_json(body)
 
 
+#: The room every governor process of the mission is given: GitHub's runner has
+#: less free disk than the governor's floor, and there it pauses before anything.
+LOW_DISK_DIR = _HERE / "smoke" / "low_disk"
+
+
 def child_env(tmp):
     env = {key: value for key, value in os.environ.items()
            if not key.upper().startswith("PYTHON")}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["TEMP"] = str(tmp)
     env["TMP"] = str(tmp)
+    env["PYTHONPATH"] = str(LOW_DISK_DIR)
     env.pop("PYTHONPYCACHEPREFIX", None)
     return env
 
@@ -143,7 +149,7 @@ CLOCK_DIR = _HERE / "smoke" / "late_clock"
 
 def clock_env(offset):
     """The environment that moves one governor's clock by `offset` seconds."""
-    return {"PYTHONPATH": str(CLOCK_DIR),
+    return {"PYTHONPATH": os.pathsep.join((str(LOW_DISK_DIR), str(CLOCK_DIR))),
             "BVH_SMOKE_CLOCK_OFFSET_S": "%g" % float(offset)}
 
 
