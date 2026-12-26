@@ -901,7 +901,20 @@
     },
     "COU-1": {
       "step": "S8",
-      "status": "pending"
+      "status": "built",
+      "source": "the S8 step row (COU-1 has no 5.1 cell)",
+      "rows": [
+        "step:S8"
+      ],
+      "parts": [
+        {
+          "text": "under-declared plan re-tiered T3 at merge",
+          "test": [
+            "packages/arguspilot/tests/test_tier.py::Merge.test_an_under_declared_plan_is_retiered_t3_at_merge"
+          ],
+          "note": "a T1 plan over a test path is T3, retiered, declared T1"
+        }
+      ]
     },
     "COU-2": {
       "step": "S8",
@@ -1187,7 +1200,27 @@
     },
     "CTL-4": {
       "step": "S4, FS",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5.1 row 31",
+      "rows": [
+        "31"
+      ],
+      "parts": [
+        {
+          "text": "unset hooksPath refused",
+          "test": [
+            "core/tests/test_hooks_check.py::Config.test_an_unset_hooks_path_is_refused"
+          ],
+          "note": "hooks_path_unset at the start and pre-push check"
+        },
+        {
+          "text": "restriction drift pages",
+          "test": [
+            "packages/arguspilot/tests/test_bar_drift.py::Page.test_a_drift_pages_once"
+          ],
+          "note": "the drift reader pages once and not again on the same fact"
+        }
+      ]
     },
     "CTL-5": {
       "step": "S4, S11-inc",
@@ -2252,11 +2285,17 @@
         },
         {
           "text": "S5: a push goes through while a full run holds the suite lease",
-          "remaining": "S5"
+          "test": [
+            "packages/arguspilot/tests/test_bar_manifest.py::Steps.test_a_push_during_a_full_run_goes_through_and_takes_no_lease"
+          ],
+          "note": "the push goes through while the suite lease is held and takes none"
         },
         {
           "text": "a manifest with another Python version reports an environment failure and no code finding",
-          "remaining": "S5"
+          "test": [
+            "packages/arguspilot/tests/test_bar_manifest.py::Environment.test_another_python_is_an_environment_failure_and_no_code_finding"
+          ],
+          "note": "another Python is environment_failure with no step run"
         },
         {
           "text": "the failing PR ejected and the rest merged",
@@ -2344,7 +2383,10 @@
         },
         {
           "text": "a project whose only fault is on a configured `release/*` branch is refused with the branch named",
-          "remaining": "S5"
+          "test": [
+            "core/tests/test_settings_preflight.py::Mandatory.test_a_configured_ref_no_read_answers_is_refused"
+          ],
+          "note": "the release ref no read answers is refused with the ref named"
         },
         {
           "text": "one failed read does not stop dispatch, and dispatch returns with the first good read after an outage",
@@ -2433,7 +2475,10 @@
         },
         {
           "text": "B run with an undeclared dropped test = FAIL",
-          "remaining": "S11-inc"
+          "test": [
+            "core/tests/test_ab_acceptance2.py::G1CountsPerArm.test_a_suite_dropped_in_silence_is_a_fail"
+          ],
+          "note": "an undeclared dropped test is a FAIL (see AB-1's same node)"
         },
         {
           "text": "R14: the pinned check that runs is `main`'s, not the PR's (S0)",
@@ -2863,7 +2908,27 @@
     },
     "SES-1": {
       "step": "S3, S7a",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5.1 row Owner 2026-12-05",
+      "rows": [
+        "Owner 2026-12-05 / SES-1"
+      ],
+      "parts": [
+        {
+          "text": "every started lane has a recorded host instance and session id",
+          "test": [
+            "packages/arguspilot/tests/test_session_host.py::Bind.test_every_start_records_instance_session_and_name"
+          ],
+          "note": "a start records instance, session id and name"
+        },
+        {
+          "text": "a child's name is `>> ` plus its parent's name",
+          "test": [
+            "packages/arguspilot/tests/test_session_host.py::Titles.test_a_child_names_its_parent_by_id_and_title"
+          ],
+          "note": "the child's title is '>> ' plus the parent's, with the parent's sid"
+        }
+      ]
     },
     "STO-1": {
       "step": "S1a",
@@ -3050,7 +3115,10 @@
         },
         {
           "text": "an expired lease with a living or unreadable child is held and with none is reclaimed",
-          "remaining": "S2"
+          "test": [
+            "core/tests/test_lease_store.py::Reclaim.test_a_living_or_unreadable_child_holds"
+          ],
+          "note": "a living and an unreadable child both refuse reclaim; a dead one reclaims"
         },
         {
           "text": "S10: the same through the shipped launcher, and a delegate's targeted run is refused while a full run holds the lease",
@@ -3158,7 +3226,11 @@
       "parts": [
         {
           "text": "agent delete and overwrite in custody denied through the state service",
-          "remaining": "S1a"
+          "test": [
+            "core/tests/test_paths.py::PathResolveTest.test_custody_delete_and_overwrite_refused",
+            "core/tests/test_paths.py::PathResolveTest.test_state_writes_refused_for_the_agent"
+          ],
+          "note": "custody write/overwrite/delete/rename are gov_only: the path rule the state service applies"
         },
         {
           "text": "the direct file write probed and recorded (R20, 3.1) (R9: overwrite added)",
@@ -3176,7 +3248,11 @@
         },
         {
           "text": "governor deletion without a manifest diff refused",
-          "remaining": "S1a"
+          "test": [
+            "packages/arguspilot/tests/test_gov_release.py::Compare.test_one_readable_file_among_unreadable_fails",
+            "packages/arguspilot/tests/test_gov_release.py::Compare.test_a_changed_file_is_not_a_pass"
+          ],
+          "note": "a deleted file is named in missing and the compare fails; a changed file too"
         }
       ]
     },
@@ -3297,7 +3373,10 @@
         },
         {
           "text": "config naming an unwired scan refused",
-          "remaining": "S-PLN"
+          "test": [
+            "core/tests/test_project_config.py::Policy.test_an_unwired_scan_is_refused"
+          ],
+          "note": "a config naming an unwired scan is POLICY_REFUSED"
         },
         {
           "text": "in-repo fixtures carry no tool output",
