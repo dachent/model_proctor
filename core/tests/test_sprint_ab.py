@@ -67,6 +67,48 @@ class PlantedCheck(unittest.TestCase):
         self.assertFalse(found)
         self.assertEqual(untried, ["replay/r1.json"])
 
+    def _two_paths(self):
+        (self.folder / "replay" / "r2.json").write_bytes(b'{"r2": 2}\n')
+        return ["replay/r1.json", "replay/r2.json"]
+
+    def test_one_of_two_paths_found_and_the_second_missed_is_not_measured(self):
+        """AB-1[4]: two paths, one whose planting is found and one the
+        comparison is blind to. The check is untried, so the row answers
+        NOT_MEASURED (`sprint_ab.py:979-982`), never a green.
+
+        The comparison is the one the seam takes (`plant(..., compare)`): it
+        walks the paths it knows -- A's declaration -- and cannot see
+        `replay/r2.json` at all.
+        """
+        paths = self._two_paths()
+        arm = {"folder": str(self.folder),
+               "outputs": {"replay/r1.json": digest(self.data)}}
+
+        def declared_only(want, got, given):
+            # a compare over the manifest it was handed: r2 is outside it
+            return sprint_ab.compare_arms(
+                want, got, [path for path in given if path in want["outputs"]])
+
+        found, untried = ab_files.plant(arm, paths, self.work / "c",
+                                        declared_only)
+        self.assertFalse(found, "a check blind to one of two paths passed")
+        self.assertEqual(untried, ["replay/r2.json"],
+                         "the found path stays tried; the missed one is named")
+
+    def test_a_second_declaration_that_hides_its_plant_is_not_measured(self):
+        """The same two paths with the real compare: r2 declares the digest of
+        the *planted* bytes, so no pass can see r2's change. The product still
+        refuses and names r2."""
+        paths = self._two_paths()
+        second = (self.folder / "replay" / "r2.json").read_bytes()
+        arm = {"folder": str(self.folder),
+               "outputs": {"replay/r1.json": digest(self.data),
+                           "replay/r2.json": digest(second + b"\nplanted\n")}}
+        found, untried = ab_files.plant(arm, paths, self.work / "d",
+                                        sprint_ab.compare_arms)
+        self.assertFalse(found, "a blind second path passed the planted check")
+        self.assertIn("replay/r2.json", untried)
+
 
 class Rows(unittest.TestCase):
     def test_every_row_of_the_table_is_data_the_code_reads(self):
