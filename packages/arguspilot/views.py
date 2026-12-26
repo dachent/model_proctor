@@ -387,6 +387,11 @@ def _status_rows(root, db, now, spool_root=None, published=None):
                 rows.append(_row("owner_account", "the owner's accounts", OK,
                                  value=body.get("tracker_owner")
                                  or body.get("code_owner")))
+            elif body.get("state") == "fresh":
+                # OPS-B: nothing is written yet is no fault, and it says so
+                rows.append(_row("owner_account", "the owner's accounts", OK,
+                                 value="nothing is written yet",
+                                 why=body.get("why")))
             else:
                 rows.append(_row("owner_account", "the owner's accounts",
                                  NOT_CONFIGURED,
