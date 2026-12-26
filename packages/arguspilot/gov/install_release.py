@@ -77,11 +77,15 @@ CONFIG_NAME = "config.json"
 SCHEMA = release_module.SCHEMA
 CHUNK = 64 * 1024
 ENTRY = os.path.join("packages", "arguspilot", "gov", "tick.py")
+#: The off-machine dead-man: a governor command with its own shipped definition.
+DEADMAN_ENTRY = os.path.join("packages", "arguspilot", "gov", "deadman.py")
 #: STO-1[4]: the folder the interpreter is told to read bytecode from. Nothing
 #: writes it (`-B` stops writing), so every import compiles from its source —
 #: a `__pycache__` entry planted beside a module is never read, even one whose
-#: header matches the source it claims.
-NO_BYTECODE = ".pycache-never-read"
+#: header matches the source it claims. One constant, in `core/py_start.py`.
+import py_start as _py_start  # noqa: E402
+
+NO_BYTECODE = _py_start.NO_BYTECODE
 #: What a release carries besides the commit: the interpreter copy and the config.
 RUNTIME_NAMES = ("python.exe", "pythonw.exe", "python310.dll", "python3.dll",
                  "vcruntime140.dll", "vcruntime140_1.dll", "Lib", "DLLs")
@@ -580,12 +584,14 @@ def task_definition(folder, principal=None, interval="PT1M", count=999):
             raise InstallRefused("task_definition", ifc.ARGUMENT_MISSING,
                                  "%s is not in the release: %s" % (what, path))
     prefix = folder / NO_BYTECODE
+    import py_start
+    argv = py_start.start(python, entry, ["--config", config, "--once"],
+                          root=folder)
     arguments = '-X pycache_prefix="%s" -B "%s" --config "%s"' % (
         prefix, entry, config)
     return {"schema": "bvh.task/1", "registered": False, "action": "python",
             "command": str(python), "arguments": arguments,
-            "argv": [str(python), "-X", "pycache_prefix=%s" % prefix, "-B",
-                     str(entry), "--config", str(config), "--once"],
+            "argv": argv,
             "working_directory": str(folder), "principal": principal,
             "environment": {}, "bytecode_off": True,
             "settings": {"restart_on_failure": {"interval": interval,
@@ -601,6 +607,46 @@ def task_definition(folder, principal=None, interval="PT1M", count=999):
             "detail": ("the tick loops; RestartOnFailure and the repetition "
                        "trigger restart it after it exits, whichever way it "
                        "left; no bytecode is written or read (STO-1)")}
+
+
+def deadman_definition(folder, principal=None, interval="PT5M"):
+    """The task that starts the off-machine dead-man from the release.
+
+    The command is the same shape as the tick's (`deadman.py --config …`), built
+    by the same `py_start.start`: it reads the beat and the owner's credential,
+    so a `__pycache__` entry planted beside anything it imports would run in
+    that process (STO-1[4]). Built and compared, never registered here: the
+    off-machine task is the owner's (GOV-1 S7a).
+    """
+    folder = Path(_absolute(str(folder), "deadman_definition",
+                            "the release folder"))
+    python = folder / RUNTIME_DIR / "python.exe"
+    entry = folder / DEADMAN_ENTRY
+    config = folder / CONFIG_NAME
+    for path, what in ((python, "the release's interpreter"),
+                       (entry, "the dead-man's entry point"),
+                       (config, "the release's configuration")):
+        if not path.is_file():
+            raise InstallRefused("deadman_definition", ifc.ARGUMENT_MISSING,
+                                 "%s is not in the release: %s" % (what, path))
+    import py_start
+    argv = py_start.start(python, entry, ["--config", config], root=folder)
+    arguments = '-X pycache_prefix="%s" -B "%s" --config "%s"' % (
+        folder / NO_BYTECODE, entry, config)
+    return {"schema": "bvh.task/1", "registered": False, "action": "python",
+            "command": str(python), "arguments": arguments, "argv": argv,
+            "working_directory": str(folder), "principal": principal,
+            "environment": {}, "bytecode_off": True,
+            "settings": {"multiple_instances": "IgnoreNew",
+                         "execution_time_limit": "PT0S",
+                         "start_when_available": True,
+                         "disallow_start_if_on_batteries": False,
+                         "stop_if_going_on_batteries": False},
+            "triggers": [{"kind": "repetition", "interval": interval,
+                          "forever": True}],
+            "detail": ("the off-machine dead-man: every interval it reads the "
+                       "beat ticket and pages once per episode; no bytecode is "
+                       "written or read (STO-1)")}
 
 
 # -- 5. the lock -------------------------------------------------------------

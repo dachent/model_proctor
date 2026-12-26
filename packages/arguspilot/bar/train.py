@@ -222,13 +222,21 @@ def queue_document(queue):
 
 
 def command(body, queue_path, *, python=None):
-    """The argv of the shipped script for one tick's queue."""
-    argv = [python or sys.executable, SCRIPT,
-            "--remote", str(body["remote"]),
-            "--work", str(body["work"]),
-            "--queue", str(queue_path),
-            "--base-ref", str(body["branch"]),
-            "--run-cmd", str(body["run_cmd"])]
+    """The argv of the shipped script for one tick's queue.
+
+    One start for every governor child (`core/py_start.start`): the train runs
+    with the bytecode prefix and `-B`, so a `__pycache__` entry planted beside
+    anything it imports is not read and nothing is written beside its sources
+    (STO-1[4]; the child can push with the governor's identity under `--land`).
+    """
+    import py_start
+    argv = py_start.start(python or sys.executable, SCRIPT,
+                          ["--remote", str(body["remote"]),
+                           "--work", str(body["work"]),
+                           "--queue", str(queue_path),
+                           "--base-ref", str(body["branch"]),
+                           "--run-cmd", str(body["run_cmd"])],
+                          root=py_start.tree_root(__file__))
     if body.get("lease"):
         argv += ["--lease", str(body["lease"])]
     if body.get("runs"):
