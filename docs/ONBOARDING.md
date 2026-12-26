@@ -12,20 +12,41 @@ command that does not exist is written as absent and names the step that adds it
 
 ## 0. Before the first launch: the hooks
 
-Since train 7 every launch and every pre-push refuses in a clone whose git
-`core.hooksPath` is unset or whose `pre-push` hook is missing or inert (CTL-4): a
-hook that was disabled once stayed inert for fourteen hours. Do this in the clone
-before the first launch.
-
-Set the path and write the hook — your act, there is no shipped command that does
-it (`core/hooks_check.py` checks, and nothing writes the setting):
+Every launch and every pre-push refuses in a clone whose git `core.hooksPath` is
+unset or whose `pre-push` hook is missing or inert: a hook that was disabled once
+stayed inert for fourteen hours. The agent sets this up in the clone; you are asked
+for nothing here.
 
 ```powershell
 git -C <repo-root> config core.hooksPath .githooks
 ```
 
-then put a `pre-push` file in `.githooks` that runs your gate and exits non-zero
-when it refuses. Prove it with the shipped check; exit 0 is the pass:
+and `.githooks/pre-push`, whole and exactly this — it runs the project's own gate
+(`packages/arguspilot/bar/cli.py prepush --run`: its steps and the secret scan),
+refuses on any non-zero answer or a missing tool, and refuses a tree that still
+carries the probe marker the check plants:
+
+```sh
+#!/bin/sh
+# the project's pre-push gate: the bar's own run, then the probe marker
+set -eu
+GATE="packages/arguspilot/bar/cli.py"
+if [ ! -f "$GATE" ]; then
+  echo "pre-push: the gate is not here; the push is refused" >&2
+  exit 1
+fi
+if ! python "$GATE" prepush --run >&2; then
+  echo "pre-push: the project's gate refused; the push is refused" >&2
+  exit 1
+fi
+if git grep -q "bvh-probe-seeded" -- . 2>/dev/null; then
+  echo "pre-push: a file still carries the probe marker; the push is refused" >&2
+  exit 1
+fi
+exit 0
+```
+
+Prove it with the shipped check; exit 0 is the pass:
 
 ```powershell
 python core/hooks_check.py --repo <repo-root> --hook pre-push
@@ -33,8 +54,8 @@ python core/hooks_check.py --repo <repo-root> --hook pre-push
 
 `hooks_path_unset`, `hooks_dir_missing`, `hook_missing`, `hook_empty`,
 `hook_did_not_refuse` and `probe_flag_missing` are its refusals, each naming
-what is missing; a hook that exits non-zero passes, and the check prints the
-two answers (`good_hook_passes`, `empty_hook_refused`). CI repeats the
+what is missing; the check prints its two answers (`good_hook_passes`,
+`empty_hook_refused`). CI repeats the
 same check on a scratch repository, so a hook that works only on your machine is
 caught there:
 
@@ -284,8 +305,14 @@ nobody records is a hole in the evidence and not a green tick. On a fresh store
 as `unknown` keeps the doctor at 1 and names itself. Five channels — a push, a
 tracker transition, a spool write, a mutating verb, a prompt into a lane's session
 — are exempt by name with their reason, "needs the test repository": they are
-printed, never counted as clean. The `anchor` row is owed by a module this tree
-does not carry yet, so it cannot go `OK` here.
+printed, never counted as clean.
+
+The `chain anchor` row is written by the governor each tick (`gov/upkeep.py`) and
+read by the doctor: it is `OK` when the governor's config names both `anchor_issue`
+and `anchor_author`, `NOT_CONFIGURED` when one of them is missing — and that word
+keeps the doctor's exit at 1, because a governor that posts no chain head is not
+clean — and `NOT_RECORDED` before the first tick. So the doctor can be clean only
+in a governor configured with both.
 
 ### The seven settings, on both hosts
 
@@ -326,8 +353,8 @@ prints it.
 ## 4. The deferred live rows
 
 Each row closes on one observation from the first live sprint, and on nothing
-else. A sprint that produces no such observation leaves the row open and holds
-nothing back.
+else. A sprint without that observation leaves the row open and holds nothing
+back.
 
 | row | the observation that closes it |
 |---|---|
@@ -358,9 +385,10 @@ The export carries the status and the evidence rows with a sha256 over the whole
 file, so a reading is bound to what was produced. The status it carries states
 its own `read_at` and the snapshot it was read against. A per-lane line — the
 session the governor has bound and the age of the last turn it saw — is what the
-live sprint's monitor needs and the status does not carry yet, so read a lane's
-liveness from the code host and the tracker, and treat a lane whose last branch
-and last ticket state are both old as UNKNOWN rather than healthy. A reading
+live sprint's monitor needs, and `status` carries it as `lanes`: one entry per
+bound session with its lane, the last turn's time and its age (`null` before the
+first turn). A lane whose last branch and last ticket state are both old is
+UNKNOWN rather than healthy. A reading
 older than two intervals, or missing, is UNKNOWN too, never healthy.
 
 What it watches, because a short smoke run cannot show it: the age of the last
@@ -399,7 +427,7 @@ run reads the store's heartbeat and pages once when it is more than fifteen minu
 old.
 
 ```powershell
-python packages/arguspilot/gov/deadman.py --config <gov-config>
+& "<release>/runtime/python.exe" -X pycache_prefix="<release>/.pycache-never-read" -B "<release>/packages/arguspilot/gov/deadman.py" --config "<release>/config.json"
 ```
 
 Exit 0 is "the heartbeat is fresh, nothing to page"; a stale heartbeat is one page
@@ -495,21 +523,23 @@ governor pages it once — that page is the honest limit, not a refusal.
 ### A governor that does not start
 
 Run one tick by hand. Exit 0 is one completed tick; exit 2 is a refusal before the
-first tick, and the JSON names the reason and the call that refused.
+first tick, and the JSON names the reason and the call that refused. A release
+manifest present means the tick's own task line is the one that starts it, with
+the safe-start flags the installer writes; a hand start without them is refused.
 
 ```powershell
-python packages/arguspilot/gov/tick.py --config <gov-config> --once
+& "<release>/runtime/python.exe" -X pycache_prefix="<release>/.pycache-never-read" -B "<release>/packages/arguspilot/gov/tick.py" --config "<release>/config.json" --once
 ```
 
 | code | what it says | what you do |
 |---|---|---|
-| `not_implemented` | this family has no tracker or no code host yet (`kimi-code`: tracker S-PLN, code host S5) | smoke runs use `fake`; a real target waits for those steps |
 | `argument_missing` | the production family is built from the project's config and none is named | give `adapters` the family block, with `project` as the file |
 | `schema_refused` (the digest) | the project config is not the one accepted; both digests are printed | onboard that file again, then start |
 | `schema_refused` (the store) | the store is missing | `arguspilot init` first |
 | `schema_refused` (the manifest) | the release manifest cannot be read | `scripts/install.py --governor-release` |
 | `adapter_unknown` | the config names a family this build does not have | `fake` or `kimi-code`, nothing else |
-| `policy_refused` | a Python bytecode cache prefix is in force **with bytecode writing on** (the cache would land outside the lock, STO-1 R22), or the prefix it names holds files (bytecode planted there would be loaded, STO-1[4]) | start with `-B` and a prefix nothing writes -- the installed task does both (`-X pycache_prefix=<release>/.pycache-never-read`); clear `PYTHONPYCACHEPREFIX` otherwise |
+| `policy_refused` | a Python bytecode cache prefix is in force **with bytecode writing on** (the cache would land outside the lock), or the prefix it names holds files (bytecode planted there would be loaded) | start the tick with `-B` and a prefix nothing writes — the installed task does both (`-X pycache_prefix=<release>/.pycache-never-read -B`); clear `PYTHONPYCACHEPREFIX` otherwise |
+| `schema_refused` | the store is missing, or the release manifest cannot be read | `arguspilot init` for the first; `scripts/install.py --governor-release` for the second |
 
 A tracker kind other than `jira`, or a code host outside the bar's two, is
 refused at start by name in the same way.
@@ -552,9 +582,20 @@ that lane does nothing: the governor refuses to start or wake it with
 same way, and the planner names `planner_blocked` instead of drafting. `doctor`
 counts them in `open_incidents`.
 
-Closing one is yours alone: the incident store takes your record, which must name
-the incident, and your channel's source id. No command on this build closes one,
-so a lane with an open incident stays blocked until that record is written.
+You close one with one line on the ticket where the governor posted the page —
+after that page, in a comment whose author is the account `tracker.owner` names,
+and nothing else in the comment:
+
+```
+CLOSE <incident id>
+```
+
+`gov/owner_channel.py` reads it on the next tick and closes through the incident
+store, with the platform's comment id as the source. Refused, and nothing closes:
+a comment by any other account (recorded `relayed`), a line written before the
+page, a line naming another incident, a second use of one comment, and a comment
+that is not that one whole line (recorded `unclear`, and the governor answers with
+the line it would take).
 
 ### An OUTCOME_UNKNOWN row
 

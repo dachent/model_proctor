@@ -62,12 +62,13 @@ row are needed.
 
 ## Where the code and the plan disagree, or a row is still owed
 
-- `views.SOURCES` names `gov/anchors.py` for the `anchor` row, and this tree has
-  no such module: the row cannot read `OK` here.
+- `views.SOURCES` names `gov/upkeep.py` for the `anchor` row, which writes
+  `anchor_state`; the row is `OK` with `anchor_issue` and `anchor_author` set,
+  `NOT_CONFIGURED` otherwise (and that keeps the doctor at 1).
 - The five remote probe channels are recorded `unknown`, "needs the test
   repository", and printed as exempt rather than as clean: the readiness line for
   them is "by instruction only", as 3.1 says.
 - `status` carries no per-lane session age, so the monitor reads a lane's liveness
   from the code host and the tracker, as the document says.
-- Closing an incident needs the owner's record through `core/incidents.py`; no
-  verb exposes it, so the document says so instead of printing a command.
+- An incident is closed by the owner's `CLOSE <incident id>` line on its page,
+  read by `gov/owner_channel.py` and closed through `gov/incident_close.py`.

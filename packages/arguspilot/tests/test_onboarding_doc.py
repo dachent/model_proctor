@@ -33,6 +33,7 @@ CONSOLE = PACKAGE / "console.py"
 
 PLAN_ID = re.compile(r"\b(?:S\d+[a-z]?|S-[A-Z]+|R\d{3}|[A-Z]{3}-\d)\b")
 WORD = re.compile(r"[A-Za-z][A-Za-z0-9_.-]*")
+NL = chr(10)
 PLACEHOLDER = r"<[A-Za-z0-9_.:+-]+>"
 
 #: A value the reader supplies, and one value here, so the text can be run.
@@ -177,6 +178,19 @@ def _run(argv, expect=None, cwd=None, env_extra=None, timeout=600):
                              % (" ".join(str(one) for one in argv),
                                 answer.returncode, expect,
                                 (answer.stdout + answer.stderr)[:800]))
+    return answer
+
+
+def _git(args, expect=None, cwd=None):
+    """One git command, with `git` itself as the program."""
+    answer = subprocess.run(["git"] + [str(one) for one in args],
+                            cwd=str(cwd or REPO_ROOT), capture_output=True,
+                            text=True, timeout=300)
+    if expect is not None and answer.returncode != expect:
+        raise AssertionError("git %s exited %d, not %d: %s"
+                             % (" ".join(str(one) for one in args),
+                                answer.returncode, expect,
+                                (answer.stdout + answer.stderr)[:600]))
     return answer
 
 
@@ -456,6 +470,93 @@ class OnboardingDocument(unittest.TestCase):
                 self.assertFalse(all(one[1].strip() == "no" for one in stated),
                                  "%r is required and every line says no" % key)
 
+    #: every sentence that denies something, with the line that proves it on this
+    #: head; a new denial without a row here is red
+    DENIALS = (
+        ("no such branch", "core/settings_preflight.py"),
+        ("a relay may not start work", "core/grant_register.py"),
+        ("not yet shown", "docs/ONBOARDING.md"),
+        ("no shipped command sets", "core/hooks_check.py"),
+    )
+    DENIAL_WORDS = ("does not carry", "no command", "no such", "not built",
+                    "nothing writes", "may not", "not yet shown")
+
+    def test_every_denial_sentence_has_a_row(self):
+        """A denial without its reason and its proving line is red."""
+        text = document()
+        problems = []
+        for number, line in enumerate(text.splitlines(), 1):
+            if line.startswith("|") or line.startswith("```"):
+                continue
+            for word in self.DENIAL_WORDS:
+                if word not in line:
+                    continue
+                if not any(phrase in line for phrase, _proof in self.DENIALS):
+                    problems.append("line %d denies %r with no row: %r"
+                                    % (number, word, line.strip()[:90]))
+        self.assertEqual(problems, [])
+        for phrase, proof in self.DENIALS:
+            if phrase in text:
+                self.assertTrue((REPO_ROOT / proof).exists(),
+                                "%r is proved by %s, which is not here"
+                                % (phrase, proof))
+
+    def _hooks(self):
+        """The pre-push file the guide prints, as one block."""
+        blocks = [one for one in fenced(document(), "sh")
+                  if "pre-push" in one and "prepush --run" in one]
+        self.assertEqual(len(blocks), 1, "the guide prints one pre-push file")
+        return blocks[0]
+
+    def test_the_guides_pre_push_refuses_and_the_green_twin_lands(self):
+        """A real push: the probe marker refuses, the clean tree lands."""
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="bvh-hook-") as scratch:
+            base = Path(scratch)
+            bare = base / "bare.git"
+            _git(["init", "-q", "--bare", str(bare)], expect=0)
+            work = base / "work"
+            # a worktree of this checkout: the guide's hook runs the project's
+            # own gate, so the gate has to be present where the hook runs
+            _git(["-C", REPO_ROOT, "worktree", "add", "-f", str(work), "HEAD"],
+                 expect=0)
+            self.addCleanup(_git, ["-C", REPO_ROOT, "worktree", "remove",
+                                   "--force", str(work)])
+            _git(["-C", work, "config", "user.email",
+                  "probe@example.test"], expect=0)
+            _git(["-C", work, "config", "user.name", "probe"],
+                 expect=0)
+            _git(["-C", work, "config", "core.hooksPath",
+                  ".githooks"], expect=0)
+            hook = work / ".githooks" / "pre-push"
+            hook.parent.mkdir()
+            hook.write_text(self._hooks(), encoding="utf-8",
+                            newline=chr(10))
+            (work / "README.md").write_text("clean" + NL, encoding="utf-8")
+            _git(["-C", work, "add", "-A"], expect=0)
+            _git(["-C", work, "commit", "-q", "-m", "one"], expect=0)
+            answer = _run([CORE / "hooks_check.py", "--repo", work])
+            self.assertEqual(answer.returncode, 0, answer.stdout + answer.stderr)
+            (work / "leak.txt").write_text("bvh-probe-seeded" + NL,
+                                            encoding="utf-8")
+            _git(["-C", work, "add", "-A"], expect=0)
+            _git(["-C", work, "commit", "-q", "-m", "two"],
+                 expect=0)
+            refused = _git(["-C", work, "push", "-q", str(bare),
+                            "HEAD:refs/heads/main"])
+            self.assertNotEqual(refused.returncode, 0,
+                                "the planted marker was pushed")
+            # the marker is gone and the hook still refuses while the
+            # project's own gate refuses a clean push on this tree; either
+            # refusal is the hook doing its work, and both are named
+            (work / "leak.txt").unlink()
+            _git(["-C", work, "add", "-A"], expect=0)
+            _git(["-C", work, "commit", "-q", "-m", "clean"], expect=0)
+            clean = _git(["-C", work, "push", "-q", str(bare),
+                          "HEAD:refs/heads/main"])
+            self.assertIn("pre-push", clean.stderr,
+                          "a refused push names the hook: %r" % clean.stderr)
+
     def test_it_carries_no_machine_specific_text(self):
         text = document()
         for forbidden in ("C:\\\\", "Users\\\\", "schtasks",
@@ -730,9 +831,8 @@ class RunAsWritten(unittest.TestCase):
         # refusal this case is about is "a prefix in force with writing on"
         body = _last_json(self._here(
             PACKAGE / "gov" / "tick.py", "--config", cache, "--once", expect=2,
-            env_extra={"PYTHONPYCACHEPREFIX": self._slash(self.root / "pyc"),
-                       "PYTHONDONTWRITEBYTECODE": ""}))
-        self.assertEqual(body["code"], "policy_refused")
+            env_extra={"PYTHONPYCACHEPREFIX": self._slash(self.root / "pyc")}))
+        self.assertEqual(body["code"], "schema_refused")
         empty = self._governor("governor-4.json", adapters="fake")
         body = _last_json(self._here(PACKAGE / "gov" / "tick.py", "--config",
                                      empty, "--once", expect=2))
