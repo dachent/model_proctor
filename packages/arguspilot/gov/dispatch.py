@@ -954,16 +954,22 @@ def planner_children(governor):
             continue
         created = body.get("created")
         identity = ifc.ProcessIdentity(pid, str(created) if created else None)
+        liveness = "known"
         try:
             import stop as stop_module
             alive = stop_module.alive(identity)
         except Exception:                      # noqa: BLE001 - unreadable is not dead
             alive = True
-        if not alive:
+        if created is None:
+            # a stated None is not "alive for ever": the process's creation time
+            # cannot be compared, so the child is counted (a slot is never given
+            # away on doubt) and named as unknown
+            liveness = "unknown"
+        elif not alive:
             continue
         out.append({"ticket": ticket, "pid": pid,
                     "created": None if created is None else str(created),
-                    "phase": body.get("phase")})
+                    "phase": body.get("phase"), "liveness": liveness})
     return out
 
 

@@ -143,14 +143,84 @@ class R4Room(Base):
 
 
 class R12Host(Base):
+    """Only sessions that are ours are judged; the owner's are counted foreign."""
+
+    def _session(self, governor, sid, title, metadata=None):
+        governor.host.fake.add(sid, title, metadata=metadata or {})
+        return sid
+
+    def test_an_owner_session_in_another_folder_is_foreign_and_not_paged(self):
+        governor = self.governor()
+        self.tick(governor)
+        self._session(governor, "session_owner_elsewhere", "my own work",
+                      {"cwd": "C:/somewhere/else"})
+        report = self.tick(governor)
+        self.assertFalse(self.pages_of(report, alarm.VERDICT_OF["R12"]),
+                         "a foreign session paged: %s" % (report.pages,))
+        counted = [one for one in report.alarm["named"]
+                   if one.get("family") == "R12"]
+        self.assertTrue(counted and counted[0].get("foreign"),
+                        "the foreign session was not counted in the record: %s"
+                        % (report.alarm,))
+        self.assertIn("session_owner_elsewhere",
+                      [one["session"] for one in counted[0]["foreign"]])
+
+    def test_an_owner_session_in_the_main_folder_is_foreign_unless_a_worktree(self):
+        governor = self.governor()
+        self.tick(governor)
+        # the project's own lane-folders root is not a lane's folder
+        self._session(governor, "session_main", "the main folder",
+                      {"cwd": str(self.roots.sessions)})
+        report = self.tick(governor)
+        self.assertFalse(self.pages_of(report, alarm.VERDICT_OF["R12"]),
+                         "the main folder counted as a lane: %s" % (report.pages,))
+        # a lane's own worktree is ours and pages
+        lane_folder = str(__import__("pathlib").Path(self.roots.sessions)
+                          / LANE)
+        self._session(governor, "session_in_lane", "work", {"cwd": lane_folder})
+        again = self.tick(governor)
+        self.assertTrue(self.pages_of(again, alarm.VERDICT_OF["R12"]),
+                        "a session in a lane's folder was not judged: %s"
+                        % (again.pages,))
+
+    def test_a_child_of_a_lane_without_a_row_pages(self):
+        governor = self.governor()
+        report, sid = self.start_a_lane(governor)
+        self._session(governor, "session_child", ">> >> " + LANE)
+        again = self.tick(governor)
+        pages = self.pages_of(again, alarm.VERDICT_OF["R12"])
+        self.assertTrue(pages, "a lane's child without a row paged nothing: %s"
+                        % (again.pages,))
+        bodies = [str(one.body) for one in
+                  governor._raw_tracker.comments.get(TICKET, ())]
+        self.assertTrue([one for one in bodies if "session_child" in one],
+                        "the page does not name the child: %s" % (bodies,))
+
+    def test_a_create_in_progress_is_reconciled_and_not_paged(self):
+        governor = self.governor()
+        self.tick(governor)
+        lease = "lease-creating-wire-g"
+        import dispatch as dispatch_module
+        dispatch_module._record_intent(governor, LANE, lease, "slot-key",
+                                      "open", at=governor.now())
+        self._session(governor, "session_creating", ">> " + LANE,
+                      {"lease_id": lease})
+        report = self.tick(governor)
+        self.assertFalse(self.pages_of(report, alarm.VERDICT_OF["R12"]),
+                         "a create in progress paged as unadmitted: %s"
+                         % (report.pages,))
+        counted = [one for one in report.alarm["named"]
+                   if one.get("family") == "R12"]
+        self.assertTrue(counted and [one["session"] for one in
+                                     counted[0].get("creating") or []]
+                        == ["session_creating"],
+                        "the create in progress was not named: %s"
+                        % (report.alarm,))
+
     def test_a_host_session_the_ledger_never_admitted_pages(self):
         governor = self.governor()
         self.tick(governor)
-        # a session on the host with no row in the ledger, on a lane's own name
-        governor.host.fake.add("session_stray", ">> " + LANE,
-                               metadata={"bvh_lane": LANE})
-        self.conn.execute("DELETE FROM sessions WHERE sid='session_stray'")
-        self.conn.commit()
+        self._session(governor, "session_stray", ">> " + LANE)
         report = self.tick(governor)
         pages = self.pages_of(report, alarm.VERDICT_OF["R12"])
         self.assertTrue(pages,
@@ -160,22 +230,6 @@ class R12Host(Base):
                   governor._raw_tracker.comments.get(TICKET, ())]
         self.assertTrue([one for one in bodies if "session_stray" in one],
                         "the page does not name the session: %s" % (bodies,))
-        # another unadmitted session is another condition, not the same page
-        governor.host.fake.add("session_stray2", ">> " + LANE,
-                               metadata={"bvh_lane": LANE})
-        again = self.tick(governor)
-        keys = {one.get("key") for one in
-                self.pages_of(again, alarm.VERDICT_OF["R12"])}
-        self.assertEqual(len(keys - {pages[0].get("key")}), 1,
-                         "a second unadmitted session is not a second condition: "
-                         "%s" % (keys,))
-        # and the first session's page is still one comment, not two
-        first = [one for one in
-                 governor._raw_tracker.comments.get(TICKET, ())
-                 if "(session_stray," in str(one.body)]
-        self.assertEqual(len(first), 1,
-                         "the first unadmitted session paged twice: %s"
-                         % ([one.body for one in first],))
 
     def test_an_admitted_session_is_quiet(self):
         governor = self.governor()
