@@ -695,17 +695,26 @@ def state_kill_page(world, ctx):
 
 
 def state_page_settle(world, ctx):
-    """A page left open by a kill settles once its lease has ended.
+    """A page left open by a kill settles, and never twice.
 
     The condition is gone (the release file is the installed one again), nobody
-    asks for that key again, and the killed writer's lease is settled by the
-    one rule: a dead owner is not a live one, so the first restart reclaims the
-    lease and looks the key up in the tracker, confirming the row with no second
-    write (LED-4 R24). A lease that still stands — a live owner, an unreadable
-    one — is named by every tick inside it, and the clock is moved past its end
-    rather than the lease shortened. The wait is the governor's clock moved past
-    that end — the same tick, at the time it would run — so the state does not
-    sleep a minute for it.
+    asks for that key again, and the killed writer's lease is settled by the one
+    rule: a dead owner is not a live one. Two shapes are read and either may
+    happen:
+
+    * **reclaimed** — the killed writer reads dead, and its remote-write lease
+      is reclaimed at the restart (LED-4 R24: the death is shown, the lookup
+      does not wait the lease out); the first tick confirms the row with `sent`
+      false;
+    * **waited** — a lease whose owner still reads alive refuses each tick with
+      `lease_held`, and once the lease has ended the next tick looks the key up
+      and confirms it. A lease that still stands is named by every tick inside
+      it, and the wait is the governor's clock moved past `ends_at` — the same
+      tick, at the time it would run — so the state does not sleep a minute for
+      it.
+
+    The failure either way is a second write: a key that was written twice, or a
+    settle whose lookup sent again.
 
     The page may be the one a state before this left open (the mission's K1);
     when the world holds none, this state makes one the same way, so it proves
@@ -749,20 +758,27 @@ def state_page_settle(world, ctx):
         made = {"landed": landed, "kill_rc": proc.returncode}
     release.write_text(installed, encoding="utf-8")
     comments = world.page_rows()
-    # inside the lease: no settle, and each tick names the lease that holds it
+    # the ticks after the kill read the settle in whichever of its two shapes the
+    # product takes: a *dead* writer's lease is reclaimed at the restart (LED-4
+    # R24: the death is shown, and the lookup does not wait the minute out), and
+    # a lease whose owner still reads alive refuses each tick with `lease_held`
     inside = [world.tick() for _ in range(4)]
     held_rows = world.rows("SELECT id, owner_id, state, ends_at FROM leases "
                            "WHERE kind='remote_write' ORDER BY ends_at DESC")
     held = [one for one in held_rows if str(one.get("state")) == "held"]
-    named = []
+    settled = []
     for run in inside:
         body = ((run.get("json") or {}).get("dispatch") or {}).get(
             "settled_writes") or {}
         for one in body.get("settled") or ():
-            if "lease_held" in str(one.get("reason")):
-                named.append({"key": one.get("key"),
-                              "state": one.get("state"),
-                              "reason": one.get("reason")})
+            settled.append({"key": one.get("key"),
+                            "state": one.get("state"),
+                            "sent": bool(one.get("sent")),
+                            "reason": str(one.get("reason") or "")[:120]})
+    waited = [one for one in settled if "lease_held" in one["reason"]]
+    confirmed = [one for one in settled
+                 if str(one["state"]) in ("LANDED", "CONFIRMED")]
+    path = "waited" if waited else ("reclaimed" if confirmed else None)
     # the lease's own end: the clock is moved past it, never a shorter lease rule
     offset = 0.0
     if held:
@@ -785,7 +801,9 @@ def state_page_settle(world, ctx):
                "keys_unique": len(keys) == len(set(keys)),
                "ticks_inside": len(inside),
                "tick_rcs": [one["rc"] for one in inside],
-               "lease": held, "named_the_lease": named,
+               "lease": held, "named_the_lease": waited,
+               "path": path, "settled": settled[:8],
+               "waited_ticks": len(waited),
                "clock_offset_s": round(offset, 1),
                "ticks_after_the_lease": len(after),
                "after_rcs": [one["rc"] for one in after],
@@ -797,12 +815,24 @@ def state_page_settle(world, ctx):
     if not rows:
         return {"ok": False, "reading": reading, "owed_by": OWED_BY["page-settle"],
                 "code": "page_never_written"}
-    if held and len(named) < len(inside):
-        # a lease that still stands is named by every tick inside it; a lease
-        # the first restart reclaimed (the killed owner is dead) has no wait to
-        # name — the intent settled there, and `left` above says it did
+    if path is None:
+        return {"ok": False, "reading": reading, "owed_by": OWED_BY["page-settle"],
+                "code": "page_settle_not_named"}
+    if path == "waited" and len(waited) < len(inside):
         return {"ok": False, "reading": reading, "owed_by": OWED_BY["page-settle"],
                 "code": "page_settle_wait_unnamed"}
+    if held and len(waited) < len(inside):
+        # the sprint-2 rule kept beside the new one: a lease that still stands
+        # after the ticks inside it is named by every one of them; a lease the
+        # first restart reclaimed leaves no wait to name, and `left` says the
+        # intent settled there
+        return {"ok": False, "reading": reading, "owed_by": OWED_BY["page-settle"],
+                "code": "page_settle_wait_unnamed"}
+    if path == "reclaimed" and any(one["sent"] for one in confirmed):
+        # the row closed on a lookup, and the lookup wrote nothing: a settle that
+        # sends again is the duplicate write the kill is there to catch
+        return {"ok": False, "reading": reading, "owed_by": OWED_BY["page-settle"],
+                "code": "page_settle_wrote_again"}
     if not reading["keys_unique"]:
         return {"ok": False, "reading": reading, "owed_by": OWED_BY["page-settle"],
                 "code": "page_written_twice"}
