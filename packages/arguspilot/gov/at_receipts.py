@@ -11,53 +11,61 @@ What is observed
 The **head of each target's base branch** — the landed tree, not a lane's
 feature head — and its evidence through RECEIPT's own functions, unchanged:
 `receipts._runs` (every run of that SHA, read back), `receipts._required` (the
-required job names from the base's inventory) and `receipts._verdict` (the run
-the evidence stands on), and the code host's `tree_of` for the tree id. Nothing
-here re-implements a verdict.
+required job names from the base's inventory), `receipts._verdict` (the run the
+evidence stands on) and `receipts.tree_of` with the governor's own checkout, so a
+host that states no tree id (Bitbucket's REST surface) is proved from git. Nothing
+here re-implements a verdict or a tree read.
+
+The landed tree is **recorded** (`landed()`, one ledger event per change of the
+head, tree, runs' answer or completeness, per repo and base). That record is what
+`at_green` asks about: not "the newest receipt of the AT", which a revert would
+poison (green tree, red tree, back to the green tree: the newest row is still the
+red one), but "does the tree that is landed NOW have a passed receipt".
 
 Which acceptance items
 ======================
 `docs/traceability/at-registry.json` (the plan calls it
 `docs/controls/at-registry.json`; this repository's file is the traceability one)
 read **at that same commit** through the host's `read_blob`, so the receipts are
-for the registry that landed. An AT is eligible when
+for the registry that landed. An AT is eligible only when
 
-  * its row's status is `built` (a `pending`, aliased or dropped row is skipped,
-    and counted by name);
-  * the row carries at least one `parts[].test`, and that test's **file** lies in
-    a suite directory that a **required job** of the inventory really runs (the
-    job's own steps in its workflow file, at that commit: `unittest discover -s`
-    and the `@(...)` suite list).
-
-An AT with no test, or with a test outside the suites, gets nothing, and the
-stage **names it**: silence would read as green.
+  * its row's status is `built`;
+  * **every** part carries a test — a part with no test is an unproven part, and
+    the AT gets nothing and is named (`partial`, with the part indices);
+  * **every** part's test file lies in a suite directory that a required job of
+    the inventory really runs (the job's own steps in its workflow file at that
+    commit: `unittest discover -s`, or the `@( ... )` suite array).
 
 One receipt per acceptance item and tree
 ========================================
 `ReceiptStore.issue`, `origin='code_host_run'`. Passed when RECEIPT's verdict is
-a pass; **failed** when the head was observed and its run is red or a required
-job is not `success` — that row is what makes `at_green` false again after a
-green head, without deleting anything: `hold_eval.at_green` asks for the newest
-receipt of the AT, and the newest is now this tree's failed row. A head whose
-answer could not be read (no run yet, unreadable, no tree) writes **nothing** and
-is named: the fact was not observed, and a failed row would block the same
-tree's later green pass.
+a pass; failed when the head was observed and its run is red or a required job is
+not `success` — so the tree that just landed red has no passed receipt, and
+`at_green` is false for it without a row being deleted. A head whose answer could
+not be read (no run, unreadable, no tree) writes nothing and is named; the record
+says `complete: false`, so nothing was settled.
 
 The same tree never gets a second row of the same status. A failed row followed
-by a green rerun on the same tree **is** written — a rerun that goes green is a
-new observation of the same tree, and the store's unique index is on passed rows.
+by a green rerun on the same tree **is** written: a rerun that goes green is a new
+observation of the same tree, and the store's unique index is on passed rows.
 
-The receipt names the target's own tracker ticket (`ticket_key` is required by
-the store) and `landed:<head>` as its assignment: a landed tree is nobody's one
-lane's assignment, and a prefix that cannot be confused with one is the honest
-value. The AT id is the `acceptance_item`.
+The receipt names the target's own tracker ticket (`ticket_key` is required by the
+store) and `landed:<head>` as its assignment: a landed tree is nobody's one lane's
+assignment, and a prefix that cannot be confused with one is the honest value.
 
-Bounded per tick: at most `MAX_PER_TICK` writes; the rest are named as deferred
-and the next tick picks them up, because an AT that already has its row for this
-tree is skipped.
+The cost
+========
+A full stage reads the head, the tree, the runs, the inventory, the registry and
+the workflow. When the head and the runs' answer are **unchanged** since the last
+complete stage for that repo and base, only those two are read and nothing is
+written: a tree, a registry, a suite list and an inventory are functions of the
+head, so nothing else can have changed. At most `MAX_PER_TICK` writes a tick; the
+rest are deferred, and a stage that deferred or refused anything records
+`complete: false` so the next tick re-reads in full.
 
 Stdlib only, Python 3.10.
 """
+import hashlib
 import json
 import os
 import re
@@ -85,23 +93,26 @@ MAX_PER_TICK = 40
 #: The verdict reasons that are an observation of red, not of "nothing read".
 RED_CODES = ("run_not_success", "run_earlier_red", "job_not_success",
              "job_missing", "job_state_unknown")
+#: The landed-tree record: one note per base, whose newest row is the state.
+BASE_ENTITY = "base"
+BASE_KIND = "note"
 
 REASONS = {
     "no_code_host": "no code host is built, so no run can be observed",
     "no_targets": "the configuration names no governed lane",
     "ticket_missing": "the target's ticket is not in the store",
     "head_unreadable": "the base branch's head could not be read",
-    "tree_unread": "the host states no tree for the head",
+    "tree_unread": "no tree could be proved for the head",
     "run_unreadable": "a run of the head could not be read",
-    "run_missing": "no run of the head exists",
-    "run_ambiguous": "runs of the head carry no host order to pick between them",
-    "run_other_head": "a run of this head's list names another commit",
     "inventory_missing": "the base states no required-job inventory",
     "inventory_unreadable": "the required-job inventory could not be read",
     "inventory_item": "the required-job inventory is malformed",
     "registry_unreadable": "the AT registry at the head could not be read",
     "suites_unreadable": "a required job's suites could not be read",
     "receipt_unprovable": "the observation passed and the receipt was refused",
+    "hold_outside_any_target": "no target's lane or ticket covers the hold",
+    "hold_ambiguous": "more than one target covers the hold's scope",
+    "landed_unknown": "no landed tree is recorded for the base",
 }
 
 #: `  suites:` — a job id at the workflow's job indentation.
@@ -125,7 +136,7 @@ def slug(at_id):
 
 
 def _arrays(body):
-    """Every `@( ... )` group's text, balanced, so a quoted path outside it is not read."""
+    """Every `@( ... )` group's text, balanced, so a path outside it is not read."""
     out, index = [], 0
     while True:
         start = body.find("@(", index)
@@ -252,36 +263,145 @@ def registry(host, head):
     return entries, None
 
 
+def _tests(part):
+    found = part.get("test") if isinstance(part, dict) else None
+    if isinstance(found, str):
+        return [found]
+    if isinstance(found, list):
+        return [one for one in found if isinstance(one, str) and one.strip()]
+    return []
+
+
+def _inside(path, dirs):
+    return any(path == suite or path.startswith(suite + "/") for suite in dirs)
+
+
 def eligible(entries, dirs):
-    """`(rows, skipped)`: the ATs this stage may receipt, and why the rest may not."""
-    rows, skipped = [], {"not_built": [], "no_test": [], "outside_suites": []}
+    """`(rows, skipped)`: the ATs this stage may receipt, and why the rest may not.
+
+    Every part must carry a test and every test must lie in a suite: one part
+    without a test, or one outside the suites, leaves the AT unproven — the parts
+    of a row are one claim, and half of it is not the claim.
+    """
+    rows = []
+    skipped = {"not_built": [], "no_test": [], "partial": {},
+               "outside_suites": []}
     for at_id in sorted(entries or ()):
         row = entries[at_id] if isinstance(entries[at_id], dict) else {}
         if str(row.get("status") or "") != "built":
             skipped["not_built"].append(at_id)
             continue
-        tests = []
-        for part in row.get("parts") or ():
-            if not isinstance(part, dict):
-                continue
-            found = part.get("test")
-            if isinstance(found, str):
-                tests.append(found)
-            elif isinstance(found, list):
-                tests.extend(one for one in found if isinstance(one, str))
-        if not tests:
+        parts = [one for one in (row.get("parts") or ()) if isinstance(one, dict)]
+        if not parts:
             skipped["no_test"].append(at_id)
             continue
-        files = [one.split("::", 1)[0].strip() for one in tests]
-        inside = [one for one in files
-                  if any(one == suite or one.startswith(suite + "/")
-                         for suite in dirs)]
-        if not inside:
+        files, unproven = [], []
+        for index, part in enumerate(parts):
+            found = _tests(part)
+            if not found:
+                unproven.append(index)
+                continue
+            for one in found:
+                files.append(one.split("::", 1)[0].strip())
+        if unproven:
+            skipped["partial"][at_id] = unproven
+            continue
+        outside = [one for one in files if not _inside(one, dirs)]
+        if outside:
             skipped["outside_suites"].append(at_id)
             continue
-        rows.append({"at": at_id, "test": sorted(set(inside))[0],
-                     "tests": sorted(set(inside))})
+        rows.append({"at": at_id, "test": sorted(set(files))[0],
+                     "tests": sorted(set(files))})
     return rows, skipped
+
+
+def runs_digest(head, read_runs):
+    """The runs' answer for one head: ids, SHAs, states and jobs, hashed."""
+    body = {"head": head,
+            "runs": [{"id": str(getattr(one, "run_id", "")),
+                      "sha": str(getattr(one, "sha", "") or ""),
+                      "status": str(getattr(one, "status", "") or ""),
+                      "started_at": getattr(one, "started_at", None),
+                      "jobs": list(getattr(one, "jobs", ()) or ())}
+                     for one in sorted(read_runs,
+                                       key=lambda one: str(
+                                           getattr(one, "run_id", "")))]}
+    return hashlib.sha256(json.dumps(
+        body, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+    ).encode("utf-8")).hexdigest()
+
+
+def _entity(repo, base_ref):
+    return "%s@%s" % (str(repo), str(base_ref))
+
+
+def landed(conn, repo, base_ref):
+    """The newest landed-tree record for (repo, base); `None` when none is."""
+    row = conn.execute(
+        "SELECT payload FROM events WHERE entity_type=? AND entity_id=? "
+        "ORDER BY seq DESC LIMIT 1", (BASE_ENTITY, _entity(repo, base_ref))
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        payload = json.loads(row["payload"] if hasattr(row, "keys") else row[0])
+    except (TypeError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def record_landed(ledger, conn, repo, base_ref, *, head, tree, digest, verdict,
+                  complete, at=None):
+    """One event when the base's observation changed; the newest row is the state."""
+    entity = _entity(repo, base_ref)
+    last = landed(conn, repo, base_ref)
+    now = {"head": str(head), "tree": str(tree or ""), "runs": str(digest),
+           "verdict": str(verdict or ""), "complete": bool(complete),
+           "at": clock.now(at)}
+    if last is not None and all(last.get(key) == now[key]
+                                for key in ("head", "tree", "runs", "verdict",
+                                            "complete")):
+        return None
+    revision = ledger.current_revision(conn, BASE_ENTITY, entity)
+    event = ifc.Event(event_id="%s:%d" % (entity, revision + 1),
+                      kind=BASE_KIND, entity_type=BASE_ENTITY, entity_id=entity,
+                      at=now["at"], actor="governor", actor_role="governor",
+                      payload=now)
+    with ledger.unit(conn):
+        ledger.append(conn, event, revision)
+    return now
+
+
+def at_green(conn, at_id, tree):
+    """Does the tree that is landed now have a passed receipt for this AT?"""
+    if not isinstance(tree, str) or not tree:
+        return False
+    row = conn.execute(
+        "SELECT 1 FROM receipts WHERE acceptance_item=? AND tree_hash=? AND "
+        "terminal_status='passed' LIMIT 1", (str(at_id), tree)).fetchone()
+    return row is not None
+
+
+def target_for(governor, scope):
+    """`(targets, why)`: the one target whose lane or ticket covers the scope."""
+    import state_commands
+    import targets as targets_module
+    covers = state_commands.StateCommands._scope_covers
+    found = []
+    for document in governor.targets or ():
+        try:
+            one = targets_module.read(document)
+        except Exception:                          # noqa: BLE001 - named later
+            continue
+        if covers(scope, one.lane, one.tracker_ticket, "dispatch"):
+            found.append(one)
+    if len(found) == 1:
+        return found[0], None
+    if not found:
+        return None, _reason("hold_outside_any_target", str(scope),
+                             "no target's lane or ticket covers the hold")
+    return None, _reason("hold_ambiguous", str(scope),
+                         "targets %s cover it" % ([one.key for one in found],))
 
 
 def _rows(conn, at_id, tree, status):
@@ -291,15 +411,13 @@ def _rows(conn, at_id, tree, status):
 
 
 def write_one(store, conn, *, at_id, ticket, tree, head, status, run_id,
-              artifact, required, at=None):
+              artifact, at=None):
     """One receipt for one AT and tree; `(state, id, why)`."""
-    if status == "passed" and _rows(conn, at_id, tree, "passed"):
-        return "covered", _rows(conn, at_id, tree, "passed")[0]["id"], None
-    if status != "passed":
-        if _rows(conn, at_id, tree, "passed"):
-            return "covered", _rows(conn, at_id, tree, "passed")[0]["id"], None
-        if _rows(conn, at_id, tree, status):
-            return "covered", _rows(conn, at_id, tree, status)[0]["id"], None
+    passed = _rows(conn, at_id, tree, "passed")
+    if passed:
+        return "covered", passed[0]["id"], None
+    if status != "passed" and _rows(conn, at_id, tree, status):
+        return "covered", _rows(conn, at_id, tree, status)[0]["id"], None
     receipt_id = "R-AT-%s-%s-%s" % (slug(at_id), tree[:12], status[:4])
     one = ifc.Receipt(
         receipt_id=receipt_id, ticket_key=ticket, acceptance_item=at_id,
@@ -322,13 +440,13 @@ def stage(governor, report=None, at=None):
     if host is None:
         return {"state": "absent", "code": "no_code_host", "trees": [],
                 "issued": [], "covered": [], "named": [], "deferred": [],
-                "eligible": 0, "skipped": {}}
+                "unchanged": [], "eligible": 0, "skipped": {}}
     import targets as targets_module
     seen, targets = set(), []
     for document in governor.targets or ():
         try:
             one = targets_module.read(document)
-        except Exception:                          # noqa: BLE001 - named below
+        except Exception:                          # noqa: BLE001 - no target
             continue
         key = (str(one.repo), str(one.base_ref))
         if key in seen:
@@ -338,13 +456,14 @@ def stage(governor, report=None, at=None):
     if not targets:
         return {"state": "absent", "code": "no_targets", "trees": [],
                 "issued": [], "covered": [], "named": [], "deferred": [],
-                "eligible": 0, "skipped": {}}
+                "unchanged": [], "eligible": 0, "skipped": {}}
     import receipt_store
-    store = receipt_store.ReceiptStore(governor.store())
-    conn = governor.store().connection()
+    ledger = governor.store()
+    store = receipt_store.ReceiptStore(ledger)
+    conn = ledger.connection()
     body = {"state": "read", "code": None, "trees": [], "issued": [],
-            "covered": [], "named": [], "deferred": [], "eligible": 0,
-            "skipped": {}}
+            "covered": [], "named": [], "deferred": [], "unchanged": [],
+            "eligible": 0, "skipped": {}}
     budget = MAX_PER_TICK
     for target in targets:
         entry = {"target": str(target.key), "lane": str(target.lane),
@@ -366,64 +485,86 @@ def stage(governor, report=None, at=None):
             body["named"].append(why)
             continue
         entry["head"] = head
-        try:
-            tree = host.tree_of(head)
-        except ifc.InterfaceRefused as exc:
-            why = _reason("tree_unread", head, "%s: %s"
-                          % (exc.code, exc.detail or ""))
-            entry.update(state="not_observed", code=why["code"],
-                         detail=why["detail"])
-            body["named"].append(why)
-            continue
-        entry["tree"] = str(tree)
         read_runs, why = receipts_module._runs(host, str(target.repo), head)
         if why is not None:
             entry.update(state="not_observed", code=why["code"],
                          detail=why["detail"])
             body["named"].append(why)
             continue
+        digest = runs_digest(head, read_runs)
+        last = landed(conn, str(target.repo), str(target.base_ref))
+        if last is not None and last.get("head") == head \
+                and last.get("runs") == digest and last.get("complete"):
+            # the head and the runs' answer are what it was: nothing else the
+            # stage reads can have changed, so only those two were read
+            entry.update(state="unchanged", tree=last.get("tree"))
+            body["unchanged"].append(str(target.key))
+            continue
         required, why = receipts_module._required(host, str(target.base_ref))
         if why is not None:
             entry.update(state="not_observed", code=why["code"],
                          detail=why["detail"])
             body["named"].append(why)
+            record_landed(ledger, conn, target.repo, target.base_ref, head=head,
+                          tree="", digest=digest, verdict="", complete=False,
+                          at=at)
             continue
         chosen, why = receipts_module._verdict(read_runs, head, required)
-        if why is not None:
-            if why["code"] not in RED_CODES:
-                entry.update(state="not_observed", code=why["code"],
-                             detail=why["detail"])
-                body["named"].append(why)
-                continue
-            chosen = None
         status = "passed" if chosen is not None else "failed"
+        if why is not None and why["code"] not in RED_CODES:
+            entry.update(state="not_observed", code=why["code"],
+                         detail=why["detail"])
+            body["named"].append(why)
+            record_landed(ledger, conn, target.repo, target.base_ref, head=head,
+                          tree="", digest=digest, verdict="", complete=False,
+                          at=at)
+            continue
+        answer = receipts_module.tree_of(host, head,
+                                         checkout=receipts_module.checkout_of(
+                                             governor))
+        if not answer.tree:
+            why = _reason("tree_unread", head, answer.why or "no tree")
+            entry.update(state="not_observed", code=why["code"],
+                         detail=why["detail"])
+            body["named"].append(why)
+            record_landed(ledger, conn, target.repo, target.base_ref, head=head,
+                          tree="", digest=digest, verdict="", complete=False,
+                          at=at)
+            continue
+        tree = answer.tree
+        entry["tree"] = tree
         entry["green"] = status == "passed"
         rows, skipped = _registered(host, head, required)
         body["skipped"] = _merge_skipped(body.get("skipped") or {}, skipped)
         entry["eligible"] = len(rows)
         body["eligible"] += len(rows)
-        artifact = receipts_module._evidence_hash(
-            read_runs, head, str(tree), required)
+        artifact = receipts_module._evidence_hash(read_runs, head, tree, required)
         run_id = str(getattr(chosen, "run_id", "") or "") if chosen is not None \
             else str((why or {}).get("subject", ""))
+        complete = True
         for row in rows:
             if budget <= 0:
                 entry["deferred"].append(row["at"])
                 body["deferred"].append(row["at"])
+                complete = False
                 continue
             state, receipt_id, refused = write_one(
                 store, conn, at_id=row["at"], ticket=target.tracker_ticket,
-                tree=str(tree), head=head, status=status, run_id=run_id,
-                artifact=artifact, required=required, at=at)
+                tree=tree, head=head, status=status, run_id=run_id,
+                artifact=artifact, at=at)
+            if state == "issued":
+                budget -= 1
             if state in ("issued", "covered"):
-                budget -= 1 if state == "issued" else 0
                 entry[state].append(receipt_id)
                 body[state].append(receipt_id)
                 continue
             entry["named"].append(refused["code"])
             body["named"].append(refused)
+            complete = False
         entry["state"] = "observed"
-    body["state"] = "read"
+        record_landed(ledger, conn, target.repo, target.base_ref, head=head,
+                      tree=tree, digest=digest, verdict=status, complete=complete,
+                      at=at)
     return body
 
 
@@ -455,7 +596,11 @@ def _registered(host, head, required):
 
 
 def _merge_skipped(left, right):
-    out = {key: list(value) for key, value in (left or {}).items()}
-    for key, value in (right or {}).items():
-        out.setdefault(key, []).extend(value)
+    out = {}
+    for source in (left or {}, right or {}):
+        for key, value in source.items():
+            if isinstance(value, dict):
+                out.setdefault(key, {}).update(value)
+            else:
+                out.setdefault(key, []).extend(value)
     return out
