@@ -274,7 +274,7 @@ python packages/arguspilot/gov/tick.py --config <gov-config> --once
 |---|---|---|
 | `not_implemented` | this family has no tracker or no code host yet (`kimi-code`: tracker S-PLN, code host S5) | smoke runs use `fake`; a real target waits for those steps |
 | `adapter_unknown` | the config names a family this build does not have | correct the name to `fake` or `kimi-code` |
-| `policy_refused` | a Python bytecode cache prefix is in force, so the release's bytecode would land outside the lock | clear `PYTHONPYCACHEPREFIX` for the task and start the tick again |
+| `policy_refused` | a Python bytecode cache prefix is in force **with bytecode writing on** (the cache would land outside the lock, STO-1 R22), or the prefix it names holds files (bytecode planted there would be loaded, STO-1[4]) | start the tick with `-B` and a prefix nothing writes — the installed task does both (`-X pycache_prefix=<release>/.pycache-never-read`); clear `PYTHONPYCACHEPREFIX` otherwise |
 | `schema_refused` | the store is missing, or the release manifest cannot be read | `ops.py init` for the first; `scripts/install.py --governor-release` for the second |
 
 ### A held lane
