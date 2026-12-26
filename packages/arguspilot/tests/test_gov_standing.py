@@ -19,6 +19,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
@@ -38,6 +39,7 @@ BASE_OK = "integration/s1"
 BASE_CONFLICT = "release/two"
 BASE_BAD = "release/bad"
 BASE_NONE = "release/none"
+BASE_DOWN = "release/down"
 BASE_ABSENT = "release/absent"
 GERMAN = ("Der Ablauf ist abgeschlossen und die Pruefung ist fertig und der "
           "Bericht ist geschrieben worden und die Ablage ist geordnet und die "
@@ -59,9 +61,18 @@ def _target(key, lane, base):
 class _Host:
     """The platform answers the register path at these bases; the kit the rest."""
 
-    def __init__(self, state, fake, bases):
-        self._platform = bar_hosts.GitHubHost(platform_double.github(state),
-                                              platform_double.REPO)
+    def __init__(self, state, fake, bases, down=()):
+        transport = platform_double.github(state)
+        if down:
+            answered = transport
+
+            def transport(method, url, headers, payload):
+                path = unquote(urlparse(url).path)
+                query = unquote(urlparse(url).query)
+                if "/contents/" in path and any(one in query for one in down):
+                    return platform_double.Answer(500, {"message": "boom"})
+                return answered(method, url, headers, payload)
+        self._platform = bar_hosts.GitHubHost(transport, platform_double.REPO)
         self._fake = fake
         self._bases = set(bases)
 
@@ -111,12 +122,20 @@ class Base(GovCase):
         self.state.commits["d" * 40] = {"tree": "tree-none", "message": "none",
                                         "parents": []}
         self.state.trees["tree-none"] = {}
+        self.state.branches[BASE_DOWN] = "f" * 40
+        self.state.commits["f" * 40] = {"tree": "tree-down", "message": "down",
+                                        "parents": []}
+        self.state.trees["tree-down"] = {
+            "docs/controls/rule-register.json": "blob-reg-d"}
+        # a valid register behind the read: only the 500 may make it unknown
+        self.state.blobs["blob-reg-d"] = json.dumps(_real_register()).encode(
+            "utf-8")
 
-    def governor_on(self, targets, **over):
+    def governor_on(self, targets, down=(), **over):
         governor = self.governor(targets=targets, **over)
         bases = sorted({one["base_ref"] for one in targets})
         governor._raw_code_host = _Host(self.state, governor._raw_code_host,
-                                        bases)
+                                        bases, down=down)
         return governor
 
     def page_comments(self, governor):
@@ -193,6 +212,19 @@ class PerBase(Base):
         self.assertEqual(report.standing["bases"][BASE_BAD]["state"],
                          "refused")
         self.assertEqual(len(self.page_comments(governor)), 1)
+
+    def test_a_500_on_the_register_read_is_unknown_and_refuses(self):
+        governor = self.governor_on([_target("t-6", "s7b/f", BASE_DOWN)],
+                                    down=(BASE_DOWN,))
+        report = self.tick(governor)
+        self.assertEqual(report.dispatch["started"], [])
+        refused = [one for one in report.dispatch["refused"]
+                   if one["target"] == "t-6"]
+        self.assertEqual(refused[0]["code"], ifc.ADAPTER_UNKNOWN, refused)
+        self.assertEqual(report.standing["bases"][BASE_DOWN]["state"],
+                         "unknown",
+                         "a 500 was read as the project having no register")
+        self.assertEqual(self.page_comments(governor), [])
 
     def test_one_project_s_unknown_does_not_stop_another_s_start(self):
         targets = [_target("t-3", "s7b/c", BASE_NONE),

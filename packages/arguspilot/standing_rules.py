@@ -409,8 +409,10 @@ def _read_base(code_host, base):
         raw = code_host.read_blob(base, REGISTER_PATH)
     except Exception as exc:                        # noqa: BLE001
         code = getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN
-        if code in (ifc.ADAPTER_UNKNOWN, ifc.KEY_LOOKUP_MISSING,
-                    ifc.BRANCH_MISSING):
+        if getattr(exc, "not_found", False):
+            # the platform stated the absence (a 404) for a readable ref: the
+            # project has no register. Anything else is an unreadable host,
+            # even though the contract's code for both is ADAPTER_UNKNOWN.
             source = "no register at %s" % base
             return dict(empty, state="none", code=None,
                         detail="no %s at %r" % (REGISTER_PATH, base),
