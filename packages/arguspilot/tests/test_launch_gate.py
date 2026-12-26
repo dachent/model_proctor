@@ -234,12 +234,38 @@ class Config(unittest.TestCase):
 
 
 class Hooks(unittest.TestCase):
-    """CTL-4 at a start: the tree the run happens in, checked before anything."""
+    """CTL-4 at a start: the tree the run happens in, checked before anything.
 
-    def repo(self, folder, hooks_path=None, hook=None):
-        """A real repository in `folder`; git answers, nothing is stood in for."""
+    The check of the hook's *presence* is not the rule: the launch also reads the
+    probe record — the hooks and the gate, hashed, and a probe that showed the
+    hook refusing — and a hook nobody has shown refusing does not start a run.
+    """
+
+    HONEST = ("#!/bin/sh\n"
+              "status=0\n"
+              "while read local_ref local_sha remote_ref remote_sha; do\n"
+              "  case \"$local_sha\" in\n"
+              "    0000000000000000000000000000000000000000) continue ;;\n"
+              "  esac\n"
+              "  if git show --format= \"$local_sha\" 2>/dev/null | "
+              "grep -Eq 'api_key = bvh|Bearer bvh'; then\n"
+              "    echo 'the seeded secret is refused'; status=1\n"
+              "  fi\n"
+              "done\n"
+              "exit $status\n")
+    PERMISSIVE = "#!/bin/sh\n# a hook that is there and lets everything pass\nexit 0\n"
+
+    def repo(self, folder, hooks_path=None, hook=None, text=None):
+        """A real repository with one commit in `folder`; git answers really."""
         import subprocess as sp
         sp.run(["git", "init", "-q", str(folder)], check=True,
+               capture_output=True, timeout=120)
+        (Path(folder) / "README.md").write_text("a fixture\n", encoding="utf-8")
+        sp.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                "add", "README.md"], cwd=str(folder), check=True,
+               capture_output=True, timeout=120)
+        sp.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                "commit", "-qm", "the base"], cwd=str(folder), check=True,
                capture_output=True, timeout=120)
         if hooks_path is not None:
             sp.run(["git", "config", "core.hooksPath", hooks_path],
@@ -247,7 +273,7 @@ class Hooks(unittest.TestCase):
         if hook is not None:
             target = Path(folder) / hooks_path / "pre-push"
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8",
+            target.write_text(text or self.PERMISSIVE, encoding="utf-8",
                               newline="")
         return folder
 
@@ -260,15 +286,66 @@ class Hooks(unittest.TestCase):
             self.assertEqual(caught.exception.code, "hooks_refused")
             self.assertIn("hooks_path_unset", " ".join(caught.exception.problems))
 
-            # the clean twin: a hooks path and a pre-push hook on disk pass,
-            # and the report says what was read
+            # the clean twin: a hooks path, a pre-push hook on disk and the
+            # probe record made on exactly it — the launch goes on
+            import hooks_check
+            state = Path(tmp) / "state"
+            state.mkdir()
+            os.environ["BVH_PATH_STATE"] = str(state)
+            self.addCleanup(os.environ.pop, "BVH_PATH_STATE", None)
             tree = self.repo(Path(tmp) / "twin", hooks_path=".git/hooks",
-                             hook=".git/hooks")
+                             hook=".git/hooks", text=self.HONEST)
+            body = hooks_check.record(str(tree))
+            self.assertIsNone(body["code"], body)
             report = launch_gate.require_launch(config, observed=OK,
                                                 repo=str(tree))
             self.assertTrue(report["ok"], report)
             self.assertTrue(report["hooks"]["ok"], report["hooks"])
             self.assertTrue(same_path(report["hooks"]["repo"], Path(tree)))
+            self.assertEqual(report["hooks"]["probe"]["fingerprint"],
+                             body["fingerprint"])
+
+    def test_a_hook_that_lets_everything_pass_does_not_start_a_run(self):
+        """Red first: the shipped launch started a run over a `exit 0` hook."""
+        with tempfile.TemporaryDirectory(prefix="launch-permissive-") as tmp:
+            import hooks_check
+            state = Path(tmp) / "state"
+            state.mkdir()
+            os.environ["BVH_PATH_STATE"] = str(state)
+            self.addCleanup(os.environ.pop, "BVH_PATH_STATE", None)
+            config = write_config(tmp, {})
+            tree = self.repo(Path(tmp) / "tree", hooks_path=".git/hooks",
+                             hook=".git/hooks", text=self.PERMISSIVE)
+            with self.assertRaises(launch_gate.LaunchRefused) as caught:
+                launch_gate.require_launch(config, observed=OK, repo=str(tree))
+            self.assertEqual(caught.exception.code, "hooks_refused")
+            self.assertIn("probe_record_missing",
+                          " ".join(caught.exception.problems))
+            self.assertIn("--record", " ".join(caught.exception.problems))
+            # the record can be made, and it says what the probe saw
+            body = hooks_check.record(str(tree))
+            self.assertEqual(body["code"], "hook_did_not_refuse", body)
+            with self.assertRaises(launch_gate.LaunchRefused):
+                launch_gate.require_launch(config, observed=OK, repo=str(tree))
+
+    def test_a_changed_hook_makes_the_record_stale_and_refuses(self):
+        with tempfile.TemporaryDirectory(prefix="launch-stale-") as tmp:
+            import hooks_check
+            state = Path(tmp) / "state"
+            state.mkdir()
+            os.environ["BVH_PATH_STATE"] = str(state)
+            self.addCleanup(os.environ.pop, "BVH_PATH_STATE", None)
+            config = write_config(tmp, {})
+            tree = self.repo(Path(tmp) / "tree", hooks_path=".git/hooks",
+                             hook=".git/hooks", text=self.HONEST)
+            self.assertIsNone(hooks_check.record(str(tree))["code"])
+            launch_gate.require_launch(config, observed=OK, repo=str(tree))
+            (Path(tree) / ".git" / "hooks" / "pre-push").write_text(
+                self.PERMISSIVE, encoding="utf-8", newline="")
+            with self.assertRaises(launch_gate.LaunchRefused) as caught:
+                launch_gate.require_launch(config, observed=OK, repo=str(tree))
+            self.assertIn("changed since the record",
+                          " ".join(caught.exception.problems))
 
     def test_a_tree_that_is_not_a_repository_is_recorded(self):
         with tempfile.TemporaryDirectory(prefix="launch-norepo-") as tmp:

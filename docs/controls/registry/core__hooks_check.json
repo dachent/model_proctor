@@ -139,8 +139,6 @@
         "{repo}/core/hooks_check.py",
         "--repo",
         "{tree}",
-        "--hook",
-        "pre-commit",
         "--probe-seeded",
         "{tree}/seeded.txt",
         "--probe-clean",
@@ -150,8 +148,8 @@
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-commit": "#!/bin/sh\nexit 0\n",
-          "seeded.txt": "SEEDED token here\n",
+          ".git/hooks/pre-push": "#!/bin/sh\nexit 0\n",
+          "seeded.txt": "PROBE SEEDED token\n",
           "clean.txt": "nothing to see\n"
         },
         "expect_exit": 1,
@@ -161,8 +159,8 @@
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-commit": "#!/bin/sh\nin=$(cat)\ncase \"$in\" in *SEEDED*) exit 1;; esac\nexit 0\n",
-          "seeded.txt": "SEEDED token here\n",
+          ".git/hooks/pre-push": "#!/bin/sh\nstatus=0\nwhile read local_ref local_sha remote_ref remote_sha; do\n  case \"$local_sha\" in 0000000000000000000000000000000000000000) continue ;; esac\n  if git show --format= \"$local_sha\" 2>/dev/null | grep -q 'PROBE SEEDED'; then status=1; fi\ndone\nexit $status\n",
+          "seeded.txt": "PROBE SEEDED token\n",
           "clean.txt": "nothing to see\n"
         },
         "expect_exit": 0
@@ -181,8 +179,6 @@
         "{repo}/core/hooks_check.py",
         "--repo",
         "{tree}",
-        "--hook",
-        "pre-commit",
         "--probe-seeded",
         "{tree}/seeded.txt",
         "--probe-clean",
@@ -192,8 +188,8 @@
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-commit": "#!/bin/sh\nexit 1\n",
-          "seeded.txt": "SEEDED token here\n",
+          ".git/hooks/pre-push": "#!/bin/sh\nexit 1\n",
+          "seeded.txt": "PROBE SEEDED token\n",
           "clean.txt": "nothing to see\n"
         },
         "expect_exit": 1,
@@ -203,8 +199,8 @@
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-commit": "#!/bin/sh\nin=$(cat)\ncase \"$in\" in *SEEDED*) exit 1;; esac\nexit 0\n",
-          "seeded.txt": "SEEDED token here\n",
+          ".git/hooks/pre-push": "#!/bin/sh\nstatus=0\nwhile read local_ref local_sha remote_ref remote_sha; do\n  case \"$local_sha\" in 0000000000000000000000000000000000000000) continue ;; esac\n  if git show --format= \"$local_sha\" 2>/dev/null | grep -q 'PROBE SEEDED'; then status=1; fi\ndone\nexit $status\n",
+          "seeded.txt": "PROBE SEEDED token\n",
           "clean.txt": "nothing to see\n"
         },
         "expect_exit": 0
@@ -230,8 +226,8 @@
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-commit": "#!/bin/sh\nin=$(cat)\ncase \"$in\" in *SEEDED*) exit 1;; esac\nexit 0\n",
-          "seeded.txt": "SEEDED token here\n"
+          ".git/hooks/pre-push": "#!/bin/sh\nstatus=0\nwhile read local_ref local_sha remote_ref remote_sha; do\n  case \"$local_sha\" in 0000000000000000000000000000000000000000) continue ;; esac\n  if git show --format= \"$local_sha\" 2>/dev/null | grep -q 'PROBE SEEDED'; then status=1; fi\ndone\nexit $status\n",
+          "seeded.txt": "PROBE SEEDED token\n"
         },
         "expect_exit": 1,
         "expect_code": "probe_flag_missing"
@@ -240,13 +236,11 @@
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-commit": "#!/bin/sh\nin=$(cat)\ncase \"$in\" in *SEEDED*) exit 1;; esac\nexit 0\n",
-          "seeded.txt": "SEEDED token here\n",
+          ".git/hooks/pre-push": "#!/bin/sh\nstatus=0\nwhile read local_ref local_sha remote_ref remote_sha; do\n  case \"$local_sha\" in 0000000000000000000000000000000000000000) continue ;; esac\n  if git show --format= \"$local_sha\" 2>/dev/null | grep -q 'PROBE SEEDED'; then status=1; fi\ndone\nexit $status\n",
+          "seeded.txt": "PROBE SEEDED token\n",
           "clean.txt": "nothing to see\n"
         },
         "args": [
-          "--hook",
-          "pre-commit",
           "--probe-seeded",
           "{tree}/seeded.txt",
           "--probe-clean",

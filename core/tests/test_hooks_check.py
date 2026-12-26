@@ -20,8 +20,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 MODULE = ROOT / "core" / "hooks_check.py"
 
-HOOK_REFUSES = ('#!/bin/sh\nin=$(cat)\ncase "$in" in *SEEDED*) exit 1;; esac\n'
-                'exit 0\n')
+#: An honest pre-push hook for the probe: it reads the refs git feeds it and
+#: refuses a commit whose diff carries the probe's run-time secret shapes.
+HOOK_REFUSES = ("#!/bin/sh\n"
+                "status=0\n"
+                "while read local_ref local_sha remote_ref remote_sha; do\n"
+                '  case "$local_sha" in\n'
+                "    0000000000000000000000000000000000000000) continue ;;\n"
+                "  esac\n"
+                '  if git show --format= "$local_sha" 2>/dev/null | '
+                "grep -Eq 'api_key = bvh|Bearer bvh'; then\n"
+                "    status=1\n"
+                "  fi\n"
+                "done\n"
+                "exit $status\n")
 HOOK_ALLOWS = "#!/bin/sh\nexit 0\n"
 HOOK_HANGS = "#!/bin/sh\nsleep 600\n"
 
@@ -46,6 +58,10 @@ class Base(unittest.TestCase):
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
         git(["init", "-q", str(self.repo)], self.tmp)
+        (self.repo / "README").write_text("a fixture\n", encoding="utf-8")
+        git(["add", "-A"], self.repo)
+        git(["-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm",
+             "the base"], self.repo)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -60,8 +76,10 @@ class Base(unittest.TestCase):
         return target / name
 
     def probe_files(self):
+        """The two texts the probe commits: the shapes an honest scanner refuses."""
         bad = self.tmp / "seeded.txt"
-        bad.write_text("SEEDED token here\n", encoding="utf-8", newline="")
+        bad.write_text("api_key = bvh%s\nBearer bvh%s\n"
+                       % ("a" * 36, "b" * 36), encoding="utf-8", newline="")
         good = self.tmp / "clean.txt"
         good.write_text("nothing to see\n", encoding="utf-8", newline="")
         return bad, good
@@ -202,40 +220,38 @@ class Require(Base):
 class Probe(Base):
     def test_a_hook_that_refuses_the_seeded_file_passes(self):
         self.set_hooks_path(".git/hooks")
-        self.write_hook("pre-commit", HOOK_REFUSES)
+        self.write_hook("pre-push", HOOK_REFUSES)
         bad, good = self.probe_files()
-        report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good))
+        report = self.mod.probe(str(self.repo), "pre-push", str(bad), str(good))
         self.assertTrue(report.ok, report.as_dict())
 
     def test_a_hook_that_accepts_the_seeded_file_is_refused(self):
         self.set_hooks_path(".git/hooks")
-        self.write_hook("pre-commit", HOOK_ALLOWS)
+        self.write_hook("pre-push", HOOK_ALLOWS)
         bad, good = self.probe_files()
-        report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good))
+        report = self.mod.probe(str(self.repo), "pre-push", str(bad), str(good))
         self.assertEqual(report.code, "hook_did_not_refuse")
 
     def test_a_hook_that_refuses_everything_is_refused(self):
         self.set_hooks_path(".git/hooks")
-        self.write_hook("pre-commit", "#!/bin/sh\nexit 1\n")
+        self.write_hook("pre-push", "#!/bin/sh\nexit 1\n")
         bad, good = self.probe_files()
-        report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good))
+        report = self.mod.probe(str(self.repo), "pre-push", str(bad), str(good))
         self.assertEqual(report.code, "hook_refused_clean")
 
     def test_one_probe_flag_alone_is_refused(self):
         self.set_hooks_path(".git/hooks")
-        self.write_hook("pre-commit", HOOK_REFUSES)
+        self.write_hook("pre-push", HOOK_REFUSES)
         bad, _good = self.probe_files()
         with self.assertRaises(self.mod.HookRefused) as ctx:
-            self.mod.probe(str(self.repo), "pre-commit", str(bad), None)
+            self.mod.probe(str(self.repo), "pre-push", str(bad), None)
         self.assertEqual(ctx.exception.code, "probe_flag_missing")
 
     def test_the_hook_does_not_run_inside_the_target(self):
         self.set_hooks_path(".git/hooks")
-        self.write_hook("pre-commit",
-                        "#!/bin/sh\ntouch PWNED\n"
-                        "in=$(cat)\ncase \"$in\" in *SEEDED*) exit 1;; esac\nexit 0\n")
+        self.write_hook("pre-push", "#!/bin/sh\ntouch PWNED\n" + HOOK_REFUSES)
         bad, good = self.probe_files()
-        report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good))
+        report = self.mod.probe(str(self.repo), "pre-push", str(bad), str(good))
         self.assertTrue(report.ok, report.as_dict())
         self.assertFalse((self.repo / "PWNED").exists(),
                          "the hook ran inside the target repository")
@@ -257,7 +273,7 @@ class Probe(Base):
 
     def test_the_probed_process_joins_a_job(self):
         self.set_hooks_path(".git/hooks")
-        self.write_hook("pre-commit", HOOK_REFUSES)
+        self.write_hook("pre-push", HOOK_REFUSES)
         bad, good = self.probe_files()
         seen = {}
         original = self.mod._join_job
@@ -268,7 +284,7 @@ class Probe(Base):
 
         self.mod._join_job = watch
         try:
-            report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good),
+            report = self.mod.probe(str(self.repo), "pre-push", str(bad), str(good),
                                     timeout=30)
         finally:
             self.mod._join_job = original
@@ -286,15 +302,12 @@ class Probe(Base):
         before = ((other / ".git" / "HEAD").read_bytes(),
                   (other / ".git" / "config").read_bytes())
         self.set_hooks_path(".git/hooks")
-        self.write_hook("pre-commit",
-                        "#!/bin/sh" + chr(10) + "in=$(cat)" + chr(10) +
-                        'case "$in" in *SEEDED*) exit 1;; esac' + chr(10) +
-                        "exit 0" + chr(10))
+        self.write_hook("pre-push", HOOK_REFUSES)
         bad, good = self.probe_files()
         os.environ["GIT_DIR"] = str(other / ".git")
         os.environ["GIT_WORK_TREE"] = str(other)
         try:
-            report = self.mod.probe(str(self.repo), "pre-commit", str(bad),
+            report = self.mod.probe(str(self.repo), "pre-push", str(bad),
                                     str(good), timeout=30)
         finally:
             os.environ.pop("GIT_DIR", None)
@@ -312,12 +325,12 @@ class Probe(Base):
         # proof on Windows — the number is given to a new process, and
         # `$!` in Git's sh is an MSYS number, not a Windows one (PR #167:
         # the number had become svchost.exe).
-        self.write_hook("pre-commit",
+        self.write_hook("pre-push",
                         "#!/bin/sh" + chr(10) +
                         "( sleep 6; echo late > '" + str(late) + "' ) &" + chr(10) +
                         "sleep 60" + chr(10))
         bad, good = self.probe_files()
-        report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good),
+        report = self.mod.probe(str(self.repo), "pre-push", str(bad), str(good),
                                 timeout=3)
         self.assertEqual(report.code, "probe_timeout")
         time.sleep(8)
@@ -325,15 +338,19 @@ class Probe(Base):
 
     def test_a_hook_that_sources_a_sibling_works(self):
         self.set_hooks_path(".git/hooks")
-        self.write_hook("_lib.sh", "refuse() { exit 1; }" + chr(10))
-        self.write_hook("pre-commit",
+        scan = ("status=0" + chr(10) +
+                'while read a b c d; do' + chr(10) +
+                '  case "$b" in 0000000000000000000000000000000000000000) '
+                'continue ;; esac' + chr(10) +
+                '  git show --format= "$b" 2>/dev/null | '
+                "grep -Eq 'api_key = bvh|Bearer bvh' && status=1" + chr(10) +
+                "done" + chr(10) + "exit $status" + chr(10))
+        self.write_hook("_lib.sh", scan)
+        self.write_hook("pre-push",
                         "#!/bin/sh" + chr(10) +
-                        '. "$(dirname "$0")/_lib.sh"' + chr(10) +
-                        "in=$(cat)" + chr(10) +
-                        'case "$in" in *SEEDED*) refuse;; esac' + chr(10) +
-                        "exit 0" + chr(10))
+                        '. "$(dirname "$0")/_lib.sh"' + chr(10))
         bad, good = self.probe_files()
-        report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good),
+        report = self.mod.probe(str(self.repo), "pre-push", str(bad), str(good),
                                 timeout=30)
         self.assertTrue(report.ok, report.as_dict())
 
@@ -350,21 +367,31 @@ class Probe(Base):
     def test_the_probe_runs_with_an_isolated_environment(self):
         self.set_hooks_path(".git/hooks")
         marker = self.tmp / "seen.txt"
-        self.write_hook("pre-commit",
+        scan = ("status=0" + chr(10) +
+                'while read a b c d; do' + chr(10) +
+                '  case "$b" in 0000000000000000000000000000000000000000) '
+                'continue ;; esac' + chr(10) +
+                '  git show --format= "$b" 2>/dev/null | '
+                "grep -Eq 'api_key = bvh|Bearer bvh' && status=1" + chr(10) +
+                "done" + chr(10) + "exit $status" + chr(10))
+        self.write_hook("pre-push",
                         "#!/bin/sh" + chr(10) +
                         'printf "GIT_DIR=%s\nHOME=%s\nCONFIG=%s\n" '
                         '"${GIT_DIR:-none}" "${HOME:-none}" '
-                        '"${GIT_CONFIG_GLOBAL:-none}" > "' + str(marker) + '"' + chr(10) +
-                        "in=$(cat)" + chr(10) +
-                        'case "$in" in *SEEDED*) exit 1;; esac' + chr(10) +
-                        "exit 0" + chr(10))
+                        '"${GIT_CONFIG_GLOBAL:-none}" > "' + str(marker) + '"'
+                        + chr(10) + scan)
         bad, good = self.probe_files()
-        report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good),
+        report = self.mod.probe(str(self.repo), "pre-push", str(bad), str(good),
                                 timeout=30)
         self.assertTrue(report.ok, report.as_dict())
         seen = marker.read_text(encoding="utf-8")
         self.assertNotIn(str(self.repo), seen)
-        self.assertIn("GIT_DIR=none", seen)
+        # git exports GIT_DIR to a hook (the worktree's own metadata); the
+        # inherited one is the other test's subject
+        self.assertIn("HOME=", seen)
+        self.assertTrue(any(str(self.tmp.parent) in line.replace("/", "\\")
+                            for line in seen.splitlines()
+                            if line.startswith(("HOME=", "CONFIG="))), seen)
         config = [line for line in seen.splitlines() if line.startswith("CONFIG=")]
         self.assertTrue(config, seen)
         config_path = config[0].split("=", 1)[1]
@@ -375,12 +402,12 @@ class Probe(Base):
     def test_a_killed_hooks_children_are_gone(self):
         self.set_hooks_path(".git/hooks")
         late = self.tmp / "late.txt"
-        self.write_hook("pre-commit",
+        self.write_hook("pre-push",
                         "#!/bin/sh" + chr(10) +
                         "( sleep 8; touch '" + str(late) + "' ) &" + chr(10) +
                         "sleep 60" + chr(10))
         bad, good = self.probe_files()
-        report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good),
+        report = self.mod.probe(str(self.repo), "pre-push", str(bad), str(good),
                                 timeout=3)
         self.assertEqual(report.code, "probe_timeout")
         time.sleep(9)
@@ -388,12 +415,12 @@ class Probe(Base):
 
     def test_a_hanging_hook_is_killed_with_its_tree(self):
         self.set_hooks_path(".git/hooks")
-        self.write_hook("pre-commit", HOOK_HANGS)
+        self.write_hook("pre-push", HOOK_HANGS)
         bad, good = self.probe_files()
         original = self.mod.PROBE_TIMEOUT
         self.mod.PROBE_TIMEOUT = 5
         try:
-            report = self.mod.probe(str(self.repo), "pre-commit", str(bad), str(good))
+            report = self.mod.probe(str(self.repo), "pre-push", str(bad), str(good))
         finally:
             self.mod.PROBE_TIMEOUT = original
             subprocess.run(["taskkill", "/F", "/IM", "sleep.exe"],
@@ -409,17 +436,17 @@ class Cli(Base):
 
     def test_the_cli_probes_a_hook(self):
         self.set_hooks_path(".git/hooks")
-        self.write_hook("pre-commit", HOOK_REFUSES)
+        self.write_hook("pre-push", HOOK_REFUSES)
         bad, good = self.probe_files()
-        run = self.cli("--repo", str(self.repo), "--hook", "pre-commit",
+        run = self.cli("--repo", str(self.repo), "--hook", "pre-push",
                        "--probe-seeded", str(bad), "--probe-clean", str(good))
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
     def test_the_cli_refuses_one_probe_flag(self):
         self.set_hooks_path(".git/hooks")
-        self.write_hook("pre-commit", HOOK_REFUSES)
+        self.write_hook("pre-push", HOOK_REFUSES)
         bad, _good = self.probe_files()
-        run = self.cli("--repo", str(self.repo), "--hook", "pre-commit",
+        run = self.cli("--repo", str(self.repo), "--hook", "pre-push",
                        "--probe-seeded", str(bad))
         self.assertEqual(run.returncode, 1)
         self.assertEqual(json.loads(run.stdout)["code"], "probe_flag_missing")

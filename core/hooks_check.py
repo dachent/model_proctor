@@ -39,6 +39,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
@@ -59,6 +60,9 @@ CONTROLS = (
 
 PROBE_TIMEOUT = 120
 CREATE_NEW_PROCESS_GROUP = 0x00000200
+#: The one hook the real-push probe can run (the clause is the pre-push path).
+PROBE_HOOK = "pre-push"
+RECORD_SCHEMA = "bvh.hooks-probe/1"
 
 
 class HookRefused(RuntimeError):
@@ -68,6 +72,22 @@ class HookRefused(RuntimeError):
         self.code = code
         self.detail = detail or ""
         super().__init__(f"{code}: {self.detail}" if self.detail else code)
+
+
+def synthetic_secret():
+    """A secret assembled at run time: no literal in the tree, never the same twice."""
+    import secrets
+    return "bvh" + secrets.token_hex(18)
+
+
+def seeded_text():
+    """The file the seeded commit carries: two shapes a scanner catches."""
+    token = synthetic_secret()
+    return ("api_key = %s\n"
+            "Authorization: Bearer %s\n" % (token, synthetic_secret()))
+
+
+CLEAN_TEXT = "an ordinary line a scanner has nothing to say about\n"
 
 
 @dataclass(frozen=True)
@@ -322,92 +342,310 @@ def _probe_env(area, config):
     return env
 
 
-def probe(repo, hook, seeded, clean, timeout=None):
-    """Run the hook in a throwaway repository over one seeded and one clean file.
+def probe(repo, hook=PROBE_HOOK, seeded=None, clean=None, timeout=None):
+    """Make a real `git push` with the project's hook in force: refused, then landed.
 
-    The whole hooks folder is copied, so a hook that sources a sibling still
-    works; the environment is stripped of every GIT_* variable and points HOME,
-    USERPROFILE and the global/system config at the throwaway folder, so the hook
-    cannot reach the target repository or the user's configuration. The timeout is
-    injectable and kills the hook's whole tree.
+    The old probe ran the hook over a file in an empty repository, where the
+    project's own gate is not there — so an honest hook refused the clean file
+    (`hook_refused_clean`) and a permissive one (`exit 0`) passed, which is the
+    inert hook the clause is about. This one works on a **throwaway tree of the
+    project's own HEAD** (`git worktree add --detach`, in this process's temp;
+    the shared `.git/config` is read, never written — a repository with no HEAD
+    yet gets a fresh tree instead) and pushes to a **throwaway bare folder** with
+    `core.hooksPath` naming the project's own hooks folder, so the hook sees the
+    repository it guards:
+
+      * a commit carrying a **synthetic secret assembled at run time** (an
+        assignment and a bearer; no literal in the tree) must be **refused** —
+        the push fails and the ref does not land — else `hook_did_not_refuse`;
+      * the clean twin (a second throwaway tree, an ordinary line) must
+        **land** — else `hook_refused_clean`. The clean leg landing is what tells
+        a hook's refusal from any other push failure: the transport and the
+        remote are the same in both legs, so a failed seeded leg beside a landed
+        clean one is the hook's.
+
+    `seeded`/`clean` are kept for a caller with its own two texts (a test); the
+    files' *content* is what the probe commits. The timeout is injectable and a
+    hook that hangs is killed with its whole process tree (`probe_timeout`). The
+    hook other than pre-push has no real-push form (`probe_hook_unsupported`).
     """
-    if not seeded or not clean:
-        raise HookRefused("probe_flag_missing",
-                          "a probe needs --probe-seeded and --probe-clean")
     limit = PROBE_TIMEOUT if timeout is None else timeout
+    if (seeded is None) != (clean is None):
+        raise HookRefused("probe_flag_missing",
+                          "a probe takes both texts or neither: --probe-seeded "
+                          "and --probe-clean")
     report = check(repo, hook=hook)
-    if not report.ok:
+    if not report.ok or report.code in NO_REPOSITORY:
         return report
-    for path in (seeded, clean):
-        if not os.path.isfile(path):
+    if hook != PROBE_HOOK:
+        return Report(report.repo, hook, report.hooks_path, report.hooks_origin,
+                      report.hooks_dir, report.hook_file,
+                      code="probe_hook_unsupported",
+                      detail="the real-push probe runs %r only" % (PROBE_HOOK,))
+    if seeded is not None:
+        try:
+            seeded_body = Path(seeded).read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
             return Report(report.repo, hook, report.hooks_path, report.hooks_origin,
                           report.hooks_dir, report.hook_file,
-                          code="probe_missing_file", detail=f"{path} does not exist")
+                          code="probe_missing_file", detail=str(exc))
+    else:
+        seeded_body = seeded_text()
+    if clean is not None:
+        try:
+            clean_body = Path(clean).read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            return Report(report.repo, hook, report.hooks_path, report.hooks_origin,
+                          report.hooks_dir, report.hook_file,
+                          code="probe_missing_file", detail=str(exc))
+    else:
+        clean_body = CLEAN_TEXT
     area = tempfile.mkdtemp(prefix="bvh-hook-probe-")
+    bare = os.path.join(area, "remote.git")
+    config = os.path.join(area, "gitconfig")
+    with open(config, "w", encoding="utf-8") as handle:
+        handle.write("")
+    env = _probe_env(area, config)
+
+    def answer(code, detail=""):
+        return Report(report.repo, hook, report.hooks_path, report.hooks_origin,
+                      report.hooks_dir, report.hook_file, code=code,
+                      detail=detail)
+
+    def push(target, tree):
+        return _git_tree(
+            ["-c", "core.hooksPath=%s" % report.hooks_dir, "push", bare,
+             "HEAD:refs/heads/%s" % target], cwd=tree, timeout=limit, env=env)
+
+    def landed(name):
+        code, _out, _err, _problem = _git_tree(
+            ["--git-dir", bare, "rev-parse", "--verify",
+             "refs/heads/%s" % name], cwd=area, timeout=60, env=env)
+        return code == 0
+
+    worktrees = []
+
+    def prepare(name):
+        """One throwaway tree: a checkout of the project's HEAD, or a fresh repo.
+
+        An empty repository has no HEAD to check out; the hook is what is under
+        test, and it runs in a fresh tree all the same.
+        """
+        tree = os.path.join(area, name)
+        head = _git(["rev-parse", "--verify", "-q", "HEAD"], cwd=repo, env=env)
+        if head.returncode == 0:
+            done = _git(["worktree", "add", "--detach", tree, "HEAD"],
+                        cwd=repo, env=env)
+            if done.returncode != 0:
+                return None, (done.stdout + done.stderr).strip()[-300:]
+            worktrees.append(tree)
+            return tree, None
+        os.makedirs(tree, exist_ok=True)
+        done = _git(["init", "--quiet", tree], cwd=area, env=env)
+        if done.returncode != 0:
+            return None, (done.stdout + done.stderr).strip()[-300:]
+        return tree, None
+
     try:
-        config = os.path.join(area, "gitconfig")
-        with open(config, "w", encoding="utf-8") as handle:
-            handle.write("")
-        # Every git call below, `git init` included, runs in the cleaned
-        # environment: with GIT_DIR set in ours, `git init` would re-initialise
-        # the repository that variable names.
-        env = _probe_env(area, config)
-        run = _git(["init", "-q", area], env=env)
-        if run.returncode != 0:
-            return Report(report.repo, hook, report.hooks_path, report.hooks_origin,
-                          report.hooks_dir, report.hook_file,
-                          code="probe_area_failed",
-                          detail=(run.stdout + run.stderr).strip()[-300:])
-        hooks = os.path.join(area, ".git", "hooks")
-        shutil.rmtree(hooks, ignore_errors=True)
-        shutil.copytree(report.hooks_dir, hooks)
-        bad = os.path.join(area, "seeded.txt")
-        good = os.path.join(area, "clean.txt")
-        for source, target in ((seeded, bad), (clean, good)):
-            with open(source, encoding="utf-8", errors="replace") as handle:
-                with open(target, "w", encoding="utf-8") as out:
-                    out.write(handle.read())
-        seeded_code, _out, _err, problem = _git_tree(
-            ["-c", f"core.hooksPath={hooks}", "hook", "run", hook,
-             f"--to-stdin={bad}"], cwd=area, timeout=limit, env=env)
+        done = _git(["init", "--bare", "--quiet", bare], cwd=area, env=env)
+        if done.returncode != 0:
+            return answer("probe_area_failed",
+                          (done.stdout + done.stderr).strip()[-300:])
+        ident = ["-c", "user.name=bvh-probe", "-c",
+                 "user.email=bvh-probe@example.invalid"]
+        seeded_work, failure = prepare("seeded")
+        if failure is not None:
+            return answer("probe_area_failed", failure)
+        seeded_path = os.path.join(seeded_work, "bvh-probe-seeded.txt")
+        with open(seeded_path, "w", encoding="utf-8", newline="") as handle:
+            handle.write(seeded_body)
+        _git(ident + ["add", "bvh-probe-seeded.txt"], cwd=seeded_work, env=env)
+        _git(ident + ["commit", "-qm", "bvh probe: seeded"], cwd=seeded_work,
+             env=env)
+        code, out, err, problem = push("seeded", seeded_work)
         if problem == "timeout":
-            return Report(report.repo, hook, report.hooks_path, report.hooks_origin,
-                          report.hooks_dir, report.hook_file, code="probe_timeout",
-                          detail=f"the hook ran longer than {limit}s and was killed "
-                                 f"with its tree")
-        if seeded_code == 0:
-            return Report(report.repo, hook, report.hooks_path, report.hooks_origin,
-                          report.hooks_dir, report.hook_file,
-                          code="hook_did_not_refuse",
-                          detail="the seeded file was accepted by the hook")
-        clean_code, out, err, problem = _git_tree(
-            ["-c", f"core.hooksPath={hooks}", "hook", "run", hook,
-             f"--to-stdin={good}"], cwd=area, timeout=limit, env=env)
+            return answer("probe_timeout",
+                          "the hook ran longer than %ss on the seeded push and "
+                          "was killed with its tree" % limit)
+        if code == 0 or landed("seeded"):
+            return answer("hook_did_not_refuse",
+                          "the seeded commit was accepted by the hook")
+        # the clean twin is a second throwaway tree: the seeded commit is not in
+        # its history, so a hook that reads the pushed commit's diff sees only
+        # the clean file (a hook that refuses the clean commit is
+        # `hook_refused_clean`, not a side effect of the seeded one)
+        clean_work, failure = prepare("clean")
+        if failure is not None:
+            return answer("probe_area_failed", failure)
+        clean_path = os.path.join(clean_work, "bvh-probe-clean.txt")
+        with open(clean_path, "w", encoding="utf-8", newline="") as handle:
+            handle.write(clean_body)
+        _git(ident + ["add", "-A"], cwd=clean_work, env=env)
+        _git(ident + ["commit", "-qm", "bvh probe: clean"], cwd=clean_work,
+             env=env)
+        code, out, err, problem = push("clean", clean_work)
         if problem == "timeout":
-            return Report(report.repo, hook, report.hooks_path, report.hooks_origin,
-                          report.hooks_dir, report.hook_file, code="probe_timeout",
-                          detail=f"the hook ran longer than {limit}s and was killed "
-                                 f"with its tree")
-        if clean_code != 0:
-            return Report(report.repo, hook, report.hooks_path, report.hooks_origin,
-                          report.hooks_dir, report.hook_file,
-                          code="hook_refused_clean",
-                          detail=(out + err).strip()[-300:])
+            return answer("probe_timeout",
+                          "the hook ran longer than %ss on the clean push and "
+                          "was killed with its tree" % limit)
+        if code != 0 or not landed("clean"):
+            return answer("hook_refused_clean",
+                          (out + err).strip()[-300:]
+                          or "the clean commit did not land")
         return report
     finally:
+        for tree in worktrees:
+            try:
+                _git(["worktree", "remove", "--force", tree], cwd=repo, env=env)
+            except Exception:                  # noqa: BLE001 - the area goes anyway
+                pass
+            try:
+                _git(["worktree", "prune"], cwd=repo, env=env)
+            except Exception:                  # noqa: BLE001
+                pass
         shutil.rmtree(area, ignore_errors=True)
 
+
+def fingerprint(repo, hook=PROBE_HOOK):
+    """A hash of what the hook is: its folder's files, `.bvh/prepush.json`, the
+    scripts its jobs run; None when the hooks folder cannot be read."""
+    import hashlib
+    digest = hashlib.sha256()
+
+    def feed(label, body):
+        digest.update(label.encode("utf-8") + b"\0")
+        digest.update(body if isinstance(body, bytes) else body.encode("utf-8"))
+        digest.update(b"\0")
+
+    report = check(repo, hook=hook)
+    if report.hooks_dir is None or not os.path.isdir(report.hooks_dir):
+        return None
+    for base, dirs, names in os.walk(report.hooks_dir):
+        dirs.sort()
+        for name in sorted(names):
+            path = os.path.join(base, name)
+            try:
+                with open(path, "rb") as handle:
+                    body = handle.read()
+            except OSError:
+                return None
+            feed(os.path.relpath(path, report.hooks_dir).replace(os.sep, "/"), body)
+    root = os.path.abspath(str(repo))
+    try:
+        with open(os.path.join(root, ".bvh", "prepush.json"), "rb") as handle:
+            prepush = handle.read()
+    except OSError:
+        prepush = b""
+    feed(".bvh/prepush.json", prepush)
+    try:
+        config = json.loads(prepush.decode("utf-8")) if prepush else {}
+    except ValueError:
+        config = {}
+    for job in (config.get("jobs") or () if isinstance(config, dict) else ()):
+        command = job.get("command") if isinstance(job, dict) else None
+        if not isinstance(command, list):
+            continue
+        for part in command[1:]:
+            if not isinstance(part, str) or not part.endswith(".py"):
+                continue
+            path = os.path.join(root, part)
+            if not os.path.isfile(path):
+                continue
+            with open(path, "rb") as handle:
+                feed(part, handle.read())
+    return digest.hexdigest()
+
+
+def record_path(path=None):
+    """The machine-local record a launch writes and a pre-push path reads."""
+    if path is not None:
+        return os.path.abspath(str(path))
+    state = os.environ.get("BVH_PATH_STATE")
+    if not state:
+        import paths
+        state = paths.get("state")
+    return os.path.join(state, "hooks-probe.json")
+
+
+def record(repo, hook=PROBE_HOOK, path=None, timeout=None):
+    """Probe once, and record the answer bound to the fingerprint it was made on."""
+    from datetime import datetime, timezone
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    mine = fingerprint(repo, hook=hook)
+    if mine is None:
+        raise HookRefused("hooks_path_unset",
+                          "the hooks folder cannot be read, so no record can "
+                          "name it")
+    report = probe(repo, hook=hook, timeout=timeout)
+    body = {"schema": RECORD_SCHEMA, "repo": os.path.abspath(str(repo)),
+            "hook": hook, "fingerprint": mine, "code": report.code,
+            "detail": report.detail, "at": stamp}
+    target = record_path(path)
+    os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
+    temporary = target + ".tmp-" + str(os.getpid())
+    with open(temporary, "w", encoding="utf-8") as handle:
+        json.dump(body, handle, indent=2, sort_keys=True)
+    os.replace(temporary, target)
+    return body
+
+
+def read_record(repo, hook=PROBE_HOOK, path=None):
+    """The record when it names this hook as it stands now, else (None, why)."""
+    mine = fingerprint(repo, hook=hook)
+    if mine is None:
+        return None, "the hooks folder cannot be read"
+    target = record_path(path)
+    try:
+        with open(target, encoding="utf-8") as handle:
+            body = json.load(handle)
+    except OSError:
+        return None, "no probe record at %s" % target
+    except ValueError:
+        return None, "the probe record at %s is not JSON" % target
+    if not isinstance(body, dict) or body.get("schema") != RECORD_SCHEMA:
+        return None, "the probe record at %s is not a hooks probe" % target
+    if body.get("fingerprint") != mine:
+        return None, ("the hooks or the gate changed since the record at %s "
+                      "was made" % target)
+    if body.get("code") is not None:
+        return None, "the recorded probe answered %s" % (body.get("code"),)
+    return body, ""
+
+
+def certified(repo, hook=PROBE_HOOK, path=None):
+    """(True, record) only when a probe was made on exactly this hook, passing."""
+    body, why = read_record(repo, hook=hook, path=path)
+    return (True, body) if body is not None else (False, why)
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Check the hook configuration.")
     parser.add_argument("--repo", required=True)
-    parser.add_argument("--hook", default="pre-push")
+    parser.add_argument("--hook", default=PROBE_HOOK)
     parser.add_argument("--probe-seeded", default=None)
     parser.add_argument("--probe-clean", default=None)
+    parser.add_argument("--record", action="store_true",
+                        help="probe once and write the record a launch and a "
+                             "pre-push path read")
+    parser.add_argument("--certify", action="store_true",
+                        help="answer whether a record names this hook as it "
+                             "stands now (exit 0 yes, 1 no)")
+    parser.add_argument("--record-path", default=None)
     args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
     try:
+        if args.certify:
+            ok, detail = certified(args.repo, hook=args.hook,
+                                   path=args.record_path)
+            print(json.dumps({"ok": ok, "detail": detail,
+                              "record": str(record_path(args.record_path))},
+                             indent=2))
+            return 0 if ok else 1
+        if args.record:
+            body = record(args.repo, hook=args.hook, path=args.record_path)
+            print(json.dumps(body, indent=2, sort_keys=True))
+            return 0 if body.get("code") is None else 1
         if args.probe_seeded or args.probe_clean:
-            report = probe(args.repo, args.hook, args.probe_seeded, args.probe_clean)
+            report = probe(args.repo, args.hook, args.probe_seeded,
+                           args.probe_clean)
         else:
             report = check(args.repo, hook=args.hook)
     except HookRefused as exc:

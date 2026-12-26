@@ -9,6 +9,7 @@ takes it.
 Run: python -m unittest discover -s packages/arguspilot/tests -v
 """
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -143,18 +144,44 @@ class Environment(unittest.TestCase):
 class Hooks(unittest.TestCase):
     """CTL-4 before a push: the hook the file names, or a refusal with its code."""
 
-    def repo(self, folder, hooks_path=None, hook=False):
+    #: A hook that scans the pushed objects, so the probe finds it refusing the
+    #: seeded secret and letting the clean twin through — the record the push
+    #: path reads can then stand.
+    HONEST = ("#!/bin/sh\n"
+              "status=0\n"
+              "while read local_ref local_sha remote_ref remote_sha; do\n"
+              "  case \"$local_sha\" in\n"
+              "    0000000000000000000000000000000000000000) continue ;;\n"
+              "  esac\n"
+              "  if git show --format= \"$local_sha\" 2>/dev/null | "
+              "grep -Eq 'api_key = bvh|Bearer bvh'; then\n"
+              "    echo 'the seeded secret is refused'; status=1\n"
+              "  fi\n"
+              "done\n"
+              "exit $status\n")
+
+    def repo(self, folder, hooks_path=None, hook=False, text=None, commit=False):
         import subprocess
         subprocess.run(["git", "init", "-q", str(folder)], check=True,
                        capture_output=True, timeout=120)
+
+        def git(*argv):
+            subprocess.run(["git", *argv], cwd=str(folder), check=True,
+                           capture_output=True, timeout=120)
+        if commit:
+            (Path(folder) / "README.md").write_text("a fixture\n",
+                                                    encoding="utf-8")
+            git("-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                "add", "README.md")
+            git("-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                "commit", "-qm", "the base")
         if hooks_path is not None:
-            subprocess.run(["git", "config", "core.hooksPath", hooks_path],
-                           cwd=str(folder), check=True, capture_output=True,
-                           timeout=120)
+            git("config", "core.hooksPath", hooks_path)
         if hook:
-            target = Path(folder) / ".git" / "hooks" / "pre-push"
+            target = Path(folder) / hooks_path / "pre-push" \
+                if hooks_path else Path(folder) / ".git" / "hooks" / "pre-push"
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8",
+            target.write_text(text or self.HONEST, encoding="utf-8",
                               newline="")
         return folder
 
@@ -179,8 +206,17 @@ class Hooks(unittest.TestCase):
             self.assertEqual(answer.ran, (), "a step ran before the hook was read")
             self.assertEqual(runner.order, [])
 
-            # the clean twin: a hooks path with the hook on disk passes
-            tree = self.repo(P(tmp) / "twin", hooks_path=".git/hooks", hook=True)
+            # the clean twin: a hooks path, the hook on disk and the probe
+            # record made on exactly that folder — the push goes on
+            import hooks_check
+            state = P(tmp) / "state"
+            state.mkdir()
+            os.environ["BVH_PATH_STATE"] = str(state)
+            self.addCleanup(os.environ.pop, "BVH_PATH_STATE", None)
+            tree = self.repo(P(tmp) / "twin", hooks_path=".git/hooks",
+                             hook=True, commit=True)
+            body = hooks_check.record(str(tree))
+            self.assertIsNone(body["code"], body)
             twin = manifest.run(self.asked(), runner=Runner(), cwd=str(tree))
             self.assertTrue(twin.ok, twin.as_dict())
 

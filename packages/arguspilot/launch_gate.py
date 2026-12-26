@@ -209,11 +209,15 @@ def _report(config, lock_path, components, surfaces, credentials):
 
 
 def _hooks(repo, report):
-    """CTL-4 at a start: the tree's git hooks, or a refusal that names its code.
+    """CTL-4 at a start: the tree's hooks, and the probe made on exactly them.
 
     A tree that is not a repository has no hook that could be inert, so that
     answer is recorded and the launch goes on (`hooks_check.NO_REPOSITORY`);
-    every other code — unset, missing, empty, unreadable — is a refusal.
+    every other code — unset, missing, empty, unreadable — is a refusal. So is a
+    hook the probe never showed refusing: the record names the hooks and the
+    gate it was made on (`hooks_check.record`), and one that is missing or names
+    another hook is refused here with the command that makes one — a hook that
+    is installed is not yet a hook that refuses.
     """
     if repo is None:
         return {"ok": None, "code": None, "repo": None,
@@ -228,7 +232,20 @@ def _hooks(repo, report):
         raise LaunchRefused("hooks_refused", str(repo),
                             ["%s: %s" % (hook.code, hook.detail or hook.code)],
                             report)
-    return hook.as_dict()
+    if hook.code in hooks_check.NO_REPOSITORY:
+        return hook.as_dict()
+    certified_ok, detail = hooks_check.certified(str(repo))
+    if not certified_ok:
+        raise LaunchRefused(
+            "hooks_refused", str(repo),
+            ["probe_record_missing: the pre-push hook is installed and no probe "
+             "has shown it refusing this tree's gate (%s); make one with: "
+             "python core/hooks_check.py --repo %s --record" % (detail, repo)],
+            report)
+    body = hook.as_dict()
+    body["probe"] = {"fingerprint": (detail or {}).get("fingerprint"),
+                     "at": (detail or {}).get("at")}
+    return body
 
 
 def _surface_report(config):
