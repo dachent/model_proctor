@@ -209,10 +209,8 @@ class Kills(Generated):
 
 class Broken(Generated):
     def test_one_broken_request_does_not_stop_the_tick(self):
-        planner = self.scripts(worker="import sys
-sys.exit(0)
-")
-        planner["command"] = ["{not_a_placeholder", "{brief}"]  # a brace no argv has
+        planner = self.scripts(worker="import sys\nsys.exit(0)\n")
+        planner["command"] = ["{not_a_placeholder", "{brief}"]  # a literal brace
         governor = self.governor(planner=planner)
         report = self.tick(governor)
         worked = report.planner.get("worked") or []
