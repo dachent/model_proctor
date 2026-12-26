@@ -507,6 +507,15 @@ class RunAsWritten(unittest.TestCase):
         self.assertNotIn("PAGE", answer.stdout)
 
     def test_12_a_release_outside_the_governors_root_is_refused(self):
+        sys.path.insert(0, str(CORE))
+        try:
+            import paths                                   # noqa: PLC0415
+            gov_root = str(paths.get("gov")).replace("\\", "/").lower()
+        finally:
+            sys.path.remove(str(CORE))
+        if self._slash(self.root / "govroot").lower().startswith(gov_root):
+            self.skipTest("the scratch root is under the governor's own root, "
+                          "so this refusal cannot be shown here")
         body = _last_json(self._here(REPO_ROOT / "scripts" / "install.py",
                                      "--governor-release", "deadbeefdeadbeef",
                                      "--gov-root", self.root / "govroot",
