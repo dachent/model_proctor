@@ -238,6 +238,38 @@ class _Helpers(_Base):
 class Restore(_Helpers):
     """The drill: a backup taken, work done, a restore, a resume, an act."""
 
+    def test_a_restored_store_forgets_the_source_machines_process_rows(self):
+        """A backup restored here cannot vouch for a lease's owner.
+
+        The rows name the source machine's pids and creation times; a foreign
+        living owner's pid is free (or younger) here, so `dead_owner=True` would
+        read a live owner dead and take its repo. The restore drops the rows, so
+        the held lease is UNREADABLE and stays held until its owner or the
+        lead's release_overdue frees it; the event chain is untouched.
+        """
+        import subprocess
+        import time as clock_module
+        child = subprocess.Popen([sys.executable, "-c",
+                                  "import time; time.sleep(30)"])
+        self.addCleanup(child.kill)
+        created = ifc.process_creation_time(child.pid)
+        self.assertIsNotNone(created, "the child's creation time is unreadable")
+        lease = self.leases.acquire(
+            "remote_write", "example/repo", "governor/elsewhere",
+            (ifc.ProcessIdentity(child.pid, created),), 600)
+        self.drill()
+        self.restore()
+        rows = self.conn.execute(
+            "SELECT COUNT(*) FROM lease_processes").fetchone()[0]
+        self.assertEqual(rows, 0, "a source machine's rows came with the copy")
+        still = [one for one in self.leases.held() if one.lease_id == lease.lease_id]
+        self.assertEqual(len(still), 1, "the restored lease is not held")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.leases.reclaim(lease.lease_id, (), dead_owner=True)
+        self.assertEqual(caught.exception.code, ifc.LEASE_CHILD_UNREADABLE,
+                         caught.exception.detail)
+
+
     def test_a_backup_restores_and_resumes(self):
         import anchor
         import state_service

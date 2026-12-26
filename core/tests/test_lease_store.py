@@ -645,6 +645,19 @@ class Reclaim(LeaseCase):
                     lease2.lease_id, (), dead_owner=True)
         self.assertEqual(self.held("lane-live"), [lease2.lease_id])
 
+    def test_a_dead_owner_reclaim_with_no_process_row_is_refused(self):
+        """The death that cannot be shown is not assumed (LED-4 R24).
+
+        A lease with no recorded process — a restored store's, or one whose rows
+        were never written — refuses `dead_owner=True` as unreadable, and stays
+        held: only its owner or the lead's release_overdue frees it.
+        """
+        lease = self.store.acquire("worktree", "lane-empty", "run-1", (), 600,
+                                   None)
+        self.refuse(ifc.LEASE_CHILD_UNREADABLE, self.store.reclaim,
+                    lease.lease_id, (), dead_owner=True)
+        self.assertEqual(self.held("lane-empty"), [lease.lease_id])
+
     @staticmethod
     def kill_pid(pid):
         try:

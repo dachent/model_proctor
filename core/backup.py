@@ -371,6 +371,27 @@ def _check_copy(path, events, head):
     return int(seq), got
 
 
+def _forget_lease_processes(path):
+    """The copy's lease process rows are another machine's evidence; drop them.
+
+    A backup may be restored on a second machine (the plan's one-store-one-machine
+    rule says it should not, and the file cannot say where it came from). The
+    rows name that machine's pids and creation times; here a foreign owner's pid
+    is free or younger, so `_state_of` reads it dead and
+    `reclaim(dead_owner=True)` would clear a lease whose owner is alive there —
+    two writers on one repo. With the rows gone a held lease is UNREADABLE
+    ("records no process, so its death cannot be shown"), so it stays held until
+    its owner or the lead's release_overdue frees it. The event chain is not
+    touched: only the rows.
+    """
+    copy = schema.open_control(path, create=False)
+    try:
+        copy.execute("DELETE FROM lease_processes")
+        copy.commit()
+    finally:
+        copy.close()
+
+
 # ---------------------------------------------------------------------------
 # take
 # ---------------------------------------------------------------------------
@@ -638,6 +659,9 @@ def restore(backup_path, target, at=None, replace=False, backup_id=None,
         finally:
             source.close()
         _check_copy(temporary, events, head)
+        # the process rows are the source machine's; a restored lease's death
+        # cannot be shown here (see `_forget_lease_processes`)
+        _forget_lease_processes(temporary)
         # the drill goes into the copy, never into the target: nothing about the
         # target is decided after it was replaced
         final_events, final_head = _write_drill(
