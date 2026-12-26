@@ -945,8 +945,13 @@ def _bar_world(world, dialect):
                 else "release-1")
     if dialect != "github":
         state.branches[base_ref] = platform_double.BASE_SHA
+        # the repository's own rule at that ref: Bitbucket states the approval
+        # count as `require_approvals_to_merge`, a name the GitHub seed does not
+        # need (its count rides on `pr_only`); a rightly configured repository
+        # has it, and the double answers what the platform answers
         state.present[base_ref] = set(
-            state.present[platform_double.BASE_BRANCH])
+            state.present[platform_double.BASE_BRANCH]) | {
+                "required_approvals"}
     state.branches["step/7"] = platform_double.HEAD_SHA
     number = state.add_pr("step/7", base_ref, "a change", "")
     # the required-job inventory the bar reads at the base (S5's manifest)
@@ -958,10 +963,14 @@ def _bar_world(world, dialect):
         b'"jobs": []}')
     state.blobs["blob-workflow"] = (
         b"name: suites\njobs:\n  suites:\n    runs-on: fixture\n")
-    state.trees["tree-base"].update(
-        {"docs/ab/manifest.json": "blob-manifest",
-         ".bvh/prepush.json": "blob-prepush",
-         ".github/workflows/suites.yml": "blob-workflow"})
+    # the base's own files: the inventory the bar reads for both the base ref and
+    # the head's tree, so a commit that changes the README does not read as one
+    # that dropped the pipeline (a real commit keeps its files)
+    inventory = {"docs/ab/manifest.json": "blob-manifest",
+                 ".bvh/prepush.json": "blob-prepush",
+                 ".github/workflows/suites.yml": "blob-workflow"}
+    state.trees["tree-base"].update(inventory)
+    state.trees["tree-head"].update(inventory)
     transport = (platform_double.github(state) if dialect == "github"
                  else platform_double.bitbucket(state))
     if dialect == "github":
@@ -969,19 +978,88 @@ def _bar_world(world, dialect):
         host = hosts.GitHubHost(transport, platform_double.REPO,
                                 principal=platform_double.APP)
     else:
-        # our identity as the platform states it, so no `/user` call is needed
+        # the platform's own account id for the governor: the approval it
+        # records is this identity, and the look-up compares against it (the
+        # bar's `account` is the same string)
         host = hosts.BitbucketHost(transport, platform_double.REPO,
-                                   principal="gov-bot")
+                                   principal="acc-gov")
     return state, host, number, base_ref
 
 
-def _bar_repair(state, dialect, number):
-    """The platform's own repair: a new commit, a green run and the PR moved."""
+#: The files the base holds besides the README the repair changes. The inventory
+#: the bar reads lives here: a commit that changes the README keeps them (a real
+#: commit does; a tree that dropped them reads as a pipeline edit and an unruled
+#: path — the mission's own fault, found on the join).
+BASE_FILES = ("docs/ab/manifest.json", ".bvh/prepush.json",
+              ".github/workflows/suites.yml")
+BASE_BODIES = {
+    "docs/ab/manifest.json": '{"schema": "bvh.ab.manifest/1", '
+                             '"workflows": ["suites"]}',
+    ".bvh/prepush.json": '{"schema": "bvh.prepush/1", "python": "3.10", '
+                         '"workflows": {"suites": '
+                         '[".github/workflows/suites.yml"]}, "jobs": []}',
+    ".github/workflows/suites.yml": "name: suites\njobs:\n  suites:\n"
+                                    "    runs-on: fixture\n"}
+
+
+def _git(cwd, args):
+    import subprocess as sp
+    done = sp.run(["git"] + [str(one) for one in args], cwd=str(cwd),
+                  capture_output=True, text=True, timeout=120)
+    if done.returncode != 0:
+        raise RuntimeError("git %s: %s" % (" ".join(map(str, args)),
+                                           (done.stderr or "")[-400:]))
+    return (done.stdout or "").strip()
+
+
+def _bar_repo(world, base_ref):
+    """A real repository for the governor's checkout: the base's files, committed.
+
+    Bitbucket Cloud's REST surface states no tree id, and the governor proves a
+    tree from its own checkout (`receipts.tree_of`); a real repository holds the
+    head's commit. GitHub needs none of this, and both arms get the same world.
+    """
+    repo = Path(world.tmp) / "bar-checkout"
+    repo.mkdir(parents=True, exist_ok=True)
+    _git(repo, ["init", "--quiet", "--initial-branch", base_ref])
+    _git(repo, ["config", "user.email", "lane@example.invalid"])
+    _git(repo, ["config", "user.name", "the mission"])
+    _git(repo, ["config", "commit.gpgsign", "false"])
+    (repo / "README.md").write_text("an invented project\n", encoding="utf-8")
+    for name, body in BASE_BODIES.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+    _git(repo, ["add", "-A"])
+    _git(repo, ["commit", "--quiet", "-m", "the base"])
+    return repo
+
+
+def _bar_repair(state, dialect, number, repo=None):
+    """The platform's own repair: a new commit, a green run and the PR moved.
+
+    With a checkout, the repair is a **real** commit in it: the sha and the tree
+    are git's own, so a host that states no tree id (Bitbucket) has the commit to
+    prove one from, and the tree the platform states is the one git does. The
+    repaired tree keeps every file the base holds and changes the README.
+    """
     import platform_double
-    repaired = "d" * 40
-    state.commits[repaired] = {"tree": "tree-repaired", "message": "the repair",
+    if repo is not None:
+        (Path(repo) / "README.md").write_text("the repair\n", encoding="utf-8")
+        _git(repo, ["add", "-A"])
+        _git(repo, ["commit", "--quiet", "-m", "the repair"])
+        repaired = _git(repo, ["rev-parse", "HEAD"])
+        tree = _git(repo, ["rev-parse", "HEAD^{tree}"])
+    else:
+        repaired = "d" * 40
+        tree = "tree-repaired"
+    state.commits[repaired] = {"tree": tree, "message": "the repair",
                                "parents": [platform_double.HEAD_SHA]}
-    state.trees["tree-repaired"] = {"README.md": "blob-repaired"}
+    # the repaired commit keeps the head's files and changes the README: a real
+    # repair commit is the head plus its change, never the base's files alone
+    head_tree = state.commits[platform_double.HEAD_SHA]["tree"]
+    state.trees[tree] = dict(state.trees.get(head_tree) or {},
+                             **{"README.md": "blob-repaired"})
     state.blobs["blob-repaired"] = b"the repair\n"
     state.branches["step/7"] = repaired
     state.prs[int(number)]["head"] = repaired
@@ -1042,7 +1120,7 @@ def _bar_lane(world, governor, target, at):
     return minted
 
 
-def _bar_governor(world, host, base_ref, account, dialect):
+def _bar_governor(world, host, base_ref, account, dialect, checkout=None):
     """The shipped governor, its adapters bound to this platform and the mission."""
     import adapters as adapters_module
     import durable_tracker
@@ -1060,7 +1138,8 @@ def _bar_governor(world, host, base_ref, account, dialect):
             "gov": str(world.roots.gov), "manifest": str(world.roots.manifest),
             "authorized": str(world.roots.authorized_path),
             "adapters": "fake", "targets": [target], "roster": [], "cap": None,
-            "policy": policy,
+            "policy": policy, "repo_checkout": str(checkout) if checkout else
+            None,
             "bar": {"account": account, "bases": [base_ref], "refs": [base_ref],
                     "accounts": {"owner": ["owner-account-1"],
                                  "agent": ["agent-bot"],
@@ -1072,14 +1151,16 @@ def _bar_governor(world, host, base_ref, account, dialect):
     return governor, targets_module.read(target)
 
 
-def _bar_tick(world, host, state, number, base_ref, account, dialect, at):
+def _bar_tick(world, host, state, number, base_ref, account, dialect, at,
+              checkout=None):
     """One governor tick over this host; the bar's part of its report.
 
     The tick runs in this process, so the bytecode-cache prefix this session may
     carry is taken back for the call (the governor refuses to run under one, and
     a process tick gets a clean environment).
     """
-    governor, target = _bar_governor(world, host, base_ref, account, dialect)
+    governor, target = _bar_governor(world, host, base_ref, account, dialect,
+                                     checkout)
     saved = sys.pycache_prefix
     saved_env = os.environ.pop("PYTHONPYCACHEPREFIX", None)
     sys.pycache_prefix = None
@@ -1105,50 +1186,60 @@ def _bar_sees(host, number, head):
 
 
 def state_bar_repair(world, ctx):
-    """The merge bar on a red head, then on the repaired head, on this host.
+    """The merge bar on a red head, then on the repaired head, on **both hosts**.
 
-    Both platform dialects are driven by the **shipped governor**, and the
-    receipt is the one its own stage writes from what the host states: a red head
-    gets none and no approval, the repaired head gets one and the approval. The
-    other dialect is read as the platform's own limitation — Bitbucket states no
-    tree id and this world has no checkout for git to prove one from, so a
-    decision that needs one for the acceptance receipt refuses, which is the bar
-    being right, not the bar failing.
+    The shipped governor runs each dialect, and the receipt is the one its own
+    stage writes from what the host states: the red head gets none and no
+    approval; the repaired head is a real commit in the governor's checkout
+    (`repo_checkout`), so GitHub states its tree and Bitbucket, which states no
+    tree id, has git prove the same one — both arms must end **approved on that
+    receipt**, and the approval is read back from the host, not from the bar's
+    own word.
     """
     import platform_double
+    import receipts as receipts_module
     readings = {}
     at = "2026-12-24T12:00:00Z"
     for dialect in ("github", "bitbucket"):
         state, host, number, base_ref = _bar_world(world, dialect)
+        checkout = _bar_repo(world, base_ref)
         account = ("gh-app:%s" % platform_double.APP
                    if dialect == "github" else "acc-gov")
         red = _bar_tick(world, host, state, number, base_ref, account, dialect,
-                        at)
+                        at, checkout)
         at_red = _bar_sees(host, number, platform_double.HEAD_SHA)
-        repaired = _bar_repair(state, dialect, number)
+        repaired = _bar_repair(state, dialect, number, checkout)
         fixed = _bar_tick(world, host, state, number, base_ref, account, dialect,
-                          at)
+                          at, checkout)
         at_repaired = _bar_sees(host, number, repaired)
+        tree = state.commits[repaired]["tree"]
+        rows = world.rows(
+            "SELECT acceptance_item, terminal_status, origin, tree_hash FROM "
+            "receipts WHERE tree_hash=?", (tree,))
+        entry = (fixed.get("prs") or [{}])[0]
         readings[dialect] = {
-            "red": {"prs": (red.get("prs") or [{}])[0].get("codes"),
+            "red": {"prs": entry and (red.get("prs") or [{}])[0].get("codes"),
                     "sees": at_red},
-            "repaired": {"prs": (fixed.get("prs") or [{}])[0].get("codes"),
-                         "sees": at_repaired,
-                         "attempt": (fixed.get("prs") or [{}])[0].get("attempt")}}
-    github = readings["github"]
-    bitbucket = readings["bitbucket"]
-    github_ok = (not github["red"]["sees"]["approved"]
-                 and github["repaired"]["sees"]["approved"])
-    # Bitbucket states no tree and the recorded platform answers no diff for
-    # this dialect: the bar refuses, naming both. That is the dialect's own
-    # limit (`platform_double.TREE_OF_FAMILY`), not a bar that failed.
-    bb_codes = set(bitbucket["repaired"]["prs"] or ())
-    bitbucket_ok = (not bitbucket["repaired"]["sees"]["approved"]
-                    and "receipts_unread" in bb_codes
-                    and bool(bb_codes & {"rule_unread", "diff_unread"}))
-    reading = {"variant": world.host_variant, "dialects": readings,
-               "github_ok": github_ok, "bitbucket_ok": bitbucket_ok}
-    ok = github_ok and bitbucket_ok
+            "repaired": {"prs": entry.get("codes"), "sees": at_repaired,
+                         "attempt": entry.get("attempt")},
+            "tree": tree,
+            "receipt": [one for one in rows
+                        if one["acceptance_item"] == receipts_module.ITEM],
+        }
+    ok = True
+    for dialect in ("github", "bitbucket"):
+        one = readings[dialect]
+        approved_now = bool(one["repaired"]["sees"].get("approved"))
+        approved_red = bool(one["red"]["sees"].get("approved"))
+        receipt = one["receipt"][0] if one["receipt"] else {}
+        attempt = (one["repaired"]["attempt"] or {})
+        good = (approved_now and not approved_red
+                and receipt.get("terminal_status") == "passed"
+                and attempt.get("state") == "approved")
+        if not good:
+            ok = False
+        one["ok"] = good
+    reading = {"variant": world.host_variant, "dialects": readings}
     return {"ok": ok, "reading": reading,
             "code": None if ok else "bar_did_not_approve_the_repair"}
 
