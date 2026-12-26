@@ -34,26 +34,27 @@ CODES = ("council_plan_missing", "council_missing", "council_other_digest",
          "council_edited", "council_not_passed", "council_too_few")
 
 
-#: The chain's answer, kept for one tick: walking it per target is the cost the
-#: lead named, and one walk per tick proves the same thing.
-_CHAIN = {"tick": None, "answer": None}
+#: The chain's answer lives on the governor, for one tick: walking it per target
+#: is the cost the lead named, and one walk per tick proves the same thing. A
+#: module global would carry one governor's answer into another's tick.
+_CACHE_ATTR = "_council_chain"
 
 
-def reset_cache():
+def reset_cache(governor):
     """A new tick: the chain is walked once, on its first question."""
-    _CHAIN["tick"], _CHAIN["answer"] = None, None
+    setattr(governor, _CACHE_ATTR, None)
 
 
-def _chain_ok(store, conn, tag):
-    if _CHAIN["tick"] == tag:
-        return _CHAIN["answer"]
+def _chain_ok(governor, store, conn):
+    if getattr(governor, _CACHE_ATTR, None) is not None:
+        return getattr(governor, _CACHE_ATTR)["answer"]
     try:
         store.verify_chain(conn)
         answer = None
     except ifc.InterfaceRefused as exc:
         answer = ("the ledger's chain does not recompute, so no round event is "
                   "believed (%s)" % (exc.code,))
-    _CHAIN["tick"], _CHAIN["answer"] = tag, answer
+    setattr(governor, _CACHE_ATTR, {"answer": answer})
     return answer
 
 
@@ -146,7 +147,7 @@ def require(governor, target, digest, at=None):
             "SELECT * FROM plan_rounds WHERE plan_id=? ORDER BY round_no",
             (plan_id,)).fetchall())
     store = governor.store()
-    broken = _chain_ok(store, conn, id(store))
+    broken = _chain_ok(governor, store, conn)
     if broken is not None:
         _refuse(governor, ticket, digest, "council_edited", broken, at)
     # every round of the plan is compared with its event before a digest

@@ -483,7 +483,7 @@ class Governor:
         report.cap = self._cap()
         report.incidents = self._incidents(report)
         import council_gate
-        council_gate.reset_cache()
+        council_gate.reset_cache(self)
         report.dispatch = self._dispatch(comparison, report)
         report.planner = self._planner(report)
         report.alarm = self._alarm(report)
