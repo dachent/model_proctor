@@ -309,7 +309,7 @@ def rule_definition(*, heartbeat_ticket, page_ticket, interval_s=60,
 
 
 def run_rule(rule, *, at, comments, deliver, read_back=None, state=None,
-             known=None):
+             known=None, status=None):
     """One run of the rule: what it saw, what it said, and the next state.
 
     `at` is the rule's own clock (the tracker's, in the smoke), `comments` what
@@ -327,7 +327,10 @@ def run_rule(rule, *, at, comments, deliver, read_back=None, state=None,
     if epoch_now is None:
         raise DeadmanRefused("run_rule", ifc.ARGUMENT_MISSING,
                              "the rule's clock is a number of seconds")
-    record, status = read_tracker_heartbeat(comments)
+    if status is None:
+        record, status = read_tracker_heartbeat(comments)
+    else:
+        record = None                  # a read that failed is UNKNOWN, and pages
     decision = decide(record, status, epoch_now,
                       float((rule.get("condition") or {}).get(
                           "heartbeat_older_than_s") or STALE_AFTER_S))
@@ -513,3 +516,148 @@ def page(decision, *, issue, at, deliver, read_back=None):
     else:
         record["delivery"] = "read_back"
     return record
+
+
+# -- the shipped command: one run of the rule, outside the governor ---------
+def _read_back(tracker, ticket, comment_id):
+    """The page as the tracker holds it, by id: `{id, body_sha256}` or {}."""
+    for one in tracker.read_comments(ticket):
+        if str(getattr(one, "comment_id", "")) == str(comment_id):
+            body = str(getattr(one, "body", "") or "")
+            return {"id": str(comment_id),
+                    "body_sha256": hashlib.sha256(
+                        body.encode("utf-8")).hexdigest()}
+    return {}
+
+
+def _read_state(path):
+    try:
+        body = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def _write_state(path, state):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(state, indent=1, sort_keys=True),
+                         encoding="utf-8")
+    os.replace(str(temporary), str(path))
+
+
+def main(argv=None):
+    """One run of the dead-man rule, as a process of its own (GOV-1).
+
+    The governor may be hung: this command takes no governor lock, runs no tick
+    and restarts nothing — `restart` belongs to the scheduled task's setting
+    (`rule_definition`), and registering that task is the owner's. The command
+    is complete without it: a scheduler (or a person) calls it, it reads the
+    newest beat the tracker holds, decides, and posts the page through the
+    outbound gate under a key the tracker keeps, so a second run and a lost
+    rule state do not page twice.
+
+    `--config` is the governor's own configuration file (the family, the db,
+    the heartbeat and page tickets). `--now` is the rule's clock in epoch
+    seconds (the tracker's clock, in the smoke). `--state` is the rule's own
+    memory (the episode), defaulting beside the governor's state.
+
+    Exit 0 when the rule ran (a page sent, skipped, or none needed); 2 when the
+    command cannot run at all, named on stdout as JSON.
+    """
+    import argparse
+    parser = argparse.ArgumentParser(
+        prog="deadman",
+        description="one run of the off-machine governor dead-man rule")
+    parser.add_argument("--config", required=True,
+                        help="the governor's configuration file")
+    parser.add_argument("--now", default=None,
+                        help="the rule's clock, epoch seconds (default: now)")
+    parser.add_argument("--state", default=None,
+                        help="the rule's memory (default: <state>/deadman.json)")
+    args = parser.parse_args(list(argv if argv is not None else sys.argv[1:]))
+
+    def refused(code, detail):
+        print(json.dumps({"state": "refused", "code": code,
+                          "detail": detail}, indent=1))
+        return 2
+
+    try:
+        config = json.loads(Path(args.config).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return refused("config_unreadable", "%s: %s"
+                       % (type(exc).__name__, str(exc)[:200]))
+    if not isinstance(config, dict):
+        return refused("config_unreadable", "the configuration is not an object")
+    heartbeat_ticket = str(config.get("heartbeat_ticket") or "").strip()
+    page_ticket = str(config.get("page_ticket") or "").strip()
+    if not heartbeat_ticket or not page_ticket:
+        return refused("argument_missing",
+                       "the configuration names both `heartbeat_ticket` and "
+                       "`page_ticket`; it names %r and %r"
+                       % (heartbeat_ticket, page_ticket))
+    now = float(args.now) if args.now not in (None, "") else time.time()
+    state_path = args.state or os.path.join(
+        str(config.get("state") or "."), "deadman.json")
+    try:
+        import adapters as adapters_module
+        import ledger as ledger_module
+        import outbound_gate
+        store = ledger_module.Ledger.open(str(config["db"]))
+    except Exception as exc:                   # noqa: BLE001 - named below
+        return refused("store_unreadable", "%s: %s"
+                       % (type(exc).__name__, str(exc)[:200]))
+    try:
+        targets = config.get("targets") or ()
+        first = targets[0] if targets and isinstance(targets[0], dict) else {}
+        policy = config.get("policy") or first.get("data_policy")
+        gate = outbound_gate.OutboundGate(
+            conn=store.connection(), lane="deadman", policy=policy)
+        built = adapters_module.build(config.get("adapters"), leases=None,
+                                      config=config)
+        tracker = gate.gated_tracker(built.tracker)
+    except Exception as exc:                   # noqa: BLE001 - named
+        return refused("adapters_unreadable", "%s: %s"
+                       % (type(exc).__name__, str(exc)[:200]))
+    rule = rule_definition(heartbeat_ticket=heartbeat_ticket,
+                           page_ticket=page_ticket)
+    try:
+        comments = tracker.read_comments(heartbeat_ticket)
+        status = None
+    except Exception:                          # noqa: BLE001 - UNKNOWN, pages
+        comments, status = [], "unreadable"
+
+    def deliver(page_body):
+        sent = tracker.comment(page_body["ticket"], page_body["body"],
+                               page_body["key"])
+        return {"comment_id": getattr(sent, "remote_id", None)}
+
+    def known(key):
+        try:
+            found = tracker.lookup_by_key(key)
+        except Exception as exc:               # noqa: BLE001 - no key, no page
+            if getattr(exc, "code", None) == ifc.KEY_LOOKUP_MISSING:
+                return None
+            return None
+        return {"remote_id": getattr(found, "remote_id", None)}
+
+    out = run_rule(rule, at=now, comments=comments, deliver=deliver,
+                   read_back=lambda cid: _read_back(tracker, page_ticket, cid),
+                   state=_read_state(state_path), known=known, status=status)
+    try:
+        _write_state(state_path, out.get("state") or {})
+    except OSError as exc:
+        return refused("state_unwritable", "%s: %s"
+                       % (type(exc).__name__, str(exc)[:200]))
+    body = {"state": "ran", "at": _stamp(now), "heartbeat_ticket":
+            heartbeat_ticket, "page_ticket": page_ticket,
+            "decision": out.get("decision"), "page": out.get("page"),
+            "episode": out.get("episode"), "status": out.get("status"),
+            "state_file": str(state_path)}
+    print(json.dumps(body, indent=1, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
