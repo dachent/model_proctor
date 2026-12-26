@@ -7,19 +7,16 @@ this repository, because it names that project's tracker, its code host and its
 own data rules. This file, `docs/ONBOARDING.md`, is the whole rulebook; nothing
 in it is done by an agent that you could not check.
 
-Two things this build does not have are named where they matter: the production
-adapter family refuses to start, and no command takes or restores a backup yet.
-Neither is written below as though it existed.
+Everything below is a command, a setting or a file you can check for yourself: a
+command that does not exist is written as absent and names the step that adds it.
 
 ## 1. The project config
 
-Every harness command in this file is spelled as the script and its verb, because
-this build installs no `arguspilot` name of its own: the ops verbs are
-`python packages/arguspilot/ops.py <verb>`, and the rest are scripts with their
-own names.
-<!-- WIRE-B: when the one `arguspilot` name is installed, every
-     `python packages/arguspilot/ops.py <verb>` below becomes `arguspilot <verb>`,
-     and this paragraph and the test's command runner are the only other edits. -->
+The one name to type is `arguspilot`. In a working checkout it is
+`python packages/arguspilot/console.py --as arguspilot <verb>`; once a release is
+installed the same verbs are `<gov-root>/bin/arguspilot.cmd <verb>`. The second
+name is narrower on purpose: `runproctor` offers `doctor` and `status` and refuses
+every other verb by name.
 
 Validate the file. Exit 0 prints the config as the harness reads it, with the
 defaults filled in; exit 2 prints one refusal — a code, the field's path, and the
@@ -35,7 +32,7 @@ second init on the same state root refuses with `already_initialized` and exit 1
 because it would overwrite the record of the first.
 
 ```powershell
-python packages/arguspilot/ops.py init --state <state-root> --config <config-file>
+arguspilot init --state <state-root> --config <config-file>
 ```
 
 One example that validates. `acme-widgets`, its tracker and its repository are
@@ -60,7 +57,8 @@ invented.
   "code": {
     "host": "bitbucket",
     "repo": "acme/widgets",
-    "default_branch": "main"
+    "default_branch": "main",
+    "owner": "acme-owner"
   },
   "selection": {"keys": ["WIDG-101"]},
   "plan_home": {"kind": "comment", "allowed_authors": ["acme-owner"]},
@@ -90,18 +88,19 @@ invented.
 |---|---|---|
 | `schema` | yes | The version tag, written as `bvh.project-config/v1`. |
 | `project_id` | yes | The one name the ledger, the leases and the config agree on: lower case, no space. |
-| `tracker.kind` | yes | Exactly one provider, from `jira`, `bitbucket`, `github`, `fixture`. It also fixes the shape of a ticket key. |
+| `tracker.kind` | yes | Exactly one provider, from `jira`, `bitbucket`, `github`, `fixture`; it also fixes the shape of a ticket key. This build has an adapter for `jira` only, and the governor refuses any other kind at start by name. |
 | `tracker.url` | no | The tracker's address, as `https`, with no credentials in it. |
-| `tracker.project` | no | The project the tickets live in, in the tracker's own words. |
+| `tracker.project` | no | The project the tickets live in, in the tracker's own words. On a `jira` tracker every selected key must begin with it. |
 | `tracker.statuses.workable` | yes | The statuses that let work begin or go on, compared exactly. At least one. |
 | `tracker.statuses.done` | yes | The statuses that mean finished, and must be exactly the platform's done-category list. At least one. |
 | `tracker.statuses.held` | yes | The statuses that cannot start work. May be empty, and no text may appear in two lists. |
 | `tracker.blocks_link` | no | Which link means "must be complete first": `is blocked by` (inward) or `blocks` (outward). Default `is blocked by`. |
 | `tracker.blocker_wait` | no | How many off-board blockers one scan reads. Default 50. |
-| `code.host` | yes | The code host's family, lower case, from the adapters this build has (`bitbucket`). |
+| `code.host` | yes | The code host's family, lower case: `bitbucket` or `github`, the two the bar has. |
 | `code.repo` | no | The repository as `owner/name`. |
 | `code.default_branch` | no | The branch a merge lands on, when the host's default is not it. |
-| `selection.keys` | one of three | The ticket keys to work, in the tracker's own key shape, with no duplicates. |
+| `code.owner` | no | The platform account that alone may merge into the repository. The host reads `no_direct_push` and `owner_only_merge` against it; name none and those two read unknown, and dispatch refuses by name. |
+| `selection.keys` | one of three | The ticket keys to work, in the tracker's own key shape, with no duplicates, and each inside `tracker.project` when the kind carries a prefix. |
 | `selection.epic` | one of three | The epic to work, instead of named keys. |
 | `selection.milestone` | one of three | The milestone to work, instead of named keys. Exactly one of the three is set. |
 | `plan_home.kind` | yes | Where the plan lives: `comment`, on the ticket itself, which is the only home. |
@@ -133,7 +132,10 @@ invented.
 A refusal names the field's path and never the value. The one worth meeting
 early: any text that looks like a credential — user info in a URL, a
 credential-named query or argument, a key-shaped value with no marker — refuses
-the whole file.
+the whole file. The second: a key from another project. On a tracker whose keys
+carry a prefix, `selection.keys` outside `tracker.project` is refused at once
+(`'OTHER-1' is not a key of project 'WIDG' on a 'jira' tracker`), not later as a
+ticket the tracker does not have.
 
 ## 2. Live-sprint readiness
 
