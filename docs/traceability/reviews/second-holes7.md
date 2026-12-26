@@ -133,13 +133,13 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - step: S9
 - verdict: DISAGREE
 - words: the cited pair does not carry the red proof. `test_wire_turn.py:96` is tick-driven, but its fixture (`GovCase`/`gov_kit`) seeds **no** standing register, so `standing_rules.languages_of` returns the default `("en",)` (`standing_rules.py:52`, `:483-490`) — identical to `render_turn`'s own default, so deleting `languages=` at `gov/turns.py:167-170` leaves that node green. `test_standing_rules.py:28` is module-level (`check_turn` on two texts) and never touches the governor, so it is green too. The node that is red for this wiring is `test_gov_standing.py:259::Languages::test_the_project_languages_are_the_turn_policy` (a German turn not halted because the base's register says "en, de"); it is cited on the GOV-5 row, not here. The rule itself (a foreign turn halts and counts a model fault) is shown — the wiring's red is not.
-- part: CTL-7#4
 
 ## GOV-5 S9
 
 - step: S9
 - verdict: AGREE
 - words: `test_gov_standing.py:266` reads `report.standing["bases"][BASE_OK]["canary"]` from a tick and asserts it is the register's own text at that base ("STANDING RULES", its rule line, `LANGUAGE: en, de only`) and not this repository's `AGENTS.md`; `:259` asserts a German turn is not halted because the base's register allows it (the red for `languages_of` in `turns.py`); `test_standing_rules.py:93` reads the canary from a register and names its rule. `gov/tick.py` `report.standing` is filled by the same `standing_rules` read the start uses.
+- part: GOV-5#6
 
 ## CFG-2 S-PLN
 
@@ -160,12 +160,14 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - step: S2, S11-inc
 - verdict: AGREE, one wording
 - words: `gov/tick.py:1440` calls `owner_input.capture(trace, sid, log_path, at=stamp, final=True)` inside `end_session`, which the tick's session-end stage runs (not "each tick": at each close). `core/tests/test_owner_count.py` hands the real `owner_input.capture` to the count (`:174, :285, :309, :344, :364`); `test_owner_coverage.py:92 Count` carries the rules (prompt+message once, an injection is not owner input, the same id with other text unattributed). Delete the capture and the count has nothing to attribute — red at `owner_ids`.
+- part: LED-6#1
 
 ## LED-6 S2, S11-inc
 
 - step: S2, S11-inc
 - verdict: AGREE, with one limit
 - words: `test_owner_coverage.py:536::PlanNames::test_the_plan_recorded_uncovered_ids_are_marked` gives `owner_coverage.check` a record whose `recorded_uncovered` names an id and asserts the id is marked `recorded` and the summary says "plan's recorded uncovered list". `owner_coverage.check` is the shipped reader (`core/owner_count.py:1808 check_all` inside `close_session`). Limit: the record is the test's own data — the marking is shown, the record's production is not.
+- part: LED-6#4
 
 ## RUN-5 S1b
 
@@ -179,52 +181,61 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - step: S1a, S1b, S7a
 - verdict: AGREE
 - words: the same node as row 7: `test_wire_rules.py:18` ticks with `custody_total = 1` and asserts the backup is refused, the class named and nothing written; `gov/tick.py:856` asks `quota.require_write` before `backups.hour`. `core/tests/test_quota.py::GovernorWriteTest` carries the class-cap rules themselves. Delete the ask and the over-cap backup lands — red.
+- part: STO-1#10
 
 ## STO-1 S1a, S1b, S7a
 
 - step: S1a, S1b, S7a
 - verdict: AGREE
 - words: `test_gov_caps.py:39 Pause` is the decision object (`caps.pause`: floor, class quota, no reading), but the row's claim "the dispatch is paused, not only the decision object" is carried by `test_gov_accept.py:426 Guards::test_the_pause_guard` — the dispatch stage over an over-floor reading answers `state == "paused"`, `started == []`, `disk_floor`, and no host session — and by `test_gov_join.py:341 K4CapAfterStart` through the tick (three starts, then none while the cap is passed). Remove the pause guard and over-floor work starts — red.
+- part: STO-1#11
 
 ## STO-1 S1a, S1b, S7a
 
 - step: S1a, S1b, S7a
 - verdict: AGREE
 - words: `core/tests/test_paths.py:254::DirectWriteProbeTest::test_every_root_recorded` makes a real write attempt against every root in `_WRITE_ROOT_KEYS` (which includes `gov`) and demands the outcome be recorded; `:157::PathResolveTest::test_gov_runtime_writes_refused` refuses writes into the governor's own code, venv, `__pycache__` and tmp with `gov_only`. Both drive `core/paths.py`'s shipped `probe_roots`/`resolve`, the one write-path source. The registry's stale node name (`GatePathsTest`) is the row's own note, a citation issue, not a mechanism gap.
+- part: STO-1#4
 
 ## STO-4 S1b, S2, S9
 
 - step: S1b, S2, S9
 - verdict: AGREE
 - words: `test_gov_incident_scan.py:77 Scan` writes a synthetic key into a session's log, ticks, and asserts the tick's close reports `scan.state == "incident"`, the scanned file is the custody copy, exactly one incident row for the lane, the lane blocked by `outbound_gate.lane_refusal` with the incident id, and one page next tick; `:118 Clean` asserts a clean transcript blocks no lane. `gov/tick.py:1501` is `incidents.scan_transcript(folder, path, lane, …)` inside the close's own scan. Delete the scan and the incident never opens — red.
+- part: STO-4#2
 
 ## MRG-3 S2
 
 - step: S2
 - verdict: AGREE, one citation gap
 - words: the rule nodes are real and substantial: `core/tests/test_merge_train.py:846 TreadmillTest` (order by readiness then dependency, unknown/held chains), `:1831 DropTest`, `:2086 IntegrationRunTest` (the composed head run once with the integration base), `:2968 EjectTest` (eject the first red with its log, its dependent with it, the rest land), `:3092 BaseRedAndFlakeTest` (a red base ejects nobody), `:3149 StaleHeadTest`, `:3767 UnionTest`. They drive the train module the S2 script ships (`mt`), so deleting any rule (e.g. the base-red stop) reddens its class. The two names the earlier reader asked for — `ConflictTest`, `BaseRefTest` — genuinely do not exist (`grep class` = none); that is the citation, not the mechanism.
+- part: MRG-3#1
 
 ## STO-2 S2
 
 - step: S2
 - verdict: AGREE
 - words: `test_gov_dispatch.py:72 Complete::test_a_leftover_worktree_fails_close` takes a real `worktree` lease, asserts `dispatch.complete_lane` answers `complete == False` with `LEASE_HELD`, then releases and asserts completion; `test_gov_caps.py:127 Writer::test_a_second_holder_is_refused` asserts one remote-write holder per repo and `LEASE_HELD` for the second, and a later holder after release. Both drive the shipped functions (`complete_lane`, `caps.remote_write`), not the governor tick; the row's own point is the corrected node names.
+- part: STO-2#8
 
 ## CTL-5 S11-inc
 
 - step: S11-inc
 - verdict: AGREE
 - words: `core/tests/test_ab_acceptance.py:904 Attempts::test_green_beside_red_on_one_head_is_a_flip` runs the acceptance reader over four fixtures ("flip", "flip back", "failed run beside", "failed, lost, green") and demands `same_tree_flip` on each; the neighbouring nodes add the pinned-check and lost-run rules. The rows are the module's own verdicts, the code the claim; remove the same-tree flip rule and every subTest returns a verdict instead of the code — red. The earlier reader's name (`NoiseLateAndWaived`, `:760`) was the wrong class.
+- part: CTL-5#2
 
 ## CFG-1 S-E2Ea
 
 - step: S-E2Ea
 - verdict: AGREE, one limit
 - words: `packages/arguspilot/tests/mission_runner.py:404-409` now puts `reading["control_version"] == state_schema.CONTROL_VERSION` into `ok` of the mission's onboard state, beside `rc == 0`, `init`, `db` and the config hash, and names `onboard_refused` otherwise; the reading is taken from the store the shipped `ops init` just made (`_stored_schema_version`). Remove the equality and a store at another `user_version` passes the state — red. Limit: this is the end-to-end harness's own assertion, so it shows the mission notices a wrong version, not that the governor refuses one (that is the state_schema/start rule elsewhere).
+- part: CFG-1#2
 
 ## CLO-4 S6
 
 - step: S6
 - verdict: AGREE
 - words: `test_wire_closure.py:60::test_a_tracker_closed_word_beside_a_ledger_done_is_done_outside` sets the project's done category to two words, makes the ledger `DONE` and the tracker `Closed`, ticks, and finds a `done_outside_harness` row naming the tracker's word; the same file's `:29` and `:70` carry `done_not_recorded` and `closed_not_on_tracker` on the tick's own `report.closure_drift`. Delete the `done_outside_harness` rule and the row is empty — red.
+- part: CLO-4#1
 

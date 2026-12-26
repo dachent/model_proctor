@@ -478,7 +478,18 @@
         },
         {
           "text": "the fixture target onboarded from config with no code change (R17: Rev 16 still said 'sandbox'; a real target from config alone is deferred live, 3.8)",
-          "remaining": "S-E2Ea"
+          "test": [
+            "packages/arguspilot/tests/test_mission_e2e.py"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 33",
+            "words": "`packages/arguspilot/tests/mission_runner.py:404-409` now puts `reading[\"control_version\"] == state_schema.CONTROL_VERSION` into `ok` of the mission's onboard state, beside `rc == 0`, `init`, `db` and the config hash, and names `onboard_refused` otherwise; the reading is taken from the store the shi",
+            "test_hash": [
+              "1df7e7ffb68ba4dc214cbfe1fdc7339519888ca86c737bb9ca061c55cfd9edb1"
+            ]
+          },
+          "note": "the mission's onboard state now compares control_version; the reader's limit: this is the harness's own assertion, not the governor refusing a wrong version"
         }
       ]
     },
@@ -695,7 +706,17 @@
             "packages/arguspilot/tests/test_wire_closure.py::DoneDrift.test_a_ticket_done_on_the_tracker_and_not_in_the_ledger_is_reported",
             "packages/arguspilot/tests/test_wire_closure.py::DoneDrift.test_a_ledger_done_the_tracker_reopened_is_reported"
           ],
-          "note": "corrected by the second reader (row 8): the tick case with a tracker word other than DONE is the test added in train 7; no second reading of the correction yet"
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 34",
+            "words": "`test_wire_closure.py:60::test_a_tracker_closed_word_beside_a_ledger_done_is_done_outside` sets the project's done category to two words, makes the ledger `DONE` and the tracker `Closed`, ticks, and finds a `done_outside_harness` row naming the tracker's word; the same file's `:29` and `:70` carry `",
+            "test_hash": [
+              "32f0de656598618794911354bb7cdfd644da5594c9efbf2828ec8a4077b61ab8",
+              "32f0de656598618794911354bb7cdfd644da5594c9efbf2828ec8a4077b61ab8",
+              "32f0de656598618794911354bb7cdfd644da5594c9efbf2828ec8a4077b61ab8"
+            ]
+          },
+          "note": "the tick case with a tracker word other than DONE is the test added in train 7 (the earlier reading's correction)"
         }
       ]
     },
@@ -976,7 +997,15 @@
           "test": [
             "core/tests/test_ab_acceptance.py::Attempts.test_green_beside_red_on_one_head_is_a_flip"
           ],
-          "note": "corrected by the second reader (row 23): the flip method is Attempts', not NoiseLateAndWaived's; the assertion is exactly the claim; no second reading of the correction yet"
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 32",
+            "words": "`core/tests/test_ab_acceptance.py:904 Attempts::test_green_beside_red_on_one_head_is_a_flip` runs the acceptance reader over four fixtures (\"flip\", \"flip back\", \"failed run beside\", \"failed, lost, green\") and demands `same_tree_flip` on each; the neighbouring nodes add the pinned-check and lost-run ",
+            "test_hash": [
+              "a917c0406e9d3e6f5a6f2eed3dabfba6c0e0fb42594e5acb7f36f11a8d5d0021"
+            ]
+          },
+          "note": "the flip method is Attempts', not NoiseLateAndWaived's (the reader's correction); the assertion is the claim"
         },
         {
           "text": "R24, on a fixture target repo with parallel tests: a load-failed test moved to the `serial` list by a commit runs alone in CI and decides there",
@@ -1077,15 +1106,6 @@
             "packages/arguspilot/tests/test_gov_standing.py::Languages.test_the_project_languages_are_the_turn_policy",
             "packages/arguspilot/tests/test_wire_turn.py::TurnEnd.test_a_foreign_turn_halts"
           ],
-          "checked_by": {
-            "review": "second-holes7.md",
-            "row": "row 19",
-            "words": "the cited pair does not carry the red proof. `test_wire_turn.py:96` is tick-driven, but its fixture (`GovCase`/`gov_kit`) seeds **no** standing register, so `standing_rules.languages_of` returns the default `(\"en\",)` (`standing_rules.py:52`, `:483-490`) — identical to `render_turn`'s own default, so",
-            "test_hash": [
-              "5f1726d847fa297b941f1cb7f64ca98900cf48792133cefcf44b7b27be66aa26",
-              "932c1fa0a56e99044ec6ae2ba7b159a72b4e965ed78c2dca627f5103c6768f13"
-            ]
-          },
           "note": "the second reader's correction: the earlier pair cannot go red for the wiring (the fixture seeds no register, so the default policy answers); the red node is Languages' own; this row waits for a fresh second reading"
         }
       ]
@@ -1193,10 +1213,11 @@
     "GOV-5": {
       "step": "S7a",
       "status": "built",
-      "source": "plan 5 rows 47 and OM1-04, 17, 18",
+      "source": "plan 5 rows 47 and OM1-04, 17, 18 and the S9 step row",
       "rows": [
         "47",
-        "OM1-04, 17, 18"
+        "OM1-04, 17, 18",
+        "step:S9"
       ],
       "parts": [
         {
@@ -1250,6 +1271,25 @@
         {
           "text": "unreplayed seat change recorded UNPROVEN",
           "remaining": "S7a"
+        },
+        {
+          "text": "standing-rules renderer with the per-turn language check (GOV-5)",
+          "test": [
+            "packages/arguspilot/tests/test_gov_standing.py::Languages.test_the_canary_is_the_register_at_the_base",
+            "packages/arguspilot/tests/test_gov_standing.py::Languages.test_the_project_languages_are_the_turn_policy",
+            "packages/arguspilot/tests/test_standing_rules.py::Rule.test_the_canary_reads_the_register_and_names_its_rule"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 20",
+            "words": "`test_gov_standing.py:266` reads `report.standing[\"bases\"][BASE_OK][\"canary\"]` from a tick and asserts it is the register's own text at that base (\"STANDING RULES\", its rule line, `LANGUAGE: en, de only`) and not this repository's `AGENTS.md`; `:259` asserts a German turn is not halted because the b",
+            "test_hash": [
+              "5f1726d847fa297b941f1cb7f64ca98900cf48792133cefcf44b7b27be66aa26",
+              "5f1726d847fa297b941f1cb7f64ca98900cf48792133cefcf44b7b27be66aa26",
+              "1d8f8430418e976e5763635e0265945fbad8b90fd883b5d07e5747a8e37ce415"
+            ]
+          },
+          "note": "the S9 leg: the tick's report.standing carries the base's own canary; the plan's GOV-5 cell names it only as \"L9c canary\" (too short to be a part), so the step row is quoted"
         }
       ]
     },
@@ -1571,7 +1611,20 @@
       "parts": [
         {
           "text": "mid-turn owner input captured and session count equals host log",
-          "remaining": "S2"
+          "test": [
+            "core/tests/test_owner_count.py",
+            "core/tests/test_owner_coverage.py::Count"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 23",
+            "words": "`gov/tick.py:1440` calls `owner_input.capture(trace, sid, log_path, at=stamp, final=True)` inside `end_session`, which the tick's session-end stage runs (not \"each tick\": at each close). `core/tests/test_owner_count.py` hands the real `owner_input.capture` to the count (`:174, :285, :309, :344, :364",
+            "test_hash": [
+              "fed3b0b2a3b2ab6ab15d0a4a3635321fe7cf77277f9088f54f763f8fb8d5ea75",
+              "b012db4d25d89b7b36c70ccc9119f13878434c53e9ea47eeee72936bb5ec0500"
+            ]
+          },
+          "note": "tick.py calls owner_input.capture in end_session (at each close, not each tick: the reader's wording)"
         },
         {
           "text": "R20: one owner input and one governor steer in one session are told apart by message id",
@@ -1603,7 +1656,18 @@
         },
         {
           "text": "OM1 replay: evidence pass reported incomplete with the 44 uncovered messages and the undumped window",
-          "remaining": "S11-inc"
+          "test": [
+            "core/tests/test_owner_coverage.py::PlanNames.test_the_plan_recorded_uncovered_ids_are_marked"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 24",
+            "words": "`test_owner_coverage.py:536::PlanNames::test_the_plan_recorded_uncovered_ids_are_marked` gives `owner_coverage.check` a record whose `recorded_uncovered` names an id and asserts the id is marked `recorded` and the summary says \"plan's recorded uncovered list\". `owner_coverage.check` is the shipped r",
+            "test_hash": [
+              "b012db4d25d89b7b36c70ccc9119f13878434c53e9ea47eeee72936bb5ec0500"
+            ]
+          },
+          "note": "the marking is shown; the record is the test's own data (the reader's limit)"
         },
         {
           "text": "a copied prompt id with other text is unattributed",
@@ -1708,9 +1772,27 @@
         {
           "text": "a change lost from either parent in a hand-resolved conflict is named",
           "test": [
-            "core/tests/test_merge_train.py::DropTest.test_dropped_change_is_named_and_stops_the_batch"
+            "core/tests/test_merge_train.py::DropTest.test_dropped_change_is_named_and_stops_the_batch",
+            "core/tests/test_merge_train.py::TreadmillTest",
+            "core/tests/test_merge_train.py::EjectTest",
+            "core/tests/test_merge_train.py::UnionTest",
+            "core/tests/test_merge_train.py::StaleHeadTest",
+            "core/tests/test_merge_train.py::IntegrationRunTest"
           ],
-          "note": "corrected by the second reader (row 14): the hand-resolved conflict rule is DropTest, not a ConflictTest class; no second reading of the correction yet"
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 30",
+            "words": "the rule nodes are real and substantial: `core/tests/test_merge_train.py:846 TreadmillTest` (order by readiness then dependency, unknown/held chains), `:1831 DropTest`, `:2086 IntegrationRunTest` (the composed head run once with the integration base), `:2968 EjectTest` (eject the first red with its ",
+            "test_hash": [
+              "2edd776993d0870fdcd8a0381a7270bb6de6c3aca21a6a68a16c7f9a704b47c4",
+              "2edd776993d0870fdcd8a0381a7270bb6de6c3aca21a6a68a16c7f9a704b47c4",
+              "2edd776993d0870fdcd8a0381a7270bb6de6c3aca21a6a68a16c7f9a704b47c4",
+              "2edd776993d0870fdcd8a0381a7270bb6de6c3aca21a6a68a16c7f9a704b47c4",
+              "2edd776993d0870fdcd8a0381a7270bb6de6c3aca21a6a68a16c7f9a704b47c4",
+              "2edd776993d0870fdcd8a0381a7270bb6de6c3aca21a6a68a16c7f9a704b47c4"
+            ]
+          },
+          "note": "the earlier reader's class names ConflictTest and BaseRefTest do not exist; the rules are these, and the composed-tree run is IntegrationRunTest (the reader's citation gap)"
         },
         {
           "text": "R24: a test that reads the base ref through a helper, green in its PR, fails in the B run whose base is the frozen head",
@@ -2173,11 +2255,12 @@
     "STO-1": {
       "step": "S1a",
       "status": "built",
-      "source": "plan 5 rows 64 and R9 and 5.1 row Sprint 2026-12 (R23)",
+      "source": "plan 5 rows 64 and R9 and 5.1 row Sprint 2026-12 (R23) and the S1b step row",
       "rows": [
         "64",
         "R9",
-        "Sprint 2026-12 (R23) / STO-1"
+        "Sprint 2026-12 (R23) / STO-1",
+        "step:S1b"
       ],
       "parts": [
         {
@@ -2223,6 +2306,21 @@
           }
         },
         {
+          "text": "agent write into the governor runtime probed and recorded (R20, 3.1)",
+          "test": [
+            "core/tests/test_paths.py::PathResolveTest.test_gov_runtime_writes_refused"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 28",
+            "words": "`core/tests/test_paths.py:254::DirectWriteProbeTest::test_every_root_recorded` makes a real write attempt against every root in `_WRITE_ROOT_KEYS` (which includes `gov`) and demands the outcome be recorded; `:157::PathResolveTest::test_gov_runtime_writes_refused` refuses writes into the governor's o",
+            "test_hash": [
+              "6dbf836980ef0f0bdac90b3cc820d4f14a0590092b24177868f77043f1814f5d"
+            ]
+          },
+          "note": "the resolution half of the same clause; the registry's earlier citation (GatePathsTest) shows none of it"
+        },
+        {
           "text": "planted `.pyc` never imported by the governor",
           "remaining": "S1a"
         },
@@ -2261,13 +2359,49 @@
         {
           "text": "the same three tries are repeated on the real release files when the governor is installed (S7a, carried by S11f), and that run decides",
           "remaining": "S7a"
+        },
+        {
+          "text": "a governor write over a class quota refused at write",
+          "test": [
+            "packages/arguspilot/tests/test_wire_rules.py::WriteCap.test_a_backup_over_its_class_cap_is_refused_and_pages",
+            "core/tests/test_quota.py::GovernorWriteTest"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 26",
+            "words": "the same node as row 7: `test_wire_rules.py:18` ticks with `custody_total = 1` and asserts the backup is refused, the class named and nothing written; `gov/tick.py:856` asks `quota.require_write` before `backups.hour`. `core/tests/test_quota.py::GovernorWriteTest` carries the class-cap rules themsel",
+            "test_hash": [
+              "f1bfcd6fecc230854b4d745091b04cd42370c65aacd5fd2f0ddbd5f0d60a4cd7",
+              "ca5dc7c2ac233a3713ebc3b651b731c2b83166d0e9282e2aa7bfee634183ee61"
+            ]
+          },
+          "note": "the S1b quota leg of STO-1"
+        },
+        {
+          "text": "injected free space below the 50 GB floor pauses dispatch in one tick",
+          "test": [
+            "packages/arguspilot/tests/test_gov_caps.py::Pause",
+            "packages/arguspilot/tests/test_gov_accept.py::Guards.test_the_pause_guard",
+            "packages/arguspilot/tests/test_gov_join.py::K4CapAfterStart"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 27",
+            "words": "`test_gov_caps.py:39 Pause` is the decision object (`caps.pause`: floor, class quota, no reading), but the row's claim \"the dispatch is paused, not only the decision object\" is carried by `test_gov_accept.py:426 Guards::test_the_pause_guard` — the dispatch stage over an over-floor reading answers `s",
+            "test_hash": [
+              "148ec80b8652a799b816b2a468f44c69bab365383d0461ff404fdae32ccad9ce",
+              "39c77be678648cbd5cdb7945130a5d9cf053131ed7aa8ef3e36a2115937f79ce",
+              "89c6d64ea69d3f5e510f06b717608999a1954f4e57207b685fab67a60b398198"
+            ]
+          },
+          "note": "the dispatch is paused, not only the decision object"
         }
       ]
     },
     "STO-2": {
       "step": "S2, S10",
       "status": "built",
-      "source": "plan 5.1 rows Sprint 2026-12 (R23) and SoT I4; 5 row 61",
+      "source": "plan 5.1 rows Sprint 2026-12 (R23) and SoT I4; 5 rows 55 and 61",
       "rows": [
         "Sprint 2026-12 (R23) / STO-2",
         "SoT I4 / STO-2",
@@ -2368,9 +2502,19 @@
         {
           "text": "leftover worktree fails close",
           "test": [
-            "packages/arguspilot/tests/test_gov_dispatch.py::Complete.test_a_leftover_worktree_fails_close"
+            "packages/arguspilot/tests/test_gov_dispatch.py::Complete.test_a_leftover_worktree_fails_close",
+            "packages/arguspilot/tests/test_gov_caps.py::Writer.test_a_second_holder_is_refused"
           ],
-          "note": "corrected by the second reader (row 15): the class is Complete in test_gov_dispatch, not Close in the lease store's file; no second reading of the correction yet"
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 31",
+            "words": "`test_gov_dispatch.py:72 Complete::test_a_leftover_worktree_fails_close` takes a real `worktree` lease, asserts `dispatch.complete_lane` answers `complete == False` with `LEASE_HELD`, then releases and asserts completion; `test_gov_caps.py:127 Writer::test_a_second_holder_is_refused` asserts one rem",
+            "test_hash": [
+              "83e9008c593442b07c20bdc02bd1e028b8c8fa67271132b12479575564ce745c",
+              "148ec80b8652a799b816b2a468f44c69bab365383d0461ff404fdae32ccad9ce"
+            ]
+          },
+          "note": "the class is Complete in test_gov_dispatch (the earlier citation named a Close class the lease store does not hold)"
         }
       ]
     },
@@ -2430,6 +2574,23 @@
               "084f2d71c1b81f712739404073cb0da8a8476ebf66a6f296a5b6e798812dfa01"
             ]
           }
+        },
+        {
+          "text": "synthetic key in host transcript -> incident, custody blocked",
+          "test": [
+            "packages/arguspilot/tests/test_gov_incident_scan.py::Scan.test_a_synthetic_key_opens_one_incident_and_blocks_the_lane",
+            "packages/arguspilot/tests/test_gov_incident_scan.py::Clean.test_a_clean_transcript_is_reported_clean_and_blocks_no_lane"
+          ],
+          "checked_by": {
+            "review": "second-holes7.md",
+            "row": "row 29",
+            "words": "`test_gov_incident_scan.py:77 Scan` writes a synthetic key into a session's log, ticks, and asserts the tick's close reports `scan.state == \"incident\"`, the scanned file is the custody copy, exactly one incident row for the lane, the lane blocked by `outbound_gate.lane_refusal` with the incident id,",
+            "test_hash": [
+              "cc2c2c1e92633a8ad9cc8bb83f767916ec3483f4af9af70db95a5e20a336fda0",
+              "cc2c2c1e92633a8ad9cc8bb83f767916ec3483f4af9af70db95a5e20a336fda0"
+            ]
+          },
+          "note": "the same clause through the tick: the close scans the custody copy it took over"
         },
         {
           "text": "R11: incident and lane block stay until you close the incident with a record",

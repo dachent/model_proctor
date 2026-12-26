@@ -43,7 +43,7 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - verdict: AGREE
 - words: `test_paths.py::PathResolveTest` — out-of-root, `..`, absolute escape, `state`/`custody`/`gov` for the agent (`gov_only`), installs (`global_install`/`agent_install`), the governor allowed, env overrides ignored; every one is a `paths.resolve` refusal, so removing any root rule turns its test red
 - part: STO-1#1
-- part: STO-1#5
+- part: STO-1#6
 
 ## STO-1 S1a, S1b, S7a
 
@@ -52,7 +52,7 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - words: `test_paths.py::DirectWriteProbeTest::test_every_root_recorded` — `_WRITE_ROOT_KEYS` includes `gov` and every key must come back with `write_attempted` true, an outcome in (possible, refused, unknown) and a method; `paths.probe_roots` walks `_PROBED = _ENSURED` (which holds `gov`) and `probe_write` really writes, so a probe that stopped attempting goes red
 - part: STO-1#2
 - part: STO-1#3
-- part: STO-1#7
+- part: STO-1#8
 
 ## STO-3 S1a
 
@@ -66,7 +66,7 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - step: S1b, S2, S9
 - verdict: AGREE
 - words: `test_incidents.py::IncidentLifecycleTest.test_still_blocked_until_the_owner_record` — `incidents.close` raises `OwnerOnly` for agent and governor and `RecordRequired` for an owner close with no record, and `lane_blocked` is still true after each; `close` (`incidents.py:728-739`) is the only place those two refusals exist
-- part: STO-4#2
+- part: STO-4#3
 
 ## STO-6 S1a, S1b, S2, S-PLN
 
@@ -95,7 +95,7 @@ One row per judgement: the id, the step, the reader's own words, and the registr
 - verdict: AGREE
 - words: `test_incidents.py::FalsePatternTest.test_a_ticket_key_opens_no_incident` (a ticket key, a sha256 and a uuid open none) and `::IncidentLifecycleTest.test_a_sibling_lane_is_not_blocked` (the tainted lane is blocked, `s1/scanner` is not); the pattern set and the lane filter are the only gates in `scan_transcript` → `open_incident`
 - part: STO-4#1
-- part: STO-4#3
+- part: STO-4#4
 
 ## MRG-3 S2
 
