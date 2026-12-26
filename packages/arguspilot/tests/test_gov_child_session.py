@@ -94,7 +94,8 @@ class Opens(Base):
         row = self.conn.execute("SELECT * FROM sessions WHERE sid=?",
                                 (child_sid,)).fetchone()
         self.assertEqual(row["parent_sid"], parent, "the link in control.db")
-        self.assertEqual(row["lane"], LANE)
+        self.assertEqual(row["lane"], LANE + "/child",
+                         "the child's own key, not the lane's")
         self.assertTrue(governor.host.fake.prompts_seen("child-%s" % child_sid),
                         "the parent was told, through the outbound path")
         self.assertTrue(row["lease_id"], "the child holds its own lease")
@@ -107,7 +108,9 @@ class Opens(Base):
         self.child(governor, parent)
         first = self.tick(governor).spool["children"][0]
         self.child(governor, first["child_sid"], purpose="a subtask of a subtask")
-        second = self.tick(governor).spool["children"][0]
+        opened = [one for one in self.tick(governor).spool["children"] or ()
+                  if one.get("state") == "opened"]
+        second = opened[-1]
         self.assertEqual(second.get("state"), "opened", second)
         self.assertEqual(second["name"].count(">> "), 3, second["name"])
 
@@ -144,8 +147,8 @@ class Refuses(Base):
         self.child(governor, parent)
         report = self.tick(governor)
         opened = (report.spool.get("children") or [{}])[0]
-        self.assertEqual(opened.get("state"), "refused", opened)
-        self.assertEqual(opened.get("code"), "child_no_slot", opened)
+        self.assertEqual(opened.get("state"), "queued", opened)
+        self.assertEqual(opened.get("reason"), "child_no_slot", opened)
         self.assertEqual(self.children(governor), [])
 
 
@@ -191,6 +194,157 @@ class Closings(Base):
         names = {one["sid"]: one for one in upkeep.tree(self.conn, LANE)}
         self.assertIn(child_sid, names, "the tree grows into the child by its link")
         self.assertEqual(names[child_sid]["parent_sid"], parent)
+
+
+
+
+class OrderSent(Base):
+    """The child is told its order; the parent is not the one who gets it."""
+
+    def test_the_child_is_sent_its_order_after_the_bind(self):
+        governor, parent = self.started()
+        self.child(governor, parent)
+        opened = self.tick(governor).spool["children"][0]
+        child_sid = opened["child_sid"]
+        texts = self.prompts(governor, child_sid)
+        self.assertTrue(any(ORDER.strip() in one for one in texts), texts)
+        self.assertTrue(governor.host.fake.prompts_seen("child-order-%s"
+                                                        % child_sid))
+
+    def test_a_wake_after_a_child_reaches_the_parent_not_the_child(self):
+        governor, parent = self.started()
+        self.child(governor, parent)
+        child_sid = self.tick(governor).spool["children"][0]["child_sid"]
+        # the notice opened a turn on the parent; it ends (the queue may open
+        # another), and then the lane is idle with a reason of its own
+        for _ in range(4):
+            governor.host.fake.finish(parent, "completed")
+        import reasons
+        with governor.store().unit(self.conn):
+            reasons.record(governor.store(), self.conn, LANE, "turn_ended",
+                           "q-child", "Which setting did you mean?",
+                           at=governor.now(), detail="a turn ended on a question")
+        report = self.tick(governor)
+        self.assertTrue(report.dispatch.get("woken"), report.dispatch)
+        self.assertTrue(any("Which setting did you mean?" in one
+                            for one in self.prompts(governor, parent)),
+                        self.prompts(governor, parent))
+        self.assertFalse(any("Which setting did you mean?" in one
+                             for one in self.prompts(governor, child_sid)),
+                         "the wake reached the child")
+
+
+class WhoAsks(Base):
+    def test_a_request_naming_another_lanes_session_is_refused(self):
+        governor, parent = self.started()
+        self.conn.execute(
+            "INSERT INTO sessions(sid, name, lane, state) VALUES(?,?,?,?)",
+            ("session-other", ">> s9/lane-z", "s9/lane-z", "active"))
+        self.conn.commit()
+        # the request comes from the lane's own session and names another's
+        import state_service
+        request = ifc.StateRequest(
+            request_id="r-other", sid=parent, verb="child",
+            register_revision=0, ticket_key=TICKET,
+            payload={"parent": "session-other", "purpose": "one subtask",
+                     "order": ORDER},
+            requested_at=governor.now(), resume_hash=None)
+        state_service.write_request(governor.spool, request)
+        self.tick(governor)
+        answer = self.answer(governor, request)
+        self.assertFalse(answer.get("ok"), answer)
+        self.assertIn("child_not_your_lane", json.dumps(answer), answer)
+
+
+class Briefs(Base):
+    def test_a_brief_outside_the_parents_folder_is_refused(self):
+        governor, parent = self.started()
+        import lane_workspace
+        folder = Path(lane_workspace.folder_of(governor, LANE)["path"])
+        outside = Path(governor.state) / "elsewhere.md"
+        outside.parent.mkdir(parents=True, exist_ok=True)
+        outside.write_text("a brief nobody asked for\n", encoding="utf-8")
+        import state_service
+        request = ifc.StateRequest(
+            request_id="r-brief-out", sid=parent, verb="child",
+            register_revision=0, ticket_key=TICKET,
+            payload={"parent": parent, "purpose": "one subtask",
+                     "brief": str(outside)},
+            requested_at=governor.now(), resume_hash=None)
+        state_service.write_request(governor.spool, request)
+        self.tick(governor)
+        answer = self.answer(governor, request)
+        self.assertFalse(answer.get("ok"), answer)
+        self.assertIn("child_brief_outside", json.dumps(answer), answer)
+        # inside the parent's own folder it is read
+        inside = folder / "brief.md"
+        inside.write_text("Do the one subtask: inside the folder.\n",
+                          encoding="utf-8")
+        request = ifc.StateRequest(
+            request_id="r-brief-in", sid=parent, verb="child",
+            register_revision=1, ticket_key=TICKET,
+            payload={"parent": parent, "purpose": "another subtask",
+                     "brief": str(inside)},
+            requested_at=governor.now(), resume_hash=None)
+        state_service.write_request(governor.spool, request)
+        report = self.tick(governor)
+        opened = [one for one in report.spool.get("children") or ()
+                  if one.get("state") == "opened"]
+        self.assertTrue(opened, report.spool)
+        self.assertIn("inside the folder", opened[0].get("order") or "")
+
+
+class Waits(Base):
+    def test_no_room_waits_and_the_child_opens_when_there_is_room(self):
+        import dispatch
+        governor, parent = self.started()
+        saved = dispatch.room_left
+        dispatch.room_left = lambda report, children: 0
+        self.addCleanup(setattr, dispatch, "room_left", saved)
+        self.child(governor, parent)
+        first = self.tick(governor)
+        waiting = (first.spool.get("children") or [{}])[0]
+        self.assertEqual(waiting.get("state"), "queued", waiting)
+        self.assertEqual(waiting.get("reason"), "child_no_slot", waiting)
+        self.assertEqual(self.children(governor), [])
+        dispatch.room_left = saved
+        second = self.tick(governor)
+        opened = [one for one in second.spool.get("children") or ()
+                  if one.get("state") == "opened"]
+        self.assertTrue(opened, second.spool)
+        self.assertEqual(len(self.children(governor)), 1)
+
+
+class Notice(Base):
+    def test_a_failed_notice_keeps_the_child_open_and_is_retried(self):
+        import child_sessions
+        governor, parent = self.started()
+        real = child_sessions._tell_parent
+
+        def fails(*args, **kwargs):
+            raise child_sessions.ChildRefused("child_parent_uninformed",
+                                              "the parent cannot be told")
+
+        child_sessions._tell_parent = fails
+        self.addCleanup(setattr, child_sessions, "_tell_parent", real)
+        self.child(governor, parent)
+        first = self.tick(governor)
+        opened = (first.spool.get("children") or [{}])[0]
+        self.assertEqual(opened.get("state"), "opened", opened)
+        self.assertEqual(opened.get("notice", {}).get("state"), "refused",
+                         opened)
+        self.assertEqual(len(self.children(governor)), 1)
+        child_sid = opened["child_sid"]
+        child_sessions._tell_parent = real
+        second = self.tick(governor)
+        told = [one for one in second.spool.get("children") or ()
+                if one.get("state") == "opened"
+                and (one.get("notice") or {}).get("state") in
+                ("delivered", "done")]
+        self.assertTrue(told, second.spool)
+        self.assertEqual(len(self.children(governor)), 1,
+                         "the retry is the notice's, not a second child")
+        self.assertTrue(governor.host.fake.prompts_seen("child-%s" % child_sid))
 
 
 if __name__ == "__main__":

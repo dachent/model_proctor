@@ -95,7 +95,8 @@ def _lanes(conn, configured):
     for row in conn.execute("SELECT entity_id FROM events WHERE "
                             "entity_type='start_intent'"):
         lanes.add(str(row["entity_id"]))
-    for row in conn.execute("SELECT lane FROM sessions WHERE lane IS NOT NULL"):
+    for row in conn.execute("SELECT lane FROM sessions WHERE lane IS NOT NULL "
+                            "AND parent_sid IS NULL"):
         lanes.add(str(row["lane"]))
     return sorted(one for one in lanes if one)
 
@@ -117,7 +118,8 @@ def intent(conn, lane):
 def _rows(conn, lane):
     """The lane's rows, newest last: its own name, the lane part, its title."""
     rows = [dict(row) for row in conn.execute(
-        "SELECT * FROM sessions WHERE lane=? OR lane=? OR name=? "
+        "SELECT * FROM sessions WHERE (lane=? OR lane=? OR name=?) "
+        "AND parent_sid IS NULL "
         "ORDER BY rowid", (lane, str(lane).split("/")[-1], ">> " + lane))]
     if rows:
         return rows
