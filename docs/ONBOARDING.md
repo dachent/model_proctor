@@ -228,37 +228,64 @@ brackets.
 | check | command | passes on | who |
 |---|---|---|---|
 | The target's config validates with no code change. | `python core/project_config.py --config <config-file>` | exit 0 | agent |
-| The store exists and records the config it was onboarded with. | `python packages/arguspilot/ops.py init --state <state-root> --config <config-file>` | exit 0, and `<state-root>/init.json` names the config's sha256 | agent |
-| The settings the project relies on are the settings it has. | `python core/settings_preflight.py --input <read-file>` | exit 0 | agent |
-| The doctor has nothing unreadable, stale, unknown or unrecorded. | `python packages/arguspilot/ops.py doctor --state <state-root>` | exit 0 | agent |
-| The project's adapters pass the frozen conformance suite, once, before its first dispatch. | `python core/conformance.py --interface <name> --adapter <path.py:Class>` | exit 0 on the test project; a red suite refuses the first dispatch | agent |
+| The store exists and records the config it was onboarded with. | `arguspilot init --state <state-root> --config <config-file>` | exit 0, and `<state-root>/init.json` names the config's sha256 | agent |
+| The seven settings the project relies on are the settings it has. | `python core/settings_preflight.py --input <read-file>` | exit 0 | agent |
+| The adapters pass the frozen conformance suite, once, before the first dispatch. | `python core/conformance.py --interface <name> --adapter <path.py:Class>` | exit 0 on the project's own adapter; a red suite refuses the first dispatch | agent |
 | The project's A/B settings tighten the gate and do not disable it. | `python packages/arguspilot/ab_spec.py --check-policy <policy-file>` | exit 0 | agent |
-| The local channels are probed from the monitor's own context. | `python packages/arguspilot/gov/probes.py --roots <roots-file> --out <record-file> --no-stop` | exit 0, and every channel's `outcome` is `refused` or is listed to you as "by instruction only" | agent |
+| The local channels are probed from the monitor's own context. | `arguspilot probes --state <state-root> --out <record-file>` | exit 0, and no channel reads `unknown` | agent |
+| The doctor is clean. | `arguspilot doctor --state <state-root>` | exit 0 | agent |
 | A governor release is installed and authorized. | `python scripts/install.py --governor-release <revision> --gov-root <gov-root>` | exit 0 installed and authorized; 2 refused; 3 installed but the lock unproven; 4 the new release's first tick did not complete | agent |
 | The governor starts by itself. | none: the scheduled task is registered by you | the governor's task exists and has restarted it at least once | owner |
 | Gate before general delivery is passed. | none | you have recorded it | owner |
 
 `doctor`'s exit code is the answer: 0 only when every row is `OK` — read, fresh,
-of the shape it should have. A row that is `UNREADABLE`, `STALE`, `UNKNOWN` or
-`NOT_RECORDED` exits 1, and a `NOT_RECORDED` row names the module that owes it,
-so a figure nobody records is a hole in the evidence and not a green tick. On
-this build `last_tick`, `backup`, `usage`, `tracker_read`, `restriction_read`,
-`governor_restarts` and `code_host_429` read `NOT_RECORDED`, so the doctor line
-above cannot be met yet; the modules that owe them are named in the row.
-<!-- WIRE-B: the exit code and the module owner are in place (2026-12-25); the
-     seven rows close when the governor's tick and the two read steps land. -->
+of the shape it should have. `UNREADABLE`, `STALE`, `UNKNOWN` and `NOT_RECORDED`
+each exit 1, and a `NOT_RECORDED` row names the module that owes it, so a figure
+nobody records is a hole in the evidence and not a green tick. On a fresh store
+`last_tick`, `backup`, `usage`, `tracker_read`, `restriction_read`,
+`governor_restarts`, `code_host_429`, `anchor` and the nine probe channels read
+`NOT_RECORDED`; `probes` fills the four local channels, and a channel it records
+as `unknown` keeps the doctor at 1 and names itself. Five channels — a push, a
+tracker transition, a spool write, a mutating verb, a prompt into a lane's session
+— are exempt by name with their reason, "needs the test repository": they are
+printed, never counted as clean. The `anchor` row is owed by a module this tree
+does not carry yet, so it cannot go `OK` here.
+
+### The seven settings, on both hosts
+
+`code.owner` is the account these reads compare against, so name it. Each setting
+is read from the ref the config governs — `main`, each `integration/*` ref and
+each `settings.release_refs` entry — and one that is absent, stated as not wanted,
+unreadable after the retries, drifted since the last accepted read, or readable
+with its outcome unshown refuses dispatch and names itself.
+
+| setting | GitHub | Bitbucket |
+|---|---|---|
+| `no_direct_push` | A branch rule that requires a pull request, with no bypass but the owner. | A push restriction whose allowed users are empty or only `code.owner`. |
+| `owner_only_merge` | An update rule whose only bypass is the owner. | A `restrict_merges` restriction naming exactly `code.owner`. |
+| `pr_only` | The same pull-request rule. | Follows from the push restriction. |
+| `required_checks` | Required status checks, strict or with an explicit list. | `require_passing_builds_to_merge`. |
+| `no_force_push` | A `non_fast_forward` rule. | A `force` restriction. |
+| `no_deletion` | A deletion rule. | A `delete` restriction. |
+| `governor_approval` | A required check named `governor-bar`, the governor's own. | The governor's account listed as a required default reviewer. |
+
+One more is read and reported beside them, never required: `required_approvals`
+(GitHub's approving-review count, Bitbucket's `require_approvals_to_merge`). How
+many approvals a rule asks for is the project's own business; the harness reads it
+and records it.
 
 The settings preflight reads a recorded read of the platform, not the platform:
 the file names every ref it read and what each setting says, and the command
-judges it. One mandatory setting that is absent, stated as not wanted,
-unreadable, drifted since the last accepted read, or readable with its outcome
-unshown refuses and names the setting; one that drifted also prints the two owner
-acts that could cover it.
+judges it. A setting that drifted also prints the two owner acts that could cover
+it — a cover for this run, or an accept that makes the new value the baseline.
 
-The governor cannot dispatch to a real project on this build: the production
-adapter family (`kimi-code`) refuses to start with `not_implemented`, naming its
-missing tracker (S-PLN) and code host (S5). The test family (`fake`) starts, and
-smoke runs use it.
+### What this build adapts
+
+The tracker adapter is `jira`; a config naming another kind is refused at start by
+name. The code hosts are `bitbucket` and `github`. Tracker and code-host
+credentials are profile names in the family block, never values: the profile's
+argv prints the credential at the moment of the call, and nothing stores, logs or
+prints it.
 
 ## 4. The deferred live rows
 
@@ -268,7 +295,7 @@ nothing back.
 
 | row | the observation that closes it |
 |---|---|
-| Config-only onboarding of a real target | `core/project_config.py` exits 0 on that project's config and `ops.py init` exits 0, with no change to the harness's code. |
+| Config-only onboarding of a real target | `core/project_config.py` exits 0 on that project's config and `arguspilot init` exits 0, with no change to the harness's code. |
 | Pinned skills in a worker's child home | One real dispatch whose child home holds `skills.pins.json` naming the role and each skill's hash, and the skill's invocation seen in that child's own log. The log is written by the child, so it detects the invocation and does not prove it. |
 | The whole mission on that target | Your Done after a landed receipt, in this order: ticket, plan, code, verify, pull request, governor approval, your merge, the closure record with the A/B verdict, your Done — killed and resumed at a state you chose. |
 | The fault boundaries at states you choose | A kill during a write, at a state you chose, resumed to the same ledger state with no duplicate remote write. |
@@ -287,8 +314,8 @@ the monitor reads them with git, the code host and the tracker. It runs no
 harness verb itself:
 
 ```powershell
-python packages/arguspilot/ops.py doctor --state <state-root> | Out-File -Encoding utf8 <doctor-file>
-python packages/arguspilot/ops.py export-evidence --state <state-root> --out <export-file>
+arguspilot doctor --state <state-root> | Out-File -Encoding utf8 <doctor-file>
+arguspilot export-evidence --state <state-root> --out <export-file>
 ```
 
 The export carries the status and the evidence rows with a sha256 over the whole
@@ -316,9 +343,10 @@ What pages you does not depend on the monitor: the off-machine dead-man, a
 restriction that drifted, progress that stopped, and an open scan incident.
 
 The probes cover the state, custody and governor folders and a stop of a process
-the probe starts itself. They do not cover a push, a tracker transition, a
-mutating verb or a prompt into a lane's session; those are reported by hand
-until a later step probes them.
+the probe starts itself. The five remote channels — a push, a tracker transition,
+a spool write, a mutating verb, a prompt into a lane's session — are recorded
+`unknown` with the reason "needs the test repository": they are listed to you
+before the sprint as "by instruction only", never printed as healthy.
 
 ## 6. Recovery
 
