@@ -948,6 +948,33 @@ class GitHubHost(RestHost):
                 out.append(_merged(number, view, one.get("merged_at")))
         return tuple(out)
 
+    def merged_into(self, base_ref, since=None):
+        """Every PR merged into this base since `since` — no head named (MRG-3).
+
+        `list_merged_prs` needs the head branch, and a merge outside the train is
+        exactly the PR whose head nobody predicted. GitHub's own filter here is
+        `state=closed&base=<base>`, newest first; a row older than the watermark
+        ends the walk, so a tick reads only what has happened since the last
+        complete read. `since` is that read's newest merge time.
+        """
+        base_ref = _text(base_ref, "merged_into", "base_ref")
+        listed = self.pages(self._path(
+            "/pulls?state=closed&base=%s&sort=updated&direction=desc&per_page=100"
+            % _branch(base_ref)), call="merged_into")
+        out = []
+        for one in listed:
+            number = one.get("number") if isinstance(one, dict) else None
+            if isinstance(number, bool) or not isinstance(number, int):
+                continue
+            stamped = str(one.get("merged_at") or "")
+            if since and stamped and stamped < since:
+                break
+            view = self.pr_state(number)
+            if (pr_words.is_merged(view.state) and view.base_ref == base_ref
+                    and (not since or not stamped or stamped >= since)):
+                out.append(_merged(number, view, stamped))
+        return tuple(out)
+
     def commit_of(self, rev):
         """The **full** commit a short sha names, as the host states it."""
         rev = _text(rev, "commit_of", "rev")
@@ -1371,6 +1398,26 @@ class BitbucketHost(RestHost):
                     and view.base_ref == base_ref):
                 out.append(_merged(number, view,
                                    self._merge_time(view)))
+        return tuple(out)
+
+    def merged_into(self, base_ref, since=None):
+        """Every PR merged into this base since `since` (Bitbucket's own query)."""
+        base_ref = _text(base_ref, "merged_into", "base_ref")
+        query = ('destination.branch.name="%s" AND state="MERGED"' % base_ref)
+        listed = self.pages("%s/pullrequests?q=%s&pagelen=50&sort=-updated_on"
+                            % (self.api, quote(query)), call="merged_into")
+        out = []
+        for one in listed:
+            number = one.get("id") if isinstance(one, dict) else None
+            if isinstance(number, bool) or not isinstance(number, int):
+                continue
+            stamped = str(one.get("updated_on") or "")
+            if since and stamped and stamped < since:
+                break
+            view = self.pr_state(number)
+            if (pr_words.is_merged(view.state) and view.base_ref == base_ref
+                    and (not since or not stamped or stamped >= since)):
+                out.append(_merged(number, view, self._merge_time(view)))
         return tuple(out)
 
     def _merge_time(self, view):

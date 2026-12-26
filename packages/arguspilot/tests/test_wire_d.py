@@ -37,6 +37,7 @@ for _path in (GOV, CORE, BAR, str(_HERE.parent)):
 
 import approval  # noqa: E402
 import bar_hook  # noqa: E402
+import hosts as host_module  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import refusal  # noqa: E402
 import stop as stop_module  # noqa: E402
@@ -71,15 +72,33 @@ class Pr:
 
 
 class Host:
-    """A code host's reads for one branch, and no writes."""
+    """A code host's reads for one branch, and no writes.
 
-    def __init__(self, prs):
+    `list_prs` answers the OPEN side, as the shipped hosts do; `merged` is the
+    merged side `merged_into` answers, so a test cannot put a merged PR where a
+    real host would never list it.
+    """
+
+    def __init__(self, prs, merged=()):
         self.prs = list(prs)
+        self.merged = list(merged)
         self.reads = []
 
     def list_prs(self, base_ref):
         self.reads.append(("list_prs", base_ref))
         return list(self.prs)
+
+    def merged_into(self, base_ref, since=None):
+        self.reads.append(("merged_into", base_ref, since))
+        out = []
+        for one in self.merged:
+            stamped = getattr(one, "merged_at", "") or ""
+            if since and stamped and stamped < since:
+                continue
+            if one.base_ref not in ("t", base_ref):
+                continue
+            out.append(one)
+        return tuple(out)
 
     def pr_state(self, number):
         for one in self.prs:
@@ -226,12 +245,16 @@ class TrainTick(gov_kit.GovCase):
 
     def test_a_merge_outside_the_train_is_paged_once(self):
         folder = tempfile.mkdtemp(prefix="wire-d-outside-")
+        self.addCleanup(shutil.rmtree, folder, True)
         remote, sha = bare_repo(folder)
         work = os.path.join(folder, "scratch")
         os.makedirs(work)
+        # the merged side, where a real host states it — list_prs answers the
+        # OPEN side, so a merged PR there would be a row no host lists
         merged = Pr(9, "refs/heads/pr/9", "9" * 40, state="merged")
+        merged.merged_at = "2026-01-01T00:00:00Z"
         open_one = Pr(1, "refs/heads/pr/1", sha)
-        host = self.host_with([open_one, merged])
+        host = Host([open_one], merged=[merged])
         hook = self.hook(host, {"branch": "integration/t", "app": "svc-bvh-gov",
                                 "remote": remote, "work": work,
                                 "run_cmd": "python -c pass", "land": False})
@@ -249,6 +272,85 @@ class TrainTick(gov_kit.GovCase):
         self.assertEqual(first["train"]["base_ref"], "integration/t")
         self.assertEqual(second["train"]["state"], "started")
         self.wait(hook)
+        # the watermark is in the shipped state file: the next governor reads
+        # the merged side only from there, never from zero
+        again = self.hook(host, {"branch": "integration/t", "app": "svc-bvh-gov",
+                                 "remote": remote, "work": work,
+                                 "run_cmd": "python -c pass", "land": False})
+        self.assertEqual(again._merged_through.get("integration/t"),
+                         "2026-01-01T00:00:00Z", again._merged_through)
+
+
+class MergedSide(gov_kit.GovCase):
+    """MRG-3: the merged side as a **shipped** host states it, both dialects.
+
+    `list_prs` answers the open side, so the feed the bar used to read can never
+    hold a merge; here the platform double's own state says PR 9 merged into the
+    base, the open listing is shown to be without it, and `Hook._outside` — the
+    tick's step — names it once and then reads only from the watermark it kept.
+    """
+
+    def hook(self, host, base, state_root):
+        config = {"bar": {"account": "acct-gov", "bases": [], "refs": [],
+                          "train": {"branch": base, "app": "svc-bvh-gov",
+                                    "remote": "r", "work": "w", "run_cmd": "x",
+                                    "land": False}}}
+        return bar_hook.build(json.loads(json.dumps(config)), host=host,
+                              state_root=str(state_root), conn=self.conn)
+
+    def world(self, dialect):
+        import platform_double
+        state = platform_double.platform()
+        if dialect == "github":
+            base = platform_double.BASE_BRANCH
+            host = host_module.GitHubHost(platform_double.github(state),
+                                    platform_double.REPO,
+                                    principal=platform_double.APP)
+        else:
+            base = "release-1"
+            state.branches[base] = platform_double.BASE_SHA
+            host = host_module.BitbucketHost(platform_double.bitbucket(state),
+                                       platform_double.REPO,
+                                       principal="acc-gov")
+        state.branches["step/9"] = platform_double.HEAD_SHA
+        number = state.add_pr("step/9", base, "a change outside the train", "")
+        state.merge_now(number)
+        return state, host, base, number
+
+    def hook_and_page(self, host, base):
+        folder = tempfile.mkdtemp(prefix="wire-d-merged-")
+        self.addCleanup(shutil.rmtree, folder, True)
+        hook = self.hook(host, base, os.path.join(folder, "state"))
+        page = Page()
+        hook.page = page
+        return hook, page
+
+    def one_dialect(self, dialect):
+        state, host, base, number = self.world(dialect)
+        hook, page = self.hook_and_page(host, base)
+        open_now = host.list_prs(base)
+        self.assertNotIn(number, [one.number for one in open_now],
+                         "the open side a real host lists holds no merge")
+        report = {"batches": [], "landed": []}
+        first = hook._outside(report)
+        self.assertEqual([one.subject for one in first], [str(number)])
+        self.assertEqual(first[0].code, "outside_train_merge")
+        self.assertEqual([code for code, _key in page.keys],
+                         ["outside_train_merge"])
+        self.assertEqual(page.keys[0][1], "outside_train:%s" % (number,))
+        stamp = hook._merged_through.get(base)
+        self.assertTrue(stamp, hook._merged_through)
+        # the watermark moved past this merge: the same listing, read from
+        # there, names nothing — the feed is bounded, not walked from zero
+        hook._merged_through[base] = "2099-01-01T00:00:00Z"
+        self.assertEqual(hook._outside(report), ())
+        return hook, base, stamp
+
+    def test_github(self):
+        self.one_dialect("github")
+
+    def test_bitbucket(self):
+        self.one_dialect("bitbucket")
 
 
 class LandThroughTheTick(TrainTick):

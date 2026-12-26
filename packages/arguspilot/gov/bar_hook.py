@@ -126,6 +126,7 @@ class Hook:
         #: bool}`). Only a typed grant for merging the ticket is such a grant.
         self.reliance = {}
         self.evaluated = {}
+        self._merged_through = {}
         self.last = {}
 
     # -- the one state file, both bodies ----------------------------------
@@ -198,6 +199,7 @@ class Hook:
             return
         body = {"bar": {"pending_revokes": [list(one) for one in
                                             self.pending_revokes],
+                        "merged_through": dict(self._merged_through),
                         "seen": [list(one) for one in
                                  getattr(self, "_seen", []) or []],
                         "evaluated": [[int(number), str(head)] for number, head
@@ -233,6 +235,11 @@ class Hook:
                 except (TypeError, ValueError, IndexError):
                     continue
             self.evaluated = loaded
+            through = bar.get("merged_through")
+            if isinstance(through, dict):
+                self._merged_through = {str(key): str(value)
+                                        for key, value in through.items()
+                                        if isinstance(value, str)}
             reliance = {}
             for one in bar.get("reliance") or ():
                 try:
@@ -469,20 +476,49 @@ class Hook:
             return None
 
     def _outside(self, report):
-        branch = str((self.train or {}).get("branch") or "")
-        reasons = ()
-        try:
-            listed, _why = self._listed(branch)
-        except Exception:                          # noqa: BLE001 - not read
-            listed = None
-        if listed:
-            import train as train_module
-            reasons = train_module.outside_train(
-                report, [one for one in listed
-                         if pr_words.is_merged(getattr(one, "state", ""))],
+        """Merged outside the train: read the merged side per base (MRG-3).
+
+        `list_prs` answers OPEN PRs, so a merge is never in that feed: the merged
+        side is `host.merged_into(base, since=...)`, bounded by the newest merge
+        time of the last read that finished (`self._merged_through`, kept in the
+        state file). The numbers are compared with the batch record, and one
+        merge is one page.
+        """
+        import train as train_module
+        bases = []
+        for one in (str((self.train or {}).get("branch") or ""),):
+            if one and one not in bases:
+                bases.append(one)
+        reasons = []
+        for base in bases:
+            since = self._merged_through.get(base)
+            try:
+                rows = tuple(self.host.merged_into(base, since=since) or ())
+            except Exception as exc:               # noqa: BLE001 - one named read
+                reasons.extend(train_module.outside_train(
+                    report, (),
+                    page=lambda reason: self._page(
+                        reason, "outside_train:%s" % reason.subject)))
+                self._note_read_refused(base, exc)
+                continue
+            reasons.extend(train_module.outside_train(
+                report, rows,
                 page=lambda reason: self._page(
-                    reason, "outside_train:%s" % reason.subject))
+                    reason, "outside_train:%s" % reason.subject)))
+            stamps = [str(getattr(one, "merged_at", "") or "") for one in rows]
+            stamps = [one for one in stamps if one]
+            if stamps:
+                self._merged_through[base] = max(stamps)
         return tuple(reasons)
+
+    def _note_read_refused(self, base, exc):
+        """A merged listing that failed is named, never read as "nothing merged"."""
+        import refusal
+        self._page(refusal.make(
+            "adapter_unknown", base,
+            "the merged side of %r was not read (%s)" % (base,
+                                                        type(exc).__name__)),
+            "outside_train:unreadable:%s" % (base,))
 
     def _open(self, base):
         listed, why = self._listed(base)
