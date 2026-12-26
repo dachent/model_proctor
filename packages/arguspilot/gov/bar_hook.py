@@ -24,6 +24,7 @@ kept and retried until the host shows it gone.
 import json
 import os
 import sys
+import time
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _PKG = os.path.dirname(_HERE)
@@ -126,7 +127,13 @@ class Hook:
         #: bool}`). Only a typed grant for merging the ticket is such a grant.
         self.reliance = {}
         self.evaluated = {}
+        #: MRG-3: per base, the instant this hook began watching it (written on
+        #: the first read and never re-taken) and the newest merge the last
+        #: completed read compared; and every PR number the train's own record
+        #: said it landed, so a landed merge is never paged as an outside one.
+        self._merged_from = {}
         self._merged_through = {}
+        self._landed = set()
         self.last = {}
 
     # -- the one state file, both bodies ----------------------------------
@@ -199,7 +206,9 @@ class Hook:
             return
         body = {"bar": {"pending_revokes": [list(one) for one in
                                             self.pending_revokes],
+                        "merged_from": dict(self._merged_from),
                         "merged_through": dict(self._merged_through),
+                        "landed": sorted(int(one) for one in self._landed),
                         "seen": [list(one) for one in
                                  getattr(self, "_seen", []) or []],
                         "evaluated": [[int(number), str(head)] for number, head
@@ -240,6 +249,16 @@ class Hook:
                 self._merged_through = {str(key): str(value)
                                         for key, value in through.items()
                                         if isinstance(value, str)}
+            from_at = bar.get("merged_from")
+            if isinstance(from_at, dict):
+                self._merged_from = {str(key): str(value)
+                                     for key, value in from_at.items()
+                                     if isinstance(value, str)}
+            for one in bar.get("landed") or ():
+                try:
+                    self._landed.add(int(one))
+                except (TypeError, ValueError):
+                    continue
             reliance = {}
             for one in bar.get("reliance") or ():
                 try:
@@ -257,7 +276,8 @@ class Hook:
             now = None
         out = {"refs": list(self.refs), "prs": [], "revokes": [], "drift": None,
                "refused": None, "prs_unread": None, "train": None,
-               "merged": [], "expiry": None, "reliance_revoked": []}
+               "merged": [], "merged_outside": [], "expiry": None,
+               "reliance_revoked": []}
         try:
             reader = self.reader()
             # MRG-4: the register ends every grant past its expiry, once a tick,
@@ -292,6 +312,16 @@ class Hook:
             train_reasons = ()
             if self.train is not None:
                 out["train"], train_reasons = self._train()
+            # MRG-3: the merged side is read on every tick, train running or
+            # not — one listing per base, bounded by the two stored facts
+            outside = self._outside(now=now)
+            if outside:
+                out["merged_outside"] = [one.as_dict() for one in outside]
+                if isinstance(out.get("train"), dict):
+                    out["train"] = dict(
+                        out["train"],
+                        outside_train=[one.as_dict() for one in outside])
+                train_reasons = tuple(train_reasons) + tuple(outside)
             # K1: a condition this hook saw last tick and does not see now was
             # cured; the record ends its episode, and the next one pages again
             seen_now = set()
@@ -375,11 +405,16 @@ class Hook:
                 answer["report"] = report
             return answer, (reason,)
         if state == "done" and isinstance(report, dict):
-            outside = self._outside(report)
-            if outside:
-                report = dict(report,
-                              outside_train=[one.as_dict() for one in outside])
-            return report, outside
+            # MRG-3: every number this record says landed is kept, so a merge
+            # that landed in an earlier batch — or in an earlier process — is
+            # never read as one outside the train
+            for batch in report.get("batches") or ():
+                for number in train_module._batch_numbers(batch):
+                    try:
+                        self._landed.add(int(number))
+                    except (TypeError, ValueError):
+                        continue
+            return report, ()
         stop = train_module.guard_regeneration(
             None, bool(body.get("derived")))
         if stop is not None:
@@ -475,40 +510,68 @@ class Hook:
         except Exception:                          # noqa: BLE001 - unknown
             return None
 
-    def _outside(self, report):
-        """Merged outside the train: read the merged side per base (MRG-3).
+    def _outside(self, now=None):
+        """Merged outside the train: one bounded read of the merged side (MRG-3).
 
-        `list_prs` answers OPEN PRs, so a merge is never in that feed: the merged
-        side is `host.merged_into(base, since=...)`, bounded by the newest merge
-        time of the last read that finished (`self._merged_through`, kept in the
-        state file). The numbers are compared with the batch record, and one
-        merge is one page.
+        `list_prs` answers the open side, so a merge is never in that feed: the
+        merged side is `host.merged_into(base, since=bound)`, read **once per
+        tick per base** whether or not a train is running — a merge made between
+        trains is the case the rule is for. Two facts keep the read bounded, both
+        in the state file:
+
+        * `merged_from` — the instant this hook began watching the base, written
+          on the first read and never re-taken. The first read therefore pages
+          nothing older than that starting point, and a restart reads the stored
+          fact instead of taking its own clock (which would skip everything
+          between the real start and the restart);
+        * `merged_through` — the newest merge the last completed read compared,
+          moved only after every row was compared and its pages queued. A kill
+          between page and save costs a second read, never a lost merge.
+
+        Cost per tick: one listing per base, and one `pr_state` per row merged
+        since the bound. A landed merge is compared with everything the train's
+        own record ever said it landed (`_landed`), not with this report alone.
         """
+        import hosts as hosts_module
         import train as train_module
         bases = []
-        for one in (str((self.train or {}).get("branch") or ""),):
-            if one and one not in bases:
-                bases.append(one)
+        branch = str((self.train or {}).get("branch") or "")
+        if isinstance(self.train, dict) and branch:
+            bases.append(branch)
         reasons = []
+        landed = {"landed": [sorted(self._landed)] if self._landed else []}
         for base in bases:
-            since = self._merged_through.get(base)
+            start = self._merged_from.get(base)
+            if not start:
+                start = hosts_module.iso_at(
+                    now if now is not None else time.time())
+                # the starting point: this read's own instant, kept, and the
+                # answer says so rather than passing off a page as history
+                self._merged_from[base] = start
+            through = self._merged_through.get(base) or start
+            # the later of the two facts, compared as instants: a restart's
+            # clock never moves the bound backwards
+            start_at = hosts_module.stamp(start)
+            through_at = hosts_module.stamp(through)
+            bound = (through if (start_at is not None and through_at is not None
+                                 and through_at >= start_at) else start)
             try:
-                rows = tuple(self.host.merged_into(base, since=since) or ())
+                rows = tuple(self.host.merged_into(base, since=bound) or ())
             except Exception as exc:               # noqa: BLE001 - one named read
-                reasons.extend(train_module.outside_train(
-                    report, (),
-                    page=lambda reason: self._page(
-                        reason, "outside_train:%s" % reason.subject)))
                 self._note_read_refused(base, exc)
                 continue
             reasons.extend(train_module.outside_train(
-                report, rows,
+                landed, rows,
                 page=lambda reason: self._page(
                     reason, "outside_train:%s" % reason.subject)))
-            stamps = [str(getattr(one, "merged_at", "") or "") for one in rows]
-            stamps = [one for one in stamps if one]
+            # every row compared and its pages queued: only now does the
+            # watermark move, and it is compared as a time, not as text
+            stamps = [hosts_module.stamp(getattr(one, "merged_at", ""))
+                      for one in rows]
+            stamps = [one for one in stamps if one is not None]
             if stamps:
-                self._merged_through[base] = max(stamps)
+                newest = max(stamps)
+                self._merged_through[base] = newest.isoformat()
         return tuple(reasons)
 
     def _note_read_refused(self, base, exc):

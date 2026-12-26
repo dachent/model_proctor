@@ -211,13 +211,25 @@ class Platform:
     def merge_now(self, number, merged_at=MERGED_AT):
         pr = self.prs[int(number)]
         self.prs[int(number)] = dict(pr, state="merged", merge_sha=pr["head"],
-                                     merged_at=merged_at)
+                                     merged_at=merged_at,
+                                     updated_at=merged_at)
         # the merge commit is the head (a fast-forward): its **own** date is the
         # merge's exact time, which Bitbucket states on the commit resource
         if pr["head"] in self.commits:
             self.commits[pr["head"]]["date"] = merged_at
         self.branches[pr["base_ref"]] = pr["head"]
         return pr["head"]
+
+    def touch(self, number, when):
+        """The request moved again without a new merge: a fresh comment (MRG-3).
+
+        The listing's `updated` order puts it on top, while its merge time is
+        still the old one — the shape that made a walk ending on the merge time
+        miss every newer merge behind it.
+        """
+        one = self.prs[int(number)]
+        self.prs[int(number)] = dict(one, updated_at=when)
+        return one
 
     def add_pr(self, head_ref, base_ref, title, body):
         number = self.next_pr
@@ -316,8 +328,16 @@ class GitHub:
                     continue
                 row = {"number": one["number"], "state": one["state"],
                        "merged": one["state"] == "merged",
-                       "merged_at": one.get("merged_at")}
+                       "merged_at": one.get("merged_at"),
+                       # the service's own order key: the last time this request
+                       # moved (a merge or a comment), which `sort=updated` reads
+                       "updated_at": (one.get("updated_at")
+                                      or one.get("merged_at")
+                                      or one.get("created_on"))}
                 rows.append(row)
+            if "sort=updated" in query:
+                rows.sort(key=lambda row: str(row.get("updated_at") or ""),
+                          reverse="direction=asc" not in query)
             return Answer(200, rows)
         if method == "POST" and tail == "/pulls":
             head_ref = str(body.get("head") or "")
@@ -578,11 +598,16 @@ class Bitbucket:
                     if want and one["state"].upper() != want.group(1).upper():
                         continue
                     rows.append({"id": one["number"],
-                                 "updated_on": one.get("touched_on")
-                                 or one.get("merged_at")
-                                 or one.get("created_on"),
+                                 "updated_on": (one.get("updated_at")
+                                                or one.get("touched_on")
+                                                or one.get("merged_at")
+                                                or one.get("created_on")),
                                  "destination": {"branch": {"name": one["base_ref"]}},
                                  "source": {"branch": {"name": one["head_ref"]}}})
+                if "sort=-updated_on" in parsed.query:
+                    # the service's own order: the last time each request moved
+                    rows.sort(key=lambda row: str(row.get("updated_on") or ""),
+                              reverse=True)
                 return Answer(200, {"values": rows})
             wanted = re.search(r"%22([^&]+?)%22", parsed.query)
             key = unquote(wanted.group(1)) if wanted else ""
@@ -626,7 +651,8 @@ class Bitbucket:
                                 "commit": {"hash": one["base"]}},
                 "participants": participants,
                 "created_on": one.get("created_on"),
-                "updated_on": (one.get("touched_on")
+                "updated_on": (one.get("updated_at")
+                               or one.get("touched_on")
                                or one.get("merged_at")
                                or one.get("created_on")),
                 "merge_commit": ({"hash": one["merge_sha"][:12]}
