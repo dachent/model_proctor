@@ -397,8 +397,9 @@ class Pins(unittest.TestCase):
                              sorted(home.get("skills_pinned") or ()))
             # the child ran with its own home in the environment
             marker = work.marker()
+            # resolved: a runner's TEMP may be a short 8.3 name
             self.assertEqual(marker.get("kimi_code_home"),
-                             str(work.root / "out" / "home"), marker)
+                             str((work.root / "out" / "home").resolve()), marker)
 
     def test_a_source_that_is_not_there_refuses_the_run(self):
         """RUN-4 has no exception: no pinned source, no child.
@@ -628,7 +629,7 @@ class PinsWithoutOut(unittest.TestCase):
             self.assertEqual(home.get("state"), "seeded", home)
             self.assertEqual(home.get("where"), "state", home)
             path = Path(home.get("path") or "")
-            self.assertEqual(path.parent.parent, work.db.parent,
+            self.assertEqual(path.parent.parent, work.db.parent.resolve(),
                              "the home sat under the run's store folder")
             self.assertTrue(home.get("skills_pinned"), home)
             # the child ran with its own home, and the run removed it after
