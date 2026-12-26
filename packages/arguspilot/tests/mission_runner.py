@@ -114,26 +114,25 @@ def _json_stdout(text):
         return _last_json(body)
 
 
-#: The room every governor process of the mission is given: GitHub's runner has
-#: less free disk than the governor's floor, and there it pauses before anything.
-LOW_DISK_DIR = _HERE / "smoke" / "low_disk"
+#: The smoke's clock step, for one governor process (`smoke/late_clock`).
+CLOCK_DIR = _HERE / "smoke" / "late_clock"
 
 
-def child_env(tmp):
-    env = {key: value for key, value in os.environ.items()
-           if not key.upper().startswith("PYTHON")}
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
-    env["TEMP"] = str(tmp)
-    env["TMP"] = str(tmp)
-    env["PYTHONPATH"] = str(LOW_DISK_DIR)
-    env.pop("PYTHONPYCACHEPREFIX", None)
-    return env
+def child_env(tmp, offset=None):
+    """The kit's one child environment (the room, and the clock step if asked).
+
+    No second copy here: `gov_kit.child_env` puts `smoke/low_disk` last on the
+    path (a machine's or a proof's shim patches first and chains to it) and
+    `smoke/late_clock` before it when this process's clock is stepped.
+    """
+    extra = (CLOCK_DIR,) if offset else ()
+    overrides = ({"BVH_SMOKE_CLOCK_OFFSET_S": "%g" % float(offset)}
+                 if offset else {})
+    return gov_kit.child_env(temp=tmp, extra=extra, **overrides)
 
 
-def run_python(args, tmp, timeout=180, extra_env=None):
-    env = child_env(tmp)
-    if extra_env:
-        env.update({str(key): str(value) for key, value in extra_env.items()})
+def run_python(args, tmp, timeout=180, clock_offset=None):
+    env = child_env(tmp, clock_offset)
     started = time.perf_counter()
     proc = subprocess.run([sys.executable, "-B"] + [str(one) for one in args],
                           env=env, cwd=str(tmp), capture_output=True,
@@ -141,16 +140,6 @@ def run_python(args, tmp, timeout=180, extra_env=None):
     return {"rc": proc.returncode, "out": proc.stdout, "err": proc.stderr[-3000:],
             "seconds": round(time.perf_counter() - started, 3),
             "json": _json_stdout(proc.stdout)}
-
-
-#: The smoke's clock step, for one governor process (`smoke/late_clock`).
-CLOCK_DIR = _HERE / "smoke" / "late_clock"
-
-
-def clock_env(offset):
-    """The environment that moves one governor's clock by `offset` seconds."""
-    return {"PYTHONPATH": os.pathsep.join((str(LOW_DISK_DIR), str(CLOCK_DIR))),
-            "BVH_SMOKE_CLOCK_OFFSET_S": "%g" % float(offset)}
 
 
 class World:
@@ -298,9 +287,7 @@ class World:
         other tick sees it.
         """
         return run_python([TICK, "--config", self.config_path, "--once"],
-                          self.tmp, timeout=timeout,
-                          extra_env=clock_env(clock_offset)
-                          if clock_offset else None)
+                          self.tmp, timeout=timeout, clock_offset=clock_offset)
 
     def spawn_tick(self):
         return subprocess.Popen(

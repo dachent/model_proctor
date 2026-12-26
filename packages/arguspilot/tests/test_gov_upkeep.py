@@ -552,7 +552,8 @@ class Figures(Base):
                          "the setting was written on every tick")
         # a changed configuration is a new fact (one governor at a time)
         governor.close()
-        time.sleep(1.1)             # a figure's id is its second: be in the next
+        # no second to wait for: a figure's id holds the fact (the anchor row's
+        # payload), so a changed configuration in the same second is a new row
         changed = self.governor(anchor_issue=gov_kit.adapter_doubles.TICKET,
                                 anchor_author="author")
         self.tick(changed)
