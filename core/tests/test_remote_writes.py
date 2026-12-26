@@ -228,6 +228,31 @@ class OwnLeaseTest(_Base):
         send(self.project.writer_for(lane="s1/b"), self.project.adapter)
         self.assertEqual(len(self.project.remote.objects()), 1)
 
+    def test_a_killed_writers_lease_is_reclaimed_before_its_end(self):
+        """LED-4 R24: the restart's one lookup does not wait out the lease.
+
+        A governor killed inside a write leaves a remote-write lease with a
+        minute left. Its owner is shown dead (the pid plus its creation time),
+        so the next writer reclaims it at once: an end time in the future is not
+        a live owner, and only a living process (or a descendant) is
+        `lease_held`.
+        """
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        ident = ifc.ProcessIdentity(dead.pid, "1")
+        lease = self.project.leases.acquire_remote_write(
+            REPO, "governor/dead", (ident,), 600)
+        self.assertEqual(lease.state, "held")
+        self.project.clock.now += 5
+        outcome = send(self.project.writer_for(lane="s1/b"),
+                       self.project.adapter, key="bvh:killed-lease")
+        self.assertEqual(outcome.intent.state, "CONFIRMED", outcome.why)
+        self.assertEqual(self.project.writer_for(lane="s1/b").result(
+            outcome.intent.intent_id).outcome, "LANDED")
+        state = [row for row in self.project.leases.held(scope=REPO)
+                 if row.lease_id == lease.lease_id]
+        self.assertEqual(state, [], "the killed writer's lease still stands")
+
 
 class ReturnMarkTest(_Base):
     """2: written_at is set when the call returns; a kill has no mark."""

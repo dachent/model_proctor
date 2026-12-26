@@ -375,5 +375,47 @@ class StartedAt(unittest.TestCase):
         self.assertEqual(self._verdict(mixed), first)
 
 
+class Brief(unittest.TestCase):
+    """AB-1#14: the trusted verdict and the script's own stand in one brief.
+
+    The compare script's reconciliation of declarations is the candidate's own
+    work, labelled Detect (AB-1 R17 iii); what *decides* is the trusted part —
+    the pinned check on `main`, the host's saved conclusions, the owner's look.
+    The brief must carry both, each named, so a reader sees which is which. Red
+    without it: a brief whose verdict stands with no pinned or trusted section.
+    """
+
+    def record(self):
+        return {"sprint": 3,
+                "facts": {
+                    "git": {"base_sha": "a" * 40, "base_tree_sha": "b" * 40,
+                            "head_sha": "c" * 40, "head_tree_sha": "d" * 40},
+                    "runs": {"candidate": {"run_id": "run-1", "attempt": 1}},
+                    "manifest": {"path": "ab/manifest.json",
+                                 "source": "the spec"},
+                    "admission": {"main_source": "run-9"},
+                    "pinned": {"run_id": "run-9", "run_attempt": 1,
+                               "head_sha": "c" * 40, "conclusion": "success",
+                               "changed": [], "own": []}},
+                "attempts": []}
+
+    def test_the_brief_carries_the_trusted_verdict_beside_the_scripts(self):
+        result = sprint_ab.Result(self.record())
+        result.verdict, result.reason = "PASS", ""
+        brief = ab_cli.render(result)
+        self.assertIn("| what decides | the pinned check on main and the owner's "
+                      "own look (AB-1 R17 iii)", brief)
+        self.assertIn("## Pinned check (its own saved summary)", brief)
+        self.assertIn("run `run-9` attempt 1", brief)
+        self.assertIn("## What this verdict takes on trust", brief)
+        for line in sprint_ab.TRUSTED:
+            self.assertIn(line, brief)
+        self.assertIn("## Verdict", brief)
+        self.assertIn("PASS", brief)
+        payload = ab_cli.payload(result)
+        self.assertEqual(payload["verdict"], "PASS")
+        self.assertEqual(payload["trusted"], list(sprint_ab.TRUSTED))
+
+
 if __name__ == "__main__":
     unittest.main()
