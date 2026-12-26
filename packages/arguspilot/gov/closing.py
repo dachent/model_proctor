@@ -46,7 +46,8 @@ import owner_rule  # noqa: E402
 INTERFACE = "Closing"
 EVENT = "closing"
 STATES = ("receipts_waiting", "ambiguous", "unreadable", "verdict_waiting",
-          "record_refused", "record_issued", "asked", "done", "named")
+          "completion_waiting", "record_refused", "record_issued", "asked",
+          "withdrawn", "done", "named")
 
 
 class ClosingRefused(RuntimeError):
@@ -69,14 +70,14 @@ def _target(governor, ticket):
 
 
 def _tickets(governor):
-    """The tickets with a branch; `item_receipts.landed` decides landed."""
+    """`(key, state)` for the tickets with a branch; landed is read per ticket."""
     conn = governor.store().connection()
     try:
-        rows = conn.execute("SELECT key FROM tickets WHERE branch IS NOT NULL "
-                            "ORDER BY key").fetchall()
+        rows = conn.execute("SELECT key, state FROM tickets WHERE branch IS NOT "
+                            "NULL ORDER BY key").fetchall()
     except Exception:                          # noqa: BLE001 - no table, none
         return []
-    return [str(row["key"]) for row in rows]
+    return [(str(row["key"]), str(row["state"] or "")) for row in rows]
 
 
 def _items(governor, ticket):
@@ -97,14 +98,32 @@ def _rule_words(governor, ruling_id):
 
 
 def _sprint(governor, ticket):
+    """The sprint the ticket's own record names, never a child session's.
+
+    The ticket's own run (the `runs` row the start bound to it) names the
+    session that worked on it; that session must be a root (`parent_sid IS
+    NULL`). A lane's root session answers only when the ticket has no run of its
+    own, and a child session — a subagent, a later sprint's helper — never does.
+    """
+    conn = governor.store().connection()
+    try:
+        row = conn.execute(
+            "SELECT s.sprint FROM runs r JOIN sessions s ON s.sid=r.session_id "
+            "WHERE r.ticket_key=? AND s.parent_sid IS NULL AND s.sprint IS NOT "
+            "NULL AND s.sprint<>'' ORDER BY r.rowid DESC LIMIT 1",
+            (str(ticket),)).fetchone()
+        if row is not None:
+            return str(row["sprint"] or "")
+    except Exception:                          # noqa: BLE001 - no run, no sprint
+        pass
     target = _target(governor, ticket)
     lane = (target or {}).get("lane")
     if not lane:
         return ""
-    conn = governor.store().connection()
     try:
         row = conn.execute("SELECT sprint FROM sessions WHERE lane=? AND sprint "
-                           "IS NOT NULL ORDER BY rowid DESC LIMIT 1",
+                           "IS NOT NULL AND sprint<>'' AND parent_sid IS NULL "
+                           "ORDER BY rowid DESC LIMIT 1",
                            (str(lane),)).fetchone()
     except Exception:                          # noqa: BLE001 - no session, no sprint
         return ""
@@ -130,10 +149,28 @@ def _owner_account(governor):
 
 
 def _grant(governor, ticket, record_hash):
+    """This record's grant: live, or the one our own close already spent.
+
+    A kill between the spend and the transition leaves the grant consumed by
+    this close's own act; `DoneGate._spend_grant` lets that act go on, so the
+    grant is handed back here rather than read as "no answer" and re-asked.
+    """
+    register = governor.register()
+    scope = done_ask.grant_scope(ticket, record_hash)
+    action = "done:%s:%s" % (ticket, record_hash[:12])
     try:
-        return governor.register().require_grant(
-            done_ask.grant_scope(ticket, record_hash))
-    except Exception:                          # noqa: BLE001 - no grant
+        return register.require_grant(scope)
+    except Exception as exc:                   # noqa: BLE001 - no live grant
+        if getattr(exc, "code", "") != ifc.GRANT_CONSUMED:
+            return None
+        try:
+            row = register.connection().execute(
+                "SELECT id, action_id FROM grants WHERE scope=? AND "
+                "consumed_at IS NOT NULL", (scope,)).fetchone()
+            if row is not None and str(row["action_id"]) == action:
+                return register.grant(row["id"])
+        except Exception:                      # noqa: BLE001 - unreadable
+            return None
         return None
 
 
@@ -156,6 +193,22 @@ def _state(governor, ticket, landed, at):
     else:
         ruling_id = owner_rule.NONE
         words = ""
+    # the record this ticket already had: if its facts moved (the text, the
+    # verdict, a rule that appeared), its ask is withdrawn before anything is
+    # issued for a new one — never answered, never left standing
+    try:
+        current = _gate(governor).record(ticket)
+        fresh, why = _fresh(governor, current, body, words)
+    except Exception:                          # noqa: BLE001 - no record, none
+        current, fresh, why = None, True, ""
+    if current is not None and not fresh:
+        stale = _withdraw(governor, ticket, current, str(why)[:200],
+                          mine=True)
+        if stale:
+            return {"ticket": ticket, "state": "withdrawn",
+                    "record": current.record_hash,
+                    "missing": [str(why)[:300]], "withdrawn": stale,
+                    "owed_by": "a new question"}
     try:
         answer, why = item_receipts.items_for(governor, ticket, rule=words)
     except Exception as exc:                   # noqa: BLE001 - named, not a guess
@@ -198,52 +251,344 @@ def _state(governor, ticket, landed, at):
         issued = records.issue(ticket, str(landed.get("head") or ""),
                                str(landed.get("tree") or ""), ruling_id,
                                sprint=sprint,
-                               residual=done_ask.residual_source(),
+                               residual=_residual(governor, str(landed.get("head") or "")),
                                at=clock.now(at))
     except closure_record.RecordRefused as exc:
         return {"ticket": ticket, "state": "record_refused", "code": exc.code,
                 "missing": [getattr(exc, "detail", "") or exc.code],
                 "owed_by": "the record's own inputs"}
     record = _gate(governor).record(ticket) or issued.record
+    stale = _withdraw(governor, ticket, record,
+                      "the ticket's record moved: a new record asks again")
+    if stale:
+        return {"ticket": ticket, "state": "withdrawn",
+                "record": record.record_hash, "withdrawn": stale,
+                "missing": ["the question's record is no longer the ticket's"],
+                "owed_by": "a new question"}
+    if _completion(governor, ticket) is None:
+        return {"ticket": ticket, "state": "completion_waiting",
+                "missing": ["the lane's completion read-back"],
+                "owed_by": "dispatch.ask_done"}
     grant = _grant(governor, ticket, record.record_hash)
     if grant is not None:
         try:
-            _gate(governor).close(
+            git, options = _residual_options(governor, ticket,
+                                             record.landed_commit)
+            closed = _gate(governor).close(
                 [ticket], str(getattr(grant, "source_id", "") or ""),
-                ruling_id=ruling_id,
-                residual_options={"landed_commit": record.landed_commit})
+                ruling_id=ruling_id, git=git,
+                merged_pr=_merged_pr(governor, ticket),
+                residual_options=dict(options,
+                                      landed_commit=record.landed_commit))
         except done_ask.DoneRefused as exc:
+            if exc.code in (done_ask.RECORD_STALE, done_ask.VERDICT_NOT_USABLE):
+                # the owner's line was for a record that is no longer the one
+                # this ticket closes on: its ask is withdrawn, never closed
+                withdrawn = _withdraw(governor, ticket, record,
+                                      "the record it asked about is no longer "
+                                      "current (%s)" % (exc.code,))
+                return {"ticket": ticket, "state": "withdrawn", "code": exc.code,
+                        "record": record.record_hash,
+                        "missing": [str(exc.detail or "")[:300]],
+                        "withdrawn": withdrawn, "owed_by": "a new question"}
             return {"ticket": ticket, "state": "record_refused", "code": exc.code,
                     "missing": [str(exc.detail or "")[:300]],
                     "owed_by": "the close's own facts"}
         state = governor.store().current_state(governor.store().connection(),
                                                "ticket", ticket)
+        if state != "DONE":
+            return {"ticket": ticket, "state": "record_refused",
+                    "code": str(getattr(closed, "state", "") or "not_confirmed"),
+                    "record": record.record_hash,
+                    "missing": [str(getattr(closed, "why", "") or
+                                    "the close did not confirm")[:300]],
+                    "owed_by": "the Done transition"}
         return {"ticket": ticket, "state": "done" if state == "DONE" else "asked",
                 "record": record.record_hash, "grant": grant.grant_id,
                 "status": state,
                 "missing": [] if state == "DONE" else ["the Done transition"]}
+    page = _page(governor, ticket, record)
+    if not page:
+        return {"ticket": ticket, "state": "named", "code": "page_refused",
+                "record": record.record_hash,
+                "missing": ["the question could not be stated from current "
+                            "facts: no page"], "owed_by": "the record's facts",
+                "withdrawn": stale}
+    git, options = _residual_options(governor, ticket, record.landed_commit)
     asked = _gate(governor).ask(
-        [ticket], ruling_id=ruling_id,
-        residual_options={"landed_commit": record.landed_commit})
+        [ticket], ruling_id=ruling_id, git=git,
+        residual_options=dict(options, landed_commit=record.landed_commit),
+        text=page)
     return {"ticket": ticket, "state": "asked", "record": record.record_hash,
             "ask": getattr(asked, "state", None),
             "missing": ["the owner's DONE line"], "owed_by": "the owner"}
+
+
+def _residual(governor, landed_commit):
+    """P03's own check, bound to this store and this landed commit.
+
+    `ClosureRecord.issue` calls a residual source with `(conn, ticket)`; P03's
+    `check` wants the store's path, the landed commit and its two reads. Closing
+    binds them here: the branch's containment and the runs of the landed commit
+    are read from the code host (this build has no lane worktree, so the
+    platform's own head and compare answer the branch question), and the store's
+    own sources — incidents, leases, remote writes, restore, findings — are read
+    by `check` itself. No P03 in the tree is `None`, and the record refuses: a
+    close never rests on a list the closer made (CLO-3).
+    """
+    try:
+        import closure_residual
+        from done_ask import _store_path
+    except ImportError:
+        return None
+    checker = getattr(closure_residual, "check", None)
+    if not callable(checker):
+        return None
+    conn = governor.store().connection()
+    path = _store_path(conn) or str(getattr(governor.store(), "path", "") or "")
+    host = getattr(governor, "code_host", None)
+    target = _any_target(governor)
+    repo = str(target.get("repo") or "")
+
+    def read_runs():
+        return _read_runs(closure_residual, host, repo, landed_commit)
+
+    def source(conn_one, ticket):
+        answer = checker(
+            conn_one, ticket, path, landed_commit, host=host, run_repo=repo,
+            read_branch=lambda: _branch_state(
+                closure_residual, conn, host, governor, ticket),
+            read_runs=read_runs)
+        # P03 answers with its own Result; `ClosureRecord.issue` reads rows, so
+        # the residuals travel as rows and the counts travel beside them
+        return {"ok": True,
+                "counts": dict(getattr(answer, "counts", {}) or {}),
+                "rows": [{"kind": one.kind, "what": one.what,
+                          "owner_ticket": one.owner, "owned": one.owned,
+                          "detail": one.detail}
+                         for one in getattr(answer, "residuals", ())]}
+    return source
+
+
+def _read_runs(module, host, repo, landed_commit):
+    """The landed commit's runs, each read back by id (the list carries no jobs)."""
+    if host is None or not repo:
+        raise module.ResidualRefused(
+            "check", "sources_not_given",
+            "no code host or no repository: the landed commit's runs are not "
+            "read")
+    listed = list(host.runs_for_commit(repo, landed_commit))
+    out = []
+    for one in listed:
+        try:
+            out.append(host.read_run(str(getattr(one, "run_id", ""))))
+        except Exception:                      # noqa: BLE001 - the list entry
+            out.append(one)
+    return out
+
+
+def _branch_state(module, conn, host, governor, ticket):
+    """The branch question as the platform answers it (no worktree in this build)."""
+    row = conn.execute("SELECT branch FROM tickets WHERE key=?",
+                       (str(ticket),)).fetchone()
+    branch = str(row["branch"] or "") if row is not None else ""
+    base = str(_any_target(governor).get("base_ref") or "")
+    if not branch or host is None:
+        raise module.ResidualRefused(
+            "check", "sources_not_given",
+            "no branch or no code host: the branch is not read")
+    head = host.read_head(branch)
+    contained = getattr(host.compare(base, branch), "ahead", None) == 0
+    return module.BranchState(head=str(head), remote=str(head), dirty=False,
+                              local_landed=contained, remote_landed=contained)
+
+
+def _residual_options(governor, ticket, landed_commit):
+    """The reads P03 asks of a close: the branch and the landed commit's runs."""
+    import closure_residual
+    host = getattr(governor, "code_host", None)
+    repo = str(_any_target(governor).get("repo") or "")
+    conn = governor.store().connection()
+
+    def git():
+        return _branch_state(closure_residual, conn, host, governor, ticket)
+
+    def read_runs():
+        return _read_runs(closure_residual, host, repo, landed_commit)
+    return git, {"host": host, "run_repo": repo, "read_runs": read_runs}
+
+
+def _any_target(governor):
+    for document in getattr(governor, "targets", ()) or ():
+        if isinstance(document, dict):
+            return document
+    return {}
+
+
+def _merged_pr(governor, ticket):
+    """The ticket's pull request as the code host states it now, or None."""
+    conn = governor.store().connection()
+    row = conn.execute("SELECT pr_number FROM tickets WHERE key=?",
+                       (str(ticket),)).fetchone()
+    host = getattr(governor, "code_host", None)
+    if row is None or row["pr_number"] is None or host is None:
+        return None
+    try:
+        return host.pr_state(int(row["pr_number"]))
+    except Exception:                          # noqa: BLE001 - not read
+        return None
+
+
+def _completion(governor, ticket):
+    """`dispatch.ask_done`'s newest row for the ticket, open, or None.
+
+    The lane's completion read-back is the condition for closing to begin; it is
+    never a question to the owner (the lead's OPS-B 12).
+    """
+    conn = governor.store().connection()
+    try:
+        rows = conn.execute("SELECT payload FROM events WHERE entity_type="
+                            "'done_ask' AND entity_id=? ORDER BY seq DESC",
+                            (str(ticket),)).fetchall()
+    except Exception:                          # noqa: BLE001 - no store, no row
+        return None
+    for row in rows:
+        try:
+            body = __import__("json").loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        if not isinstance(body, dict):
+            continue
+        if str(body.get("state") or "") == "open":
+            return body
+        return None                        # withdrawn or answered: no condition
+    return None
+
+
+def _fresh(governor, record, body, rule):
+    """`(True, "")` or `(False, why)`: the record is still the ticket's record."""
+    if record is None:
+        return True, ""
+    import closure_record
+    import closure_verdict
+    try:
+        verdict = closure_verdict.assess(governor.store().connection(),
+                                         record.verdict_id)
+        latest = closure_verdict.latest_verdict(governor.store().connection(),
+                                                verdict.sprint)
+    except Exception as exc:                   # noqa: BLE001 - not read
+        return True, ""                        # the verdict reader names it
+    if (not verdict.usable or latest is None
+            or latest["id"] != record.verdict_id):
+        return False, "the record's verdict no longer closes"
+    return closure_record.is_current(record, body, verdict, rule=rule)
+
+
+def _page(governor, ticket, record):
+    """The one question's text, from the owner channel's own pure reader."""
+    try:
+        import owner_channel
+        return owner_channel.done_page(governor, ticket, record)
+    except Exception:                          # noqa: BLE001 - no page, no ask
+        return ""
+
+
+def _open_asks(governor, ticket):
+    """The DoneGate's newest row per open ask for this ticket."""
+    conn = governor.store().connection()
+    newest = {}
+    for row in conn.execute("SELECT payload FROM events WHERE entity_type="
+                            "'done_ask_gate' AND entity_id=? ORDER BY seq",
+                            (str(ticket),)):
+        try:
+            body = __import__("json").loads(row["payload"] or "{}")
+        except ValueError:
+            continue
+        if not isinstance(body, dict) or not body.get("comment_id"):
+            continue
+        newest[str(body.get("question") or "")] = body
+    return [one for one in newest.values()
+            if str(one.get("state") or "open") == "open"]
+
+
+def _withdraw(governor, ticket, record, reason, mine=False):
+    """Withdraw the open asks this record did not make (or its own, when stale)."""
+    gate = _gate(governor)
+    done = []
+    for ask in _open_asks(governor, ticket):
+        same = str(ask.get("record_hash") or "") == record.record_hash
+        if same != bool(mine):
+            continue
+        one = done_ask.Ask(rows=[{"ticket": ticket,
+                                  "record_hash": str(ask.get("record_hash")),
+                                  "intent_key": str(ask.get("question")),
+                                  "comment_id": str(ask.get("comment_id")),
+                                  "state": "CONFIRMED"}])
+        try:
+            answered = gate.withdraw(one, reason)
+        except done_ask.DoneRefused as exc:
+            done.append({"state": "refused", "code": exc.code})
+            continue
+        _mark_withdrawn(governor, ticket, ask, reason)
+        done.append({"state": answered.get("state"),
+                     "record": ask.get("record_hash")})
+    return done
+
+
+def _mark_withdrawn(governor, ticket, ask, reason):
+    """The ask's own row says withdrawn, so no answer is read after it."""
+    store = governor.store()
+    conn = store.connection()
+    question = str(ask.get("question"))
+    revision = store.current_revision(conn, "done_ask_gate", str(ticket))
+    try:
+        store.append(conn, ifc.Event(
+            event_id="done_ask_gate:%s:withdrawn:%s"
+                     % (ticket, str(ask.get("record_hash"))[:12]),
+            kind="decision", entity_type="done_ask_gate",
+            entity_id=str(ticket), at=clock.now(),
+            ticket_key=str(ticket),
+            payload={"state": "withdrawn", "ticket": str(ticket),
+                     "record_hash": str(ask.get("record_hash")),
+                     "question": question,
+                     "comment_id": str(ask.get("comment_id") or ""),
+                     "why": reason}), revision)
+    except ifc.InterfaceRefused as exc:
+        if getattr(exc, "code", None) != "duplicate_event":
+            raise
 
 
 def stage(governor, report=None, at=None):
     """The tick's one call: one step per landed ticket, each a named state."""
     at = at or governor.now()
     rows = []
-    for ticket in _tickets(governor):
+    for ticket, state in _tickets(governor):
+        if state == "DONE":
+            # a closed ticket is read once and not worked through again
+            body = {"ticket": ticket, "state": "done", "already": True,
+                    "reads": ["ticket"]}
+            rows.append(body)
+            _record_state(governor, body, at)
+            continue
         landed, why = item_receipts.landed(governor, ticket, at=at)
         if why is not None:
-            continue                       # not landed: not in the set
+            code = str((why or {}).get("code") or "")
+            if code == "not_landed":
+                continue                   # not landed: not in the set
+            body = {"ticket": ticket, "state": "named",
+                    "code": code or "unknown",
+                    "missing": [str((why or {}).get("detail") or "")[:300]],
+                    "owed_by": "the landed read"}
+            rows.append(body)
+            _record_state(governor, body, at)
+            continue
         body = _state(governor, ticket, landed, at)
         rows.append(body)
         _record_state(governor, body, at)
     overall = "ok"
     for name in ("named", "unreadable", "ambiguous", "receipts_waiting",
-                 "verdict_waiting", "record_refused"):
+                 "verdict_waiting", "completion_waiting", "record_refused",
+                 "withdrawn"):
         if any(one.get("state") == name for one in rows):
             overall = name
             break

@@ -312,6 +312,11 @@ def _tickets(value, call, batch=False):
                       "a ticket key or a list of them is required")
 
 
+#: The gate's own question row: its type keeps `dispatch`'s completion
+#: read-back reader (`done_ask`) from taking a question for a lane completion.
+GATE_ENTITY = "done_ask_gate"
+
+
 def ask_key(ticket, record_hash):
     """One ask per ticket and record: the same record is not asked twice."""
     return "%ss6-ask:%s:%s" % (KEY_PREFIX, ticket,
@@ -533,13 +538,11 @@ class DoneGate:
         self._after(matches[0], comments, ticket, record_hash)
         try:
             import ask as ask_module
-            row = self._conn.execute(
-                "SELECT id FROM events WHERE entity_type='ask' AND "
-                "entity_id=? ORDER BY seq DESC LIMIT 1", (str(ticket),)).fetchone()
+            question = ask_key(ticket, record_hash)
             ask_module.record_answer(
                 ask_module.stores_for(self._ledger, self._register),
-                subject=str(ticket), text=record_hash,
-                ask_id=row["id"] if row is not None else None)
+                question_id=question, subject=question, text=record_hash,
+                ask_id=question)
         except Exception as exc:                    # noqa: BLE001
             code = getattr(exc, "code", None) or "store_unreadable"
             if code not in ("duplicate_event", "event_duplicate", "duplicate"):
@@ -742,7 +745,7 @@ class DoneGate:
     # -- the ask -----------------------------------------------------------
     def ask(self, tickets, *, ask_id=None, ruling_id=None, residual=None,
             residual_options=None, git=None, merged_pr=None,
-            findings_request=None):
+            findings_request=None, text=None):
         """One ask command for the batch: the checks first, then the posts.
 
         Every check the close makes, except the owner's act (C5): a current
@@ -801,9 +804,9 @@ class DoneGate:
                     "make closes nothing" % (ticket, state))
             plan.append({"ticket": ticket, "record_hash": record.record_hash,
                          "intent_key": ask_key(ticket, record.record_hash),
-                         "body": ask_body(ticket, record, verdict,
-                                          record.items or (),
-                                          found.lines() if found else ())})
+                         "body": text if text is not None else ask_body(
+                             ticket, record, verdict, record.items or (),
+                             found.lines() if found else ())})
         if self._writer is None:
             raise DoneRefused("ask", ifc.ARGUMENT_MISSING,
                               "an ask is a keyed write: no writer")
@@ -819,12 +822,16 @@ class DoneGate:
                 kind="comment", target=one["ticket"], body=body,
                 key=one["intent_key"], ticket_key=one["ticket"])
             state = out.intent.state
+            comment_id = (out.result.remote_id if out.result else None)
             rows.append({"ticket": one["ticket"],
                          "record_hash": one["record_hash"],
                          "intent_key": one["intent_key"],
-                         "comment_id": (out.result.remote_id if out.result
-                                        else None),
+                         "comment_id": comment_id,
                          "state": state, "why": out.why})
+            if state == CONFIRMED:
+                # the ask's own row: owner_channel reads the answer after this
+                # comment, never from a second question (the lead's OPS-B 12)
+                self._record_ask(one, comment_id)
         states = [one["state"] for one in rows]
         if all(state == "CONFIRMED" for state in states):
             final = CONFIRMED
@@ -840,6 +847,35 @@ class DoneGate:
                              % (sum(1 for s in states if s == "CONFIRMED"),
                                 len(states)))
         return result
+
+    def _record_ask(self, one, comment_id):
+        """One `done_ask` row per asked record: the comment id is its floor."""
+        ticket = str(one["ticket"])
+        question = str(one["intent_key"])
+        revision = self._ledger.current_revision(self._conn, GATE_ENTITY,
+                                                 ticket)
+        try:
+            self._ledger.append(self._conn, ifc.Event(
+                event_id="%s:%s:%s" % (GATE_ENTITY, ticket,
+                                       one["record_hash"][:12]),
+                kind="decision", entity_type=GATE_ENTITY, entity_id=ticket,
+                at=self._record_now(), ticket_key=ticket,
+                payload={"state": "open", "ticket": ticket,
+                         "record_hash": str(one["record_hash"]),
+                         "question": question,
+                         "comment_id": str(comment_id or ""),
+                         "asked_by": "DoneGate.ask",
+                         "at": self._record_now()}), revision)
+        except ifc.InterfaceRefused as exc:
+            if getattr(exc, "code", None) not in ("duplicate_event",):
+                raise
+
+    def _record_now(self):
+        """The closure library's one clock, so the row and the record agree."""
+        try:
+            return self._records._now()
+        except Exception:                      # noqa: BLE001 - no clock, no text
+            return ""
 
     def withdraw(self, ask, reason):
         """Withdraw an ask: one comment per ticket of it, keyed to the ask."""

@@ -550,16 +550,29 @@ class StrictTracker:
         self._comment += 1
         # the author the platform states for a comment it received: a test sets
         # `author` to answer what the real service answers, and nothing in the
-        # product reads a declared name instead
+        # product reads a declared name instead. The body posted carries its
+        # intent key's last line, as the shipped Jira adapter posts one, so the
+        # writer's lookup finds the content hash it wrote (`remote_writes`).
+        # the key line is appended once, as the shipped adapter appends it; a
+        # body that already carries its key (the anchor writes its own) is
+        # posted verbatim, or the platform would hold two
+        posted = (body if intent_key and intent_key in (body or "")
+                  else body.rstrip(chr(10)) + (chr(10)
+                                               if (body or "").strip() else "")
+                  + intent_key)
         comment = ifc.Comment("c-%d" % self._comment,
                               str(getattr(self, "author", "author")),
-                              "2026-12-22T00:00:00", body=body,
+                              "2026-12-22T00:00:00", body=posted,
                               key=intent_key)
         self.comments.setdefault(key, []).append(comment)
-        self.keys[intent_key] = ifc.Found(intent_key, comment.comment_id,
-                                          "comment")
+        # the key line the shipped adapter appends at post time is part of the
+        # object the platform holds, so the writer's lookup finds the content it
+        # wrote; the listing keeps the caller's text for the tests that read it
+        self.keys[intent_key] = ifc.Found(
+            intent_key, comment.comment_id, "comment",
+            body_hash=hashlib.sha256(posted.encode("utf-8")).hexdigest())
         return ifc.Delivery("read_back", key=intent_key,
-                            remote_id=comment.comment_id, read_back=body)
+                            remote_id=comment.comment_id, read_back=posted)
 
     def transition(self, key, state, source_id, intent_key):
         if not key or not source_id:
