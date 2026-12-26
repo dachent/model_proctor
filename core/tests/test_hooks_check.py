@@ -35,6 +35,22 @@ HOOK_REFUSES = ("#!/bin/sh\n"
                 "done\n"
                 "exit $status\n")
 HOOK_ALLOWS = "#!/bin/sh\nexit 0\n"
+#: Red: a hook written for the checker — it refuses a marker, not the gate's
+#: shapes, and the probe's texts never carry it.
+MARKER_HOOK = "#!/bin/sh\ninput=$(cat)\ncase \"$input\" in *PROBE-SEEDED-MARKER*) exit 1;; esac\nexit 0\n"
+#: Red: one family only (a bearer), so the project's other bad shape lands.
+ONE_FAMILY_HOOK = ("#!/bin/sh\n"
+                   "status=0\n"
+                   "while read local_ref local_sha remote_ref remote_sha; do\n"
+                   '  case "$local_sha" in\n'
+                   "    0000000000000000000000000000000000000000) continue ;;\n"
+                   "  esac\n"
+                   '  if git show --format= "$local_sha" 2>/dev/null | '
+                   "grep -Eqi 'bearer [a-z0-9]{20,}'; then\n"
+                   "    status=1\n"
+                   "  fi\n"
+                   "done\n"
+                   "exit $status\n")
 HOOK_HANGS = "#!/bin/sh\nsleep 600\n"
 
 
@@ -223,6 +239,68 @@ class Probe(Base):
         self.write_hook("pre-push", HOOK_REFUSES)
         bad, good = self.probe_files()
         report = self.mod.probe(str(self.repo), "pre-push", str(bad), str(good))
+        self.assertTrue(report.ok, report.as_dict())
+
+    def test_a_probe_with_no_texts_is_derived_from_the_project(self):
+        """The bad shapes are the project's own scan rules, two families."""
+        shapes = self.mod.derived_shapes()
+        self.assertGreaterEqual(len(shapes), 2, shapes)
+        engine = self.mod._scan()
+        rules = [rule for rule, _text in shapes]
+        self.assertGreaterEqual(len(set(rules)), 2, rules)
+        for rule, text in shapes:
+            self.assertIn(rule, engine.scan_text(text).rules, rule)
+        self.assertTrue(self.mod._scan().scan_text(self.mod.CLEAN_TEXT).clean)
+        self.set_hooks_path(".git/hooks")
+        self.write_hook("pre-push", HOOK_REFUSES)
+        report = self.mod.probe(str(self.repo), "pre-push")
+        self.assertTrue(report.ok, report.as_dict())
+
+    def test_a_caller_text_the_gate_allows_is_a_disagreement(self):
+        """Red: a marker file the gate has nothing to say about was a probe input."""
+        self.set_hooks_path(".git/hooks")
+        self.write_hook("pre-push", "#!/bin/sh\nexit 0\n")
+        marker = self.tmp / "marker.txt"
+        marker.write_text("PROBE SEEDED token\n", encoding="utf-8")
+        good = self.tmp / "clean.txt"
+        good.write_text("nothing to see\n", encoding="utf-8")
+        report = self.mod.probe(str(self.repo), "pre-push", str(marker), str(good))
+        self.assertEqual(report.code, "probe_gate_disagrees", report.as_dict())
+        self.assertIn("allows a text the probe calls bad", report.detail)
+
+    def test_a_hook_that_greps_for_a_marker_is_refused(self):
+        """Red: a hook that refuses the checker's own marker passed the probe."""
+        self.set_hooks_path(".git/hooks")
+        self.write_hook("pre-push", MARKER_HOOK)
+        bad, good = self.probe_files()
+        report = self.mod.probe(str(self.repo), "pre-push", str(bad), str(good))
+        self.assertEqual(report.code, "hook_did_not_refuse", report.as_dict())
+
+    def test_a_hook_that_knows_one_family_only_is_refused(self):
+        """A second family: one special case is not a gate for the rest."""
+        self.set_hooks_path(".git/hooks")
+        self.write_hook("pre-push", ONE_FAMILY_HOOK)
+        report = self.mod.probe(str(self.repo), "pre-push")
+        self.assertEqual(report.code, "hook_did_not_refuse", report.as_dict())
+        self.assertIn("provider-key-assignment", report.detail)
+
+    def test_the_shipped_hook_passes_the_probe(self):
+        """The repository's own `.githooks/pre-push`, on a tree that has it."""
+        hook = ROOT / ".githooks" / "pre-push"
+        self.assertTrue(hook.is_file(), "the shipped hook is missing")
+        repo = self.tmp / "shipped"
+        (repo / "core").mkdir(parents=True)
+        (repo / ".githooks").mkdir()
+        shutil.copy2(ROOT / "core" / "hooks_check.py", repo / "core")
+        shutil.copy2(ROOT / "core" / "scan_engine.py", repo / "core")
+        shutil.copy2(hook, repo / ".githooks" / "pre-push")
+        git(["init", "-q", str(repo)], self.tmp)
+        (repo / "README").write_text("a fixture\n", encoding="utf-8")
+        git(["add", "-A"], repo)
+        git(["-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm",
+             "the base"], repo)
+        git(["config", "core.hooksPath", ".githooks"], repo)
+        report = self.mod.probe(str(repo), "pre-push")
         self.assertTrue(report.ok, report.as_dict())
 
     def test_a_hook_that_accepts_the_seeded_file_is_refused(self):
@@ -450,6 +528,33 @@ class Cli(Base):
                        "--probe-seeded", str(bad))
         self.assertEqual(run.returncode, 1)
         self.assertEqual(json.loads(run.stdout)["code"], "probe_flag_missing")
+
+    def test_the_cli_refuses_a_tree_with_no_record(self):
+        """A hook installed and never shown refusing is refused by name."""
+        self.set_hooks_path(".git/hooks")
+        self.write_hook("pre-push", HOOK_REFUSES)
+        target = Path(self.repo) / "hooks-probe.json"
+        run = self.cli("--repo", str(self.repo), "--certify",
+                       "--record-path", str(target))
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertEqual(json.loads(run.stdout)["code"], "probe_record_missing")
+        self.assertFalse(target.exists(), "certifying writes nothing")
+        # the shipped command that makes one answers 0, and the record then
+        # stands for the same hooks and gate
+        made = self.cli("--repo", str(self.repo), "--record",
+                        "--record-path", str(target))
+        self.assertEqual(made.returncode, 0, made.stdout + made.stderr)
+        self.assertEqual(json.loads(made.stdout)["code"], None)
+        again = self.cli("--repo", str(self.repo), "--certify",
+                         "--record-path", str(target))
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertIsNone(json.loads(again.stdout)["code"])
+        # a hook that changes after the record makes it stale, named as such
+        self.write_hook("pre-push", HOOK_REFUSES + "# another line\n")
+        stale = self.cli("--repo", str(self.repo), "--certify",
+                         "--record-path", str(target))
+        self.assertEqual(stale.returncode, 1, stale.stdout + stale.stderr)
+        self.assertEqual(json.loads(stale.stdout)["code"], "probe_record_stale")
 
 
 if __name__ == "__main__":

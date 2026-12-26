@@ -144,14 +144,14 @@ def run(one, *, runner=None, held=None, cwd=None, timeout_s=STEP_TIMEOUT_S,
             # that record and never probes: its own push would run the hook it
             # is checking. None, or one naming another hook, is refused with the
             # command that makes one.
-            ok, why = hooks_check.certified(cwd or os.getcwd())
-            if not ok:
+            body, code, why = hooks_check.record_problem(cwd or os.getcwd())
+            if body is None:
                 return Prepush(False, problems=(refusal.make(
-                    "hooks_refused", "probe_record_missing",
+                    "hooks_refused", code,
                     "the pre-push hook was never shown refusing this tree's "
                     "gate (%s); make a record with: python core/hooks_check.py "
                     "--repo <repo> --record" % (why,)),),
-                    environment="hooks (probe_record_missing)")
+                    environment="hooks (%s)" % code)
     runner = runner or _subprocess
     lease_held = bool(held() if callable(held) else False)
     ran = []

@@ -234,18 +234,18 @@ def _hooks(repo, report):
                             report)
     if hook.code in hooks_check.NO_REPOSITORY:
         return hook.as_dict()
-    certified_ok, detail = hooks_check.certified(str(repo))
-    if not certified_ok:
+    body, code, detail = hooks_check.record_problem(str(repo))
+    if body is None:
         raise LaunchRefused(
             "hooks_refused", str(repo),
-            ["probe_record_missing: the pre-push hook is installed and no probe "
-             "has shown it refusing this tree's gate (%s); make one with: "
-             "python core/hooks_check.py --repo %s --record" % (detail, repo)],
+            ["%s: the pre-push hook is installed and no probe has shown it "
+             "refusing this tree's gate (%s); make one with: python "
+             "core/hooks_check.py --repo %s --record" % (code, detail, repo)],
             report)
-    body = hook.as_dict()
-    body["probe"] = {"fingerprint": (detail or {}).get("fingerprint"),
-                     "at": (detail or {}).get("at")}
-    return body
+    report_body = hook.as_dict()
+    report_body["probe"] = {"fingerprint": body.get("fingerprint"),
+                            "at": body.get("at")}
+    return report_body
 
 
 def _surface_report(config):

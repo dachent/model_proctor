@@ -15,21 +15,34 @@ repository's effective configuration is not the file `.git/config`:
   * with no configured path the directory is `git rev-parse --git-path hooks`;
   * the directory must exist, be a directory, and hold a hook that is more than
     whitespace and a shebang (`hook_empty`);
-  * `probe()` needs **both** a seeded and a clean file (`probe_flag_missing`) and
-    runs the hook in a **throwaway repository**, never inside the target: the
-    **whole hooks folder is copied** (a hook that sources a sibling works), every
-    `GIT_*` variable is removed and `HOME`, `USERPROFILE`, `XDG_CONFIG_HOME`, the
-    global config and the system config point at the throwaway folder, so the hook
-    reaches neither the target repository nor the user's configuration. The hook
-    must refuse the seeded file (`hook_did_not_refuse`) and pass the clean one
-    (`hook_refused_clean`); the timeout is injectable and a hook that hangs is
-    killed with its whole process tree (`probe_timeout`).
+  * `probe()` runs the hook in a **real `git push`** and never inside the
+    target: one throwaway tree of the project's own HEAD (a detached worktree;
+    a fresh tree when the repository has no commit) and a throwaway bare folder,
+    with the project's own hooks folder in force (`core.hooksPath`), every `GIT_*`
+    variable removed and `HOME`, `USERPROFILE`, `XDG_CONFIG_HOME`, the global and
+    the system config pointing at the throwaway folder, so the hook reaches
+    neither the target repository nor the user's configuration. A commit carrying
+    a synthetic secret assembled at run time must be refused
+    (`hook_did_not_refuse`) and a second tree's clean commit must land
+    (`hook_refused_clean`: a hook that refuses everything is not calibrated
+    either); the timeout is injectable and a hook that hangs is killed with its
+    whole process tree (`probe_timeout`). One probe per text kind: keep both
+    (`probe_flag_missing`), and only pre-push has a real-push form
+    (`probe_hook_unsupported`);
+  * `record()` writes the answer once, bound to `fingerprint()` of the hooks
+    folder, `.bvh/prepush.json` and the scripts the hook's jobs run;
+    `record_problem()` answers whether a passing record names the hook as it
+    stands now, by name (`probe_record_missing`, `probe_record_stale`) — the
+    launch and the pre-push path read it and never probe, so a push cannot
+    recurse into the hook it is checking.
 
 Stdlib only, Python 3.10.
 
 CLI:
   python core/hooks_check.py --repo . [--hook pre-push]
-  python core/hooks_check.py --repo . --hook pre-commit --probe-seeded bad.txt --probe-clean ok.txt
+  python core/hooks_check.py --repo . --probe-seeded bad.txt --probe-clean ok.txt
+  python core/hooks_check.py --repo . --record [--record-path <file>]
+  python core/hooks_check.py --repo . --certify [--record-path <file>]
 """
 import argparse
 import json
@@ -55,6 +68,7 @@ CONTROLS = (
     "ctl-4-hook-refused-clean",
     "ctl-4-hook-empty",
     "ctl-4-probe-flag-missing",
+    "ctl-4-probe-record-missing",
     "ctl-4-include-not-read",
 )
 
@@ -81,10 +95,54 @@ def synthetic_secret():
 
 
 def seeded_text():
-    """The file the seeded commit carries: two shapes a scanner catches."""
+    """One bad text, two shapes a scanner catches (a caller's own input)."""
     token = synthetic_secret()
     return ("api_key = %s\n"
             "Authorization: Bearer %s\n" % (token, synthetic_secret()))
+
+
+#: The families the probe's bad texts come from: the project's own scan rules,
+#: one candidate each. The *value* is assembled at run time, so a hook cannot
+#: look for one text; the *family* is the project's, so a text the gate would
+#: allow is never the probe's input.
+SHAPE_FAMILIES = (
+    ("provider-key-assignment", lambda token: "api_key = %s\n" % token),
+    ("bearer-token", lambda token: "Authorization: Bearer %s\n" % token),
+    ("private-key-block",
+     lambda token: "-----BEGIN RSA PRIVATE KEY-----\n%s\n"
+                   "-----END RSA PRIVATE KEY-----\n" % token),
+)
+
+
+def _scan():
+    """The project's own scan engine: the rules the gate itself applies."""
+    import scan_engine
+    return scan_engine
+
+
+def derived_shapes(limit=2):
+    """(rule, text) pairs the project's own scan refuses — at least two rules.
+
+    A probe's bad commit is the project's bad shape, not a marker someone wrote
+    for the checker: the shapes are the engine's own rules and each value is
+    random. Fewer than two families means the engine and this probe disagree
+    about what a bad commit is, which is a refusal of its own.
+    """
+    engine = _scan()
+    chosen = []
+    for rule, build in SHAPE_FAMILIES:
+        text = build(synthetic_secret())
+        if rule in engine.scan_text(text).rules:
+            chosen.append((rule, text))
+        if len(chosen) >= limit:
+            break
+    if len(chosen) < 2:
+        raise HookRefused(
+            "probe_gate_disagrees",
+            "the project's scan refuses %d of %d bad shapes (one rule each); a "
+            "probe needs two families, or one special case would satisfy it"
+            % (len(chosen), len(SHAPE_FAMILIES)))
+    return chosen
 
 
 CLEAN_TEXT = "an ordinary line a scanner has nothing to say about\n"
@@ -390,7 +448,7 @@ def probe(repo, hook=PROBE_HOOK, seeded=None, clean=None, timeout=None):
                           report.hooks_dir, report.hook_file,
                           code="probe_missing_file", detail=str(exc))
     else:
-        seeded_body = seeded_text()
+        seeded_body = None
     if clean is not None:
         try:
             clean_body = Path(clean).read_text(encoding="utf-8", errors="replace")
@@ -400,6 +458,39 @@ def probe(repo, hook=PROBE_HOOK, seeded=None, clean=None, timeout=None):
                           code="probe_missing_file", detail=str(exc))
     else:
         clean_body = CLEAN_TEXT
+    # The project's own gate, run outside the hook, on the same bytes: the
+    # hook's verdict must be the gate's. A text the gate allows cannot be the
+    # probe's bad input, and a text the gate refuses cannot be its clean one —
+    # so a hook written for the checker (a marker, a file name) has nothing here
+    # to special-case.
+    engine = _scan()
+    if seeded_body is not None:
+        bad = [("the caller's text", seeded_body)]
+    else:
+        try:
+            bad = derived_shapes()
+        except HookRefused as exc:
+            return Report(report.repo, hook, report.hooks_path,
+                          report.hooks_origin, report.hooks_dir,
+                          report.hook_file, code=exc.code, detail=exc.detail)
+    for rule, text in bad:
+        verdict = engine.scan_text(text)
+        if verdict.clean or not verdict.rules:
+            return Report(report.repo, hook, report.hooks_path,
+                          report.hooks_origin, report.hooks_dir,
+                          report.hook_file, code="probe_gate_disagrees",
+                          detail="the project's gate allows a text the probe "
+                                 "calls bad (%s): the two disagree about what a "
+                                 "bad commit is" % (rule,))
+    clean_verdict = engine.scan_text(clean_body)
+    if not clean_verdict.clean or clean_verdict.failed:
+        return Report(report.repo, hook, report.hooks_path, report.hooks_origin,
+                      report.hooks_dir, report.hook_file,
+                      code="probe_gate_disagrees",
+                      detail="the project's gate refuses the clean text (%s), so "
+                             "no hook could accept it"
+                             % (", ".join(clean_verdict.rules)
+                                or "it could not be read"))
     area = tempfile.mkdtemp(prefix="bvh-hook-probe-")
     bare = os.path.join(area, "remote.git")
     config = os.path.join(area, "gitconfig")
@@ -453,31 +544,36 @@ def probe(repo, hook=PROBE_HOOK, seeded=None, clean=None, timeout=None):
                           (done.stdout + done.stderr).strip()[-300:])
         ident = ["-c", "user.name=bvh-probe", "-c",
                  "user.email=bvh-probe@example.invalid"]
-        seeded_work, failure = prepare("seeded")
-        if failure is not None:
-            return answer("probe_area_failed", failure)
-        seeded_path = os.path.join(seeded_work, "bvh-probe-seeded.txt")
-        with open(seeded_path, "w", encoding="utf-8", newline="") as handle:
-            handle.write(seeded_body)
-        _git(ident + ["add", "bvh-probe-seeded.txt"], cwd=seeded_work, env=env)
-        _git(ident + ["commit", "-qm", "bvh probe: seeded"], cwd=seeded_work,
-             env=env)
-        code, out, err, problem = push("seeded", seeded_work)
-        if problem == "timeout":
-            return answer("probe_timeout",
-                          "the hook ran longer than %ss on the seeded push and "
-                          "was killed with its tree" % limit)
-        if code == 0 or landed("seeded"):
-            return answer("hook_did_not_refuse",
-                          "the seeded commit was accepted by the hook")
-        # the clean twin is a second throwaway tree: the seeded commit is not in
-        # its history, so a hook that reads the pushed commit's diff sees only
-        # the clean file (a hook that refuses the clean commit is
-        # `hook_refused_clean`, not a side effect of the seeded one)
+        for index, (rule, text) in enumerate(bad):
+            leg = "bad-%d" % (index + 1,)
+            leg_work, failure = prepare(leg)
+            if failure is not None:
+                return answer("probe_area_failed", failure)
+            # the file's name is assembled too: a hook cannot look for it
+            name = "probe-%s.txt" % synthetic_secret()
+            forged = os.path.join(leg_work, name)
+            with open(forged, "w", encoding="utf-8", newline="") as handle:
+                handle.write(text)
+            _git(ident + ["add", name], cwd=leg_work, env=env)
+            _git(ident + ["commit", "-qm", "bvh probe: %s" % (rule,)],
+                 cwd=leg_work, env=env)
+            code, out, err, problem = push(leg, leg_work)
+            if problem == "timeout":
+                return answer("probe_timeout",
+                              "the hook ran longer than %ss on the %s push and "
+                              "was killed with its tree" % (limit, rule))
+            if code == 0 or landed(leg):
+                return answer("hook_did_not_refuse",
+                              "the %s commit was accepted by the hook; the "
+                              "project's gate refuses that text" % (rule,))
+        # the clean twin is another throwaway tree: no faithful commit is in its
+        # history, so a hook that reads the pushed commit's diff sees only the
+        # clean file (a hook that refuses it is `hook_refused_clean`, not a side
+        # effect of the bad ones)
         clean_work, failure = prepare("clean")
         if failure is not None:
             return answer("probe_area_failed", failure)
-        clean_path = os.path.join(clean_work, "bvh-probe-clean.txt")
+        clean_path = os.path.join(clean_work, "probe-%s.txt" % synthetic_secret())
         with open(clean_path, "w", encoding="utf-8", newline="") as handle:
             handle.write(clean_body)
         _git(ident + ["add", "-A"], cwd=clean_work, env=env)
@@ -556,6 +652,59 @@ def fingerprint(repo, hook=PROBE_HOOK):
     return digest.hexdigest()
 
 
+SCAN_REFUSED = "scan_refused"
+SCAN_UNREADABLE = "scan_unreadable"
+
+
+def scan_tree_command(root):
+    """The project's own scan of a tree, as the shipped hook asks it.
+
+    A finding is `scan_refused`; a file found and not read is `scan_unreadable`
+    (a scan that read less than it found is never "clean"). The answer names
+    rules and counts only, never the matched text.
+    """
+    engine = _scan()
+    result = engine.scan_tree(root)
+    if result.findings:
+        code = SCAN_REFUSED
+    elif result.failed or result.read != result.found:
+        code = SCAN_UNREADABLE
+    else:
+        code = None
+    return {"schema": "bvh.hooks-scan/1", "ok": code is None, "code": code,
+            "root": os.path.abspath(str(root)), "rules": result.rules,
+            "hits": result.hits, "found": result.found, "read": result.read,
+            "failed": result.failed}
+
+
+def scan_paths_command(paths):
+    """The project's own scan of named files (a hook's pushed files).
+
+    A file that is not there (a deletion) is nothing to scan; a file found and
+    not read is `scan_unreadable`.
+    """
+    engine = _scan()
+    found = read = failed = 0
+    rules = set()
+    for path in paths:
+        if not os.path.isfile(path):
+            continue
+        result = engine.scan_file(path)
+        found += result.found
+        read += result.read
+        failed += result.failed
+        rules.update(result.rules)
+    if rules:
+        code = SCAN_REFUSED
+    elif failed or read != found:
+        code = SCAN_UNREADABLE
+    else:
+        code = None
+    return {"schema": "bvh.hooks-scan/1", "ok": code is None, "code": code,
+            "paths": len(list(paths)), "rules": sorted(rules), "found": found,
+            "read": read, "failed": failed}
+
+
 def record_path(path=None):
     """The machine-local record a launch writes and a pre-push path reads."""
     if path is not None:
@@ -589,40 +738,51 @@ def record(repo, hook=PROBE_HOOK, path=None, timeout=None):
     return body
 
 
-def read_record(repo, hook=PROBE_HOOK, path=None):
-    """The record when it names this hook as it stands now, else (None, why)."""
+RECORD_MISSING = "probe_record_missing"
+RECORD_STALE = "probe_record_stale"
+
+
+def record_problem(repo, hook=PROBE_HOOK, path=None):
+    """(body, code, detail): a passing record for this hook, or why none stands.
+
+    `code` is None when the record stands, `probe_record_missing` when there is
+    none to read, `probe_record_stale` when the hooks or the gate changed since
+    it was made or the probe it holds did not pass — each named, never one word
+    for three states.
+    """
     mine = fingerprint(repo, hook=hook)
     if mine is None:
-        return None, "the hooks folder cannot be read"
+        return None, "hooks_path_unset", "the hooks folder cannot be read"
     target = record_path(path)
     try:
         with open(target, encoding="utf-8") as handle:
             body = json.load(handle)
     except OSError:
-        return None, "no probe record at %s" % target
+        return None, RECORD_MISSING, "no probe record at %s" % target
     except ValueError:
-        return None, "the probe record at %s is not JSON" % target
+        return None, RECORD_STALE, ("the probe record at %s is not JSON"
+                                    % target)
     if not isinstance(body, dict) or body.get("schema") != RECORD_SCHEMA:
-        return None, "the probe record at %s is not a hooks probe" % target
+        return None, RECORD_STALE, ("the probe record at %s is not a hooks probe"
+                                    % target)
     if body.get("fingerprint") != mine:
-        return None, ("the hooks or the gate changed since the record at %s "
-                      "was made" % target)
+        return None, RECORD_STALE, ("the hooks or the gate changed since the "
+                                    "record at %s was made" % target)
     if body.get("code") is not None:
-        return None, "the recorded probe answered %s" % (body.get("code"),)
-    return body, ""
+        return None, RECORD_STALE, ("the recorded probe answered %s"
+                                    % (body.get("code"),))
+    return body, None, ""
 
-
-def certified(repo, hook=PROBE_HOOK, path=None):
-    """(True, record) only when a probe was made on exactly this hook, passing."""
-    body, why = read_record(repo, hook=hook, path=path)
-    return (True, body) if body is not None else (False, why)
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Check the hook configuration.")
-    parser.add_argument("--repo", required=True)
+    parser.add_argument("--repo", default=None)
     parser.add_argument("--hook", default=PROBE_HOOK)
     parser.add_argument("--probe-seeded", default=None)
     parser.add_argument("--probe-clean", default=None)
+    parser.add_argument("--probe", action="store_true",
+                        help="a real push with the project's own bad shapes and "
+                             "a clean twin")
     parser.add_argument("--record", action="store_true",
                         help="probe once and write the record a launch and a "
                              "pre-push path read")
@@ -630,20 +790,35 @@ def main(argv=None):
                         help="answer whether a record names this hook as it "
                              "stands now (exit 0 yes, 1 no)")
     parser.add_argument("--record-path", default=None)
+    parser.add_argument("--scan-tree", default=None,
+                        help="the project's own scan of a tree: exit 0 clean, "
+                             "1 with the code scan_refused or scan_unreadable")
+    parser.add_argument("--scan-paths", nargs="+", default=None,
+                        help="the project's own scan of named files")
     args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
     try:
+        if args.scan_tree:
+            document = scan_tree_command(args.scan_tree)
+            print(json.dumps(document, indent=2))
+            return 0 if document["ok"] else 1
+        if args.scan_paths:
+            document = scan_paths_command(args.scan_paths)
+            print(json.dumps(document, indent=2))
+            return 0 if document["ok"] else 1
+        if not args.repo:
+            parser.error("--repo is required for this answer")
         if args.certify:
-            ok, detail = certified(args.repo, hook=args.hook,
-                                   path=args.record_path)
-            print(json.dumps({"ok": ok, "detail": detail,
+            body, code, detail = record_problem(args.repo, hook=args.hook,                                                path=args.record_path)
+            print(json.dumps({"ok": body is not None, "code": code,
+                              "detail": detail,
                               "record": str(record_path(args.record_path))},
                              indent=2))
-            return 0 if ok else 1
+            return 0 if body is not None else 1
         if args.record:
             body = record(args.repo, hook=args.hook, path=args.record_path)
             print(json.dumps(body, indent=2, sort_keys=True))
             return 0 if body.get("code") is None else 1
-        if args.probe_seeded or args.probe_clean:
+        if args.probe or args.probe_seeded or args.probe_clean:
             report = probe(args.repo, args.hook, args.probe_seeded,
                            args.probe_clean)
         else:
