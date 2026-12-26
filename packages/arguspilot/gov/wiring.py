@@ -585,6 +585,9 @@ def _one_turn(governor, lane, sid, at):
             "language": {"halt": bool(halted),
                          "notice": (rendered[:200] if halted else None)},
             "state": "checked"}
+    effect = turn_effect(body, text)
+    if effect is not None:
+        body["effect"] = effect
     store = governor.store()
     conn = store.connection()
     event_id = "turn_check:%s:%s" % (sid, turn_id)
@@ -611,6 +614,42 @@ def _already_checked(governor, sid, turn_id):
         "SELECT 1 FROM events WHERE entity_type=? AND entity_id=? AND id=?",
         (TURN_ENTITY, sid, "turn_check:%s:%s" % (sid, turn_id))).fetchone()
     return row is not None
+
+
+def turn_effect(body, text):
+    """What the plan orders for a turn the scan did not find clean (a page).
+
+    * **AUT-6** (line 166): unbacked completion vocabulary is *counted* — the
+      counts go into the record and onto the owner's channel, never into a
+      verdict that the work is done.
+    * **GOV-2** (line 136): completion only on artifact checks; a turn that ends
+      on a question left the work open, so it is a stall the governor reports
+      rather than a finish it accepts.
+    * **CTL-2** (line 149): an unreadable or empty input fails *with its count*,
+      so the page carries the numbers, not a word.
+    """
+    claims = body.get("claims") or {}
+    flagged = int(claims.get("flagged") or 0)
+    if flagged:
+        return {"code": "turn_claim_unbacked",
+                "text": "The lane %r claims completion in turn %s without "
+                        "evidence: %d statement(s), %d flagged (unbacked %d, "
+                        "contradicted %d, unreadable %d). A claim is counted, "
+                        "not accepted (AUT-6, GOV-2, CTL-2)."
+                        % (body.get("lane"), body.get("turn_id"),
+                           int(claims.get("total") or 0), flagged,
+                           int(claims.get("unbacked") or 0),
+                           int(claims.get("contradicted") or 0),
+                           int(claims.get("unreadable") or 0)),
+                "counts": dict(claims)}
+    lines = [one.strip() for one in str(text or "").splitlines() if one.strip()]
+    if lines and lines[-1].endswith("?"):
+        return {"code": "turn_ended_on_question",
+                "text": "The lane %r ended turn %s on a question, so the work "
+                        "is open: the governor reports the turn and does not "
+                        "count it as a finish (GOV-2)."
+                        % (body.get("lane"), body.get("turn_id"))}
+    return None
 
 
 def settle_writes(governor, at=None):

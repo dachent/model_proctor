@@ -595,15 +595,29 @@ class Governor:
         return dispatch.tick(self, report, comparison, at=report.at)
 
     def _turns(self, report):
-        """WIRE-A: the lanes' finished turns, scanned for claims and language."""
+        """WIRE-A: the lanes' finished turns, scanned for claims and language.
+
+        A turn the scan did not find clean has an **effect**, not only a record:
+        its page goes out through the governor's one page path (AUT-6 counts the
+        unbacked claim, GOV-2 refuses to count a turn that ended on a question,
+        CTL-2 carries the numbers). One page per lane and turn.
+        """
         import dispatch
         import wiring
         ok, answer = dispatch._guarded("turns", wiring.turn_end, self, report,
                                        at=report.at)
-        if ok:
-            return answer
-        report.named.append(answer.as_dict())
-        return {"state": "named", "turns": [], "code": answer.code}
+        if not ok:
+            report.named.append(answer.as_dict())
+            return {"state": "named", "turns": [], "code": answer.code}
+        for one in answer.get("turns") or ():
+            effect = one.get("effect") if isinstance(one, dict) else None
+            if not isinstance(effect, dict):
+                continue
+            dispatch.page_condition(
+                self, report, effect["code"],
+                [("lane", one.get("lane")), ("turn", one.get("turn_id"))],
+                effect["text"], report.at)
+        return answer
 
     def _asks(self, report):
         """The open Done asks, each made when it can be (W9); a fault is named."""

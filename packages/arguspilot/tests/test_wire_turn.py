@@ -87,3 +87,52 @@ class TurnEnd(GovCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TurnEffect(GovCase):
+    """A turn the scan did not find clean has an effect, not only a record."""
+
+    def _turn(self, text):
+        governor = self.governor()
+        report = self.tick(governor)
+        sid = report.dispatch["started"][0]["session_id"]
+        fake = governor.host.fake
+        one = fake.sessions[sid]
+        fake.finish(sid, "completed")
+        fake._prompt(one, "p-effect", {"content": [{"type": "text",
+                                                    "text": text}]})
+        fake.finish(sid, "completed")
+        return governor, self.tick(governor)
+
+    def test_an_unbacked_claim_is_paged_with_its_counts(self):
+        governor, report = self._turn(CLAIM)
+        (one,) = [row for row in report.turns["turns"] if row.get("effect")]
+        self.assertEqual(one["effect"]["code"], "turn_claim_unbacked")
+        self.assertGreaterEqual(one["effect"]["counts"]["flagged"], 1)
+        pages = [row for row in report.pages
+                 if row.get("code") == "turn_claim_unbacked"]
+        self.assertEqual(len(pages), 1, report.pages)
+        self.assertEqual(pages[0]["state"], "delivered", pages[0])
+        comments = [row for row in
+                    (governor._raw_tracker.comments.get(TICKET) or [])
+                    if "claims completion" in str(row.body)]
+        self.assertEqual(len(comments), 1, "one page for one lane and turn")
+        self.assertIn("statement(s)", comments[0].body,
+                      "CTL-2: the page carries the numbers")
+
+    def test_a_turn_that_ends_on_a_question_is_reported_not_counted(self):
+        governor, report = self._turn("Which of the two settings did you mean?")
+        (one,) = [row for row in report.turns["turns"] if row.get("effect")]
+        self.assertEqual(one["effect"]["code"], "turn_ended_on_question")
+        self.assertEqual(one["claims"]["total"], 0, "a question is no claim")
+        pages = [row for row in report.pages
+                 if row.get("code") == "turn_ended_on_question"]
+        self.assertEqual(len(pages), 1, report.pages)
+
+    def test_a_clean_turn_is_only_recorded(self):
+        governor, report = self._turn("I added the fixture and ran it.")
+        self.assertEqual([row for row in report.turns["turns"]
+                          if row.get("effect")], [], report.turns)
+        self.assertEqual([row for row in report.pages
+                          if str(row.get("code") or "").startswith("turn_")],
+                         [])
