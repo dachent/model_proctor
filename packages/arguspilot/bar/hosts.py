@@ -34,6 +34,7 @@ import json
 import os
 import re
 import sys
+from datetime import datetime, timezone
 from typing import NamedTuple
 from urllib.parse import quote, urlsplit
 
@@ -249,6 +250,37 @@ def _classic_owner_only(body, owner):
 def _merged(number, view, merged_at):
     return MergedPr(number=int(number), view=view,
                     merged_at=str(merged_at or ""))
+
+
+def stamp(value):
+    """One host time as a comparable instant, or None when it is not a time.
+
+    GitHub states `...Z`, Bitbucket `...+00:00`, and either may carry
+    microseconds: two words for one instant must compare as times, never as
+    text (a string compare puts `.123456+00:00` before `Z`).
+    """
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def iso_at(value):
+    """An instant as the state file keeps it, or "" for something no clock gave."""
+    if value is None:
+        return ""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return datetime.fromtimestamp(float(value), timezone.utc).isoformat()
+    one = stamp(value)
+    return one.isoformat() if one is not None else ""
 
 
 def _branch(ref):
@@ -948,6 +980,43 @@ class GitHubHost(RestHost):
                 out.append(_merged(number, view, one.get("merged_at")))
         return tuple(out)
 
+    def merged_into(self, base_ref, since=None):
+        """Every PR merged into this base since `since` — no head named (MRG-3).
+
+        `list_merged_prs` needs the head branch, and a merge outside the train is
+        exactly the PR whose head nobody predicted. GitHub's own filter here is
+        `state=closed&base=<base>`, sorted by **updated**: the walk ends at the
+        first row whose `updated_at` is older than `since`, because past that
+        point nothing can be newer than the bound. A row whose *merge* is older
+        than `since` is skipped, not the end of the walk: an old pull request
+        with a fresh comment stands on top of that order, and ending there would
+        miss every merge behind it. A closed row with no `merged_at` is not a
+        merge and costs no `pr_state` read.
+        """
+        base_ref = _text(base_ref, "merged_into", "base_ref")
+        bound = stamp(since)
+        listed = self.pages(self._path(
+            "/pulls?state=closed&base=%s&sort=updated&direction=desc&per_page=100"
+            % _branch(base_ref)), call="merged_into")
+        out = []
+        for one in listed:
+            number = one.get("number") if isinstance(one, dict) else None
+            if isinstance(number, bool) or not isinstance(number, int):
+                continue
+            stamped = str(one.get("merged_at") or "")
+            touched = stamp(one.get("updated_at") or stamped)
+            if bound is not None and touched is not None and touched < bound:
+                break
+            if not stamped:
+                continue
+            merged_at = stamp(stamped)
+            if bound is not None and merged_at is not None and merged_at < bound:
+                continue
+            view = self.pr_state(number)
+            if pr_words.is_merged(view.state) and view.base_ref == base_ref:
+                out.append(_merged(number, view, stamped))
+        return tuple(out)
+
     def commit_of(self, rev):
         """The **full** commit a short sha names, as the host states it."""
         rev = _text(rev, "commit_of", "rev")
@@ -1371,6 +1440,39 @@ class BitbucketHost(RestHost):
                     and view.base_ref == base_ref):
                 out.append(_merged(number, view,
                                    self._merge_time(view)))
+        return tuple(out)
+
+    def merged_into(self, base_ref, since=None):
+        """Every PR merged into this base since `since` (Bitbucket's own query).
+
+        The listing is sorted by `updated_on`, which is the last comment's time,
+        so the walk ends there — but a row's **merge** time is the landed
+        commit's (`_merge_time`): a pull request merged before the bound and
+        commented on after it is skipped, not read as new, and not the end of
+        the walk.
+        """
+        base_ref = _text(base_ref, "merged_into", "base_ref")
+        bound = stamp(since)
+        query = ('destination.branch.name="%s" AND state="MERGED"' % base_ref)
+        listed = self.pages("%s/pullrequests?q=%s&pagelen=50&sort=-updated_on"
+                            % (self.api, quote(query)), call="merged_into")
+        out = []
+        for one in listed:
+            number = one.get("id") if isinstance(one, dict) else None
+            if isinstance(number, bool) or not isinstance(number, int):
+                continue
+            touched = stamp(one.get("updated_on"))
+            if bound is not None and touched is not None and touched < bound:
+                break
+            view = self.pr_state(number)
+            if (not pr_words.is_merged(view.state)
+                    or view.base_ref != base_ref):
+                continue
+            merged_at = self._merge_time(view)
+            at = stamp(merged_at)
+            if bound is not None and at is not None and at < bound:
+                continue
+            out.append(_merged(number, view, merged_at))
         return tuple(out)
 
     def _merge_time(self, view):

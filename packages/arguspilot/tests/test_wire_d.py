@@ -37,6 +37,7 @@ for _path in (GOV, CORE, BAR, str(_HERE.parent)):
 
 import approval  # noqa: E402
 import bar_hook  # noqa: E402
+import hosts as host_module  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import refusal  # noqa: E402
 import stop as stop_module  # noqa: E402
@@ -71,15 +72,33 @@ class Pr:
 
 
 class Host:
-    """A code host's reads for one branch, and no writes."""
+    """A code host's reads for one branch, and no writes.
 
-    def __init__(self, prs):
+    `list_prs` answers the OPEN side, as the shipped hosts do; `merged` is the
+    merged side `merged_into` answers, so a test cannot put a merged PR where a
+    real host would never list it.
+    """
+
+    def __init__(self, prs, merged=()):
         self.prs = list(prs)
+        self.merged = list(merged)
         self.reads = []
 
     def list_prs(self, base_ref):
         self.reads.append(("list_prs", base_ref))
         return list(self.prs)
+
+    def merged_into(self, base_ref, since=None):
+        self.reads.append(("merged_into", base_ref, since))
+        out = []
+        for one in self.merged:
+            stamped = getattr(one, "merged_at", "") or ""
+            if since and stamped and stamped < since:
+                continue
+            if one.base_ref not in ("t", base_ref):
+                continue
+            out.append(one)
+        return tuple(out)
 
     def pr_state(self, number):
         for one in self.prs:
@@ -109,6 +128,8 @@ class Page:
         self.keys = []
 
     def __call__(self, reason, key):
+        if key in [one[1] for one in self.keys]:
+            return reason
         self.keys.append((getattr(reason, "code", ""), key))
         return reason
 
@@ -226,12 +247,16 @@ class TrainTick(gov_kit.GovCase):
 
     def test_a_merge_outside_the_train_is_paged_once(self):
         folder = tempfile.mkdtemp(prefix="wire-d-outside-")
+        self.addCleanup(shutil.rmtree, folder, True)
         remote, sha = bare_repo(folder)
         work = os.path.join(folder, "scratch")
         os.makedirs(work)
+        # the merged side, where a real host states it — list_prs answers the
+        # OPEN side, so a merged PR there would be a row no host lists
         merged = Pr(9, "refs/heads/pr/9", "9" * 40, state="merged")
+        merged.merged_at = "2026-01-01T00:00:00Z"
         open_one = Pr(1, "refs/heads/pr/1", sha)
-        host = self.host_with([open_one, merged])
+        host = Host([open_one], merged=[merged])
         hook = self.hook(host, {"branch": "integration/t", "app": "svc-bvh-gov",
                                 "remote": remote, "work": work,
                                 "run_cmd": "python -c pass", "land": False})
@@ -249,6 +274,284 @@ class TrainTick(gov_kit.GovCase):
         self.assertEqual(first["train"]["base_ref"], "integration/t")
         self.assertEqual(second["train"]["state"], "started")
         self.wait(hook)
+        # the watermark is in the shipped state file: the next governor reads
+        # the merged side only from there, never from zero
+        again = self.hook(host, {"branch": "integration/t", "app": "svc-bvh-gov",
+                                 "remote": remote, "work": work,
+                                 "run_cmd": "python -c pass", "land": False})
+        self.assertEqual(host_module.stamp(again._merged_through.get("integration/t")),
+                         host_module.stamp("2026-01-01T00:00:00Z"),
+                         again._merged_through)
+
+
+class Sink:
+    """`pages.page`'s own rule, kept across hooks: one page per key, ever."""
+
+    def __init__(self, path=None):
+        self.path = path
+        self.keys = []
+        if path is not None and os.path.isfile(str(path)):
+            with open(str(path), encoding="utf-8") as handle:
+                self.keys = list(json.load(handle))
+
+    def __call__(self, reason, key):
+        if key in self.keys:
+            return reason
+        self.keys.append(key)
+        if self.path is not None:
+            with open(str(self.path), "w", encoding="utf-8",
+                      newline="\n") as handle:
+                handle.write(json.dumps(self.keys))
+        return reason
+
+
+class Killed(BaseException):
+    """A governor killed between a queued page and the state save."""
+
+
+class MergedSide(gov_kit.GovCase):
+    """MRG-3: the merged side of the **shipped** hosts, read on every tick.
+
+    `list_prs` answers the open side, so the feed the bar used to read can never
+    hold a merge. Every case here drives `Hook.tick` over the platform double
+    behind the real `GitHubHost`/`BitbucketHost`: the walk's order and its bound,
+    the starting point of the first read, what a landed merge costs, and the
+    watermark that only moves after a completed read.
+    """
+
+    def hook(self, host, base, state_root, sink):
+        config = {"bar": {"account": "acct-gov", "bases": [], "refs": [],
+                          "train": {"branch": base, "app": "svc-bvh-gov",
+                                    "remote": "r", "work": "w",
+                                    "run_cmd": "python -c pass",
+                                    "land": False}}}
+        return bar_hook.build(json.loads(json.dumps(config)), host=host,
+                              state_root=str(state_root), conn=self.conn,
+                              page=sink)
+
+    def world(self, dialect):
+        import platform_double
+        state = platform_double.platform()
+        if dialect == "github":
+            base = platform_double.BASE_BRANCH
+            host = host_module.GitHubHost(platform_double.github(state),
+                                          platform_double.REPO,
+                                          principal=platform_double.APP)
+        else:
+            base = "release-1"
+            state.branches[base] = platform_double.BASE_SHA
+            host = host_module.BitbucketHost(platform_double.bitbucket(state),
+                                             platform_double.REPO,
+                                             principal="acc-gov")
+        return state, host, base
+
+    def merge(self, state, base, when, head=None):
+        """One PR merged into `base` at `when`: the state carries its own times."""
+        head = head or "step/%d" % (len(state.prs) + 1,)
+        # a sha of one repeated hex digit: the double resolves a 12-char prefix,
+        # and an all-zero prefix is the platform's own "no commit" sentinel
+        sha = (("%x" % (len(state.prs) + 1)) * 40)[:40]
+        state.commits[sha] = {"tree": "tree-head", "message": "a change",
+                              "parents": [base]}
+        state.branches[head] = sha
+        number = state.add_pr(head, base, "a change outside the train", "")
+        state.merge_now(number, merged_at=when)
+        return number
+
+    def root(self):
+        folder = tempfile.mkdtemp(prefix="wire-d-merged-")
+        self.addCleanup(shutil.rmtree, folder, True)
+        state_root = os.path.join(folder, "state")
+        os.makedirs(state_root)
+        return folder, state_root
+
+    def moment(self, text):
+        return host_module.stamp(text).timestamp()
+
+    def lined(self, out):
+        return [str(one.get("subject"))
+                for one in out.get("merged_outside") or []]
+
+    def one_dialect(self, dialect):
+        state, host, base = self.world(dialect)
+        number = self.merge(state, base, "2026-12-28T00:00:00Z")
+        folder, state_root = self.root()
+        sink = Sink(os.path.join(folder, "pages.json"))
+        hook = self.hook(host, base, state_root, sink)
+        # a PR merged into this base is not on the open side a real host lists
+        self.assertNotIn(number, [one.number for one in host.list_prs(base)])
+        first = hook.tick(now=self.moment("2026-12-27T00:00:00Z"))
+        self.assertEqual(self.lined(first), [str(number)])
+        self.assertEqual(
+            [str(one.get("subject"))
+             for one in (first["train"] or {}).get("outside_train") or ()],
+            [str(number)], "the train's own answer carries it too")
+        self.assertEqual(len(sink.keys), 1, sink.keys)
+        self.assertTrue(sink.keys[0].startswith("outside_train:"), sink.keys)
+        # the watermark is a fact of the state file: a second tick reads from it
+        again = self.hook(host, base, state_root, sink)
+        second = again.tick(now=self.moment("2026-12-27T01:00:00Z"))
+        self.assertEqual(self.lined(second), [str(number)],
+                         "the row is read again from the inclusive bound")
+        self.assertEqual(len(sink.keys), 1, "and it is never a second page")
+
+    def test_github(self):
+        self.one_dialect("github")
+
+    def test_bitbucket(self):
+        self.one_dialect("bitbucket")
+
+    def test_the_first_read_pages_nothing_older_than_its_start(self):
+        """Point 2: the first read is a starting point, not the history."""
+        state, host, base = self.world("github")
+        old = self.merge(state, base, "2026-12-01T00:00:00Z")
+        folder, state_root = self.root()
+        sink = Sink(os.path.join(folder, "pages.json"))
+        hook = self.hook(host, base, state_root, sink)
+        # the governor's own clock is past the merge: it is history, not news
+        first = hook.tick(now=self.moment("2026-12-27T00:00:00Z"))
+        self.assertEqual(self.lined(first), [], first.get("merged_outside"))
+        self.assertEqual(sink.keys, [])
+        self.assertEqual(
+            hook._merged_from.get(base),
+            host_module.iso_at(self.moment("2026-12-27T00:00:00Z")),
+            "the starting point is this read's own instant")
+        # a merge after the starting point is news, and only that one is
+        later = self.merge(state, base, "2026-12-29T00:00:00Z")
+        second = hook.tick(now=self.moment("2026-12-30T00:00:00Z"))
+        self.assertEqual(self.lined(second), [str(later)])
+        self.assertNotIn(str(old), self.lined(second))
+
+    def test_an_old_merge_with_a_fresh_comment_does_not_end_the_walk(self):
+        """Point 1: the walk ends on `updated`, a skip on the merge time."""
+        state, host, base = self.world("github")
+        old = self.merge(state, base, "2026-12-01T00:00:00Z")
+        new = self.merge(state, base, "2026-12-20T00:00:00Z")
+        # a comment on the oldest one puts it on top of the updated order
+        state.touch(old, "2026-12-30T00:00:00Z")
+        folder, state_root = self.root()
+        sink = Sink(os.path.join(folder, "pages.json"))
+        hook = self.hook(host, base, state_root, sink)
+        hook._merged_from[base] = host_module.iso_at("2026-12-10T00:00:00Z")
+        out = hook.tick(now=self.moment("2026-12-31T00:00:00Z"))
+        self.assertEqual(self.lined(out), [str(new)],
+                         "the newer merge behind the fresh comment is missed")
+
+    def test_a_closed_pr_without_a_merge_costs_no_read(self):
+        state, host, base = self.world("github")
+        self.merge(state, base, "2026-12-28T00:00:00Z")
+        closed = "step/closed"
+        state.branches[closed] = state.branches[base]
+        number = state.add_pr(closed, base, "never landed", "")
+        state.prs[number] = dict(state.prs[number], state="closed")
+        folder, state_root = self.root()
+        sink = Sink(os.path.join(folder, "pages.json"))
+        hook = self.hook(host, base, state_root, sink)
+        hook.tick(now=self.moment("2026-12-27T00:00:00Z"))
+        reads = [url for method, url in state.calls
+                 if method == "GET"
+                 and url.rstrip("/").endswith("/pulls/%d" % number)]
+        self.assertEqual(reads, [], "a closed row cost a pr_state read")
+
+    def report(self, state_root, folder, batches, name="train-report"):
+        """The train's own record: a marker with exit 0 and a report with `batches`."""
+        path = os.path.join(folder, "%s-%d.json" % (name, len(os.listdir(folder))))
+        Path(path).write_text(json.dumps(
+            {"state": "done", "batches": batches, "landed": []}),
+            encoding="utf-8")
+        Path(state_root, "train-run.json").write_text(json.dumps(
+            {"pid": 0, "created_at": None, "started_at": 0, "timeout_s": 0,
+             "exit_code": 0, "report": path, "stderr": ""}), encoding="utf-8")
+
+    def land(self, state_root, numbers, folder):
+        self.report(state_root, folder,
+                    [{"state": "landed", "merges": [{"number": number}
+                                                    for number in numbers]}])
+
+    def test_a_batch_that_landed_nothing_does_not_claim_its_candidates(self):
+        """`merges: []` is the record's own answer: its candidates are not it."""
+        state, host, base = self.world("github")
+        number = self.merge(state, base, "2026-12-28T00:00:00Z")
+        folder, state_root = self.root()
+        sink = Sink(os.path.join(folder, "pages.json"))
+        hook = self.hook(host, base, state_root, sink)
+        hook._merged_from[base] = host_module.iso_at("2026-12-01T00:00:00Z")
+        self.report(state_root, folder,
+                    [{"state": "landed", "merges": [], "landed_numbers": [],
+                      "prs": [{"number": number}]}])
+        out = hook.tick(now=self.moment("2026-12-27T00:00:00Z"))
+        self.assertEqual(hook._landed, set(),
+                         "the batch's candidates were read as landed")
+        self.assertEqual(self.lined(out), [str(number)])
+
+    def test_a_landed_merge_is_never_paged_outside_across_batches_and_restarts(self):
+        """Point 3: the comparison is with everything the train ever landed."""
+        state, host, base = self.world("github")
+        five = self.merge(state, base, "2026-12-02T00:00:00Z")
+        folder, state_root = self.root()
+        sink = Sink(os.path.join(folder, "pages.json"))
+        hook = self.hook(host, base, state_root, sink)
+        hook._merged_from[base] = host_module.iso_at("2026-12-01T00:00:00Z")
+        self.land(state_root, [five], folder)
+        out = hook.tick(now=self.moment("2026-12-03T00:00:00Z"))
+        self.assertEqual(self.lined(out), [])
+        # a second batch in another process: the state file carries the first
+        other = self.hook(host, base, state_root, sink)
+        six = self.merge(state, base, "2026-12-04T00:00:00Z")
+        self.land(state_root, [six], folder)
+        out = other.tick(now=self.moment("2026-12-05T00:00:00Z"))
+        self.assertEqual(self.lined(out), [], "a landed merge read as outside")
+        # a merge by hand, between the batches, is the one page
+        seven = self.merge(state, base, "2026-12-04T12:00:00Z")
+        out = other.tick(now=self.moment("2026-12-06T00:00:00Z"))
+        self.assertEqual(self.lined(out), [str(seven)])
+        third = self.hook(host, base, state_root, sink)
+        out = third.tick(now=self.moment("2026-12-07T00:00:00Z"))
+        self.assertEqual(self.lined(out), [str(seven)],
+                         "one page, after a restart")
+        self.assertEqual(len(sink.keys), 1, sink.keys)
+
+    def test_a_kill_between_the_page_and_the_save_loses_nothing(self):
+        """Point 5: the watermark moves after the pages, and the key is stable."""
+        state, host, base = self.world("github")
+        number = self.merge(state, base, "2026-12-28T00:00:00Z")
+        folder, state_root = self.root()
+        sink = Sink(os.path.join(folder, "pages.json"))
+
+        def killed(reason, key):
+            sink(reason, key)
+            raise Killed()
+
+        hook = self.hook(host, base, state_root, sink)
+        hook.page = killed
+        with self.assertRaises(Killed):
+            hook.tick(now=self.moment("2026-12-27T00:00:00Z"))
+        state_file = Path(state_root, "bar-drift.json")
+        saved = (json.loads(state_file.read_text(encoding="utf-8"))["bar"]
+                 if state_file.exists() else {})
+        self.assertEqual(saved.get("merged_through", {}), {},
+                         "the watermark moved before the state was saved")
+        again = self.hook(host, base, state_root, sink)
+        out = again.tick(now=self.moment("2026-12-27T01:00:00Z"))
+        self.assertEqual(self.lined(out), [str(number)], "the merge was lost")
+        self.assertEqual(len(sink.keys), 1, sink.keys)
+
+    def test_a_microsecond_stamp_from_another_offset_is_a_later_time(self):
+        """Point 5: two words for two instants compare as times, not as text."""
+        state, host, base = self.world("bitbucket")
+        plain = self.merge(state, base, "2026-12-27T23:00:00Z")
+        later = self.merge(state, base, "2026-12-28T00:00:00.500000+00:00")
+        folder, state_root = self.root()
+        sink = Sink(os.path.join(folder, "pages.json"))
+        hook = self.hook(host, base, state_root, sink)
+        hook._merged_from[base] = host_module.iso_at("2026-12-01T00:00:00Z")
+        # the fact as GitHub states it, against a row as Bitbucket states it:
+        # as text, `...T00:00:00.500000+00:00` sorts BEFORE `...T00:00:00Z`
+        hook._merged_through[base] = "2026-12-28T00:00:00Z"
+        out = hook.tick(now=self.moment("2026-12-29T00:00:00Z"))
+        self.assertEqual(self.lined(out), [str(later)],
+                         "a half-second later merge read as older than the bound")
+        self.assertNotIn(str(plain), self.lined(out))
 
 
 class LandThroughTheTick(TrainTick):
