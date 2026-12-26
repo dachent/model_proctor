@@ -4,7 +4,8 @@
 where the inputs come from, and it is the only place they are assembled, so the
 suite and the CLI drive the same function the governor drives:
 
-  * **the diff** from the host (`changed_paths`);
+  * **the diff** from the host (`changed_paths`), and the one path in it a required
+  job runs or reads (`pipeline_edit`, MRG-1) — read from the base's own files;
   * **the tested tree** from the train's batch record or the sprint A/B record;
   * **the receipts** from the receipt store;
   * **the rulings** from the grant register (`decisions.in_scope` matches them);

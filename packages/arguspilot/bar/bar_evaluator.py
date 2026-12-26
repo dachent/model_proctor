@@ -9,7 +9,9 @@ Every check runs, every failure is its own reason, and an input the bar did not
 get is a refusal rather than a pass. `Verdict.necessity` says whether the
 governor's verdict is required by the rule as the repo states it; `met_without`
 is the CFG-2 outcome (the rule can be met by an account the agent profile can
-use), `owner_override` is the plan's 'override by <account>, actor unknown'.
+use), `owner_override` is the plan's 'override by <account>, actor unknown', and
+`Verdict.override` names those accounts — the record names the account, never
+who used it.
 """
 import os
 import re

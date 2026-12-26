@@ -12,11 +12,14 @@ reader itself, out of stores that exist:
   * **the diff and the head's texts** from the host.
 
 A config cannot carry a Python callable — it is JSON — so nothing here is taken
-from it but names, refs and the account. Each tick the hook does the drift read
-(pages through `gov/pages`, once per condition), one decide per open PR, the
-approval through the governor's `RemoteWriter` and gate, and the revoke of every
-approval of ours whose decision now refuses — on another head or on this one. A
-revoke that did not answer is kept and retried until the host shows it gone.
+from it but names, refs, the account and the registered sprint branch. Each tick
+the hook does the drift read (pages through `gov/pages`, once per condition), one
+decide per open PR — for a PR into `main`, the sprint's admission through
+`bar/admission.check` and the A/B verdict the store states — the approval through
+the governor's `RemoteWriter` and gate, the revocation of every approval of ours
+whose decision now refuses (on another head or on this one), and the page for a
+PR merged at a head this hook never evaluated. A revoke that did not answer is
+kept and retried until the host shows it gone.
 """
 import json
 import os
