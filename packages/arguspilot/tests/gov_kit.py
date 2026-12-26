@@ -57,7 +57,7 @@ PROJECT = {
     "schema": "bvh.project-config/v1",
     "project_id": "proj-kit",
     "tracker": {"kind": "fixture", "url": "https://tracker.invalid",
-                "project": "DEMO",
+                "project": "PROJ",
                 "statuses": {"workable": ["In Progress", "CODING"],
                              "done": ["DONE"], "held": ["BLOCKED"]}},
     "code": {"host": "fixture-host", "repo": "org/name"},
@@ -174,8 +174,19 @@ class Roots:
                 "targets": [dict(one) for one in targets], "cap": dict(CAP),
                 "roster": ["fake/one", "fake/two"],
                 "project": self.project_for(targets)}
+        # the kit's project is the one accepted: the hash the read computes is
+        # of this document's canonical text (the governor reads it through
+        # `adapters.read_project`, which refuses one nobody accepted)
+        import hashlib
+        body["project_sha256"] = hashlib.sha256(
+            json.dumps(body["project"], sort_keys=True).encode("utf-8")
+        ).hexdigest()
         body.update({key: value for key, value in over.items()
                      if key != "targets"})
+        if "project" in over:
+            body["project_sha256"] = hashlib.sha256(
+                json.dumps(over["project"], sort_keys=True).encode("utf-8")
+            ).hexdigest()
         return body
 
     @staticmethod

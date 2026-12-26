@@ -335,10 +335,7 @@ def ask_after_close(governor, sid, at=None):
         # facts are the machine's and an unmet condition sends nothing
         try:
             land = wiring.closure_complete(governor, target.tracker_ticket,
-                                           pr={"repo": target.repo,
-                                               "number": _pr_number(governor,
-                                                                    branch),
-                                               "merged": False}, at=at)
+                                           at=at)
         except Exception as exc:               # noqa: BLE001 - typed or unmet
             code = getattr(exc, "code", None) or ifc.POLICY_REFUSED
             return {"state": "refused", "code": code,
@@ -364,21 +361,6 @@ def ask_after_close(governor, sid, at=None):
                                           "the ask was recorded")
             except ifc.InterfaceRefused:
                 pass
-
-
-def _pr_number(governor, branch):
-    """The open pull request this branch has, or None (the landing is a merge)."""
-    try:
-        rows = governor.code_host.list_prs(governor.targets[0].get("base_ref")
-                                           if isinstance(governor.targets[0], dict)
-                                           else "") if governor.targets else []
-    except Exception:                          # noqa: BLE001 - no reading, no fact
-        return None
-    for one in rows or ():
-        head = getattr(one, "head_ref", None)
-        if head == branch:
-            return getattr(one, "number", None)
-    return None
 
 
 def _processes():

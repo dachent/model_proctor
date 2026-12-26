@@ -265,6 +265,9 @@ class StrictCodeHost:
                                        f"{view.head_sha}")
         merged = self._new_commit((view.base_sha, view.head_sha))
         self.refs[view.base_ref] = merged
+        import dataclasses
+        self.prs[number] = dataclasses.replace(view, state="merged",
+                                               merge_sha=merged)
         self.keys[intent_key] = ifc.Found(intent_key, str(number), "merge")
         return merged
 

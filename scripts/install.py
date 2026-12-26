@@ -307,6 +307,26 @@ def main(argv=()):
         "--runtime", type=Path, default=None,
         help="with --governor-release: the interpreter to copy into the release "
              "(default: the running one)")
+    parser.add_argument(
+        "--project", type=Path, default=None,
+        help="with --governor-release: the project's own config (CFG-1); its "
+             "bytes' hash is recorded with it")
+    parser.add_argument(
+        "--credentials", type=Path, default=None,
+        help="with --governor-release: the machine-local mapping (a JSON file "
+             "naming the profile and the argv that prints each credential)")
+    parser.add_argument(
+        "--transports", type=Path, default=None,
+        help="with --governor-release: a JSON file naming this machine's "
+             "transports (module:attr)")
+    parser.add_argument(
+        "--settings", type=Path, default=None,
+        help="with --governor-release: a JSON file of the governor settings an "
+             "owner sets (targets, page_ticket, roster, cap, ...)")
+    parser.add_argument(
+        "--no-first-tick", action="store_true",
+        help="with --governor-release: build and authorize the release, do not "
+             "run its first tick (a fixture's path; the shipped path runs it)")
     args = parser.parse_args(list(argv))
     if args.governor_release:
         if args.gov_root is None:
@@ -320,6 +340,16 @@ def main(argv=()):
             forwarded += ["--principal", args.principal]
         if args.runtime is not None:
             forwarded += ["--runtime", str(args.runtime)]
+        if args.project is not None:
+            forwarded += ["--project", str(args.project)]
+        if args.credentials is not None:
+            forwarded += ["--credentials", str(args.credentials)]
+        if args.transports is not None:
+            forwarded += ["--transports", str(args.transports)]
+        if args.settings is not None:
+            forwarded += ["--settings", str(args.settings)]
+        if args.no_first_tick:
+            forwarded += ["--no-first-tick"]
         return governor.main(forwarded)
     tool_dir = args.tool_dir or TOOL_DIR
     skills_dir = args.skills_dir or Path(_paths().get("skills"))

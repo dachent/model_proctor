@@ -141,10 +141,18 @@ class World:
         self.adapter = adapter
         family = adapters.Adapters("fake", self.tracker, self.code_host,
                                    adapter)
-        self.governor = tick.Governor(
-            self.roots.config(roster=["fake/one", "fake/two"],
-                              lock=str(self.lock_file)),
-            adapters=family)
+        body = self.roots.config(roster=["fake/one", "fake/two"],
+                                 lock=str(self.lock_file))
+        # the fixture states its platform's settings truthfully: the project's
+        # own words, all present (the kit's one place for it)
+        gov_kit.GovCase._settings_present(self.tracker, body.get("project"),
+                                          self.code_host)
+        self.governor = tick.Governor(body, adapters=family)
+        # the plan gate: the kit's owner plan for every target's ticket
+        class _Kit(object):
+            conn = self.conn
+
+        gov_kit.GovCase.seed_plans(_Kit(), self.governor, body)
         self._install_seats(self.governor)
         return self.governor
 
