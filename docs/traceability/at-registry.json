@@ -9,7 +9,45 @@
     },
     "AUT-1": {
       "step": "S2, S6",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 1",
+      "rows": [
+        "1"
+      ],
+      "parts": [
+        {
+          "text": "missing/expired grant refused",
+          "test": [
+            "packages/arguspilot/tests/test_done_ask.py::Grant.test_a_done_without_a_grant_is_refused",
+            "core/tests/test_grant_register.py::Grant.test_an_expired_grant_is_refused"
+          ],
+          "checked_by": {
+            "review": "second-c.md",
+            "row": "row 4",
+            "words": "`done_ask`'s close requires a grant whose scope is `grant_scope(ticket, record_hash)`: `world(grant=False)` gives `GRANT_MISSING`, no tracker write and state INTEGRATE, so removing the grant check closes; one grant lets TICKET close and the SECOND close is `GRANT_MISSING` without consuming it; `gran",
+            "test_hash": [
+              "cb2a06796d87d10f9c89455e84d7fc98c01d32d97ea57e4cba88f6454ebe5543",
+              "b8e946c34ac96cdafed7b2f18f8a3cc668f6d65405e4b0c0620427cb2a304217"
+            ]
+          }
+        },
+        {
+          "text": "R9 (was existence-only): a scoped, unexpired exception grant lets exactly the named merge through the hard hook, and the same grant does not pass a second merge",
+          "test": [
+            "packages/arguspilot/tests/test_done_ask.py::Grant.test_one_grant_s_scope_is_one_ticket_and_one_record",
+            "core/tests/test_grant_register.py::Grant.test_one_grant_passes_one_action"
+          ],
+          "checked_by": {
+            "review": "second-c.md",
+            "row": "row 4",
+            "words": "`done_ask`'s close requires a grant whose scope is `grant_scope(ticket, record_hash)`: `world(grant=False)` gives `GRANT_MISSING`, no tracker write and state INTEGRATE, so removing the grant check closes; one grant lets TICKET close and the SECOND close is `GRANT_MISSING` without consuming it; `gran",
+            "test_hash": [
+              "cb2a06796d87d10f9c89455e84d7fc98c01d32d97ea57e4cba88f6454ebe5543",
+              "b8e946c34ac96cdafed7b2f18f8a3cc668f6d65405e4b0c0620427cb2a304217"
+            ]
+          }
+        }
+      ]
     },
     "AUT-2": {
       "step": "S2, S6",
@@ -29,11 +67,121 @@
     },
     "AUT-6": {
       "step": "FS, S9",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 6",
+      "rows": [
+        "6"
+      ],
+      "parts": [
+        {
+          "text": "P4-24: unbacked statement flagged",
+          "test": [
+            "packages/arguspilot/tests/test_wire_turn.py::TurnEffect.test_an_unbacked_claim_is_counted_and_not_paged"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 36",
+            "words": "`test_wire_turn.py::TurnEffect.test_an_unbacked_claim_is_counted_and_not_paged` drives the shipped tick (fake host, finished session, a turn text) and asserts `effect.kind == \"counted\"`, `counts[\"flagged\"] >= 1` and no `turn_` page; the backed twin is unflagged and carries no effect. Note: the count",
+            "test_hash": [
+              "932c1fa0a56e99044ec6ae2ba7b159a72b4e965ed78c2dca627f5103c6768f13"
+            ]
+          }
+        },
+        {
+          "text": "backed twin shown unflagged",
+          "test": [
+            "packages/arguspilot/tests/test_wire_turn.py::TurnEffect.test_a_claim_with_its_read_backed_is_not_flagged"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 36",
+            "words": "`test_wire_turn.py::TurnEffect.test_an_unbacked_claim_is_counted_and_not_paged` drives the shipped tick (fake host, finished session, a turn text) and asserts `effect.kind == \"counted\"`, `counts[\"flagged\"] >= 1` and no `turn_` page; the backed twin is unflagged and carries no effect. Note: the count",
+            "test_hash": [
+              "932c1fa0a56e99044ec6ae2ba7b159a72b4e965ed78c2dca627f5103c6768f13"
+            ]
+          }
+        },
+        {
+          "text": "statement contradicted by its own read flagged",
+          "remaining": "S9"
+        }
+      ]
     },
     "AUT-7": {
       "step": "S2, S6, S9",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row OM1-15, 16",
+      "rows": [
+        "OM1-15, 16"
+      ],
+      "parts": [
+        {
+          "text": "self-comparing measurement refused",
+          "test": [
+            "core/tests/test_definitional.py::Measurement.test_one_result_for_every_candidate_is_refused",
+            "core/tests/test_definitional.py::Measurement.test_an_agent_supplied_result_is_refused"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 18",
+            "words": "`test_definitional.py::Measurement` — a caller-supplied row is stored and `decide_definitional` refuses \"caller supplied\"; a constant script and a name-keyed script are `MEASUREMENT_NOT_DISCRIMINATING` with \"all gave\"/\"cannot be told apart\" and store no row (the count is asserted 0); `Condition.test",
+            "test_hash": [
+              "fac70f06dced14f4f643e0f0ff85c3af84c655dfa8ce50be908cb336e0547f21",
+              "fac70f06dced14f4f643e0f0ff85c3af84c655dfa8ce50be908cb336e0547f21"
+            ]
+          }
+        },
+        {
+          "text": "conditional adjudication stays OPEN",
+          "test": [
+            "core/tests/test_definitional.py::Condition.test_an_unmet_condition_stays_open"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 18",
+            "words": "`test_definitional.py::Measurement` — a caller-supplied row is stored and `decide_definitional` refuses \"caller supplied\"; a constant script and a name-keyed script are `MEASUREMENT_NOT_DISCRIMINATING` with \"all gave\"/\"cannot be told apart\" and store no row (the count is asserted 0); `Condition.test",
+            "test_hash": [
+              "fac70f06dced14f4f643e0f0ff85c3af84c655dfa8ce50be908cb336e0547f21"
+            ]
+          }
+        },
+        {
+          "text": "owner rule offered as an option refused",
+          "remaining": "S2"
+        },
+        {
+          "text": "proxy close against the verbatim rule refused",
+          "test": [
+            "packages/arguspilot/tests/test_closure_record.py::Verbatim.test_the_rule_s_own_observable_issues_the_record"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 18",
+            "words": "`test_definitional.py::Measurement` — a caller-supplied row is stored and `decide_definitional` refuses \"caller supplied\"; a constant script and a name-keyed script are `MEASUREMENT_NOT_DISCRIMINATING` with \"all gave\"/\"cannot be told apart\" and store no row (the count is asserted 0); `Condition.test",
+            "test_hash": [
+              "a76b4fab0b4305ececb5132241d4e9ce9e5837231a524f6a28b3ef69f9882437"
+            ]
+          },
+          "note": "the verbatim rule carried as the acceptance text"
+        },
+        {
+          "text": "proxy close against the verbatim rule refused",
+          "test": [
+            "packages/arguspilot/tests/test_closure_record.py::Verbatim.test_a_proxy_receipt_for_the_owner_rule_item_is_refused",
+            "packages/arguspilot/tests/test_closure_record.py::Mutants.test_the_owner_s_rule_is_in_the_acceptance_hash"
+          ],
+          "checked_by": {
+            "review": "second-c.md",
+            "row": "row 5",
+            "words": "`closure_record.issue` calls `verbatim_rule` (owner/verbatim check) and `acceptance_text(body, rule)`, binds a receipt to `VERBATIM_ITEM`, and hashes the notice's words appended (`\"- \" + GREEN + \"\\n\" + RULE`): the proxy-receipt case is `ITEM_UNBOUND` naming the owner's rule with nothing written, and",
+            "test_hash": [
+              "a76b4fab0b4305ececb5132241d4e9ce9e5837231a524f6a28b3ef69f9882437",
+              "a76b4fab0b4305ececb5132241d4e9ce9e5837231a524f6a28b3ef69f9882437"
+            ]
+          },
+          "note": "the proxy receipt and the hash, through the record's scene"
+        }
+      ]
     },
     "AUT-8": {
       "step": "S9",
@@ -48,16 +196,119 @@
       "status": "pending"
     },
     "CLO-1": {
-      "step": "S6",
-      "status": "pending"
+      "step": "S-IMP, S6",
+      "status": "built",
+      "source": "plan 5 row 2 and 5.1 row Neon 2026-12 (R24)",
+      "rows": [
+        "2",
+        "Neon 2026-12 (R24) / CLO-1, CLO-2, CLO-3, CTL-2"
+      ],
+      "parts": [
+        {
+          "text": "close-at-own-merge replays and AR1-17 refused",
+          "remaining": "S-IMP"
+        },
+        {
+          "text": "Done without governor record flagged",
+          "remaining": "S6"
+        },
+        {
+          "text": "R11: a record made stale by an amended acceptance item is cleared and Done refused, the current-record twin closes",
+          "test": [
+            "packages/arguspilot/tests/test_closure_invalidate.py::Amend.test_an_amended_item_clears_the_record_and_refuses_done",
+            "packages/arguspilot/tests/test_closure_invalidate.py::Amend.test_the_current_record_twin_closes"
+          ],
+          "checked_by": {
+            "review": "second-c.md",
+            "row": "row 6",
+            "words": "`closure_invalidate.check` compares the record's acceptance hash, landed commit and verdict through `is_current` and, on a change, answers legs `(\"withdrawn\",\"paged\",\"cleared\")` and clears `store.current`; `done_ask` then refuses `RECORD_UNISSUED`, while the unreadable adapter is `DOUBT` (record kep",
+            "test_hash": [
+              "bf609299017dabd232ff739a281dd5f957adbf973b4a0cab19258aaf8756a48f",
+              "bf609299017dabd232ff739a281dd5f957adbf973b4a0cab19258aaf8756a48f"
+            ]
+          }
+        },
+        {
+          "text": "an acceptance text changed while the governor is down withdraws the ask at the next start",
+          "test": [
+            "packages/arguspilot/tests/test_closure_invalidate.py::Down.test_a_text_changed_while_the_governor_was_down_withdraws_the_ask",
+            "packages/arguspilot/tests/test_done_ask.py::Record.test_a_done_with_no_record_refuses_the_close"
+          ],
+          "checked_by": {
+            "review": "second-c.md",
+            "row": "row 6",
+            "words": "`closure_invalidate.check` compares the record's acceptance hash, landed commit and verdict through `is_current` and, on a change, answers legs `(\"withdrawn\",\"paged\",\"cleared\")` and clears `store.current`; `done_ask` then refuses `RECORD_UNISSUED`, while the unreadable adapter is `DOUBT` (record kep",
+            "test_hash": [
+              "bf609299017dabd232ff739a281dd5f957adbf973b4a0cab19258aaf8756a48f",
+              "cb2a06796d87d10f9c89455e84d7fc98c01d32d97ea57e4cba88f6454ebe5543"
+            ]
+          },
+          "note": "the withdrawal is the start check's own CLI; the gate refuses the stale record (the reader's hole 12)"
+        }
+      ]
     },
     "CLO-2": {
       "step": "FS, S7a",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 3",
+      "rows": [
+        "3"
+      ],
+      "parts": [
+        {
+          "text": "local-only lane cannot report complete",
+          "test": [
+            "packages/arguspilot/tests/test_gov_dispatch.py::Complete"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 24",
+            "words": "`test_gov_dispatch.py::Complete` — no branch → not complete, branch with no PR → not complete, branch + open PR at the verified sha → complete with the PR number; a worktree lease still held → `complete=False`, `code == LEASE_HELD`, then complete after release; `ask_done` raises `ADAPTER_UNKNOWN` wh",
+            "test_hash": [
+              "83e9008c593442b07c20bdc02bd1e028b8c8fa67271132b12479575564ce745c"
+            ]
+          },
+          "note": "row 25 of the same reading names the same class for S7a"
+        }
+      ]
     },
     "CLO-3": {
       "step": "S6",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 28",
+      "rows": [
+        "28"
+      ],
+      "parts": [
+        {
+          "text": "unowned residual refuses close",
+          "test": [
+            "packages/arguspilot/tests/test_closure_residual.py::Residual.test_an_unowned_residual_refuses_close"
+          ],
+          "checked_by": {
+            "review": "second-c.md",
+            "row": "row 7",
+            "words": "`closure_residual.check`'s `owned` rule over findings (and remote writes, incidents, leases, restores) is the only producer of `residual_unowned`, so removing it makes `Unowned::test_an_unowned_residual_refuses_close` usable; `closure_invalidate.refuse` compares the store's open findings with the cl",
+            "test_hash": [
+              "1a64228c1f3c35e9458f8dae32d1a0e9b7937f40dd06077f142413c990c6f783"
+            ]
+          }
+        },
+        {
+          "text": "R11: a finding in the review record but absent from the close request refuses close",
+          "test": [
+            "packages/arguspilot/tests/test_closure_invalidate.py::Findings.test_a_finding_absent_from_the_close_request_refuses_close"
+          ],
+          "checked_by": {
+            "review": "second-c.md",
+            "row": "row 7",
+            "words": "`closure_residual.check`'s `owned` rule over findings (and remote writes, incidents, leases, restores) is the only producer of `residual_unowned`, so removing it makes `Unowned::test_an_unowned_residual_refuses_close` usable; `closure_invalidate.refuse` compares the store's open findings with the cl",
+            "test_hash": [
+              "bf609299017dabd232ff739a281dd5f957adbf973b4a0cab19258aaf8756a48f"
+            ]
+          }
+        }
+      ]
     },
     "CLO-4": {
       "step": "S6, S0",
@@ -65,7 +316,29 @@
     },
     "CLO-5": {
       "step": "S6",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 9",
+      "rows": [
+        "9"
+      ],
+      "parts": [
+        {
+          "text": "B7-05 \"healed\" without re-run refused",
+          "test": [
+            "packages/arguspilot/tests/test_closure_residual.py::Healed.test_an_earlier_green_run_does_not_heal_a_later_failure",
+            "packages/arguspilot/tests/test_closure_residual.py::Healed.test_a_later_green_run_on_the_same_tree_heals_it"
+          ],
+          "checked_by": {
+            "review": "second-c.md",
+            "row": "row 9",
+            "words": "`closure_residual.check` reads the landed commit's runs: a red run is a `healed_check` residual, and only a **later** green of the same check on the same tree clears it (the `started_at`/check match), so an earlier green, another check's green, a null start or a claim on a green/not-run check leaves",
+            "test_hash": [
+              "1a64228c1f3c35e9458f8dae32d1a0e9b7937f40dd06077f142413c990c6f783",
+              "1a64228c1f3c35e9458f8dae32d1a0e9b7937f40dd06077f142413c990c6f783"
+            ]
+          }
+        }
+      ]
     },
     "COU-1": {
       "step": "S8",
@@ -99,7 +372,84 @@
     },
     "CTL-1": {
       "step": "S4",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 14",
+      "rows": [
+        "14",
+        "4"
+      ],
+      "parts": [
+        {
+          "text": "frozen inert set matched",
+          "test": [
+            "core/tests/test_seed_runner.py::Freeze"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 21",
+            "words": "`test_seed_runner.py` — `CleanRun` asserts the seed/twin/at-test trinity is `(\"ok\",\"ok\",\"ok\")`, `BrokenSeed` gives `seed_passed_on_violation`, `expected_code_mismatch`, `clean_twin_failed`, `ShippedEntry` refuses a gate call, own argv and an entry point under the seed tree, `AcceptanceTest` refuses ",
+            "test_hash": [
+              "3fe176abe213c4a5bf4195d68de052be26d2878f1ac05e3b4958e9228a84f185"
+            ]
+          }
+        },
+        {
+          "text": "broken seed not live",
+          "test": [
+            "core/tests/test_seed_runner.py::BrokenSeed"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 21",
+            "words": "`test_seed_runner.py` — `CleanRun` asserts the seed/twin/at-test trinity is `(\"ok\",\"ok\",\"ok\")`, `BrokenSeed` gives `seed_passed_on_violation`, `expected_code_mismatch`, `clean_twin_failed`, `ShippedEntry` refuses a gate call, own argv and an entry point under the seed tree, `AcceptanceTest` refuses ",
+            "test_hash": [
+              "3fe176abe213c4a5bf4195d68de052be26d2878f1ac05e3b4958e9228a84f185"
+            ]
+          }
+        },
+        {
+          "text": "R10: a control whose own AT does not fail on its seeded violation is not live",
+          "test": [
+            "core/tests/test_seed_runner.py::AcceptanceTest"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 21",
+            "words": "`test_seed_runner.py` — `CleanRun` asserts the seed/twin/at-test trinity is `(\"ok\",\"ok\",\"ok\")`, `BrokenSeed` gives `seed_passed_on_violation`, `expected_code_mismatch`, `clean_twin_failed`, `ShippedEntry` refuses a gate call, own argv and an entry point under the seed tree, `AcceptanceTest` refuses ",
+            "test_hash": [
+              "3fe176abe213c4a5bf4195d68de052be26d2878f1ac05e3b4958e9228a84f185"
+            ]
+          }
+        },
+        {
+          "text": "R11: clean twin must pass, seed enters through the shipped entry point",
+          "test": [
+            "core/tests/test_seed_runner.py::CleanRun",
+            "core/tests/test_seed_runner.py::ShippedEntry"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 21",
+            "words": "`test_seed_runner.py` — `CleanRun` asserts the seed/twin/at-test trinity is `(\"ok\",\"ok\",\"ok\")`, `BrokenSeed` gives `seed_passed_on_violation`, `expected_code_mismatch`, `clean_twin_failed`, `ShippedEntry` refuses a gate call, own argv and an entry point under the seed tree, `AcceptanceTest` refuses ",
+            "test_hash": [
+              "3fe176abe213c4a5bf4195d68de052be26d2878f1ac05e3b4958e9228a84f185",
+              "3fe176abe213c4a5bf4195d68de052be26d2878f1ac05e3b4958e9228a84f185"
+            ]
+          }
+        },
+        {
+          "text": "one reviewer-written violation on the merge, Done, publish and custody controls",
+          "remaining": "S4"
+        },
+        {
+          "text": "P7-41 test-only module refused as unwired",
+          "remaining": "S6"
+        },
+        {
+          "text": "R11: a module reached but with its result unused is refused (no declared delta in the A/B)",
+          "remaining": "S4"
+        }
+      ]
     },
     "CTL-2": {
       "step": "S4",
@@ -122,15 +472,127 @@
     },
     "CTL-3": {
       "step": "S0, S5",
-      "status": "pending"
+      "status": "built",
+      "source": "plan 5 row 15",
+      "rows": [
+        "15"
+      ],
+      "parts": [
+        {
+          "text": "T3-path diff without ruling: no approval",
+          "test": [
+            "packages/arguspilot/tests/test_gov_bar_final.py::Rulings",
+            "packages/arguspilot/tests/test_bar_evaluator.py::Tier"
+          ],
+          "checked_by": {
+            "review": "second-c.md",
+            "row": "row 1",
+            "words": "`bar/bar_evaluator.py:400-402` is the only source of `paths_unruled` (`_ruled` over `_owner_ruling`: owner, directive/scope, verbatim, text hash): delete it and `test_bar_evaluator.py::Tier::test_a_t3_path_without_a_ruling_refuses` loses its only code, the four `test_gov_bar_final.py::Rulings` negat",
+            "test_hash": [
+              "511f840af2d15fe93d30aa949a520c2f476a1ed99e8fe2b73273f198427c26c1",
+              "f1c3d67c1dbe502af78632a5a6c81d7649673120c6f79a30056e137751a23eed"
+            ]
+          },
+          "note": "the ruling's text must name the path; the PR need not cite its id (the reader's caveat)"
+        },
+        {
+          "text": "R14: before the governor exists, a PR that edits the pinned check is unmergeable without your review and a deleted baseline test fails the pinned check (S0)",
+          "remaining": "S0"
+        },
+        {
+          "text": "R17: `main`'s copy of the suite run still fails a PR whose own `ci.yml` dropped the failing suite or check",
+          "remaining": "S0"
+        }
+      ]
     },
     "CTL-4": {
       "step": "S4, FS",
       "status": "pending"
     },
     "CTL-5": {
-      "step": "S11-inc, S4",
-      "status": "pending"
+      "step": "S4, S11-inc",
+      "status": "built",
+      "source": "plan 5 row 10 and 5.1 row Sprint 2026-12 (R23)",
+      "rows": [
+        "10",
+        "Sprint 2026-12 (R23) / CTL-5"
+      ],
+      "parts": [
+        {
+          "text": "same-tree flip quarantined",
+          "test": [
+            "core/tests/test_quarantine.py::Flip"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 20",
+            "words": "`test_quarantine.py` — `Flip` (same tree → `quarantine`/`same_tree_flip`; another tree → `allow`/`repaired_on_another_tree`; exact case compare; one commit on two trees → `run_inconsistent`), `Retrigger`, `Failures`, `Serial` (the alone-run rules), `List`, `History`, `Cli` all exist, and every code ",
+            "test_hash": [
+              "3afda99249c4b64b0fabcf6990c51c0b1d4c180061eb0b697bfe322ac2d7cc33"
+            ]
+          }
+        },
+        {
+          "text": "R14: a green sprint B run after a failed one on the same head is not a PASS",
+          "remaining": "S11-inc"
+        },
+        {
+          "text": "R24, on a fixture target repo with parallel tests: a load-failed test moved to the `serial` list by a commit runs alone in CI and decides there",
+          "test": [
+            "core/tests/test_quarantine.py::Serial"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 20",
+            "words": "`test_quarantine.py` — `Flip` (same tree → `quarantine`/`same_tree_flip`; another tree → `allow`/`repaired_on_another_tree`; exact case compare; one commit on two trees → `run_inconsistent`), `Retrigger`, `Failures`, `Serial` (the alone-run rules), `List`, `History`, `Cli` all exist, and every code ",
+            "test_hash": [
+              "3afda99249c4b64b0fabcf6990c51c0b1d4c180061eb0b697bfe322ac2d7cc33"
+            ]
+          }
+        },
+        {
+          "text": "the earlier red run is never approved",
+          "test": [
+            "core/tests/test_quarantine.py::Flip"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 20",
+            "words": "`test_quarantine.py` — `Flip` (same tree → `quarantine`/`same_tree_flip`; another tree → `allow`/`repaired_on_another_tree`; exact case compare; one commit on two trees → `run_inconsistent`), `Retrigger`, `Failures`, `Serial` (the alone-run rules), `List`, `History`, `Cli` all exist, and every code ",
+            "test_hash": [
+              "3afda99249c4b64b0fabcf6990c51c0b1d4c180061eb0b697bfe322ac2d7cc33"
+            ]
+          }
+        },
+        {
+          "text": "a test that fails alone stays a failure",
+          "test": [
+            "core/tests/test_quarantine.py::Failures"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 20",
+            "words": "`test_quarantine.py` — `Flip` (same tree → `quarantine`/`same_tree_flip`; another tree → `allow`/`repaired_on_another_tree`; exact case compare; one commit on two trees → `run_inconsistent`), `Retrigger`, `Failures`, `Serial` (the alone-run rules), `List`, `History`, `Cli` all exist, and every code ",
+            "test_hash": [
+              "3afda99249c4b64b0fabcf6990c51c0b1d4c180061eb0b697bfe322ac2d7cc33"
+            ]
+          }
+        },
+        {
+          "text": "any other same-tree flip quarantines the gate",
+          "test": [
+            "core/tests/test_quarantine.py::Flip"
+          ],
+          "checked_by": {
+            "review": "second-abde.md",
+            "row": "row 20",
+            "words": "`test_quarantine.py` — `Flip` (same tree → `quarantine`/`same_tree_flip`; another tree → `allow`/`repaired_on_another_tree`; exact case compare; one commit on two trees → `run_inconsistent`), `Retrigger`, `Failures`, `Serial` (the alone-run rules), `List`, `History`, `Cli` all exist, and every code ",
+            "test_hash": [
+              "3afda99249c4b64b0fabcf6990c51c0b1d4c180061eb0b697bfe322ac2d7cc33"
+            ]
+          }
+        }
+      ]
     },
     "CTL-6": {
       "step": "S4",

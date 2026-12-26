@@ -7,6 +7,7 @@ One row per judgement of the first readers' NAMED rows: the id, the step, the re
 - step: S0, S5
 - verdict: AGREE
 - words: `bar/bar_evaluator.py:400-402` is the only source of `paths_unruled` (`_ruled` over `_owner_ruling`: owner, directive/scope, verbatim, text hash): delete it and `test_bar_evaluator.py::Tier::test_a_t3_path_without_a_ruling_refuses` loses its only code, the four `test_gov_bar_final.py::Rulings` negatives lose theirs, and the two approvals flip; `test_an_unreadable_register_is_named` rides `bar_hook._rulings_reader`'s problem row. The tests insert the `rulings` rows directly (the columns `record_ruling` writes) and the tick reads them through the shipped `bar_hook`/`FakeHost`. Caveat: the evaluator checks the ruling's **text** names the path, not that the PR cites the ruling id; the S5 done-when's "a T3-path diff without a ruling gets no approval" matches, the plan's "owner ruling id" is satisfied by the row's `id`
+- part: CTL-3#1
 
 ## LED-3 S2, S5
 
@@ -27,24 +28,31 @@ One row per judgement of the first readers' NAMED rows: the id, the step, the re
 - step: S2, S6
 - verdict: AGREE
 - words: `done_ask`'s close requires a grant whose scope is `grant_scope(ticket, record_hash)`: `world(grant=False)` gives `GRANT_MISSING`, no tracker write and state INTEGRATE, so removing the grant check closes; one grant lets TICKET close and the SECOND close is `GRANT_MISSING` without consuming it; `grant_register.require_grant`/`consume_grant` raise `GRANT_EXPIRED` on an expired grant and `GRANT_CONSUMED` on the second consume. The helper records/activates through `register.record_grant`/`activate_grant`, the shipped API
+- part: AUT-1#1
+- part: AUT-1#2
 
 ## AUT-7 S2, S6, S9
 
 - step: S2, S6, S9
 - verdict: AGREE
 - words: `closure_record.issue` calls `verbatim_rule` (owner/verbatim check) and `acceptance_text(body, rule)`, binds a receipt to `VERBATIM_ITEM`, and hashes the notice's words appended (`"- " + GREEN + "\n" + RULE`): the proxy-receipt case is `ITEM_UNBOUND` naming the owner's rule with nothing written, and the hash mutant is the `Mutants` assertion; removing the rule from `acceptance_text`/the item list turns both red. The plan's measurement half is S9, outside this row's S6 claim
+- part: AUT-7#5
 
 ## CLO-1 S6
 
 - step: S6
 - verdict: AGREE
 - words: `closure_invalidate.check` compares the record's acceptance hash, landed commit and verdict through `is_current` and, on a change, answers legs `("withdrawn","paged","cleared")` and clears `store.current`; `done_ask` then refuses `RECORD_UNISSUED`, while the unreadable adapter is `DOUBT` (record kept, no page) and the close raises `ADAPTER_UNKNOWN`; the governor-down case finds the edit from the record's hash. Delete any of the three comparisons or the clear and `Amend`, `Doubt`, `Down` go red. The start check is the module / `closure_invalidate.py --scene` CLI (`Shipped`), not `gov/tick.py` — the row's hole 12 says so, and the gate still refuses the stale record
+- part: CLO-1#3
+- part: CLO-1#4
 
 ## CLO-3 S6
 
 - step: S6
 - verdict: AGREE
 - words: `closure_residual.check`'s `owned` rule over findings (and remote writes, incidents, leases, restores) is the only producer of `residual_unowned`, so removing it makes `Unowned::test_an_unowned_residual_refuses_close` usable; `closure_invalidate.refuse` compares the store's open findings with the close request (`FINDING_MISSING` naming F-1, the twin naming it closes), and the unreadable store is `FINDINGS_UNREADABLE` with counts; deleting that comparison lets the close through and `Findings::test_a_finding_absent_from_the_close_request_refuses_close` is red. The store is the set, not the request, in that test (`open_finding` writes it before the close)
+- part: CLO-3#1
+- part: CLO-3#2
 
 ## CLO-4 S6, S0
 
@@ -57,4 +65,5 @@ One row per judgement of the first readers' NAMED rows: the id, the step, the re
 - step: S6
 - verdict: AGREE
 - words: `closure_residual.check` reads the landed commit's runs: a red run is a `healed_check` residual, and only a **later** green of the same check on the same tree clears it (the `started_at`/check match), so an earlier green, another check's green, a null start or a claim on a green/not-run check leaves the residual with its named detail; removing the later-green comparison or the start/check match turns `Healed::test_a_later_green_run_on_the_same_tree_heals_it` (and the earlier-green/other-check/untimed cases) red. The `read_runs` reader is the boundary the shipped `done_ask.residual_source()` supplies
+- part: CLO-5#1
 

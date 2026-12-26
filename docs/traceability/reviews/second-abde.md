@@ -126,6 +126,9 @@ One row per judgement of the first readers' NAMED rows: the id, the step, the re
 - step: S2
 - verdict: AGREE
 - words: `test_definitional.py::Measurement` — a caller-supplied row is stored and `decide_definitional` refuses "caller supplied"; a constant script and a name-keyed script are `MEASUREMENT_NOT_DISCRIMINATING` with "all gave"/"cannot be told apart" and store no row (the count is asserted 0); `Condition.test_an_unmet_condition_stays_open` refuses `ADJUDICATION_OPEN` until the condition is met; `Verbatim` carries the rule verbatim and refuses an altered `owner_verbatim`
+- part: AUT-7#1
+- part: AUT-7#2
+- part: AUT-7#4
 
 ## LED-4 S2
 
@@ -140,12 +143,21 @@ One row per judgement of the first readers' NAMED rows: the id, the step, the re
 - step: S4
 - verdict: AGREE
 - words: `test_quarantine.py` — `Flip` (same tree → `quarantine`/`same_tree_flip`; another tree → `allow`/`repaired_on_another_tree`; exact case compare; one commit on two trees → `run_inconsistent`), `Retrigger`, `Failures`, `Serial` (the alone-run rules), `List`, `History`, `Cli` all exist, and every code comes from `quarantine.decide`'s branches
+- part: CTL-5#1
+- part: CTL-5#3
+- part: CTL-5#4
+- part: CTL-5#5
+- part: CTL-5#6
 
 ## CTL-1 S4
 
 - step: S4
 - verdict: AGREE
 - words: `test_seed_runner.py` — `CleanRun` asserts the seed/twin/at-test trinity is `("ok","ok","ok")`, `BrokenSeed` gives `seed_passed_on_violation`, `expected_code_mismatch`, `clean_twin_failed`, `ShippedEntry` refuses a gate call, own argv and an entry point under the seed tree, `AcceptanceTest` refuses fail/skip/xfail/zero, `Freeze` compares the inert set with the freeze file; the entry shape is the registry's own, and CI runs the same `seed_runner.run`
+- part: CTL-1#1
+- part: CTL-1#2
+- part: CTL-1#3
+- part: CTL-1#4
 
 ## AB-1 S11-inc
 
@@ -164,6 +176,7 @@ One row per judgement of the first readers' NAMED rows: the id, the step, the re
 - step: FS
 - verdict: AGREE
 - words: `test_gov_dispatch.py::Complete` — no branch → not complete, branch with no PR → not complete, branch + open PR at the verified sha → complete with the PR number; a worktree lease still held → `complete=False`, `code == LEASE_HELD`, then complete after release; `ask_done` raises `ADAPTER_UNKNOWN` while not complete. Every clause is `dispatch.complete_lane`'s own return
+- part: CLO-2#1
 
 ## CLO-2 S7a
 
@@ -238,6 +251,8 @@ One row per judgement of the first readers' NAMED rows: the id, the step, the re
 - step: S9
 - verdict: AGREE
 - words: `test_wire_turn.py::TurnEffect.test_an_unbacked_claim_is_counted_and_not_paged` drives the shipped tick (fake host, finished session, a turn text) and asserts `effect.kind == "counted"`, `counts["flagged"] >= 1` and no `turn_` page; the backed twin is unflagged and carries no effect. Note: the count is asserted `>= 1` on the tick's turn row, not exactly `unbacked:1` on the `turn_check` event row (the report mirrors that row)
+- part: AUT-6#1
+- part: AUT-6#2
 
 ## OPS-1 S9
 
