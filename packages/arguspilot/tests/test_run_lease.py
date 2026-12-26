@@ -33,6 +33,7 @@ import run_lease  # noqa: E402
 CHILD = Path(__file__).resolve().parent / "fixtures" / "run_lease" / "child.py"
 LAUNCH_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "launch"
 LOCK_FILE = REPO_ROOT / "versions.lock.json"
+CLI = PKG / "run_lease.py"
 TEXT = "\n".join(f"step {n}: read the tree and write the report" for n in range(1, 30))
 
 
@@ -1505,6 +1506,135 @@ class Interrupted(unittest.TestCase):
             self.assertTrue(caught.exception.started)
             self.assertEqual(ended, [Child.pid],
                              "the interrupted child was not ended")
+
+
+class EndOverdue(unittest.TestCase):
+    """STO-2: one verb ends an overdue suite/ab/ci lease whose runner is gone.
+
+    The store's own writers decide: every recorded process dead is `reclaim`; a
+    lease with no process row (a kill before the row) is `release_overdue` with
+    the actor and reason; a living owner and a lease before its end are refused
+    by name. No sweep: one id, once.
+    """
+
+    def store(self, tmp, ttl=60, clock=None):
+        import lease_store as leases_module
+        import state_schema as schema
+        path = Path(tmp) / "control.db"
+        schema.open_control(path, create=True).close()
+        return leases_module.LeaseStore(path, clock=clock)
+
+    def dead_process(self):
+        """A child that has ended, so its identity reads dead."""
+        import subprocess
+        child = subprocess.run([sys.executable, "-c", "pass"], timeout=120)
+        return ifc.ProcessIdentity(child.pid if hasattr(child, "pid") else 0,
+                                   None)
+
+    def test_an_overdue_lease_with_no_process_row_is_released_by_name(self):
+        with _temp(prefix="lease-end-") as tmp:
+            store = self.store(tmp, ttl=2)
+            try:
+                lease = store.acquire("suite", str(Path(tmp) / "tree"),
+                                      "lane-a", ttl_seconds=2)
+                # past its end: the clock the store reads moves on
+                import time
+                time.sleep(2.5)
+                answer = run_lease.end_overdue(
+                    store.path, lease.lease_id, reason="its runner was killed",
+                    actor="lead")
+                self.assertEqual(answer["by"], "release_overdue", answer)
+                self.assertEqual(answer["state"], "released", answer)
+                self.assertEqual(answer["release_owner_id"], "lead", answer)
+                self.assertEqual(answer["release_reason"],
+                                 "its runner was killed", answer)
+            finally:
+                store.close()
+
+    def test_a_lease_before_its_end_is_refused(self):
+        with _temp(prefix="lease-early-") as tmp:
+            store = self.store(tmp, ttl=60)
+            try:
+                lease = store.acquire("ab", str(Path(tmp) / "tree"),
+                                      "lane-a", ttl_seconds=60)
+                with self.assertRaises(run_lease.RunRefused) as caught:
+                    run_lease.end_overdue(store.path, lease.lease_id,
+                                          reason="too soon")
+                self.assertEqual(caught.exception.code, "lease_not_expired")
+            finally:
+                store.close()
+
+    def test_a_living_owner_is_refused_by_name(self):
+        with _temp(prefix="lease-live-") as tmp:
+            store = self.store(tmp, ttl=2)
+            try:
+                lease = store.acquire("suite", str(Path(tmp) / "tree"),
+                                      "lane-a", ttl_seconds=2)
+                # the test's own process is the lease's recorded one: alive
+                store.add_process(lease.lease_id, ifc.ProcessIdentity.current(),
+                                  role="run")
+                import time
+                time.sleep(2.5)
+                with self.assertRaises(run_lease.RunRefused) as caught:
+                    run_lease.end_overdue(store.path, lease.lease_id,
+                                          reason="it looks gone")
+                self.assertEqual(caught.exception.code, "lease_child_alive")
+                self.assertEqual([one.lease_id for one in store.held()],
+                                 [lease.lease_id], "a living lease was ended")
+            finally:
+                store.close()
+
+    def test_a_lease_of_another_kind_and_an_unknown_id_are_refused(self):
+        with _temp(prefix="lease-kind-") as tmp:
+            store = self.store(tmp, ttl=2)
+            try:
+                lease = store.acquire("worktree", str(Path(tmp) / "wt"),
+                                      "lane-a", ttl_seconds=2)
+                import time
+                time.sleep(2.5)
+                with self.assertRaises(run_lease.RunRefused) as caught:
+                    run_lease.end_overdue(store.path, lease.lease_id,
+                                          reason="not this verb's")
+                self.assertEqual(caught.exception.code, "request_invalid")
+                with self.assertRaises(run_lease.RunRefused) as caught:
+                    run_lease.end_overdue(store.path, "no-such-lease",
+                                          reason="x")
+                self.assertEqual(caught.exception.code, "lease_not_held")
+            finally:
+                store.close()
+
+    def test_the_status_page_names_the_command_and_the_cli_ends_it(self):
+        with _temp(prefix="lease-page-") as tmp:
+            store = self.store(tmp, ttl=2)
+            try:
+                lease = store.acquire("ci", str(Path(tmp) / "tree"),
+                                      "lane-a", ttl_seconds=2)
+                ends_at = lease.ends_at
+            finally:
+                store.close()
+            # the page's own rule: past the end by its grace
+            import lease_store as leases_module
+            from datetime import datetime, timedelta
+            late = (datetime.strptime(ends_at.rstrip("Z")[:19],
+                                      "%Y-%m-%dT%H:%M:%S")
+                    + timedelta(seconds=leases_module.DEFAULT_GRACE_SECONDS + 5))
+            report = run_lease.status(Path(tmp) / "control.db",
+                                      now=late.strftime("%Y-%m-%dT%H:%M:%SZ"))
+            rows = [one for one in report["overdue"]
+                    if one["lease_id"] == lease.lease_id]
+            self.assertEqual(len(rows), 1, report["overdue"])
+            self.assertIn("end-overdue", rows[0]["end_command"], rows[0])
+            self.assertIn(lease.lease_id, rows[0]["end_command"], rows[0])
+            import time
+            time.sleep(2.5)                    # its end passes for the store too
+            done = subprocess.run(
+                [sys.executable, str(CLI), "end-overdue", "--db",
+                 str(Path(tmp) / "control.db"), "--lease", lease.lease_id,
+                 "--reason", "its runner was killed", "--json"],
+                capture_output=True, text=True, timeout=120)
+            self.assertEqual(done.returncode, run_lease.EXIT_OK,
+                             done.stdout + done.stderr)
+            self.assertEqual(json.loads(done.stdout)["state"], "released")
 
 
 if __name__ == "__main__":

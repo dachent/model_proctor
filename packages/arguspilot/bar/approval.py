@@ -135,8 +135,13 @@ def approve_one(host, read, verdict, *, writer=None, outcome_path=None,
                                              "no read to approve from"),)))
     pr = read.pr
     head = pr.head_sha
-    key = _occasion_key(writer, key_for(pr.number, head),
-                        revoke_key_for(pr.number, head))
+    base = key_for(pr.number, head)
+    try:
+        key = _occasion_key(writer, base, revoke_key_for(pr.number, head))
+    except refusal.BarRefused as exc:
+        return record(outcome_path, Attempt(
+            "refused", base, head,
+            (refusal.make(exc.code, pr.number, exc.detail),), host_says(read)))
     if verdict is None or not getattr(verdict, "approved", False):
         reasons = tuple(getattr(verdict, "reasons", ()) or ()) or (
             refusal.make("approval_refused", "PR %s" % pr.number,
@@ -306,8 +311,14 @@ def _occasion_key(writer, base, opposite):
         confirmed = [one for one in listing("CONFIRMED")
                      if str(getattr(one, "key", "")) == opposite
                      or str(getattr(one, "key", "")).startswith(opposite + ":")]
-    except Exception:                              # noqa: BLE001 - no count, base
-        return base
+    except Exception as exc:                       # noqa: BLE001 - a read, refused
+        # A store that cannot say which act this is refuses the act by name:
+        # guessing the base key would send the act as an earlier one's repeat.
+        raise refusal.BarRefused(
+            "occasion", "intent_unread",
+            "the intent store could not be read (%s: %s)"
+            % (getattr(exc, "code", None) or type(exc).__name__,
+               str(exc)[:200])) from None
     return "%s:%d" % (base, len(confirmed) + 1)
 
 
@@ -321,7 +332,11 @@ def revoke(host, number, head, *, reason, writer=None, settle=None):
     store) the call is the host's own and no row is claimed.
     """
     base = revoke_key_for(number, head)
-    key = _occasion_key(writer, base, key_for(number, head))
+    try:
+        key = _occasion_key(writer, base, key_for(number, head))
+    except refusal.BarRefused as exc:
+        return Attempt("revoke_failed", base, head,
+                       (reason, refusal.make(exc.code, number, exc.detail)))
     if writer is None:
         delivery, why = _revoke(host, number, key)
         if delivery is None:

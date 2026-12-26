@@ -470,5 +470,38 @@ class TwoTurns(unittest.TestCase):
         self.assertNotEqual(one.key, two.key)
 
 
+class Unreadable(unittest.TestCase):
+    """A store that cannot name the act refuses it: nothing is sent, nothing guessed."""
+
+    def broken(self, bed, error=None):
+        def intents(state=None):
+            raise error or ifc.InterfaceRefused(
+                "RemoteWriter", "intents", ifc.LOCK_HELD, "the store is busy")
+        bed.writer.intents = intents
+
+    def test_an_unreadable_intent_store_refuses_the_approval(self):
+        bed = Bed(self)
+        self.broken(bed)
+        one = approval.approve_one(bed.gated, bed.read(), bed.verdict(),
+                                   writer=bed.writer, outcome_path=bed.outcome,
+                                   settle=30)
+        self.assertEqual(one.state, "refused", one.as_dict())
+        self.assertEqual(one.codes, ["intent_unread"], one.as_dict())
+        self.assertEqual(bed.host.writes, [], "an act was sent on a guess")
+
+    def test_an_unreadable_intent_store_refuses_the_withdrawal(self):
+        bed = Bed(self)
+        approve(bed)
+        sent = len(bed.host.writes)
+        self.broken(bed)
+        one = approval.revoke(bed.gated, 1, HEAD,
+                              reason=refusal.make("grant_expired", "1", ""),
+                              writer=bed.writer, settle=30)
+        self.assertEqual(one.state, "revoke_failed", one.as_dict())
+        self.assertIn("intent_unread", one.codes, one.as_dict())
+        self.assertEqual(len(bed.host.writes), sent,
+                         "a withdrawal was sent on a guess")
+
+
 if __name__ == "__main__":
     unittest.main()

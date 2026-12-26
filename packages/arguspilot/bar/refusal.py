@@ -56,6 +56,9 @@ MEANINGS = {
     "rulings_unread": ("read", "the owner's rulings were not read: a T3 path "
                                 "cannot be ruled"),
     "register_unread": ("read", "the ruling register could not be read"),
+    "intent_unread": ("read", "the intent store could not say which act this is "
+                              "(the act's occasion): the act is refused and "
+                              "nothing is sent"),
     "approval_unread": ("read", "the re-read after the write did not answer, or "
                                 "did not show the approval: unknown, tried again "
                                 "on the next tick"),
