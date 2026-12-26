@@ -121,6 +121,10 @@ class Hook:
         self.checkout = checkout
         self._seen = []
         self.pending_revokes = []
+        #: MRG-4: (number, head) -> the grant ids an approval of ours relied on,
+        #: and whether the register has ended them (`{"grants": [...], "ended":
+        #: bool}`). Only a typed grant for merging the ticket is such a grant.
+        self.reliance = {}
         self.evaluated = {}
         self.last = {}
 
@@ -197,7 +201,12 @@ class Hook:
                         "seen": [list(one) for one in
                                  getattr(self, "_seen", []) or []],
                         "evaluated": [[int(number), str(head)] for number, head
-                                      in sorted(self.evaluated.items())]}}
+                                      in sorted(self.evaluated.items())],
+                        "reliance": [[int(number), str(head),
+                                      list(row.get("grants") or ()),
+                                      bool(row.get("ended"))]
+                                     for (number, head), row
+                                     in sorted(self.reliance.items())]}}
         if reader is not None:
             body["drift"] = reader.snapshot()
         else:
@@ -224,6 +233,15 @@ class Hook:
                 except (TypeError, ValueError, IndexError):
                     continue
             self.evaluated = loaded
+            reliance = {}
+            for one in bar.get("reliance") or ():
+                try:
+                    reliance[(int(one[0]), str(one[1]))] = {
+                        "grants": [str(item) for item in (one[2] or ())],
+                        "ended": bool(one[3])}
+                except (TypeError, ValueError, IndexError):
+                    continue
+            self.reliance = reliance
 
     # -- one tick ----------------------------------------------------------
     def tick(self, governor=None, report=None, now=None, webhook=None):
@@ -232,7 +250,7 @@ class Hook:
             now = None
         out = {"refs": list(self.refs), "prs": [], "revokes": [], "drift": None,
                "refused": None, "prs_unread": None, "train": None,
-               "merged": [], "expiry": None}
+               "merged": [], "expiry": None, "reliance_revoked": []}
         try:
             reader = self.reader()
             # MRG-4: the register ends every grant past its expiry, once a tick,
@@ -259,6 +277,10 @@ class Hook:
                 for pr in listed:
                     out["prs"].append(self._one(pr, out))
             opened = set(int(one.get("number", 0)) for one in out["prs"])
+            # MRG-4: an approval of ours whose grant the register just ended is
+            # withdrawn here, after the PR loop, so this tick cannot write the
+            # approval it is about to withdraw
+            out["reliance_revoked"] = self._expired_reliance(out)
             out["merged"] = self._merged(opened)
             train_reasons = ()
             if self.train is not None:
@@ -502,6 +524,58 @@ class Hook:
             authority = ledger_module.Ledger(conn=self.conn)
         return grant_register.AuthorityRegister(authority)
 
+    def _reliance_grants(self, texts):
+        """The live typed grants for this head's ticket, or None (unread).
+
+        MRG-4's rule is about an approval that **relied** on a grant. The
+        register's grants carry their scope, their source and their expiry (the
+        `action_id` a caller hands in is not a column), so the grant an approval
+        of a ticket's PR can rely on is a live grant the owner typed for **that
+        ticket** (`<key>` or `ticket:<key>`); a grant for another scope — a Done
+        grant names the record — is not one. A ticket the head's texts do not
+        name has no grant, and an unreadable register answers None (nothing is
+        claimed about it).
+        """
+        ticket = self._ticket(texts)
+        if ticket is None:
+            return []
+        try:
+            register = self._register()
+            out = []
+            for scope in (ticket, "ticket:" + ticket):
+                for one in register.grants(scope) or ():
+                    if one.grant_id not in out:
+                        out.append(str(one.grant_id))
+            return out
+        except Exception:                          # noqa: BLE001 - unread, not empty
+            return None
+
+    def _expired_reliance(self, out):
+        """MRG-4: revoke the approvals of ours that an ended grant stood under.
+
+        The register ended those grants at the top of this tick; the approval is
+        withdrawn now, after the PR loop, so a tick cannot write the approval it
+        is about to withdraw. The row is kept, marked ended: the next tick does
+        not re-approve that head until a new grant for the merge is live.
+        """
+        ended = set(str(one) for one in
+                    (out.get("expiry") or {}).get("ended") or ())
+        if not ended:
+            return []
+        revoked = []
+        for (number, head), row in sorted(self.reliance.items()):
+            if row.get("ended") or not ended.intersection(row.get("grants") or ()):
+                continue
+            record = {"number": int(number), "code": "grant_expired",
+                      "stale_revoked": [],
+                      "grants": [one for one in row.get("grants") or ()
+                                 if one in ended]}
+            self._revoke(number, "grant_expired", record, head)
+            row["ended"] = True
+            revoked.append(record)
+        out["revokes"].extend(revoked)
+        return revoked
+
     def _ticket(self, texts):
         """The ticket the head's own texts name, from the project's own list.
 
@@ -658,12 +732,32 @@ class Hook:
             entry["scope"] = scope_answer
         elif scope_reason is not None:
             entry["scope"] = scope_reason.as_dict()
+        held = self.reliance.get((number, head)) if head else None
+        if approved and held and held.get("ended"):
+            # MRG-4: this head's approval came under a grant that has ended; the
+            # bar gives no approval for this head until a new grant for the
+            # merge of the ticket is live, so the withdrawal stands
+            live = self._reliance_grants(bar.get("texts"))
+            if not live:
+                codes = list(codes) + ["grant_expired"]
+                approved = False
+                entry["approved"] = False
+                entry["codes"] = list(codes)
+                entry["grant_expired"] = {
+                    "grants": list(held.get("grants") or ()), "live": live}
         if approved:
             attempt = approval.approve_one(
                 self._gated(), read_for, verdict, writer=self.writer,
                 outcome_path=self._outcome_path(), settle=self.settle,
                 account=self.account)
             entry["attempt"] = attempt.as_dict()
+            relied = self._reliance_grants(bar.get("texts"))
+            if relied:
+                self.reliance[(number, head)] = {"grants": list(relied),
+                                                 "ended": False}
+                entry["grants"] = list(relied)
+            elif held and held.get("grants"):
+                entry["grants"] = list(held["grants"])
         if not approved:
             # an approval of ours on a head whose decision now refuses is
             # withdrawn — on another head or on this one

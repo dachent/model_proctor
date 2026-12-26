@@ -1067,6 +1067,18 @@ def _one_target(governor, target, views, active_holds, stamp, models=None,
                 "detail": "the configuration names no project (CFG-1), so the "
                           "checks that gate a start cannot be read; the target "
                           "is refused rather than run unguarded"}
+    # PLN-5: the plan changed after this run started. The run is PAUSED until
+    # the owner accepts the plan the home holds now, so nothing is started and
+    # nothing is woken here -- the pause is a stopped lane, not a ledger row.
+    import plan_pause
+    stopped = plan_pause.paused(governor, target)
+    if stopped is not None:
+        return {"target": target.key, "state": "no_start", "lane": target.lane,
+                "code": "plan_paused", "plan_pause": stopped,
+                "detail": "the plan changed after this run started (%s); the run "
+                          "is PAUSED until the owner accepts the plan the home "
+                          "holds now (PLN-5)" % ", ".join(
+                              stopped.get("reasons") or ("plan_removed",))}
     # W6: the ticket's own state decides before anything else starts
     state, why = reasons.quiet_ticket(governor.tracker, target.tracker_ticket)
     if why is not None:
@@ -2106,7 +2118,16 @@ def settle_asks(governor, at=None):
                             code=answer.get("code"),
                             detail=answer.get("detail"),
                             attempts=int(item.get("attempts") or 0) + 1))
-    return {"made": made, "waiting": waiting}
+    # AUT-5/AUT-7: the step, setting and ruling questions the governor itself
+    # can put to the owner (the Done question above is the close's own)
+    import owner_asks
+    try:
+        others = owner_asks.ask_now(governor, at=at)
+    except Exception as exc:                   # noqa: BLE001 - one named refusal
+        others = {"state": "refused", "asked": [], "refused": [
+            {"code": getattr(exc, "code", None) or type(exc).__name__,
+             "detail": str(exc)[:300]}], "nothing": [], "paged": []}
+    return {"made": made, "waiting": waiting, "owner": others}
 
 
 # -- the record helpers ----------------------------------------------------
@@ -2302,6 +2323,17 @@ def _bind_run(governor, binding, target, plan=None, at=None):
         revision = ledger.current_revision(conn, "run", run_id)
         call(conn, run_id, binding.session_id, branch, revision,
              at=clock.now(at))
+        # PLN-5: a bound run is the run that is coding, so its state is ACTIVE
+        # from here; `plan_watch.watch` pauses exactly an ACTIVE or PAUSED run,
+        # and a run left CREATED is one no plan edit can ever stop
+        step = "active"
+        state = conn.execute("SELECT state FROM runs WHERE id=?",
+                             (run_id,)).fetchone()[0]
+        advance = getattr(ledger, "advance_run", None)
+        if state == "CREATED" and callable(advance):
+            advance(conn, run_id, "ACTIVE",
+                    ledger.current_revision(conn, "run", run_id),
+                    at=clock.now(at), reason="the lane started")
         body["bound"] = True
     except (ifc.InterfaceRefused, TypeError) as exc:
         body["bound"] = False
