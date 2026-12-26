@@ -206,8 +206,14 @@ def _read_record(home):
     return data if isinstance(data, dict) else None
 
 
-def seed_from_shipped_lock(home, role, source=None, lock_path=None):
-    """The shipped lock plus the installed plugin, for the delegate and installer."""
+def seed_from_shipped_lock(home, role, source=None, lock_path=None, environ=None):
+    """The shipped lock plus the installed plugin, for the delegate and installer.
+
+    `environ` is the caller's own: a run resolves the skills root from the
+    environment it was started with, not from whatever the process holds by the
+    time the seed runs. The lock is the one the caller names — the run's own
+    `--lock` is the file that says what a child may run with.
+    """
     path = lock_path or shipped_lock_path()
     if path is None:
         raise PinRefused("lock_missing: no versions.lock.json found")
@@ -219,5 +225,5 @@ def seed_from_shipped_lock(home, role, source=None, lock_path=None):
             "_skill_pins_paths", here / "paths.py")
         paths = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(paths)
-        source = default_source(paths.get("skills"))
+        source = default_source(paths.get("skills", environ))
     return seed(home, role, source, pins)

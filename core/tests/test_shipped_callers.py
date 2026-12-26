@@ -218,9 +218,7 @@ def walk(root, entry_points=None, named=()):
     by_name = {}
     for module, name in modules.items():
         by_name.setdefault(name, []).append(module)
-    roots = [one for one in (entry_points if entry_points is not None
-                             else ENTRY_POINTS) if (root / one).is_file()]
-    roots += [one for one in ci_entry_points(root) if (root / one).is_file()]
+    roots = _roots(root, entry_points)
     queue = list(roots) + [one for one in named if one in modules]
     reached = set()
     while queue:
@@ -240,6 +238,239 @@ def walk(root, entry_points=None, named=()):
             if line in (root / caller).read_text(encoding="utf-8"):
                 reached.add(target)
     return [one for one in sorted(modules) if one not in reached]
+
+
+def _roots(root, entry_points=None):
+    roots = [one for one in (entry_points if entry_points is not None
+                             else ENTRY_POINTS) if (root / one).is_file()]
+    roots += [one for one in ci_entry_points(root) if (root / one).is_file()]
+    return roots
+
+
+# -- CTL-1[6]: a call whose value is thrown away is not a use ----------------
+#
+# The walker above counts a *call*. A module can be called and still change
+# nothing: a caller that ignores the return value uses the module for its side
+# effect only, and a check whose answer is a return value does nothing at all
+# there. R11 refuses such a module unless the registry declares the delta it
+# makes (the A/B case that would change if it ran), or names why no delta
+# applies. What is decidably a use, and what is not:
+#
+#   * a call whose value is consumed (assigned, returned, compared, passed) is
+#     a use;
+#   * a call standing alone as a statement drops the value — a use only when the
+#     module's signal is an exception, which a `try` around it states;
+#   * `import m`, `m.f()`, `from m import f`, `f()` count only while no
+#     enclosing scope rebinds `m`/`f` (a local `ledger = Ledger()` is not the
+#     module `ledger`); a rebinding makes the site undecided, never a call;
+#   * an import inside a function is not resolved here (undecided);
+#   * a result assigned to a name nothing reads is not followed (undecided).
+
+def _scope_stores(body):
+    """Names one scope stores, not descending into a nested function's body."""
+    out = set()
+    stack = list(body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            out.add(node.name)
+            continue
+        if isinstance(node, ast.Lambda):
+            continue
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            out.add(node.id)
+        stack.extend(ast.iter_child_nodes(node))
+    return out
+
+
+def _function_locals(node):
+    names = set()
+    args = getattr(node, "args", None)
+    if args is not None:
+        for one in (list(getattr(args, "posonlyargs", ())) + list(args.args)
+                    + list(args.kwonlyargs)):
+            names.add(one.arg)
+        if args.vararg:
+            names.add(args.vararg.arg)
+        if args.kwarg:
+            names.add(args.kwarg.arg)
+    body = node.body if isinstance(node.body, list) else [node.body]
+    return names | _scope_stores(body)
+
+
+def _module_bindings(tree, path, root, by_name):
+    """(name -> (kind, module, attr)) for module-level imports, plus the shadow set."""
+    imports = {}
+    shadow = _scope_stores([one for one in tree.body
+                            if not isinstance(one, (ast.Import, ast.ImportFrom))])
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                name = alias.name.split(".")[-1]
+                local = alias.asname or alias.name.split(".")[0]
+                if name in by_name:
+                    imports.setdefault(local, ("module", name, None))
+        elif isinstance(stmt, ast.ImportFrom):
+            base = str(stmt.module or "")
+            package = _package_dir(base, Path(path).parent, root)
+            base_last = base.split(".")[-1]
+            for alias in stmt.names:
+                if alias.name == "*":
+                    continue
+                local = alias.asname or alias.name
+                if package is not None and (package / (alias.name + ".py")).is_file():
+                    imports.setdefault(local, ("module", alias.name, None))
+                elif base_last in by_name:
+                    imports.setdefault(local, ("attr", base_last, alias.name))
+    return imports, shadow
+
+
+def _defs_of(root, path):
+    try:
+        tree = ast.parse((Path(root) / path).read_text(encoding="utf-8",
+                                                       errors="replace"))
+    except (OSError, SyntaxError):
+        return set()
+    return {node.name for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef))}
+
+
+def calls_of(path, root, by_name, defs):
+    """The calls one file makes into tree modules: [(module, function, used)]."""
+    try:
+        tree = ast.parse((Path(root) / path).read_text(encoding="utf-8",
+                                                       errors="replace"))
+    except (OSError, SyntaxError):
+        return []
+    imports, shadow = _module_bindings(tree, path, root, by_name)
+    parent = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parent[child] = node
+    out = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        local = attr = None
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            local, attr = func.value.id, func.attr
+        elif isinstance(func, ast.Name):
+            one = imports.get(func.id)
+            if one and one[0] == "attr":
+                local, attr = func.id, one[2]
+        if local is None:
+            continue
+        one = imports.get(local)
+        if one is None:
+            continue
+        scopes, current = [], parent.get(node)
+        while current is not None:
+            if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                    ast.Lambda)):
+                scopes.append(current)
+            current = parent.get(current)
+        if local in shadow or any(local in _function_locals(f) for f in scopes):
+            continue          # undecided: the name is not the module here
+        module, name = one[1], attr
+        files = by_name.get(module, ())
+        if not files or not any(name in defs.get(one_path, ())
+                                for one_path in files):
+            continue
+        used = not isinstance(parent.get(node), ast.Expr)
+        out.append((files[0], name, used))
+    return out
+
+
+def scanned_files(root, entry_points=None, named=()):
+    """The shipped files a use may stand in: reached modules and the roots."""
+    modules = shipped_modules(root)
+    unnamed = walk(root, entry_points=entry_points, named=named)
+    return sorted(set(modules) - set(unnamed) | set(_roots(root, entry_points))
+                  | {one for one in named if one in modules})
+
+
+def result_unused(root, entry_points=None, named=()):
+    """Modules called in the shipped files with every call's value dropped.
+
+    A module with no call at all is not here: it is reached as a value, and this
+    rule is about a call whose answer nobody reads. The order is the shipped
+    tree's, so the guard's failure names modules in a stable order.
+    """
+    modules = shipped_modules(root)
+    by_name = {}
+    for module, name in modules.items():
+        by_name.setdefault(name, []).append(module)
+    defs = {path: _defs_of(root, path) for path in modules}
+    seen = {}
+    for path in scanned_files(root, entry_points, named):
+        for module, _function, used in calls_of(path, root, by_name, defs):
+            seen.setdefault(module, []).append(used)
+    return [module for module in sorted(seen)
+            if seen[module] and not any(seen[module])]
+
+
+def registry_deltas(root):
+    """{module: (file, control id, delta)}: the declared deltas, by module.
+
+    A `delta` is a control's statement of what changes when a module runs:
+    `{"module": ..., "ab": <case> or "reason": <why no A/B applies>, "text":
+    ...}`. An exception to the unused-result rule is this field and nothing
+    else: a reason in the registry, named by the control that reaches it.
+    """
+    out = {}
+    folder = Path(root) / "docs" / "controls" / "registry"
+    for path in sorted(folder.glob("*.json")) if folder.is_dir() else ():
+        try:
+            document = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        for control in document.get("controls") or ():
+            if not isinstance(control, dict):
+                continue
+            delta = control.get("delta")
+            if not isinstance(delta, dict):
+                continue
+            module = str(delta.get("module") or "")
+            out[module] = (str(path.relative_to(root)).replace("\\", "/"),
+                           str(control.get("id") or ""), delta)
+    return out
+
+
+def delta_problems(root, entry_points=None, named=()):
+    """What is wrong with the declared deltas: shape, and a stale declaration."""
+    modules = shipped_modules(root)
+    unused = set(result_unused(root, entry_points=entry_points, named=named))
+    problems = []
+    for module, (where, control, delta) in sorted(registry_deltas(root).items()):
+        name = "%s (%s, %s)" % (module or "<no module>", where, control)
+        if module not in modules:
+            problems.append("%s: not a shipped module" % (name,))
+        text = delta.get("text")
+        if not isinstance(text, str) or not text.strip():
+            problems.append("%s: delta.text is required" % (name,))
+        if ("ab" in delta) == ("reason" in delta):
+            problems.append("%s: exactly one of delta.ab and delta.reason"
+                            % (name,))
+        for key in ("ab", "reason"):
+            if key in delta and (not isinstance(delta[key], str)
+                                 or not delta[key].strip()):
+                problems.append("%s: delta.%s must be a non-empty string"
+                                % (name, key))
+        if module in modules and module not in unused:
+            problems.append("%s: its result is used now, so the delta is stale"
+                            % (name,))
+    return problems
+
+
+def refused(root, entry_points=None, named=()):
+    """The unused-result modules with no declared delta: what the rule refuses."""
+    declared = registry_deltas(root)
+    return [module for module in result_unused(root, entry_points=entry_points,
+                                               named=named)
+            if module not in declared]
+
 
 
 class Walker(unittest.TestCase):
@@ -309,6 +540,79 @@ class Walker(unittest.TestCase):
         self.assertEqual(left, ["core/dead.py", "core/spawned.py"],
                          "a path string is not a caller")
 
+    def test_a_call_whose_value_is_dropped_is_not_a_use(self):
+        """CTL-1[6] R11: called with the answer thrown away changes nothing."""
+        with tempfile.TemporaryDirectory(prefix="callers-") as scratch:
+            root = Path(scratch)
+            (root / "core").mkdir()
+            (root / "core" / "checker.py").write_text(
+                "def check():\n    return []\n", encoding="utf-8")
+            (root / "entry.py").write_text(
+                "import checker\nchecker.check()\n", encoding="utf-8")
+            self.assertEqual(result_unused(root, entry_points=("entry.py",)),
+                             ["core/checker.py"])
+            (root / "entry.py").write_text(
+                "import checker\nproblems = checker.check()\n", encoding="utf-8")
+            self.assertEqual(result_unused(root, entry_points=("entry.py",)), [],
+                             "a consumed value is a use")
+
+    def test_a_name_bound_again_is_not_the_module_it_shares_a_name_with(self):
+        with tempfile.TemporaryDirectory(prefix="callers-") as scratch:
+            root = Path(scratch)
+            (root / "core").mkdir()
+            (root / "core" / "ledger.py").write_text(
+                "def append(one):\n    return [one]\n", encoding="utf-8")
+            (root / "entry.py").write_text(
+                "import ledger\n\n\ndef run():\n    ledger = []\n"
+                "    ledger.append(1)\n", encoding="utf-8")
+            self.assertEqual(result_unused(root, entry_points=("entry.py",)), [],
+                             "a local list is not the module ledger")
+
+    def test_an_imported_function_whose_value_is_dropped_is_not_a_use(self):
+        with tempfile.TemporaryDirectory(prefix="callers-") as scratch:
+            root = Path(scratch)
+            (root / "core").mkdir()
+            (root / "core" / "checker.py").write_text(
+                "def check():\n    return []\n", encoding="utf-8")
+            (root / "entry.py").write_text(
+                "from checker import check\ncheck()\n", encoding="utf-8")
+            self.assertEqual(result_unused(root, entry_points=("entry.py",)),
+                             ["core/checker.py"])
+
+    def test_a_declared_delta_is_the_exception_and_nothing_else(self):
+        """A registry delta naming the module clears it; the shape is checked."""
+        with tempfile.TemporaryDirectory(prefix="callers-") as scratch:
+            root = Path(scratch)
+            (root / "core").mkdir()
+            (root / "core" / "checker.py").write_text(
+                "def check():\n    return []\n", encoding="utf-8")
+            (root / "entry.py").write_text(
+                "import checker\nchecker.check()\n", encoding="utf-8")
+            self.assertEqual(refused(root, entry_points=("entry.py",)),
+                             ["core/checker.py"], "no delta: refused")
+            folder = root / "docs" / "controls" / "registry"
+            folder.mkdir(parents=True)
+            (folder / "entry.json").write_text(json.dumps({
+                "schema": "bvh.controls.registry/1", "module": "entry.py",
+                "controls": [{"id": "ctl-x", "state": "live",
+                              "delta": {"module": "core/checker.py",
+                                        "reason": "asserts_into_a_case",
+                                        "text": "the check asserts into the "
+                                                "caller's case and returns "
+                                                "nothing"}}]}), encoding="utf-8")
+            self.assertEqual(refused(root, entry_points=("entry.py",)), [],
+                             "a named reason clears it")
+            malformed = json.loads((folder / "entry.json").read_text(
+                encoding="utf-8"))
+            malformed["controls"][0]["delta"] = {"module": "core/checker.py"}
+            (folder / "entry.json").write_text(json.dumps(malformed),
+                                               encoding="utf-8")
+            problems = delta_problems(root, entry_points=("entry.py",))
+            self.assertEqual(len(problems), 2, problems)
+            named = " ".join(problems)
+            self.assertIn("delta.text is required", named)
+            self.assertIn("exactly one of delta.ab", named)
+
 
 class TheTree(unittest.TestCase):
     def test_every_shipped_module_is_reached_named_or_owed(self):
@@ -371,6 +675,30 @@ class TheTree(unittest.TestCase):
                                                          encoding="utf-8")
             self.assertIn("core/just_added.py",
                           walk(root, entry_points=(), named=()))
+
+    def test_a_module_reached_with_its_result_unused_declares_its_delta(self):
+        """CTL-1[6] R11 on the shipped tree: the measured set and its reasons.
+
+        Measured on this head: one module is called with every call's value
+        dropped. A module that joins it is red until it is fixed or a registry
+        control declares its delta; a delta whose module uses its result again
+        is stale and red too.
+        """
+        self.assertEqual(result_unused(ROOT, named=NAMED),
+                         ["core/contract_suite.py"],
+                         "the set of unused-result modules changed: repair the "
+                         "call or declare the delta; do not widen the rule")
+        self.assertEqual(delta_problems(ROOT, named=NAMED), [])
+        self.assertEqual(refused(ROOT, named=NAMED), [])
+
+    def test_the_one_declared_delta_names_its_module_and_its_reason(self):
+        module, (where, control, delta) = next(
+            iter(sorted(registry_deltas(ROOT).items())))
+        self.assertEqual(module, "core/contract_suite.py")
+        self.assertEqual(where, "docs/controls/registry/conformance.json")
+        self.assertEqual(control, "ctl-conformance-adapter-passes")
+        self.assertEqual(delta.get("reason"), "assert_into_case")
+        self.assertTrue(delta.get("text"))
 
 
 if __name__ == "__main__":
