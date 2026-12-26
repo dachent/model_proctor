@@ -506,11 +506,19 @@ class RemoteWriter:
         """
         self._release_own_leftovers()
         owner = self._owner()
+        now = self._now()
         for lease in self._leases.held(scope=self.repo):
             if lease.kind != "remote_write" or lease.owner_id == owner:
                 continue
+            # past its end the ordinary rule applies — the expiry is the
+            # evidence, and a lease without a process row is reclaimed by it (a
+            # restored store's row-less lease would otherwise hold the repo for
+            # ever: no shipped command calls release_overdue); before its end
+            # the dead-owner rule applies, and a row-less lease is UNREADABLE
+            # and held. A living owner is refused by both.
+            past = str(lease.ends_at) <= now
             try:
-                self._leases.reclaim(lease.lease_id, (), dead_owner=True)
+                self._leases.reclaim(lease.lease_id, (), dead_owner=not past)
             except ifc.InterfaceRefused as exc:
                 raise RemoteWriteRefused(
                     "lease", ifc.LEASE_HELD,
