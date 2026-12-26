@@ -113,7 +113,7 @@ def part(text, test=None, remaining=None, checked=False, checked_by=None,
         out["checked_by"] = checked_by
     elif checked and test is not None:
         try:
-            out["checked_by"] = {"review": review,
+            out["checked_by"] = {"review": review, "row": "row 1",
                                  "words": "the lock check was reviewed",
                                  "test_hash": tr.test_source_hash(test, _ROOT)}
         except tr.ReportRefused:
@@ -812,20 +812,20 @@ class PartStates(_Temp):
     def test_a_checked_part_needs_the_review_and_the_hash(self):
         ref = "sample/test_part.py::Half"
         row, report = self.state(part("close-at-own-merge", test=ref,
-                                      checked_by={"review": "R-152", "words": "the lock check was reviewed"}))
+                                      checked_by={"review": "R-152", "row": "row 1", "words": "the lock check was reviewed"}))
         self.assertEqual(row.state, "named", report.summary())
 
     def test_a_changed_test_source_demotes_a_checked_part_by_itself(self):
         ref = "sample/test_part.py::Half"
         digest = tr.test_source_hash(ref, self.tmp)
         row, report = self.state(part("close-at-own-merge", test=ref,
-                                      checked_by={"review": "R-152", "words": "the lock check was reviewed",
+                                      checked_by={"review": "R-152", "row": "row 1", "words": "the lock check was reviewed",
                                                   "test_hash": digest}))
         self.assertEqual(row.state, "covered", report.summary())
         (self.tests / "test_part.py").write_text(
             SAMPLE.replace("pass", "self.assertTrue(True)"), encoding="utf-8")
         row, report = self.state(part("close-at-own-merge", test=ref,
-                                      checked_by={"review": "R-152", "words": "the lock check was reviewed",
+                                      checked_by={"review": "R-152", "row": "row 1", "words": "the lock check was reviewed",
                                                   "test_hash": digest}))
         self.assertEqual(row.state, "named", report.summary())
         self.assertTrue(any("source changed" in note for note in report.notes),
@@ -836,7 +836,7 @@ class PartStates(_Temp):
         digest = tr.test_source_hash(ref, self.tmp)
         row, report = self.state(
             part("close-at-own-merge", test=ref,
-                 checked_by={"review": "R-152", "words": "the lock check was reviewed", "test_hash": digest}),
+                 checked_by={"review": "R-152", "row": "row 1", "words": "the lock check was reviewed", "test_hash": digest}),
             part("healed without a re-run", remaining="S6"))
         self.assertEqual(row.state, "partly", report.summary())
         self.assertEqual((report.covered, report.partly), (0, 1))
@@ -845,10 +845,35 @@ class PartStates(_Temp):
         ref = "sample/test_part.py::Half"
         digest = tr.test_source_hash(ref, self.tmp)
         row, report = self.state(part("close-at-own-merge", test=ref,
-                                      checked_by={"review": "R-152", "words": "the lock check was reviewed",
+                                      checked_by={"review": "R-152", "row": "row 1", "words": "the lock check was reviewed",
                                                   "test_hash": digest}))
         self.assertEqual(row.state, "covered", report.summary())
         self.assertEqual(report.covered, 1)
+
+    def test_a_review_file_beside_the_registry_names_the_reader(self):
+        """S11f-A: the second readers' own files are the reviews; a row is named."""
+        ref = "sample/test_part.py::Half"
+        digest = tr.test_source_hash(ref, self.tmp)
+        (self.tmp / "reviews" / "second-abde.md").write_text(
+            "second reader" + chr(10) + "- part: CLO-1#1" + chr(10)
+            + "the lock check was reviewed" + chr(10), encoding="utf-8")
+        row, report = self.state(part(
+            "close-at-own-merge", test=ref,
+            checked_by={"review": "second-abde.md", "row": "row 1",
+                        "words": "the lock check was reviewed",
+                        "test_hash": digest}))
+        self.assertEqual(row.state, "covered", report.summary())
+
+    def test_a_review_without_its_row_is_named_not_checked(self):
+        ref = "sample/test_part.py::Half"
+        digest = tr.test_source_hash(ref, self.tmp)
+        row, report = self.state(part(
+            "close-at-own-merge", test=ref,
+            checked_by={"review": "R-152",
+                        "words": "the lock check was reviewed",
+                        "test_hash": digest}))
+        self.assertEqual(row.state, "named", report.summary())
+        self.assertTrue(any("row" in note for note in report.notes), report.notes)
 
     def test_a_paraphrased_part_is_refused(self):
         _, report = self.state(part("closing happens at the merge itself",
@@ -863,7 +888,7 @@ class PartStates(_Temp):
         report = tr.check(plan=self.plan, contract=self.contract,
                           registry=self.entry(
                               part("close-at-own-merge", test=ref,
-                                   checked_by={"review": "R-152", "words": "the lock check was reviewed",
+                                   checked_by={"review": "R-152", "row": "row 1", "words": "the lock check was reviewed",
                                                "test_hash": digest})),
                           dispositions=self.dispositions, root=self.tmp,
                           trace_index=self.index, skipped=skipped)
@@ -994,7 +1019,7 @@ class WholePath(_Temp):
         return self.json(name, {"entries": {"CLO-1": {
             "step": "S6", "status": "built", "rows": ["2"],
             "parts": [{"text": "close-at-own-merge", "test": ref,
-                       "checked_by": {"review": "R-152",
+                       "checked_by": {"review": "R-152", "row": "row 1",
                                       "words": "the lock check was reviewed",
                                       "test_hash": digest}}]}}})
 
@@ -1051,7 +1076,7 @@ class WholePath(_Temp):
         registry = self.json("r-noreview.json", {"entries": {"CLO-1": {
             "step": "S6", "status": "built", "rows": ["2"],
             "parts": [{"text": "close-at-own-merge", "test": ref,
-                       "checked_by": {"review": "R-152",
+                       "checked_by": {"review": "R-152", "row": "row 1",
                                       "words": "the lock check was reviewed",
                                       "test_hash": digest}}]}}})
         report = self.report(registry=registry, root=self.root,
