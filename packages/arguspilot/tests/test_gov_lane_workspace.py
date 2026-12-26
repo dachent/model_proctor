@@ -83,13 +83,38 @@ def _plain(path):
     return os.path.normcase(text)
 
 
+#: The project's own few files, answered by `Remote` at any commit: a valid
+#: rule register (the harness repository's own document, invented text), the AT
+#: registry, and the bar's manifest, prepush file and workflow.
+_FILES = {
+    "docs/controls/rule-register.json":
+        (_REPO / "docs" / "controls" / "rule-register.json").read_bytes(),
+    "docs/traceability/at-registry.json": b'{"entries": {}}',
+    "docs/ab/manifest.json":
+        b'{"schema": "bvh.ab.manifest/1", "workflows": ["suites"]}',
+    ".bvh/prepush.json":
+        b'{"schema": "bvh.prepush/1", "python": "3.10", '
+        b'"workflows": {"suites": [".github/workflows/suites.yml"]}, '
+        b'"jobs": []}',
+    ".github/workflows/suites.yml":
+        b"name: suites\non:\n  pull_request:\njobs:\n  suites:\n"
+        b"    runs-on: fixture\n    steps:\n      - run: |\n"
+        b"          $suites = @(\n"
+        b'            "core/tests",\n'
+        b'            "packages/arguspilot/tests"\n'
+        b"          )\n",
+}
+
+
 class Remote:
     """The code host over a real local bare repository (reads only).
 
     The settings it states are the fixture's own: a repository whose owner has
     pushed the protections the project's words name. The branch it reads is the
     real one in the bare repository, so the base SHA a start records is the SHA
-    the folder is cut at.
+    the folder is cut at. The project's few files (the rule register, the AT
+    registry, the bar's manifest and workflow) are answered as text; anything
+    else is `adapter_unknown`, named.
     """
 
     def __init__(self, path):
@@ -110,6 +135,21 @@ class Remote:
     def runs_for_commit(self, repo, sha):
         return []
 
+    def tree_of(self, rev):
+        return "tree-" + str(rev or "")[:12]
+
+    def same_tree(self, left, right):
+        return left == right
+
+    def read_blob(self, rev, path):
+        """The project's own small files, as text at any commit of this repo."""
+        body = _FILES.get(path)
+        if body is None:
+            raise ifc.InterfaceRefused(
+                "CodeHost", "read_blob", ifc.ADAPTER_UNKNOWN,
+                "%r is not in this fixture's recording" % (path,))
+        return body
+
     def read_settings(self, ref):
         return [ifc.SettingView("no_direct_push", "present", "owner only"),
                 ifc.SettingView("owner_only_merge", "present", "owner only"),
@@ -120,6 +160,20 @@ class Remote:
                 ifc.SettingView("no_deletion", "present", "refused"),
                 ifc.SettingView("governor_approval", "present", "1"),
                 ifc.SettingView("required_approvals", "present", "1")]
+
+    def list_prs(self, base_ref, state="open"):
+        return []
+
+    def pr_state(self, number):
+        raise ifc.InterfaceRefused("CodeHost", "pr_state",
+                                   ifc.ADAPTER_UNKNOWN,
+                                   "this fixture has no pull request %r"
+                                   % (number,))
+
+    def read_run(self, run_id):
+        raise ifc.InterfaceRefused("CodeHost", "read_run",
+                                   ifc.ADAPTER_UNKNOWN,
+                                   "this fixture has no run %r" % (run_id,))
 
 
 class Base(gov_kit.GovCase):
