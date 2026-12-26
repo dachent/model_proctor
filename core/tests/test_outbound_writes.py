@@ -32,10 +32,10 @@ GATED = {
     "core/merge_train.py:1328":
         "ACCEPTED by plan row MRG-3: the merge train runs the S2 script on its "
         "own clone; the push is the train's own act, not a caller's",
-    "packages/arguspilot/council.py:145":
-        "OWED by WIRE-A: the council's model POST (COU-2) reaches the bar when "
-        "the governor's plan path calls the council; OutboundGate names the "
-        "tracker and the code host, not a model provider",
+    "packages/arguspilot/council.py:163":
+        "gated by core/outbound_scan.require_allowed on the exact bytes before the "
+        "request is built (WIRE-A's P5b): no policy, no write leaves; a recorded "
+        "in-process opener is not a write that leaves",
 }
 
 #: `["acli", ...]` with a verb, or a pass-through (`*args`) that can carry one
