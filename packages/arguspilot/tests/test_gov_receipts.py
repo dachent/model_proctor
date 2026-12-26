@@ -21,8 +21,13 @@ What is proved, point by point (each class is one commit's point):
     by two tickets issues nothing;
   * `Asked` — a spool request that carries a receipt supplies nothing, and a
     kill between the observation and the write leaves no receipt behind;
-  * `NoTree` — Bitbucket states no tree id: the stage says what it proved and
-    writes no receipt, and the bar refuses by its own words.
+  * `NoTree` — a host that states no tree id and no checkout to prove one from:
+    the stage says what it proved and writes nothing, and the bar refuses by its
+    own words;
+  * `GitTree` — the same host, with the governor's checkout and a real git
+    repository: the head is fetched by its exact id, git's own tree is the one
+    the receipt names, and the bar approves on it; a head the repository does
+    not hold gets no receipt.
 
 Run: python -m unittest discover -s packages/arguspilot/tests -p "test_gov_receipts.py" -v
 """
@@ -126,11 +131,11 @@ def host_for(state, dialect="github"):
                                 platform_double.REPO,
                                 principal=platform_double.APP)
     return hosts.BitbucketHost(platform_double.bitbucket(state),
-                               platform_double.REPO, principal="gov-bot")
+                               platform_double.REPO, principal="acc-gov")
 
 
 def account_for(dialect="github"):
-    return ACCOUNT if dialect == "github" else "gov-bot"
+    return ACCOUNT if dialect == "github" else "acc-gov"
 
 
 class OtherHead:
@@ -270,7 +275,7 @@ class Granted(Base):
         self.assertEqual(row["issued_by"], "governor")
         # the artifact hash is the run evidence the host states, not a label
         evidence = {"head": platform_double.HEAD_SHA, "tree": "tree-head",
-                    "required": ["suites"],
+                    "tree_source": "host", "required": ["suites"],
                     "runs": [{"id": platform_double.RUN_ONE,
                               "sha": platform_double.HEAD_SHA,
                               "status": "success",
@@ -571,3 +576,151 @@ class Asked(Base):
         second = self.tick(again)
         self.assertEqual(len(second.receipts["issued"]), 1, second.receipts)
         self.assertEqual(len(self.receipts()), 1, self.receipts())
+def git_run(*args, where=None):
+    """One git command in a test repository; a failure is the test's own."""
+    command = ["git"] + (["-C", str(where)] if where is not None else [])
+    done = subprocess.run(command + [str(one) for one in args],
+                          capture_output=True, text=True, timeout=120)
+    if done.returncode != 0:
+        raise AssertionError("git %s failed: %s %s"
+                             % (args, done.stdout, done.stderr))
+    return done.stdout.strip()
+
+
+def git_repo(tmp, branch=BRANCH):
+    """A bare origin, a checkout that does not hold the head, and the head.
+
+    The head is committed in a second clone and pushed, so the governor's
+    checkout proves it only by fetching the exact id from origin — which is the
+    path the stage takes for a host that states no tree.
+    """
+    tmp = Path(tmp)
+    origin = tmp / "origin.git"
+    work = tmp / "checkout"
+    author = tmp / "author"
+    git_run("init", "-q", "--bare", str(origin))
+    git_run("init", "-q", str(work))
+    git_run("config", "user.name", "lane", where=work)
+    git_run("config", "user.email", "lane@example.invalid", where=work)
+    (work / "README.md").write_text("the base\n", encoding="utf-8")
+    git_run("add", "-A", where=work)
+    git_run("commit", "-q", "-m", "the base", where=work)
+    git_run("remote", "add", "origin", str(origin), where=work)
+    git_run("push", "-q", "origin", "HEAD:refs/heads/main", where=work)
+    subprocess.run(["git", "clone", "-q", str(origin), str(author)],
+                   capture_output=True, text=True, timeout=120, check=True)
+    git_run("config", "user.name", "lane", where=author)
+    git_run("config", "user.email", "lane@example.invalid", where=author)
+    (author / "README.md").write_text("the change\n", encoding="utf-8")
+    git_run("add", "-A", where=author)
+    git_run("commit", "-q", "-m", "the change", where=author)
+    git_run("push", "-q", "origin", "HEAD:refs/heads/" + branch, where=author)
+    head = git_run("rev-parse", "HEAD", where=author)
+    return work, head, git_run("rev-parse", "HEAD^{tree}", where=author)
+
+
+class NoTree(Base):
+    """Point 6: a host that states no tree, with nothing to prove one from."""
+
+    def test_without_a_checkout_the_stage_writes_nothing(self):
+        base = "release-1"
+        state, number = green_platform(branch=BRANCH, base=base)
+        governor = self.governor(state, number, dialect="bitbucket", base=base)
+        report = self.tick(governor)
+        self.assertEqual(report.receipts["issued"], [], report.receipts)
+        self.assertEqual(self.receipts(), [])
+        named = [one for one in report.receipts["named"]
+                 if one["code"] == "tree_unread"]
+        self.assertTrue(named, report.receipts["named"])
+        self.assertIn("states no tree id", named[0]["detail"], named[0])
+        self.assertIn("repo_checkout", named[0]["detail"], named[0])
+        self.assertIn(platform_double.RUN_ONE, named[0]["detail"], named[0])
+        entry = self.bar_pr(report)
+        self.assertFalse(entry["approved"], entry)
+        self.assertIn("receipts_unread", entry["codes"], entry)
+
+
+class GitTree(Base):
+    """Point 7: the tree is proved from git where the host states none."""
+
+    def bitbucket_world(self, tmp):
+        """The Bitbucket double, its rule stating a count, and a real head."""
+        base = "release-1"
+        state, number = green_platform(branch=BRANCH, base=base)
+        state.present[base] = set(state.present[BASE]) | {
+            "required_approvals"}
+        work, head, tree = git_repo(tmp)
+        state.branches[BRANCH] = head
+        state.prs[number]["head"] = head
+        state.commits[head] = {"tree": tree, "message": "the change",
+                               "parents": [platform_double.BASE_SHA]}
+        state.runs["run-git"] = {
+            "sha": head, "status": "completed", "conclusion": "success",
+            "started_at": "2026-12-24T10:00:00Z",
+            "jobs": [{"name": "suites", "conclusion": "success"}]}
+        return state, number, base, work, head, tree
+
+    def test_bitbucket_proves_the_tree_from_git_and_the_bar_approves(self):
+        state, number, base, work, head, tree = self.bitbucket_world(
+            self.roots.tmp / "git")
+        host = host_for(state, "bitbucket")
+        governor = self.governor(state, number, dialect="bitbucket", base=base,
+                                 repo_checkout=str(work))
+        report = self.tick(governor)
+        self.assertEqual(report.refused, {}, report.refused)
+        self.assertEqual(len(report.receipts["issued"]), 1, report.receipts)
+        lane = report.receipts["lanes"][0]
+        self.assertEqual(lane["tree"], tree, lane)
+        rows = self.receipts()
+        self.assertEqual(len(rows), 1, rows)
+        row = rows[0]
+        self.assertEqual(row["tree_hash"], tree)
+        self.assertEqual(row["observed_tree_hash"], tree)
+        self.assertEqual(row["verified_tree"], tree)
+        self.assertEqual(row["terminal_status"], "passed")
+        # the evidence names the source it was proved from
+        evidence = {"head": head, "tree": tree, "tree_source": "git object",
+                    "required": ["suites"],
+                    "runs": [{"id": "run-git", "sha": head,
+                              "status": "success",
+                              "started_at": "2026-12-24T10:00:00Z",
+                              "jobs": ["suites:success"]}]}
+        self.assertEqual(row["artifact_hash"], receipt_store.exact_hash(
+            json.dumps(evidence, sort_keys=True, separators=(",", ":"),
+                       ensure_ascii=True)))
+        store = receipt_store.ReceiptStore(self.ledger)
+        stored = store.validate(row["id"], tree)
+        self.assertEqual(stored.tree_hash, tree)
+        # the same tree, read by the bar's own function, is the one the bar took
+        self.assertEqual(receipts_module.tree_of(host, head, str(work)).tree,
+                         tree)
+        # and the bar approved at the head on that receipt, read back
+        entry = self.bar_pr(report)
+        self.assertTrue(entry["approved"], entry)
+        self.assertEqual((entry.get("attempt") or {}).get("state"), "approved",
+                         entry.get("attempt"))
+        found = host.lookup_by_key("bvh:bar-approve:%d:%s" % (number, head))
+        self.assertEqual(getattr(found, "kind", None), "approval")
+
+    def test_a_head_the_repository_does_not_hold_gets_no_receipt(self):
+        state, number, base, work, _head, _tree = self.bitbucket_world(
+            self.roots.tmp / "git")
+        unknown = "f" * 40
+        state.branches[BRANCH] = unknown
+        state.prs[number]["head"] = unknown
+        state.commits[unknown] = {"tree": "tree-unknown", "message": "nowhere",
+                                  "parents": [platform_double.BASE_SHA]}
+        state.runs["run-git"] = {
+            "sha": unknown, "status": "completed", "conclusion": "success",
+            "started_at": "2026-12-24T10:00:00Z",
+            "jobs": [{"name": "suites", "conclusion": "success"}]}
+        governor = self.governor(state, number, dialect="bitbucket", base=base,
+                                 repo_checkout=str(work))
+        report = self.tick(governor)
+        self.assertEqual(report.receipts["issued"], [], report.receipts)
+        self.assertEqual(self.receipts(), [])
+        named = [one for one in report.receipts["named"]
+                 if one["code"] == "tree_unread"]
+        self.assertTrue(named, report.receipts["named"])
+        self.assertIn("fetch", named[0]["detail"], named[0])
+        self.assertFalse(self.bar_pr(report)["approved"])

@@ -210,7 +210,7 @@ def read_all(host, number, stores=None, *, cfg=None):
     """Read every input once: the read, the bar cfg, what could not be read."""
     stores = stores if isinstance(stores, Stores) else Stores(**(stores or {}))
     cfg = dict(cfg or {})
-    read = evidence.read(host, number)
+    read = evidence.read(host, number, checkout=(cfg or {}).get("checkout"))
     pr = getattr(read, "pr", None)
     unread = []
 

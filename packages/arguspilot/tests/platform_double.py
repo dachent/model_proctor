@@ -166,6 +166,8 @@ class Platform:
             add("restrict_merges", users=[{"nickname": self.owner}])
         if "required_checks" in here:
             add("require_passing_builds_to_merge", value=1)
+        if "required_approvals" in here:
+            add("require_approvals_to_merge", value=1)
         if "governor_approval" in here:
             # the restriction that requires default reviewers; who they are is
             # the repository's list (`default_reviewers`), read separately
