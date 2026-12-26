@@ -335,6 +335,19 @@ class GovCase(unittest.TestCase):
             tracker.plans[ticket] = ifc.PlanView(KIT_PLAN["locator"],
                                                  KIT_PLAN["digest"],
                                                  KIT_PLAN["version"])
+            done = list(((config.get("project") or {}).get("tracker") or {})
+                        .get("statuses", {}).get("done") or ())
+            ticket_row = (getattr(tracker, "tickets", {}) or {}).get(ticket)
+            if ticket_row is not None and done and getattr(
+                    ticket_row, "state", None) in done:
+                if self.conn.execute("SELECT 1 FROM tickets WHERE key=?",
+                                     (ticket,)).fetchone() is None:
+                    store.create_ticket(self.conn, ticket, "the kit's ticket",
+                                        at="")
+                self.conn.execute("UPDATE tickets SET state='DONE' WHERE key=?",
+                                  (ticket,))
+                self.conn.commit()
+                continue
             if self.conn.execute("SELECT 1 FROM tickets WHERE key=?",
                                  (ticket,)).fetchone() is None:
                 store.create_ticket(self.conn, ticket, "the kit's ticket", at="")
