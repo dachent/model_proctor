@@ -549,11 +549,11 @@ def _default_problem(rule, root, ci_values):
     return None
 
 
-def load(root, path=None):
-    """The register's rules, shape-checked; refused, never read as empty."""
-    resolved = register_path(root, path)
-    document = gate_base.read_required(
-        [gate_base.Source("register", resolved, kind="json-object")]).value("register")
+def _validated(document, resolved):
+    """One validation of a register document: the file and the text both use it."""
+    if not isinstance(document, dict):
+        raise RuleRefused("rule_register_shape",
+                          f"{resolved} is not an object")
     if document.get("schema") != SCHEMA:
         raise RuleRefused("rule_register_shape",
                           f"schema must be {SCHEMA!r}, found "
@@ -602,6 +602,24 @@ def load(root, path=None):
                           f"{len(problems)} problem(s) in {resolved}",
                           problems=problems)
     return document, tuple(dict(rule) for rule in rules)
+
+
+def load(root, path=None):
+    """A register read from a folder (the repository's own file)."""
+    resolved = register_path(root, path)
+    document = gate_base.read_required(
+        [gate_base.Source("register", resolved, kind="json-object")]).value("register")
+    return _validated(document, resolved)
+
+
+def load_text(text, source="the register"):
+    """The same validation over a register's own text (the governed project's)."""
+    try:
+        document = json.loads(text)
+    except (TypeError, ValueError) as exc:
+        raise RuleRefused("rule_register_shape",
+                          f"{source} is not JSON: {exc}") from None
+    return _validated(document, source)
 
 
 def check(root=None, path=None):

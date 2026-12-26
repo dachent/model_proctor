@@ -60,6 +60,7 @@ import ledger as ledger_module  # noqa: E402
 import plan_home  # noqa: E402
 import plan_publish  # noqa: E402
 import project_config  # noqa: E402
+import state_schema  # noqa: E402
 import state_service  # noqa: E402
 
 MISSION_ROOT = _HERE / "fixtures" / "mission"
@@ -114,23 +115,27 @@ def _json_stdout(text):
         return _last_json(body)
 
 
-#: The room every governor process of the mission is given: GitHub's runner has
-#: less free disk than the governor's floor, and there it pauses before anything.
-LOW_DISK_DIR = _HERE / "smoke" / "low_disk"
 #: The programs the mission's machine has. The seat preflight reads them from
 #: the machine it runs on, and GitHub's runner has neither host, plugin nor
 #: scanner; the mission is about the governor, so it brings its own.
 MACHINE = {"kimi_code": "2.11.0", "superpowers": "7.0.1", "gitleaks": "8.28.0"}
+#: The smoke's clock step, for one governor process (`smoke/late_clock`).
+CLOCK_DIR = _HERE / "smoke" / "late_clock"
 
 
-def child_env(tmp):
-    env = {key: value for key, value in os.environ.items()
-           if not key.upper().startswith("PYTHON")}
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
-    env["TEMP"] = str(tmp)
-    env["TMP"] = str(tmp)
-    env["PYTHONPATH"] = str(LOW_DISK_DIR)
-    env.pop("PYTHONPYCACHEPREFIX", None)
+def child_env(tmp, offset=None):
+    """The kit's one child environment, plus this machine's programs.
+
+    No second copy of the room or the clock step here: `gov_kit.child_env` puts
+    `smoke/low_disk` first on the path and `smoke/late_clock` after it when this
+    process's clock is stepped (TICK-B's one helper). The mission's own machine
+    — the host's version, a skills root, a tools root and the scanner's version
+    — is written beside it, because GitHub's runner has none of them.
+    """
+    extra = (CLOCK_DIR,) if offset else ()
+    overrides = ({"BVH_SMOKE_CLOCK_OFFSET_S": "%g" % float(offset)}
+                 if offset else {})
+    env = gov_kit.child_env(temp=tmp, extra=extra, **overrides)
     machine = Path(tmp) / "machine"
     if machine.is_dir():
         env["BVH_PATH_KIMI_HOME"] = str(machine / "kimi")
@@ -140,10 +145,8 @@ def child_env(tmp):
     return env
 
 
-def run_python(args, tmp, timeout=180, extra_env=None):
-    env = child_env(tmp)
-    if extra_env:
-        env.update({str(key): str(value) for key, value in extra_env.items()})
+def run_python(args, tmp, timeout=180, clock_offset=None):
+    env = child_env(tmp, clock_offset)
     started = time.perf_counter()
     proc = subprocess.run([sys.executable, "-B"] + [str(one) for one in args],
                           env=env, cwd=str(tmp), capture_output=True,
@@ -151,16 +154,6 @@ def run_python(args, tmp, timeout=180, extra_env=None):
     return {"rc": proc.returncode, "out": proc.stdout, "err": proc.stderr[-3000:],
             "seconds": round(time.perf_counter() - started, 3),
             "json": _json_stdout(proc.stdout)}
-
-
-#: The smoke's clock step, for one governor process (`smoke/late_clock`).
-CLOCK_DIR = _HERE / "smoke" / "late_clock"
-
-
-def clock_env(offset):
-    """The environment that moves one governor's clock by `offset` seconds."""
-    return {"PYTHONPATH": os.pathsep.join((str(LOW_DISK_DIR), str(CLOCK_DIR))),
-            "BVH_SMOKE_CLOCK_OFFSET_S": "%g" % float(offset)}
 
 
 class World:
@@ -173,6 +166,12 @@ class World:
         self.fault = fault or {}
         self.roots = gov_kit.Roots()
         self.tmp = Path(self.roots.tmp)
+        # a start makes a real worktree under `paths.get("wt")`: the mission
+        # keeps that under its own root, where no earlier run's folder stands
+        self.saved_wt = os.environ.get("BVH_PATH_WT")
+        self.wt = self.tmp / "wt"
+        self.wt.mkdir(parents=True, exist_ok=True)
+        os.environ["BVH_PATH_WT"] = str(self.wt)
         self.db = Path(self.roots.db)
         self.tracker_path = self.tmp / "tracker.json"
         self.host_dir = self.tmp / "host"
@@ -257,6 +256,9 @@ class World:
             targets=self.targets, roster=["fake/one"], lock=str(self.lock_file),
             seats=SEAT, host_ttl_seconds=5, fake_host=str(self.host_dir),
             fake_tracker=str(self.tracker_path),
+            # every lane starts in its own folder: the fixture's real clone, and
+            # the doubled host answers the commit it holds
+            repo_checkout=self.roots.checkout()[0],
             project=str(self.mission_dir / "target.json"),
             # the hash of the bytes the mission's project was accepted at: the
             # governor compares it at start (adapters.read_project)
@@ -328,9 +330,7 @@ class World:
         other tick sees it.
         """
         return run_python([TICK, "--config", self.config_path, "--once"],
-                          self.tmp, timeout=timeout,
-                          extra_env=clock_env(clock_offset)
-                          if clock_offset else None)
+                          self.tmp, timeout=timeout, clock_offset=clock_offset)
 
     def spawn_tick(self):
         return subprocess.Popen(
@@ -368,9 +368,30 @@ class World:
     def close(self):
         self.stop_host()
         self.roots.close()
+        if self.saved_wt is None:
+            os.environ.pop("BVH_PATH_WT", None)
+        else:
+            os.environ["BVH_PATH_WT"] = self.saved_wt
 
 
 # -- the states ------------------------------------------------------------
+def _stored_schema_version(world):
+    """The store's own `schema_version` row (J-b): not PRAGMA user_version, which
+    this schema does not keep."""
+    conn = sqlite3.connect(str(world.db))
+    try:
+        row = conn.execute("SELECT value FROM schema_meta WHERE "
+                           "key='schema_version'").fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    try:
+        return int(row[0]) if row is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
 def state_onboard(world, ctx):
     record = run_python([OPS, "init", "--state", world.roots.state, "--config",
                          world.mission_dir / "target.json", "--db", world.db],
@@ -380,9 +401,12 @@ def state_onboard(world, ctx):
     reading = {"rc": record["rc"], "init": bool(body.get("initialized")),
                "config_sha256": body.get("config_sha256"),
                "db": world.db.is_file(),
-               "control_version": world.rows("PRAGMA user_version")}
+               "control_version": _stored_schema_version(world)}
     ok = (record["rc"] == 0 and reading["init"] and reading["db"]
-          and reading["config_sha256"])
+          and reading["config_sha256"]
+          # J-b: the store's schema version is the one this tree ships, read
+          # from its own number, not from whatever the file says
+          and reading["control_version"] == state_schema.CONTROL_VERSION)
     return {"ok": ok, "reading": reading,
             "code": None if ok else "onboard_refused"}
 
@@ -921,8 +945,13 @@ def _bar_world(world, dialect):
                 else "release-1")
     if dialect != "github":
         state.branches[base_ref] = platform_double.BASE_SHA
+        # the repository's own rule at that ref: Bitbucket states the approval
+        # count as `require_approvals_to_merge`, a name the GitHub seed does not
+        # need (its count rides on `pr_only`); a rightly configured repository
+        # has it, and the double answers what the platform answers
         state.present[base_ref] = set(
-            state.present[platform_double.BASE_BRANCH])
+            state.present[platform_double.BASE_BRANCH]) | {
+                "required_approvals"}
     state.branches["step/7"] = platform_double.HEAD_SHA
     number = state.add_pr("step/7", base_ref, "a change", "")
     # the required-job inventory the bar reads at the base (S5's manifest)
@@ -934,10 +963,14 @@ def _bar_world(world, dialect):
         b'"jobs": []}')
     state.blobs["blob-workflow"] = (
         b"name: suites\njobs:\n  suites:\n    runs-on: fixture\n")
-    state.trees["tree-base"].update(
-        {"docs/ab/manifest.json": "blob-manifest",
-         ".bvh/prepush.json": "blob-prepush",
-         ".github/workflows/suites.yml": "blob-workflow"})
+    # the base's own files: the inventory the bar reads for both the base ref and
+    # the head's tree, so a commit that changes the README does not read as one
+    # that dropped the pipeline (a real commit keeps its files)
+    inventory = {"docs/ab/manifest.json": "blob-manifest",
+                 ".bvh/prepush.json": "blob-prepush",
+                 ".github/workflows/suites.yml": "blob-workflow"}
+    state.trees["tree-base"].update(inventory)
+    state.trees["tree-head"].update(inventory)
     transport = (platform_double.github(state) if dialect == "github"
                  else platform_double.bitbucket(state))
     if dialect == "github":
@@ -945,19 +978,88 @@ def _bar_world(world, dialect):
         host = hosts.GitHubHost(transport, platform_double.REPO,
                                 principal=platform_double.APP)
     else:
-        # our identity as the platform states it, so no `/user` call is needed
+        # the platform's own account id for the governor: the approval it
+        # records is this identity, and the look-up compares against it (the
+        # bar's `account` is the same string)
         host = hosts.BitbucketHost(transport, platform_double.REPO,
-                                   principal="gov-bot")
+                                   principal="acc-gov")
     return state, host, number, base_ref
 
 
-def _bar_repair(state, dialect, number):
-    """The platform's own repair: a new commit, a green run and the PR moved."""
+#: The files the base holds besides the README the repair changes. The inventory
+#: the bar reads lives here: a commit that changes the README keeps them (a real
+#: commit does; a tree that dropped them reads as a pipeline edit and an unruled
+#: path — the mission's own fault, found on the join).
+BASE_FILES = ("docs/ab/manifest.json", ".bvh/prepush.json",
+              ".github/workflows/suites.yml")
+BASE_BODIES = {
+    "docs/ab/manifest.json": '{"schema": "bvh.ab.manifest/1", '
+                             '"workflows": ["suites"]}',
+    ".bvh/prepush.json": '{"schema": "bvh.prepush/1", "python": "3.10", '
+                         '"workflows": {"suites": '
+                         '[".github/workflows/suites.yml"]}, "jobs": []}',
+    ".github/workflows/suites.yml": "name: suites\njobs:\n  suites:\n"
+                                    "    runs-on: fixture\n"}
+
+
+def _git(cwd, args):
+    import subprocess as sp
+    done = sp.run(["git"] + [str(one) for one in args], cwd=str(cwd),
+                  capture_output=True, text=True, timeout=120)
+    if done.returncode != 0:
+        raise RuntimeError("git %s: %s" % (" ".join(map(str, args)),
+                                           (done.stderr or "")[-400:]))
+    return (done.stdout or "").strip()
+
+
+def _bar_repo(world, base_ref):
+    """A real repository for the governor's checkout: the base's files, committed.
+
+    Bitbucket Cloud's REST surface states no tree id, and the governor proves a
+    tree from its own checkout (`receipts.tree_of`); a real repository holds the
+    head's commit. GitHub needs none of this, and both arms get the same world.
+    """
+    repo = Path(world.tmp) / "bar-checkout"
+    repo.mkdir(parents=True, exist_ok=True)
+    _git(repo, ["init", "--quiet", "--initial-branch", base_ref])
+    _git(repo, ["config", "user.email", "lane@example.invalid"])
+    _git(repo, ["config", "user.name", "the mission"])
+    _git(repo, ["config", "commit.gpgsign", "false"])
+    (repo / "README.md").write_text("an invented project\n", encoding="utf-8")
+    for name, body in BASE_BODIES.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+    _git(repo, ["add", "-A"])
+    _git(repo, ["commit", "--quiet", "-m", "the base"])
+    return repo
+
+
+def _bar_repair(state, dialect, number, repo=None):
+    """The platform's own repair: a new commit, a green run and the PR moved.
+
+    With a checkout, the repair is a **real** commit in it: the sha and the tree
+    are git's own, so a host that states no tree id (Bitbucket) has the commit to
+    prove one from, and the tree the platform states is the one git does. The
+    repaired tree keeps every file the base holds and changes the README.
+    """
     import platform_double
-    repaired = "d" * 40
-    state.commits[repaired] = {"tree": "tree-repaired", "message": "the repair",
+    if repo is not None:
+        (Path(repo) / "README.md").write_text("the repair\n", encoding="utf-8")
+        _git(repo, ["add", "-A"])
+        _git(repo, ["commit", "--quiet", "-m", "the repair"])
+        repaired = _git(repo, ["rev-parse", "HEAD"])
+        tree = _git(repo, ["rev-parse", "HEAD^{tree}"])
+    else:
+        repaired = "d" * 40
+        tree = "tree-repaired"
+    state.commits[repaired] = {"tree": tree, "message": "the repair",
                                "parents": [platform_double.HEAD_SHA]}
-    state.trees["tree-repaired"] = {"README.md": "blob-repaired"}
+    # the repaired commit keeps the head's files and changes the README: a real
+    # repair commit is the head plus its change, never the base's files alone
+    head_tree = state.commits[platform_double.HEAD_SHA]["tree"]
+    state.trees[tree] = dict(state.trees.get(head_tree) or {},
+                             **{"README.md": "blob-repaired"})
     state.blobs["blob-repaired"] = b"the repair\n"
     state.branches["step/7"] = repaired
     state.prs[int(number)]["head"] = repaired
@@ -968,38 +1070,109 @@ def _bar_repair(state, dialect, number):
     return repaired
 
 
-def _bar_tick(world, host, state, number, base_ref, account):
-    """One bar tick over this host, on the mission's store; the reading returned."""
-    import bar_hook
-    import outbound_gate
-    import remote_writes
-    config = project_config.validate(
-        project_config.load(world.mission_dir / "target.json"))
-    store = world.ledger()
+BAR_TICKET = "DEMO-99"
+BAR_RUN = "run-bar"
+BAR_LEASE = "lease-bar"
+BAR_BRANCH = "step/7"
+BAR_DIGEST = "d" * 64
+
+
+def _bar_lane(world, governor, target, at):
+    """The bar's lane started the way it ships: ticket, run, binding, assignment.
+
+    The receipt the bar reads is the governor's own record, so the lane has to be
+    one the governor started: a ticket of its own (no earlier state binds it), a
+    run bound to `step/7` (the PR's branch), a plan home and the minted
+    assignment. Nothing here writes a receipt — the tick's stage does.
+    """
+    import ledger as ledger_module
+    import mint
+    import plan_home
+    store = ledger_module.Ledger.open(world.db)
     try:
         conn = store.connection()
-        policy = config["data_policy"]
-        gate = outbound_gate.OutboundGate(conn=conn, lane="governor",
-                                          policy=policy)
-        writer = remote_writes.RemoteWriter(
-            world.db, lane="governor", policy=policy,
-            repo=config["code"]["repo"], gate=gate)
-        body = {"bar": {"account": account,
-                        "bases": [base_ref],
-                        "refs": [base_ref],
-                        "db": str(world.db),
-                        "accounts": {"owner": ["owner-account-1"],
-                                     "agent": ["agent-bot"],
-                                     "governor": [account]}},
-                "db": str(world.db)}
-        hook = bar_hook.build(body, host=host, writer=writer, gate=gate,
-                              state_root=world.roots.state, conn=conn,
-                              ledger=store)
-        if hook is None:
-            raise RuntimeError("the bar block built no hook")
-        return hook.tick(None, None)
+        if conn.execute("SELECT 1 FROM tickets WHERE key=?",
+                        (BAR_TICKET,)).fetchone() is None:
+            store.create_ticket(conn, BAR_TICKET, "the bar's lane", at=at)
+        if conn.execute("SELECT 1 FROM runs WHERE id=?",
+                        (BAR_RUN,)).fetchone() is None:
+            store.open_run(conn, BAR_RUN, BAR_TICKET, at=at)
+        held = conn.execute("SELECT branch FROM tickets WHERE key=?",
+                            (BAR_TICKET,)).fetchone()
+        if not (held["branch"] or "").strip():
+            store.bind_run(conn, BAR_RUN, "sid-bar", BAR_BRANCH,
+                           store.current_revision(conn, "run", BAR_RUN), at=at)
+        if plan_home.current(conn, BAR_TICKET) is None:
+            if conn.execute("SELECT 1 FROM plans WHERE id=?",
+                            ("plan-bar",)).fetchone() is None:
+                store.record_plan(conn, "plan-bar", BAR_TICKET, "comment:1",
+                                  BAR_DIGEST, state="VERIFIED",
+                                  digest_source="owner_plan",
+                                  owner_source_id="acct-owner", at=at)
+            plan_home.record_current(store, conn, BAR_TICKET,
+                                     digest=BAR_DIGEST, locator="comment:1",
+                                     version="v1", author_source="acct-owner",
+                                     cause="owner_plan_consumed", at=at)
     finally:
         store.close()
+    minted = mint.mint_for_start(governor, target, BAR_DIGEST, BAR_LEASE,
+                                 BAR_RUN, branch=BAR_BRANCH, at=at)
+    return minted
+
+
+def _bar_governor(world, host, base_ref, account, dialect, checkout=None):
+    """The shipped governor, its adapters bound to this platform and the mission."""
+    import adapters as adapters_module
+    import durable_tracker
+    import targets as targets_module
+    import tick as tick_module
+    config = project_config.validate(
+        project_config.load(world.mission_dir / "target.json"))
+    policy = project_config._thaw(config["data_policy"])
+    target = {"key": "t-bar", "lane": "7", "repo": config["code"]["repo"],
+              "tracker_ticket": BAR_TICKET, "base_ref": base_ref,
+              "data_policy": policy,
+              "selection": {"keys": [BAR_TICKET]}}
+    body = {"db": str(world.db), "spool": str(world.roots.spool),
+            "state": str(world.roots.state), "custody": str(world.roots.custody),
+            "gov": str(world.roots.gov), "manifest": str(world.roots.manifest),
+            "authorized": str(world.roots.authorized_path),
+            "adapters": "fake", "targets": [target], "roster": [], "cap": None,
+            "policy": policy, "repo_checkout": str(checkout) if checkout else
+            None,
+            "bar": {"account": account, "bases": [base_ref], "refs": [base_ref],
+                    "accounts": {"owner": ["owner-account-1"],
+                                 "agent": ["agent-bot"],
+                                 "governor": [account]}}}
+    family = adapters_module.Adapters(
+        "mission-bar",
+        durable_tracker.JsonTracker(str(world.tracker_path)), host, None)
+    governor = tick_module.Governor(body, adapters=family)
+    return governor, targets_module.read(target)
+
+
+def _bar_tick(world, host, state, number, base_ref, account, dialect, at,
+              checkout=None):
+    """One governor tick over this host; the bar's part of its report.
+
+    The tick runs in this process, so the bytecode-cache prefix this session may
+    carry is taken back for the call (the governor refuses to run under one, and
+    a process tick gets a clean environment).
+    """
+    governor, target = _bar_governor(world, host, base_ref, account, dialect,
+                                     checkout)
+    saved = sys.pycache_prefix
+    saved_env = os.environ.pop("PYTHONPYCACHEPREFIX", None)
+    sys.pycache_prefix = None
+    try:
+        _bar_lane(world, governor, target, at)
+        report = governor.run_tick()
+        return report.bar or {}
+    finally:
+        sys.pycache_prefix = saved
+        if saved_env is not None:
+            os.environ["PYTHONPYCACHEPREFIX"] = saved_env
+        governor.close()
 
 
 def _bar_sees(host, number, head):
@@ -1013,66 +1186,60 @@ def _bar_sees(host, number, head):
 
 
 def state_bar_repair(world, ctx):
-    """The merge bar on a red head, then on the repaired head, on this host.
+    """The merge bar on a red head, then on the repaired head, on **both hosts**.
 
-    Both platform dialects are driven: the mission's host variant is the one
-    the world was started with, and the other is read as the platform's own
-    limitation — Bitbucket states no tree id, so a decision that needs one for
-    the acceptance receipt refuses (`TREE_OF_FAMILY`), which is the bar being
-    right, not the bar failing.
+    The shipped governor runs each dialect, and the receipt is the one its own
+    stage writes from what the host states: the red head gets none and no
+    approval; the repaired head is a real commit in the governor's checkout
+    (`repo_checkout`), so GitHub states its tree and Bitbucket, which states no
+    tree id, has git prove the same one — both arms must end **approved on that
+    receipt**, and the approval is read back from the host, not from the bar's
+    own word.
     """
     import platform_double
-    import receipt_store
+    import receipts as receipts_module
     readings = {}
+    at = "2026-12-24T12:00:00Z"
     for dialect in ("github", "bitbucket"):
         state, host, number, base_ref = _bar_world(world, dialect)
+        checkout = _bar_repo(world, base_ref)
         account = ("gh-app:%s" % platform_double.APP
-                   if dialect == "github" else "gov-bot")
-        red = _bar_tick(world, host, state, number, base_ref, account)
+                   if dialect == "github" else "acc-gov")
+        red = _bar_tick(world, host, state, number, base_ref, account, dialect,
+                        at, checkout)
         at_red = _bar_sees(host, number, platform_double.HEAD_SHA)
-        repaired = _bar_repair(state, dialect, number)
-        if dialect == "github":
-            store = world.ledger()
-            try:
-                _ensure_ticket(store, world.mission["tickets"]["owner"]["key"],
-                               world.mission["tickets"]["owner"]["title"])
-                receipt_store.ReceiptStore(store).issue(ifc.Receipt(
-                    receipt_id="R-mission-%s" % dialect,
-                    ticket_key=world.mission["tickets"]["owner"]["key"],
-                    acceptance_item="row 1", assignment_id="A-1",
-                    provider_kind="session", provider_id="sid-1",
-                    origin="governor", input_hash="in" * 8,
-                    artifact_hash="art" * 8,
-                    tree_hash=state.commits[repaired]["tree"],
-                    observed_tree_hash=state.commits[repaired]["tree"],
-                    terminal_status="passed",
-                    verified_tree=state.commits[repaired]["tree"],
-                    issued_by="governor",
-                    issued_at="2026-12-24T12:00:00Z"))
-            finally:
-                store.close()
-        fixed = _bar_tick(world, host, state, number, base_ref, account)
+        repaired = _bar_repair(state, dialect, number, checkout)
+        fixed = _bar_tick(world, host, state, number, base_ref, account, dialect,
+                          at, checkout)
         at_repaired = _bar_sees(host, number, repaired)
+        tree = state.commits[repaired]["tree"]
+        rows = world.rows(
+            "SELECT acceptance_item, terminal_status, origin, tree_hash FROM "
+            "receipts WHERE tree_hash=?", (tree,))
+        entry = (fixed.get("prs") or [{}])[0]
         readings[dialect] = {
-            "red": {"prs": (red.get("prs") or [{}])[0].get("codes"),
+            "red": {"prs": entry and (red.get("prs") or [{}])[0].get("codes"),
                     "sees": at_red},
-            "repaired": {"prs": (fixed.get("prs") or [{}])[0].get("codes"),
-                         "sees": at_repaired,
-                         "attempt": (fixed.get("prs") or [{}])[0].get("attempt")}}
-    github = readings["github"]
-    bitbucket = readings["bitbucket"]
-    github_ok = (not github["red"]["sees"]["approved"]
-                 and github["repaired"]["sees"]["approved"])
-    # Bitbucket states no tree and the recorded platform answers no diff for
-    # this dialect: the bar refuses, naming both. That is the dialect's own
-    # limit (`platform_double.TREE_OF_FAMILY`), not a bar that failed.
-    bb_codes = set(bitbucket["repaired"]["prs"] or ())
-    bitbucket_ok = (not bitbucket["repaired"]["sees"]["approved"]
-                    and "receipts_unread" in bb_codes
-                    and bool(bb_codes & {"rule_unread", "diff_unread"}))
-    reading = {"variant": world.host_variant, "dialects": readings,
-               "github_ok": github_ok, "bitbucket_ok": bitbucket_ok}
-    ok = github_ok and bitbucket_ok
+            "repaired": {"prs": entry.get("codes"), "sees": at_repaired,
+                         "attempt": entry.get("attempt")},
+            "tree": tree,
+            "receipt": [one for one in rows
+                        if one["acceptance_item"] == receipts_module.ITEM],
+        }
+    ok = True
+    for dialect in ("github", "bitbucket"):
+        one = readings[dialect]
+        approved_now = bool(one["repaired"]["sees"].get("approved"))
+        approved_red = bool(one["red"]["sees"].get("approved"))
+        receipt = one["receipt"][0] if one["receipt"] else {}
+        attempt = (one["repaired"]["attempt"] or {})
+        good = (approved_now and not approved_red
+                and receipt.get("terminal_status") == "passed"
+                and attempt.get("state") == "approved")
+        if not good:
+            ok = False
+        one["ok"] = good
+    reading = {"variant": world.host_variant, "dialects": readings}
     return {"ok": ok, "reading": reading,
             "code": None if ok else "bar_did_not_approve_the_repair"}
 

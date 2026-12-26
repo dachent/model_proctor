@@ -145,6 +145,11 @@ jobs:
         run: |
           python core/seed_runner.py --all
           if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: "A reviewer's violation for the merge, Done, publish and custody controls (CTL-1 R11)"
+        shell: pwsh
+        run: |
+          python core/reviewed_violation.py --check
+          if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Test counts must not fall below the committed baseline
         shell: pwsh
         run: |

@@ -637,7 +637,7 @@ class Start(GovCase):
         foreign.mkdir()
         run = subprocess.run(definition["argv"], cwd=str(foreign),
                              capture_output=True, text=True, timeout=900,
-                             env=dict(os.environ))
+                             env=gov_kit.child_env())
         self.assertEqual(run.returncode, 0, run.stdout[-800:] + run.stderr[-800:])
         body = json.loads(run.stdout.strip().splitlines()[-1])
         self.assertGreater(body["tick"], 0)

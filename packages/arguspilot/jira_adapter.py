@@ -61,6 +61,8 @@ LIVE_CALLS = {
     "history": ("view", "{key}", "--json", "--fields", "changelog"),
     "read_field": ("field", "get", "--key", "{key}", "--field", "{field}",
                     "--json"),
+    # AUT-2/OPS-B: the account this credential writes as, asked once per process
+    "myself": ("myself", "--json"),
 }
 
 _SELFTEST_TOKEN = selftest_gate.mint()
@@ -436,8 +438,58 @@ class SceneTransport:
         return {"id": "F-%d" % len(self.writes)}
 
 
+
 class JiraTrackerAdapter:
     """`TrackerAdapter` over one transport; the reads bind, the writes carry a key."""
+    #: The account this port writes as (AUT-2), asked once per process.
+    _principal_cache = None
+    #: What the family block declared, if anything: it may only confirm.
+    declared_principal = ""
+
+    def principal_account(self):
+        """The port's own account id, or "" when the platform cannot state it.
+
+        Asked by the platform's own "myself" call through the port's transport,
+        cached per process: the answer is a fact about the credential, not about
+        a ticket. A refused, unreadable or empty answer is `unknown`, and an
+        unknown account takes no owner act. A declared `tracker_principal` may
+        only confirm it: a declared id the platform answers differently is
+        refused by name, never reconciled.
+        """
+        if self._principal_cache is not None:
+            return self._principal_cache
+        declared = str(self.declared_principal or "").strip()
+        try:
+            body = self._myself()
+        except Exception:                      # noqa: BLE001 - unknown, no guess
+            body = {}
+        answered = ""
+        if isinstance(body, dict):
+            answered = str(body.get("accountId") or body.get("account_id")
+                           or body.get("name") or "")
+        if declared and answered and declared != answered:
+            raise ifc.InterfaceRefused(
+                "JiraTrackerAdapter", "principal_account", ifc.ADAPTER_REFUSED,
+                "the declared tracker_principal %r is not the account the "
+                "platform answers (%r)" % (declared, answered))
+        self._principal_cache = answered or declared
+        return self._principal_cache
+
+    def _myself(self):
+        """The platform's "myself" call, through the port's own transport."""
+        transport = getattr(self, "_transport", None)
+        call = getattr(transport, "_call", None)
+        if callable(call):
+            return call("myself")
+        return {}
+
+    @property
+    def principal(self):
+        """What the owner channel compares with `tracker.owner`."""
+        try:
+            return self.principal_account()
+        except ifc.InterfaceRefused:
+            return ""
 
     def __init__(self, transport=None, *, blocks_link_config=None,
                  done_statuses=None, plan_max_chars=32767, seed=None):

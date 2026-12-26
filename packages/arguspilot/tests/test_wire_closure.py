@@ -43,6 +43,24 @@ class DoneDrift(GovCase):
         self.assertEqual(json.loads(rows[0]["payload"])["flags"],
                          body["flags"])
 
+    def test_a_tracker_closed_word_beside_a_ledger_done_is_done_outside(self):
+        # the project's done category has two words; the harness's own is DONE,
+        # and a tracker at the other one moved without the harness.
+        project = json.loads(json.dumps(gov_kit.PROJECT))
+        project["tracker"]["statuses"]["done"] = ["DONE", "Closed"]
+        governor = self.governor(project=project)
+        self.conn.execute("UPDATE tickets SET state='DONE' WHERE key=?",
+                          (TICKET,))
+        self.conn.commit()
+        governor._raw_tracker.tickets[TICKET] = ifc.TicketView(
+            TICKET, "Closed", 0, title="closed there", body="")
+        report = self.tick(governor)
+        body = report.closure_drift
+        rows = [one for one in body["rows"]
+                if one["kind"] == "done_outside_harness"]
+        self.assertTrue(rows, body["rows"])
+        self.assertIn("Closed", rows[0]["detail"])
+
     def test_a_ledger_done_the_tracker_reopened_is_reported(self):
         governor = self.governor()
         self.conn.execute("UPDATE tickets SET state='DONE' WHERE key=?",

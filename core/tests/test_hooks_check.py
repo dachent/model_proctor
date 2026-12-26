@@ -166,6 +166,39 @@ class Hook(Base):
         self.assertEqual(self.mod.check(str(self.repo)).code, "hooks_dir_not_a_dir")
 
 
+class Require(Base):
+    """CTL-4 at a carrier: the code is a refusal unless the caller allows it."""
+
+    def test_an_unset_path_is_a_refusal_with_its_code(self):
+        with self.assertRaises(self.mod.HookRefused) as caught:
+            self.mod.require(str(self.repo))
+        self.assertEqual(caught.exception.code, "hooks_path_unset")
+        self.assertIn(str(self.repo), str(caught.exception))
+
+    def test_a_clean_repository_passes(self):
+        self.set_hooks_path(".git/hooks")
+        self.write_hook("pre-push", HOOK_REFUSES)
+        report = self.mod.require(str(self.repo))
+        self.assertTrue(report.ok, report.as_dict())
+        self.assertTrue(report.hook_file.endswith("pre-push"))
+
+    def test_a_missing_hook_is_a_refusal(self):
+        self.set_hooks_path(".git/hooks")
+        with self.assertRaises(self.mod.HookRefused) as caught:
+            self.mod.require(str(self.repo))
+        self.assertEqual(caught.exception.code, "hook_missing")
+
+    def test_an_allowed_code_is_recorded_not_refused(self):
+        elsewhere = self.tmp / "plain"
+        elsewhere.mkdir()
+        with self.assertRaises(self.mod.HookRefused):
+            self.mod.require(str(elsewhere))
+        report = self.mod.require(str(elsewhere),
+                                  allow=self.mod.NO_REPOSITORY)
+        self.assertEqual(report.code, "repo_not_a_repository")
+        self.assertFalse(report.ok)
+
+
 class Probe(Base):
     def test_a_hook_that_refuses_the_seeded_file_passes(self):
         self.set_hooks_path(".git/hooks")

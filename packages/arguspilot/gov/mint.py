@@ -24,6 +24,7 @@ Stdlib only, Python 3.10.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import secrets
@@ -149,8 +150,15 @@ def mint_for_start(governor, target, digest, lease_id, run_id, *, branch=None,
                      "lane": str(target.lane), "run_id": run_id,
                      "locator": locator, "digest": digest,
                      "lease_id": lease_id, "branch": branch or "",
-                     "worktree": worktree or "", "text_path": str(text)}),
+                     "worktree": worktree or "", "text_path": str(text),
+                     # the keyless check (runner.py) compares the text with
+                     # THIS record: its sha256, its nonce and its expiry
+                     "text_sha256": hashlib.sha256(
+                         one.text().encode("utf-8")).hexdigest(),
+                     "nonce": one.nonce, "issued_at": one.issued_at,
+                     "expires_at": one.expires_at}),
             revision)
     return {"assignment_id": one.assignment_id, "path": str(text),
             "locator": locator, "digest": digest, "lease_id": lease_id,
+            "branch": branch or "", "worktree": worktree or "",
             "expires_at": one.expires_at}

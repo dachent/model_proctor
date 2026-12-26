@@ -1,0 +1,26 @@
+{
+  "schema": "bvh.controls.reviewed-pending/1",
+  "about": "The covered controls' reviewer-written violations that are still owed. A row covers its whole family until the reviewers' records exist; a record makes its row stale and the check refuses the row until it is narrowed or removed. Nothing here replaces a record: this is the absence, named.",
+  "rows": [
+    {
+      "family": "merge",
+      "owner_step": "S11f",
+      "reason": "the merge controls' reviewer violation is owed to S11f, where the final receipts are read; no record exists on this head"
+    },
+    {
+      "family": "done",
+      "owner_step": "S11f",
+      "reason": "the Done controls' reviewer violation is owed to S11f, where the final receipts are read; no record exists on this head"
+    },
+    {
+      "family": "publish",
+      "owner_step": "S11f",
+      "reason": "the publish controls' reviewer violation is owed to S11f, where the final receipts are read; no record exists on this head"
+    },
+    {
+      "family": "custody",
+      "owner_step": "S11f",
+      "reason": "the custody controls' reviewer violation is owed to S11f, where the final receipts are read; no record exists on this head"
+    }
+  ]
+}

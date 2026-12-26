@@ -4,7 +4,8 @@
 where the inputs come from, and it is the only place they are assembled, so the
 suite and the CLI drive the same function the governor drives:
 
-  * **the diff** from the host (`changed_paths`);
+  * **the diff** from the host (`changed_paths`), and the one path in it a required
+  job runs or reads (`pipeline_edit`, MRG-1) — read from the base's own files;
   * **the tested tree** from the train's batch record or the sprint A/B record;
   * **the receipts** from the receipt store;
   * **the rulings** from the grant register (`decisions.in_scope` matches them);
@@ -18,6 +19,7 @@ gives that input's own code (`diff_unread`, `tree_unread`, `receipts_unread`,
 value and is not the same thing.
 """
 import os
+import re
 import sys
 from typing import NamedTuple
 
@@ -99,6 +101,33 @@ def _call(reader, *args):
 
 
 LISTS = ("agent", "owner", "governor")
+#: A step PR's own tier declaration, in the head's texts (the plan's R13: each
+#: step PR pre-registers what it changes); the diff decides the truth, so an
+#: under-declared line is what `tier_retiered` names.
+DECLARED = re.compile(r"(?im)^\s*tier\s*:\s*(T[0-3])\b")
+#: The two diff terms no path list states: the step PR declares them (plan 3.3,
+#: S8: "data and undo cost are caller-stated"); `tier` gives an absent one T3.
+DATA_LINE = re.compile(r"(?im)^\s*data\s*:\s*([a-z_]+)\s*$")
+UNDO_LINE = re.compile(r"(?im)^\s*undo\s*:\s*([<>=0-9._]+|not_undoable)\s*$")
+
+
+def _declaration(texts):
+    """The rows the head's texts declare: tier, and the diff terms it states."""
+    found = {}
+    for _source, text in texts or ():
+        body = str(text or "")
+        for hit in DECLARED.finditer(body):
+            found["tier"] = hit.group(1).upper()
+        for hit in DATA_LINE.finditer(body):
+            found["data"] = hit.group(1)
+        for hit in UNDO_LINE.finditer(body):
+            found["undo_hours"] = hit.group(1)
+    return found
+
+
+def _declared_tier(texts):
+    """The last tier the head's texts declare, or None."""
+    return _declaration(texts).get("tier")
 
 
 def _accounts(stores):
@@ -155,27 +184,66 @@ def _check_authors(host, pr):
         return None
 
 
+def _pipeline_edit(stock, diff):
+    """The first changed path a required job runs or reads, or `None`.
+
+    MRG-1: a PR that edits the required pipeline or a script it runs is refused
+    on its own reason, whatever its jobs say. The set is read from the base's
+    own files (`inventory.Inventory.called`), so a PR cannot drop itself from it.
+    """
+    if stock is None:
+        return None
+    required = getattr(stock, "called", None)
+    if not callable(required):
+        return None
+    called = required()
+    for path in diff or ():
+        text = str(path).replace("\\", "/")
+        while text.startswith("./"):
+            text = text[2:]
+        if text in called:
+            return str(path)
+    return None
+
+
 def read_all(host, number, stores=None, *, cfg=None):
     """Read every input once: the read, the bar cfg, what could not be read."""
     stores = stores if isinstance(stores, Stores) else Stores(**(stores or {}))
     cfg = dict(cfg or {})
-    read = evidence.read(host, number)
+    # MRG-3: a PR into `main` is judged by the tree test, so its trees are read
+    # (the host's, or git's from the checkout); a step PR into a sprint branch is
+    # judged by the compare, and a host that states no tree there is not asked
+    want = ("head", "base", "merge") if stores.expected_contains else ()
+    read = evidence.read(host, number, trees=want,
+                         checkout=(cfg or {}).get("checkout"))
     pr = getattr(read, "pr", None)
     unread = []
 
     stock = None
+    inventory_problems = ()
     if pr is not None:
         try:
             stock = inventory_module.read(host, pr.base_ref)
+        except inventory_module.InventoryRefused as exc:
+            if getattr(exc, "code", None) == "inventory_unreadable":
+                # the host could not answer: unreadable, never "none required"
+                inventory_problems = (refusal.make(
+                    "inventory_unreadable", inventory_module.PATH,
+                    getattr(exc, "detail", "") or str(exc)),)
+            unread.append("inventory: %s" % (getattr(exc, "code", None)
+                                             or type(exc).__name__))
         except Exception as exc:                   # noqa: BLE001
             unread.append("inventory: %s" % (getattr(exc, "code", None)
                                              or type(exc).__name__))
 
-    bar = {"inventory": stock}
+    bar = {"inventory": stock, "inventory_problems": inventory_problems}
     if pr is not None:
         diff, why = _call(stores.diff, pr.base_sha, pr.head_sha)
         if diff is not None:
             bar["diff_paths"] = tuple(diff)
+            edit = _pipeline_edit(stock, diff)
+            if edit is not None:
+                bar["pipeline_edit"] = edit
         else:
             unread.append("diff: %s" % why)
         tested, why = _call(stores.tested_tree, pr)
@@ -202,6 +270,13 @@ def read_all(host, number, stores=None, *, cfg=None):
         texts, why = _call(stores.texts, pr)
         if texts is not None:
             bar["texts"] = tuple(texts)
+            declared = _declaration(texts)
+            if declared.get("tier"):
+                bar["declared_tier"] = declared["tier"]
+            if declared.get("data"):
+                bar["diff_data"] = declared["data"]
+            if declared.get("undo_hours"):
+                bar["diff_undo"] = declared["undo_hours"]
         else:
             unread.append("texts: %s" % why)
     rulings, why = _call(stores.rulings)

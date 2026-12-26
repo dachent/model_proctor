@@ -153,8 +153,13 @@ class FakeCodeHost:
                                        ifc.ARGUMENT_MISSING)
         sha = self._commit_of(rev)
         if sha is None or (sha, path) not in self.blobs:
-            raise ifc.InterfaceRefused("CodeHost", "read_blob",
-                                       ifc.ADAPTER_UNKNOWN, path)
+            # the platform's own answer for a file it does not hold: a stated
+            # 404. The port marks it (`not_found`) so a reader can tell "no such
+            # file" from a host that could not answer (STANDING's fact).
+            refusal = ifc.InterfaceRefused("CodeHost", "read_blob",
+                                           ifc.ADAPTER_UNKNOWN, path)
+            refusal.not_found = True
+            raise refusal
         return self.blobs[(sha, path)]
 
     def compare(self, base_ref, head_ref):

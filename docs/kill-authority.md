@@ -30,6 +30,7 @@ comment in delegate.py).
 | Runner wrapper deadline | harnesses/kimi-code/runner/runner.py | external_readonly | writes request file, bounded wait, journals outcome | journal dispatch_termination_requested + dispatch_finished.kill_authority |
 | Kernel on delegate death | (OS) | authority (custody) | KILL_ON_JOB_CLOSE fires when the delegate's job handle closes for any reason | implicit; documented here |
 | Evals timeout | evals/run_eval.py:95-98 | own_child_cleanup | taskkill /T /F on own kimi.exe | result row kill_authority |
+| Governor lane stop | packages/arguspilot/gov/stop.py (`end`) | own_child_cleanup | taskkill /T /F by pid **with** its creation time, then read back with `alive` | the stop answer's `processes_recorded` and `failures`; a row recorded as the governor is never ended |
 | plain_arm / pilot spawns | evals/plain_arm.py:63-67, runner/pilot.py:69-73 | stdlib_implicit | stdlib timeout kills of own direct children | not attributed (no envelope surface) |
 | core/* | core/decisions.py, core/task_schema.py | policy_pure | none — pure functions | n/a |
 

@@ -1,6 +1,9 @@
 {
   "schema": "bvh.prepush/1",
   "python": "3.10",
+  "hooks": {
+    "hook": "pre-push"
+  },
   "workflows": {
     "CI": [
       ".github/workflows/ci.yml"
@@ -57,6 +60,17 @@
       "command": [
         "bash",
         "scripts/scope_gate.sh"
+      ]
+    },
+    {
+      "job": "Pinned check",
+      "name": "baseline",
+      "cost_s": 5,
+      "command": [
+        "python",
+        "scripts/check_baseline.py",
+        "--baseline",
+        "docs/baseline/baseline.json"
       ]
     }
   ]

@@ -80,6 +80,18 @@ KILL_SITES = [
                 "the delegate-owned worker tree.",
     },
     {
+        "site": "governor lane stop",
+        "file": "packages/arguspilot/gov/stop.py",
+        "classification": "own_child_cleanup",
+        "expected": {"taskkill": 1, "os_kill": 1, "proc_kill": 2},
+        "must_contain": ["def end("],
+        "note": "GOV-4: the governor ends a lane's recorded tree (pid with its "
+                "creation time, role-named rows only — never the governor's "
+                "own) and reads the kill back with alive(); the two .kill() "
+                "calls are the stop's own test helpers' processes on the same "
+                "path-free primitives (resume). Not a delegate worker tree.",
+    },
+    {
         "site": "evals kimi.exe timeout kill",
         "file": "evals/run_eval.py",
         "classification": "own_child_cleanup",

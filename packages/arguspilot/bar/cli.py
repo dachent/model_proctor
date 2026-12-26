@@ -78,6 +78,8 @@ def cmd_check(args):
     one = suite.run_case(case)
     document = {"ok": one["ok"], "approved": one["approved"],
                 "codes": one["codes"], "name": one["name"],
+                "necessity": one.get("necessity", "unknown"),
+                "override": list(one.get("override") or ()),
                 "host": one["host"]}
     if one["codes"]:
         document["code"] = one["codes"][0]
@@ -162,13 +164,23 @@ def cmd_prepush(args):
                              "the machine-local list names %r" % entry)
                 for path, entry in denied]
     problems += list(manifest.reasons(one))
+    if one is not None:
+        # MRG-2 R9: a required CI job with no pre-push step is red, not skipped
+        for job in one.uncovered():
+            problems.append(refusal.make(
+                "manifest_missing_job", job.name,
+                "the %r workflow's job %r has no step in %s, so a push would "
+                "not run it" % (job.workflow, job.name,
+                                inventory.PREPUSH_PATH)))
     listed_state = {"where": where, "state": list_state or "read",
                     "denied": [list(pair) for pair in denied]}
-    if not args.execute:
+    if not args.execute or problems:
         document = {"ok": not problems,
                     "problems": [one.as_dict() for one in problems],
                     "plan": manifest.applied(one), "denylist": listed_state,
-                    "note": "no step was run; --run runs them"}
+                    "note": ("no step was run: the plan refuses (MRG-2)"
+                             if args.execute else
+                             "no step was run; --run runs them")}
         if problems:
             document["code"] = problems[0].code
         _emit(document)
