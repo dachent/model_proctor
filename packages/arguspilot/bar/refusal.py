@@ -115,6 +115,8 @@ MEANINGS = {
     "paths_unruled": ("rule", "the diff reaches a T3 path without a ruling id"),
     "tier_unruled": ("rule", "the declared tier is under the tier the diff "
                              "reaches"),
+    "tier_retiered": ("rule", "the diff re-tiers the change to T3 at merge "
+                              "(an under-declared plan, COU-1)"),
     "receipt_missing": ("rule", "an acceptance receipt the bar requires is "
                                 "absent or does not validate"),
     "grant_expired": ("rule", "the approval relied on a grant that has expired"),
