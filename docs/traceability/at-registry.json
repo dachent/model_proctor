@@ -1368,11 +1368,29 @@
         },
         {
           "text": "R14: before the governor exists, a PR that edits the pinned check is unmergeable without your review and a deleted baseline test fails the pinned check (S0)",
-          "remaining": "S0"
+          "receipt": {
+            "receipt": "the S0 pinned-check record: PR 136 (an edit to the pinned workflow) refused, run 50834863145; PR 137 (a deleted baseline test) refused, run 50835278926; both merges 405 naming the failing check",
+            "step": "S0",
+            "revision": "a30aa82",
+            "voided_by": [
+              ".github/workflows/pinned-check.yml",
+              "docs/baseline/baseline.json",
+              "scripts/count_tests.py"
+            ]
+          }
         },
         {
           "text": "R17: `main`'s copy of the suite run still fails a PR whose own `ci.yml` dropped the failing suite or check",
-          "remaining": "S0"
+          "receipt": {
+            "receipt": "the S0 dropped-suite record: PR 140 dropped a suite from its own ci.yml and its own baseline, its CI run 50835375923 was green, the pinned run 50835376904 red, merge 405",
+            "step": "S0",
+            "revision": "a30aa82",
+            "voided_by": [
+              ".github/workflows/ci.yml",
+              ".github/workflows/pinned-check.yml",
+              "scripts/count_tests.py"
+            ]
+          }
         }
       ]
     },
@@ -2473,7 +2491,15 @@
         },
         {
           "text": "harness repo seeded PR refused (S0)",
-          "remaining": "S0"
+          "receipt": {
+            "receipt": "the S0 seeded-PR record: PR 141 (a failing test) refused by the main ruleset, runs 50834839248 and 50834839578, merge 405 '2 of 2 required status checks are failing'",
+            "step": "S0",
+            "revision": "a30aa82",
+            "voided_by": [
+              ".github/workflows/pinned-check.yml",
+              ".github/workflows/ci.yml"
+            ]
+          }
         },
         {
           "text": "R14: red PR and green twin both with your approval, the governor's refusal reason asserted per test PR",
@@ -2774,11 +2800,27 @@
       "parts": [
         {
           "text": "agent-bot push to `main` and to `integration/*` refused by the platform",
-          "remaining": "S0"
+          "receipt": {
+            "receipt": "the one-account push record on a30aa82: a push to main and a push creating an integration ref were both refused (GH013: changes must be made through a pull request; 2 of 2 required status checks are expected); the acting account is the only account, and no agent identity has a route to the repository, so the record names the account and not the person (3.1)",
+            "step": "S0",
+            "revision": "a30aa82",
+            "voided_by": [
+              "setting:rulesets",
+              "setting:identities"
+            ]
+          }
         },
         {
           "text": "step PR with red CI not merged",
-          "remaining": "S5"
+          "receipt": {
+            "receipt": "the S0 red-PR record: PRs 136 (into the batch ref) and 140 (into main) had a failing required check and their merges were refused 405, the failing check named in the answer",
+            "step": "S0",
+            "revision": "a30aa82",
+            "voided_by": [
+              ".github/workflows/pinned-check.yml",
+              ".github/workflows/ci.yml"
+            ]
+          }
         },
         {
           "text": "admission PR without a sprint A/B verdict gets no governor check (R14: no waiver in place of the run)",
@@ -2815,7 +2857,14 @@
         },
         {
           "text": "R14: the pinned check that runs is `main`'s, not the PR's (S0)",
-          "remaining": "S0"
+          "receipt": {
+            "receipt": "the S0 pinned-copy record: PR 142 renamed the workflow and the job in its own copy, and run 50835440054 ran main's 'Pinned check' (pull_request_target, path from main); G0's probe run 50373992852 is the same shape",
+            "step": "S0",
+            "revision": "a30aa82",
+            "voided_by": [
+              ".github/workflows/pinned-check.yml"
+            ]
+          }
         }
       ]
     },
@@ -2864,15 +2913,40 @@
     },
     "P0-a": {
       "step": "S0",
-      "status": "pending"
+      "status": "pending",
+      "receipt": {
+        "receipt": "the AT-ISO record and its classifier controls, read by hand on 2026-12-21 from tree a30aa82: three statements per channel (probes.json), and the classifier's three verdicts on live controls (a ref create 201, the same call unauthenticated 401, a red merge 405)",
+        "step": "S0",
+        "revision": "a30aa82",
+        "voided_by": [
+          "setting:identities",
+          "setting:rulesets"
+        ]
+      }
     },
     "P0-b": {
       "step": "V1, S0, S5",
-      "status": "pending"
+      "status": "pending",
+      "receipt": {
+        "receipt": "the S0 restriction set read back on a30aa82: both rulesets active with no bypass actor, both required checks, no force-push or deletion, up to date required on the batch ref, and a red PR refused by the rule rather than by an account",
+        "step": "S0",
+        "revision": "a30aa82",
+        "voided_by": [
+          "setting:rulesets"
+        ]
+      }
     },
     "P0-c": {
       "step": "S0, S6",
-      "status": "pending"
+      "status": "pending",
+      "receipt": {
+        "receipt": "the S0/V1 tracker conditions read back on a30aa82: the one done-category transition restricted to the owner's role, an owner-authored #done commit with no transition, no closure-record field, and the only automation flow a draft",
+        "step": "S0",
+        "revision": "a30aa82",
+        "voided_by": [
+          "setting:tracker"
+        ]
+      }
     },
     "PLN-1": {
       "step": "S-PLN, S-E2Eb",
