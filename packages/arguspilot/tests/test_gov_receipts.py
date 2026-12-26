@@ -418,3 +418,69 @@ class Moved(Base):
         codes = [one["code"] for one in second.receipts["named"]]
         self.assertIn("run_missing", codes, second.receipts["named"])
         self.assertFalse(self.bar_pr(second)["approved"])
+
+
+class OneTicket(Base):
+    """Point 4: one receipt covers one ticket, and one branch is one lane."""
+
+    def test_two_lanes_get_two_receipts_and_one_ticket_each(self):
+        state, _ = green_platform()
+        second_branch = "step/8"
+        second_head = "e" * 40
+        state.commits[second_head] = {"tree": "tree-eight",
+                                      "message": "the second lane",
+                                      "parents": [platform_double.HEAD_SHA]}
+        state.trees["tree-eight"] = {"README.md": "blob-eight"}
+        state.blobs["blob-eight"] = b"the second\n"
+        state.branches[second_branch] = second_head
+        number = state.add_pr(second_branch, BASE, "the second change", "")
+        state.runs["run-eight"] = {
+            "sha": second_head, "status": "completed", "conclusion": "success",
+            "started_at": "2026-12-24T14:00:00Z",
+            "jobs": [{"name": "suites", "conclusion": "success"}]}
+        self.start_lane(ticket=TICKET, lane=LANE)
+        self.start_lane(ticket=NEXT, lane="8", run="run-8", session="sid-8")
+        target = dict(gov_kit.TARGET)
+        target.update({"key": "t-7", "lane": LANE,
+                       "repo": platform_double.REPO,
+                       "tracker_ticket": TICKET, "base_ref": BASE,
+                       "selection": {"keys": [TICKET]}})
+        other = dict(target, key="t-8", lane="8", tracker_ticket=NEXT,
+                     selection={"keys": [NEXT]})
+        body = self.config([target, other])
+        family = adapters.Adapters(
+            "receipts-test",
+            durable_tracker.JsonTracker(str(self.roots.tmp / "tracker.json")),
+            host_for(state), None)
+        governor = tick_module.Governor(body, adapters=family)
+        self.addCleanup(governor.close)
+        for lane, ticket, run in ((LANE, TICKET, RUN), ("8", NEXT, "run-8")):
+            minted = mint.mint_for_start(
+                governor, targets_module.read(dict(target, lane=lane,
+                                                   tracker_ticket=ticket)),
+                DIGEST, "lease-" + lane, run, branch="step/" + lane, at=NOW)
+            self.assertTrue(minted)
+        report = self.tick(governor)
+        self.assertEqual(len(report.receipts["issued"]), 2, report.receipts)
+        rows = {one["ticket_key"]: one for one in self.receipts()}
+        self.assertEqual(sorted(rows), [TICKET, NEXT])
+        self.assertEqual(rows[TICKET]["tree_hash"], "tree-head")
+        self.assertEqual(rows[NEXT]["tree_hash"], "tree-eight")
+        self.assertNotEqual(rows[TICKET]["id"], rows[NEXT]["id"])
+
+    def test_one_branch_claimed_by_two_tickets_issues_nothing(self):
+        state, number = green_platform()
+        self.start_lane(ticket=TICKET, lane=LANE)
+        # a second ticket bound to the same branch: two lanes, one PR
+        self.start_lane(ticket=NEXT, lane=LANE, run="run-12", session="sid-12")
+        governor = self.governor(state, number, ticket=TICKET)
+        # the second ticket's own target, under the same branch
+        governor.targets = list(governor.targets) + [dict(
+            gov_kit.TARGET, key="t-12", lane=LANE,
+            repo=platform_double.REPO, tracker_ticket=NEXT, base_ref=BASE,
+            selection={"keys": [NEXT]})]
+        report = self.tick(governor)
+        self.assertEqual(report.receipts["issued"], [], report.receipts)
+        self.assertEqual(self.receipts(), [])
+        codes = [one["code"] for one in report.receipts["named"]]
+        self.assertEqual(codes.count("branch_shared"), 2, report.receipts)
