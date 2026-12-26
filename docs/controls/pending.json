@@ -3591,6 +3591,17 @@
       ],
       "acceptance_test": "packages/arguspilot/tests/test_pend_bar_views.py::Propose::test_a_title_that_normalises_to_an_open_one_is_refused",
       "reason": "moved back from live: the rule is built (views.propose refuses duplicate_title after normalising) but no shipped path creates a ticket, so nothing calls it. The frozen TrackerAdapter has comment, transition, publish_plan and set_field only, and core/ledger.create_ticket writes the harness's own ticket, not the tracker's. Plan line 422 (S6, the ported tracker module) is where a creation is added; until then the row is pending"
+    },
+    {
+      "id": "s11f-publish-count-unchecked",
+      "requirement": "PUB-1a",
+      "module": "packages/arguspilot/publish_gate.py",
+      "owner_step": "S11f",
+      "codes": [
+        "publish_count_unchecked"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_s11f_b.py::PublishCount::test_a_config_that_names_a_count_gets_no_permission_without_one",
+      "reason": "no seed: the publish gate reads its config from a commit and hashes an artifact on disk, which core/seed_runner.build_tree cannot build (the module's own note). The count wire S11f added is exercised through publish_gate.decide over a real corpus, a real count script and a typed record in packages/arguspilot/tests/test_s11f_b.py, and its config side through counts.py's own live rows; the id stays pending until a seed can make a commit"
     }
   ]
 }
