@@ -412,16 +412,24 @@ def settings_gate(governor, settings):
 
 # -- install and uninstall --------------------------------------------------
 def install(governor):
-    """Wire this governor's checks; no project named, no wiring (and no claim)."""
+    """Wire this governor's checks; no project named, no wiring (and no claim).
+
+    The project is read through `adapters.read_project`, the governor's one door:
+    one read of the bytes, validated, and its SHA-256 compared with the one that
+    was accepted (the installer's or `ops init`'s). A config a lane changed after
+    onboarding therefore refuses the start here, before any adapter is built.
+    """
     source = governor.config.get("project")
     if source is None:
         return None
     import gov
     import project_config
     try:
-        project = (source if isinstance(source, project_config.Validated)
-                   else project_config.load(source) if isinstance(source, str)
-                   else project_config.validate(source))
+        if isinstance(source, project_config.Validated):
+            project = source
+        else:
+            import adapters
+            project, _accepted = adapters.read_project(governor.config)
     except Exception as exc:                   # noqa: BLE001 - typed at the caller
         raise WiringRefused(
             "project", getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
