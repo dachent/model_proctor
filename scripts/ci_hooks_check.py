@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""ci_hooks_check — the hooks check, repeated in CI on a scratch repository.
+
+CTL-4 (5 #31, 5 #7): the hooks were silently disabled once, so the check runs at
+a lane's start and at pre-push, and CI repeats it. This repository's own checkout
+has no `core.hooksPath` (the hooks are the governed repo's, not the harness's), so
+the CI repeat is the rule itself: a scratch repository, one hook that refuses the
+seeded file and passes the clean one, then the same repository with an empty hook
+— the shipped `core/hooks_check.py` must accept the first and refuse the second.
+
+Exit 0 only when both hold; any other answer is printed with its code and 1.
+Stdlib and git only.
+"""
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+_REPO = _HERE.parent
+HOOKS_CHECK = _REPO / "core" / "hooks_check.py"
+
+#: The hook a scratch repository gets: refuse a file carrying the seeded token.
+GOOD_HOOK = """#!/bin/sh
+# the CI repeat's own hook: git feeds the file on stdin, and the seeded one is
+# refused while the clean one passes (the check's own two answers)
+data=$(cat)
+case "$data" in
+  *SEEDED*) echo "seeded content"; exit 1 ;;
+esac
+exit 0
+"""
+
+#: An empty hook: more than whitespace, no rule at all.
+EMPTY_HOOK = """#!/bin/sh
+"""
+
+
+def _module():
+    spec = importlib.util.spec_from_file_location("_hooks_check_ci", HOOKS_CHECK)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _git(args, cwd):
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True,
+                          text=True, timeout=120)
+
+
+def _scratch(folder, hook_text):
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    repo = folder / "repo"
+    repo.mkdir()
+    _git(["init", "-q", str(repo)], folder)
+    hooks = repo / ".githooks"
+    hooks.mkdir()
+    (hooks / "pre-push").write_text(hook_text, encoding="utf-8", newline="")
+    _git(["config", "core.hooksPath", ".githooks"], str(repo))
+    return repo
+
+
+def run(folder=None):
+    """The two answers one CI run needs: a good hook passes, an empty one is refused."""
+    module = _module()
+    here = Path(tempfile.mkdtemp(prefix="ctl4-ci-", dir=folder))
+    try:
+        seeded = here / "seeded.txt"
+        seeded.write_text("SEEDED token here\n", encoding="utf-8", newline="")
+        clean = here / "clean.txt"
+        clean.write_text("nothing to see\n", encoding="utf-8", newline="")
+        good_repo = _scratch(here / "good", GOOD_HOOK)
+        empty_repo = _scratch(here / "empty", EMPTY_HOOK)
+        answers = {}
+        try:
+            good = module.probe(good_repo, "pre-push", str(seeded), str(clean))
+            answers["good"] = {"ok": good.ok, "code": good.code,
+                               "detail": good.detail}
+        except module.HookRefused as exc:
+            answers["good"] = {"ok": False, "code": exc.code,
+                               "detail": exc.detail}
+        try:
+            empty = module.check(empty_repo, hook="pre-push")
+            answers["empty"] = {"ok": empty.ok, "code": empty.code,
+                                "detail": empty.detail}
+        except module.HookRefused as exc:
+            answers["empty"] = {"ok": False, "code": exc.code,
+                                "detail": exc.detail}
+        good_ok = answers["good"]["ok"] is True
+        empty_refused = answers["empty"]["ok"] is False
+        return {"schema": "bvh.ci.hooks/1", "ok": good_ok and empty_refused,
+                "good_hook_passes": good_ok,
+                "empty_hook_refused": empty_refused, "answers": answers}
+    finally:
+        shutil.rmtree(str(here), ignore_errors=True)
+
+
+def main(argv=None):
+    folder = None
+    args = list(sys.argv[1:] if argv is None else argv)
+    for index, one in enumerate(args):
+        if one == "--in" and index + 1 < len(args):
+            folder = args[index + 1]
+    try:
+        answer = run(folder)
+    except Exception as exc:                     # noqa: BLE001 - one named refusal
+        print(json.dumps({"ok": False, "code": getattr(exc, "code", None)
+                          or type(exc).__name__, "detail": str(exc)[:400]},
+                         indent=2, sort_keys=True))
+        return 1
+    print(json.dumps(answer, indent=2, sort_keys=True))
+    return 0 if answer["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
