@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""MRG-4: an approval that relied on an expired grant is revoked by the tick.
+
+The plan's sentence is one clause — "when a grant expires, an approval that
+relied on it is revoked" — and train 8 found no carrier for it: the register's
+`expire_grants` ended the grant, `drift.Reader.tick(expiring=...)` could revoke,
+and nothing joined the two. The hook now records, at the approval, the live typed
+grant for merging the head's ticket (`_merge_grants`), and the tick that ends
+that grant withdraws the approval with `grant_expired`.
+
+Driven through the shipped `bar_hook.Hook.tick` over the real store and the fake
+code host the other bar tests use:
+
+  * a live merge grant: the approval is written and the reliance recorded;
+  * the same grant past its expiry: the register ends it, the approval is gone
+    from the host with `grant_expired`, and the next tick does not give it again;
+  * a grant still in force, and an approval under no grant: nothing is revoked.
+
+Run: python -m unittest discover -s packages/arguspilot/tests -p "test_gov_bar_grant_expiry.py" -v
+"""
+import json
+import sys
+import time
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+import gov_kit  # noqa: E402
+import interfaces as ifc  # noqa: E402
+import test_bar_b as bar_b  # noqa: E402
+
+TICKET = "DEMO-1"
+
+
+def _stamp(seconds=6):
+    moment = datetime.now(timezone.utc) + timedelta(seconds=seconds)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+class Expiry(bar_b.Base):
+    """One bed, one hook kept across ticks, one grant for the head's ticket."""
+
+    def project(self, keys=(TICKET,)):
+        body = json.loads(json.dumps(bar_b.TierRules.CONFIG))
+        body["selection"] = {"keys": list(keys)}
+        path = self.bed.roots.tmp / "project.json"
+        path.write_text(json.dumps(body), encoding="utf-8", newline="\n")
+        import project_config
+        project_config.load(str(path))
+        return str(path)
+
+    def grant(self, grant_id="G-1", expires=None, scope=TICKET,
+              source="jira:comment:7700"):
+        import grant_register
+        import ledger as ledger_module
+        register = grant_register.AuthorityRegister(
+            ledger_module.Ledger(conn=self.bed.conn))
+        made = register.record_grant(ifc.Grant(
+            grant_id=grant_id, scope=scope, state="pending",
+            source_id=source, source_kind="owner_comment",
+            expires_at=expires or _stamp()))
+        register.activate_grant(made.grant_id)
+        return made
+
+    def hook_for(self, host):
+        body = self.bed.config(host)[0]["bar"]
+        body["db"] = str(self.bed.roots.db)
+        body["project"] = self.project()
+        return self.hook(host, body)
+
+    def host(self):
+        host = bar_b.host_for(("docs/ONBOARDING.md",))
+        host.check["message"] = TICKET + ": the change"
+        return host
+
+    def test_an_expired_merge_grant_revokes_the_approval(self):
+        self.bed.receipt("tree-head")
+        self.grant(expires=_stamp(6))
+        host = self.host()
+        hook = self.hook_for(host)
+        report = hook.tick()
+        one = self.answer(report)
+        self.assertTrue(one["approved"], one)
+        self.assertEqual(one["grants"], ["G-1"], one)
+        self.assertEqual([value[0] for value in host.approved.values()], [1],
+                         host.approved)
+        time.sleep(7)
+        report = hook.tick()
+        self.assertEqual(report["expiry"]["ended"], ["G-1"], report["expiry"])
+        self.assertEqual([row["code"] for row in report["reliance_revoked"]],
+                         ["grant_expired"], report["reliance_revoked"])
+        self.assertEqual([one["state"] for one in
+                          report["reliance_revoked"][0]["stale_revoked"]],
+                         ["revoked"], report["reliance_revoked"])
+        self.assertEqual(host.approved, {},
+                         "an approval stood after its grant expired")
+        # the next tick does not give that head an approval again
+        report = hook.tick()
+        one = self.answer(report)
+        self.assertFalse(one["approved"], one)
+        self.assertIn("grant_expired", one["codes"], one)
+        self.assertEqual(host.approved, {})
+
+    def test_a_grant_in_force_and_an_approval_under_none_are_left_alone(self):
+        self.bed.receipt("tree-head")
+        self.grant(expires=_stamp(3600))
+        host = self.host()
+        hook = self.hook_for(host)
+        report = hook.tick()
+        one = self.answer(report)
+        self.assertTrue(one["approved"], one)
+        self.assertEqual(one["grants"], ["G-1"], one)
+        report = hook.tick()
+        self.assertEqual(report["expiry"]["ended"], [], report["expiry"])
+        self.assertEqual(report["reliance_revoked"], [])
+        self.assertEqual([value[0] for value in host.approved.values()], [1],
+                         host.approved)
+
+    def test_an_approval_with_no_merge_grant_is_not_revoked(self):
+        self.bed.receipt("tree-head")
+        self.grant(grant_id="G-other", scope="ticket:OTHER-1",
+                   expires=_stamp(6))
+        host = self.host()
+        hook = self.hook_for(host)
+        report = hook.tick()
+        one = self.answer(report)
+        self.assertTrue(one["approved"], one)
+        self.assertNotIn("grants", one, one)
+        time.sleep(7)
+        report = hook.tick()
+        self.assertEqual(report["expiry"]["ended"], ["G-other"],
+                         report["expiry"])
+        self.assertEqual(report["reliance_revoked"], [])
+        self.assertEqual([value[0] for value in host.approved.values()], [1],
+                         host.approved)
+
+
+if __name__ == "__main__":
+    unittest.main()
