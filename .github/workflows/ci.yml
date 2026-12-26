@@ -213,3 +213,46 @@ jobs:
             current-counts.json
             report.json
           if-no-files-found: warn
+
+  smoke:
+    # S-E2Eb (plan 4.3): one detached end-to-end unit on the integrated head —
+    # the fixture mission on both host variants, its three seeded faults, the
+    # plan's challenge, the CFG-2 pair, the App check and the outbound-scan
+    # census — writing ONE bundle whose hashes the next step recomputes. It runs
+    # beside `suites`, not inside it: the suites take about 35 minutes of the
+    # 60-minute limit by themselves, and this unit is minutes.
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # the bundle names the head it ran on; a shallow clone still has it,
+          # but the registered counts and the branch rules read the history
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: The end-to-end unit, one bundle (S-E2Eb)
+        shell: pwsh
+        run: |
+          python packages/arguspilot/tests/smoke_run.py run --out smoke-bundle 2>&1 | Tee-Object -FilePath smoke-run.txt
+          if ($LASTEXITCODE -ne 0) { Write-Host "the smoke run is RED"; exit 1 }
+      - name: Recompute the bundle's hashes and head (S-E2Eb)
+        # Also on a red run: a bundle that exists is evidence either way, and a
+        # verifier that passes it is a lie worth stopping the job for.
+        if: always()
+        shell: pwsh
+        run: |
+          if (-not (Test-Path smoke-bundle/bundle.json)) { Write-Host "no bundle"; exit 1 }
+          python packages/arguspilot/tests/smoke_run.py verify --bundle smoke-bundle 2>&1 | Tee-Object -FilePath smoke-verify.json
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Keep the bundle and its verifier's answer
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: smoke-bundle-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            smoke-bundle/
+            smoke-run.txt
+            smoke-verify.json
+          if-no-files-found: warn
