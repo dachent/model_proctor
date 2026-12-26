@@ -45,8 +45,10 @@ lead says so; the packages below land in this order, each with its own commit.
   `project` and write the block (P1).
 - `packages/arguspilot/gov/tick.py` — one key, `fake_code_host`, in the optional list
   (P2; the lead's ruling of 2026-12-25, J4 in `test_gov_join.py`).
-- `packages/arguspilot/tests/durable_code_host.py` — taken unchanged from
-  `origin/step/E2E-A` (0826596, the lead's correction), the mission lane's double (P2).
+- `packages/arguspilot/tests/durable_code_host.py` — the mission lane's double. The
+  family no longer reads it (`fake_code_host` left the config when E2E-A's
+  platform double replaced it); the file stays while `mission_runner.py` imports
+  it, and that is the E2E lane's to remove.
 - `packages/arguspilot/jira_adapter.py` — `comment_body`, the exported builder
   `plan_body` already is for plans (P4, the lead's ruling on Q2).
 - `packages/arguspilot/gov/http_transport.py` — the shipped transport: https only,
@@ -64,6 +66,13 @@ lead says so; the packages below land in this order, each with its own commit.
   the writer+adapter page proofs (P1/P2/P4).
 - `packages/arguspilot/tests/test_gov_adapters_kimi_tick.py` — a tick of its own, the
   lane start, one page over two ticks, and a kill inside the page write (P3).
+
+## The join (sprint 2's wiring branches)
+
+The family passes the project's merge owner (`code.owner`) to the host, so the
+seven CFG-2 names read present on both real hosts and each one missing refuses;
+`gov/wiring.py` reads the project through `adapters.read_project` (one read, the
+accepted hash compared), so a config changed after the install refuses the start.
 
 ## P4 — the body a write is known by (audit, per kind)
 
