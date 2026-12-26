@@ -314,15 +314,23 @@ def stores_context(state_root, config_path=None, repo=None, at=None, db_path=Non
             raise AskRefused("context", "config_unreadable",
                              "the config is not an object")
     rules = []
-    rules_root = Path(repo) if repo else Path(config.get("rule_root") or _REPO)
-    try:
-        loaded = rule_register.load(rules_root)
-        rules = [{"id": one["id"], "text": one["text"]}
-                 for one in (loaded[1] if isinstance(loaded, tuple) else loaded)]
-    except Exception as exc:                        # noqa: BLE001
-        code = getattr(exc, "code", None) or "rules_unreadable"
+    # the rule register is the harness's own; `repo` is the project's checkout
+    # (the git remote's source), so it is read there only when it holds one
+    roots = [Path(repo)] if repo else []
+    roots.append(Path(config.get("rule_root") or _REPO))
+    loaded, last = None, None
+    for root in roots:
+        try:
+            loaded = rule_register.load(root)
+            break
+        except Exception as exc:                   # noqa: BLE001
+            last = exc
+    if loaded is None:
+        code = getattr(last, "code", None) or "rules_unreadable"
         raise AskRefused("context", code,
-                         "the rule register cannot be read: %s" % (exc,)) from None
+                         "the rule register cannot be read: %s" % (last,)) from None
+    rules = [{"id": one["id"], "text": one["text"]}
+             for one in (loaded[1] if isinstance(loaded, tuple) else loaded)]
     try:
         rulings = [{"id": row["id"], "text": row["text"]}
                    for row in conn.execute(
