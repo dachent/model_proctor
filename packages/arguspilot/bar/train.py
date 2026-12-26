@@ -16,8 +16,11 @@ The rest of the plan's train sentences are the train's own tests
 (`core/tests/test_merge_train.py`, MRG-3); S5 passes the queue through and says
 so in its report rather than repeating them.
 """
+import json
 import os
+import subprocess
 import sys
+import time
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
@@ -122,3 +125,228 @@ def queue_of(entries):
             raise refusal.BarRefused("queue_of", ifc.REQUEST_INVALID,
                                      "a queue entry is not an entry or a mapping")
     return tuple(out)
+
+
+# -- the shipped script, driven from the governor's tick ----------------------
+#
+# The composition is `core/merge_train.py`'s own CLI: the hook writes the queue
+# and reads the report, and re-implements none of it.
+
+SCRIPT = os.path.join(_REPO, "core", "merge_train.py")
+MAIN_NAMES = ("main", "refs/heads/main", "origin/main")
+
+
+def config_problem(body):
+    """Why a config's `train` block cannot run, as its own refusal, or None."""
+    import refs as refs_module
+    if not isinstance(body, dict):
+        return refusal.make("train_unwired", "train",
+                            "the train block is not an object")
+    branch = str(body.get("branch") or "").strip()
+    if not branch:
+        return refusal.make("train_unwired", "train", "no branch is named")
+    try:
+        normal = refs_module.normalise(branch, "train")
+    except Exception:                              # noqa: BLE001 - unreadable
+        return refusal.make("train_unwired", branch,
+                            "the branch is not a ref this bar can read")
+    if normal in MAIN_NAMES:
+        return refusal.make("train_main_refused", normal,
+                            "the train merges into an integration branch and "
+                            "never into main")
+    if not str(body.get("app") or "").strip():
+        return refusal.make(
+            "train_identity_unknown", "train",
+            "the train writes as the governor App and the config names none: "
+            "the human account is never the train")
+    for name in ("remote", "work", "run_cmd"):
+        if not str(body.get(name) or "").strip():
+            return refusal.make("train_unwired", name,
+                                "the train's %s is not named" % name)
+    return None
+
+
+def queue_document(queue):
+    """The queue JSON the shipped script reads: only entries that carry a ref."""
+    prs = []
+    for one in queue or ():
+        if not getattr(one, "ref", ""):
+            continue
+        prs.append({"number": int(one.number), "ref": str(one.ref),
+                    "head_sha": str(getattr(one, "head_sha", "") or "")})
+    return {"prs": prs}
+
+
+def command(body, queue_path, *, python=None):
+    """The argv of the shipped script for one tick's queue."""
+    argv = [python or sys.executable, SCRIPT,
+            "--remote", str(body["remote"]),
+            "--work", str(body["work"]),
+            "--queue", str(queue_path),
+            "--base-ref", str(body["branch"]),
+            "--run-cmd", str(body["run_cmd"])]
+    if body.get("lease"):
+        argv += ["--lease", str(body["lease"])]
+    if body.get("land"):
+        argv += ["--land"]
+    return argv
+
+
+def run_script(body, queue_path, *, timeout_s=300, environ=None, run=None):
+    """Run the shipped train script once, in the foreground; `(report, why)`.
+
+    The governor's tick does not use this: it starts the script and reads the
+    report on a later tick (`start_script`/`read_script`). This is the one-shot
+    form a CLI or a test uses.
+    """
+    argv = command(body, queue_path)
+    try:
+        if run is not None:
+            code, stdout, why = run(argv)
+        else:
+            done = subprocess.run(argv, cwd=_REPO, capture_output=True,
+                                  text=True, timeout=timeout_s,
+                                  env=dict(os.environ, **(environ or {})))
+            code, stdout, why = done.returncode, done.stdout or "", ""
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, "the train script did not answer (%s)" % type(exc).__name__
+    return _parsed(code, stdout, why)
+
+
+def _parsed(code, stdout, why):
+    text = (stdout or "").strip()
+    try:
+        report = json.loads(text)
+    except ValueError:
+        first = text.splitlines()[0] if text else ""
+        return None, ("the train script exited %s: %s"
+                      % (code, (first or why or "no report")[:300]))
+    return (report, "") if isinstance(report, dict) else (
+        None, "the train's report is not an object")
+
+
+RUN_NAME = "train-run.json"
+REPORT_NAME = "train-report.json"
+STDERR_NAME = "train-report.err"
+STDERR_PEEK = 300
+
+
+def start_script(body, queue_path, state_root, *, now=None, timeout_s=300,
+                 python=None, starter=None):
+    """Start the shipped script and remember it; the tick goes on.
+
+    stdout is the report and stderr is its **own** file: one warning line on
+    stderr must not turn a report into rubbish. The child's identity is its pid
+    *and its creation time* — a reused pid is another process. The hook passes
+    `gov/stop.start`, which joins the child to the kill-on-close job so a kill
+    reaches the run command's children too.
+    """
+    import interfaces as ifc
+    report_path = os.path.join(state_root, REPORT_NAME)
+    stderr_path = os.path.join(state_root, STDERR_NAME)
+    argv = command(body, queue_path, python=python)
+    with open(report_path, "wb") as out, open(stderr_path, "wb") as err:
+        if starter is not None:
+            proc = starter(argv, cwd=_REPO, stdout=out, stderr=err)
+        else:
+            proc = subprocess.Popen(argv, cwd=_REPO, stdout=out, stderr=err)
+    _write_json(os.path.join(state_root, RUN_NAME), {
+        "pid": int(proc.pid),
+        "created_at": ifc.process_creation_time(int(proc.pid)),
+        "started_at": float(now if now is not None else time.time()),
+        "timeout_s": float(timeout_s),
+        "report": report_path, "stderr": stderr_path})
+    return proc
+
+
+def _stderr_peek(path):
+    """The first line of a run's stderr, bounded: enough to name the fault."""
+    if not path:
+        return ""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return handle.readline().strip()[:STDERR_PEEK]
+    except OSError:
+        return ""
+
+
+def read_script(state_root, *, now=None, alive, kill=None, exit_code=None):
+    """`(state, report, why, code)`; the marker stays while the process lives.
+
+    `alive(identity)` is the governor's own rule (`gov/stop.alive`: the creation
+    time must match and the process must still be running), and `kill(identity)`
+    is its job-object kill — one rule, not a copy here. A run past its limit is
+    `timeout` and its **marker stays**: a restarted governor holds no handle, so
+    it neither kills what it did not start nor starts a second train beside it.
+    A report is `done` only from exit 0; another code is `failed`, with the
+    stderr's first line in the reason.
+    """
+    import interfaces as ifc
+    marker = os.path.join(state_root, RUN_NAME)
+    if not os.path.isfile(marker):
+        return "none", None, "", None
+    try:
+        with open(marker, encoding="utf-8-sig") as handle:
+            body = json.load(handle)
+    except (OSError, ValueError):
+        return "unreadable", None, "the train's marker cannot be read", None
+    identity = ifc.ProcessIdentity(int(body.get("pid") or 0),
+                                   body.get("created_at"))
+    started = float(body.get("started_at") or 0)
+    limit = float(body.get("timeout_s") or 0)
+    moment = float(now if now is not None else time.time())
+    running = bool(alive(identity))
+    timed_out = bool(body.get("timed_out")) or bool(
+        running and limit and moment - started > limit)
+    if timed_out and running and kill is not None:
+        kill(identity)
+        running = bool(alive(identity))
+    peek = _stderr_peek(str(body.get("stderr") or ""))
+    if timed_out:
+        body["timed_out"] = True
+        _write_json(marker, body)
+        if running:
+            return ("timeout", None,
+                    "the train ran past %ss and is still running: no second "
+                    "train starts beside it" % int(limit), None)
+        _drop(marker)
+        return ("timeout", None,
+                "the train ran past %ss and has ended%s"
+                % (int(limit), ("; stderr: %s" % peek) if peek else ""), None)
+    if running:
+        return "running", None, "", None
+    code = exit_code if exit_code is not None else body.get("exit_code")
+    _drop(marker)
+    if code is None:
+        return ("unreadable", None,
+                "the train ended and its exit code was not recorded, so its "
+                "report is not read as done%s" % (("; stderr: %s" % peek)
+                                                  if peek else ""), None)
+    report_path = str(body.get("report") or "")
+    try:
+        with open(report_path, encoding="utf-8-sig") as handle:
+            text = handle.read()
+    except OSError:
+        text = ""
+    report, why = _parsed(int(code), text, peek)
+    if report is None:
+        return "unreadable", None, why, int(code)
+    if int(code) != 0:
+        return ("failed", report,
+                "the train ended %s%s" % (code, ("; stderr: %s" % peek)
+                                          if peek else ""), int(code))
+    return "done", report, "", int(code)
+
+
+def _drop(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _write_json(path, body):
+    aside = path + ".tmp"
+    with open(aside, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps(body, sort_keys=True))
+    os.replace(aside, path)

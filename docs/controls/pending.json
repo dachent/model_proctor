@@ -381,7 +381,7 @@
       "acceptance_test": "harnesses/kimi-code/loop/tests/test_loop.py::HookTestCase::test_installed_gate_returns_a_decision",
       "codes": [],
       "raises": "exit status",
-      "reason": "the plan's S7a row does not name this hook: the link is mine \u2014 the hook is what the per-lane durable session host of 4.3 S7a runs before a spawn. It refuses by exit status, not a code, and is not a python CLI"
+      "reason": "the plan's S7a row does not name this hook: the link is mine — the hook is what the per-lane durable session host of 4.3 S7a runs before a spawn. It refuses by exit status, not a code, and is not a python CLI"
     },
     {
       "id": "ctl-definitional-adjudication-open",
@@ -759,7 +759,7 @@
       "module": "core/incidents_store.py",
       "owner_step": "S7a",
       "acceptance_test": "core/tests/test_incidents_store.py::SourceFidelityTest::test_a_row_with_another_lane_than_its_source_refuses",
-      "reason": "plan 4.3 S7a: an imported incident row must agree with its source \u2014 its lane, its target, its status \u2014 or import_row_invalid refuses it",
+      "reason": "plan 4.3 S7a: an imported incident row must agree with its source — its lane, its target, its status — or import_row_invalid refuses it",
       "codes": [
         "import_row_mismatch"
       ]
@@ -1266,20 +1266,9 @@
       "module": "core/state_service.py",
       "owner_step": "S7a",
       "acceptance_test": "core/tests/test_state_service.py::EnvelopeTest::test_a_request_carrying_a_negative_revision_is_a_stale_request",
-      "reason": "plan 4.3 S7a: the state service refuses a request whose register revision is negative \u2014 one the register never had \u2014 as a stale request before the governor acts; the comparison with the current revision is the governor's, which is why this stays pending. The service is a library with no check CLI",
+      "reason": "plan 4.3 S7a: the state service refuses a request whose register revision is negative — one the register never had — as a stale request before the governor acts; the comparison with the current revision is the governor's, which is why this stays pending. The service is a library with no check CLI",
       "codes": [
         "stale_revision"
-      ]
-    },
-    {
-      "id": "ctl-led-3-receipts",
-      "requirement": "LED-3",
-      "module": "core/receipt_store.py",
-      "owner_step": "S5",
-      "acceptance_test": "core/tests/test_receipt_store.py::Tree::test_a_receipt_for_another_tree_is_rejected",
-      "reason": "plan 4.3 S5: the governor bar reads receipts and refuses one from another tree; the store is a library",
-      "codes": [
-        "receipt_tree_mismatch"
       ]
     },
     {
@@ -1340,17 +1329,6 @@
       "reason": "plan 4.3 S7a: the path that ships this control refuses stale_revision through core/ledger.py; the module is a library and its refusal is the code the row names"
     },
     {
-      "id": "ctl-outbound-gate-plumbing",
-      "module": "core/outbound_gate.py",
-      "owner_step": "S5",
-      "requirement": "STO-6",
-      "codes": [
-        "lock_held"
-      ],
-      "acceptance_test": "core/tests/test_outbound_gate.py::GatedContractTest::test_the_busy_store_is_refused_with_the_interfaces_code",
-      "reason": "plan 4.3 S5: the path that ships this control refuses lock_held through outbound_gate.py; the module itself is a library or a check CLI that prints no code a seed could name"
-    },
-    {
       "id": "ctl-owner-coverage-record-invalid",
       "module": "core/owner_coverage.py",
       "owner_step": "S7a",
@@ -1365,12 +1343,12 @@
       "id": "ctl-owner-coverage-record-missing",
       "requirement": "S11-inc",
       "module": "core/owner_coverage.py",
-      "owner_step": "S9",
+      "owner_step": "S11-inc",
       "acceptance_test": "core/tests/test_owner_coverage.py::Refusals::test_a_record_path_that_is_not_there_is_record_missing",
       "codes": [
         "record_missing"
       ],
-      "reason": "plan 4.3 S9 renders the status view from the coverage record; a record path that is not there is record_missing, refused by CoverageRefused"
+      "reason": "moved from S9: no shipped path states record_missing where a seed can name it. The coverage CLI writes the code to stderr and prints no JSON, and the status view does not read the coverage record. Plan line 421 (S11-inc, R8) builds the owner-message coverage check that ships it"
     },
     {
       "id": "ctl-owner-coverage-record-unreadable",
@@ -1387,12 +1365,12 @@
       "id": "ctl-owner-coverage-spec-invalid",
       "requirement": "S11-inc",
       "module": "core/owner_coverage.py",
-      "owner_step": "S9",
+      "owner_step": "S11-inc",
       "acceptance_test": "core/tests/test_owner_coverage.py::Refusals::test_a_spec_without_a_log_is_spec_invalid",
       "codes": [
         "spec_invalid"
       ],
-      "reason": "plan 4.3 S9: a session spec without a log cannot be measured; the module refuses with CoverageRefused, spec_invalid"
+      "reason": "moved from S9: no shipped path states spec_invalid where a seed can name it; the module refuses through CoverageRefused from its own library only. Plan line 421 (S11-inc, R8) builds the coverage check that ships it"
     },
     {
       "id": "ctl-plan-1-3-close-untracked",
@@ -1401,46 +1379,6 @@
       "owner_step": "S6",
       "acceptance_test": null,
       "reason": "plan 1.3: close fails on untracked output. Not built; plan 4.3 S6 has the closure record and the residual check",
-      "codes": [],
-      "raises": "a typed exception named in its reason"
-    },
-    {
-      "id": "ctl-plan-1-3-commit-denylist",
-      "requirement": "STO-1",
-      "module": null,
-      "owner_step": "S5",
-      "acceptance_test": null,
-      "reason": "plan 1.3, files in wrong place: a machine-local denylist at commit. Not built; plan 4.3 S5 ships the pre-push manifest, the command a commit passes through",
-      "codes": [],
-      "raises": "a typed exception named in its reason"
-    },
-    {
-      "id": "ctl-plan-1-3-duplicate-ticket",
-      "requirement": "LED-4",
-      "module": null,
-      "owner_step": "S9",
-      "acceptance_test": null,
-      "reason": "plan 1.3, remote and cloud: a ticket de-dup check. Not built; plan 4.3 S9 has the tracker view",
-      "codes": [],
-      "raises": "a typed exception named in its reason"
-    },
-    {
-      "id": "ctl-plan-1-3-tags-only-harness",
-      "requirement": "MRG-4",
-      "module": null,
-      "owner_step": "S5",
-      "acceptance_test": null,
-      "reason": "plan 1.3, worktrees, branches, tags: tags only by the harness. Not built; plan 4.3 S5 has the governor bar and MRG-4 drift",
-      "codes": [],
-      "raises": "a typed exception named in its reason"
-    },
-    {
-      "id": "ctl-plan-1-3-tracker-content-filter",
-      "requirement": "STO-4",
-      "module": null,
-      "owner_step": "S9",
-      "acceptance_test": null,
-      "reason": "plan 1.3: a content filter for tracker writes. Not built; plan 4.3 S9 has the ask and tracker renderers, and S10 the publish path",
       "codes": [],
       "raises": "a typed exception named in its reason"
     },
@@ -1509,118 +1447,6 @@
       ],
       "acceptance_test": "core/tests/test_quarantine.py::List::test_a_missing_serial_list_is_refused_not_read_as_empty",
       "reason": "plan 4.3 S4: the path that ships this control refuses serial_list_unreadable through quarantine.py; the module itself is a library or a check CLI that prints no code a seed could name"
-    },
-    {
-      "id": "ctl-receipt-exists",
-      "requirement": "LED-3",
-      "module": "core/receipt_store.py",
-      "owner_step": "S5",
-      "acceptance_test": "core/tests/test_receipt_store.py::LedgerCoupling::test_the_same_receipt_id_is_refused_twice",
-      "reason": "plan 4.3 S5; #171's new code: the same receipt id twice is receipt_exists, never an overwrite",
-      "codes": [
-        "receipt_exists"
-      ]
-    },
-    {
-      "id": "ctl-receipt-fields",
-      "requirement": "LED-3",
-      "module": "core/receipt_store.py",
-      "owner_step": "S5",
-      "acceptance_test": "core/tests/test_receipt_store.py::Evidence::test_a_field_that_is_not_text_or_not_in_its_list_is_refused",
-      "reason": "plan 4.3 S5: a receipt carries the evidence field set; a field that is not text or not in its list is refused as receipt_incomplete",
-      "codes": [
-        "receipt_incomplete"
-      ]
-    },
-    {
-      "id": "ctl-receipt-missing-field",
-      "requirement": "LED-3",
-      "module": "core/receipt_store.py",
-      "owner_step": "S5",
-      "acceptance_test": "core/tests/test_receipt_store.py::Evidence::test_a_missing_field_is_refused",
-      "reason": "plan 4.3 S5: a missing evidence field is receipt_incomplete",
-      "codes": [
-        "receipt_incomplete"
-      ]
-    },
-    {
-      "id": "ctl-receipt-spool-supplied",
-      "requirement": "LED-3",
-      "module": "core/receipt_store.py",
-      "owner_step": "S5",
-      "acceptance_test": "core/tests/test_receipt_store.py::Spool::test_a_request_supplying_a_result_is_refused",
-      "reason": "plan 4.3 S5 / LED-3 R11: a spool request asks for a receipt and never supplies one (receipt_spool_supplied)",
-      "codes": [
-        "receipt_spool_supplied"
-      ]
-    },
-    {
-      "id": "ctl-receipt-store-plumbing",
-      "module": "core/receipt_store.py",
-      "owner_step": "S5",
-      "requirement": "LED-3",
-      "codes": [
-        "argument_missing",
-        "lock_held",
-        "schema_refused"
-      ],
-      "acceptance_test": "core/tests/test_receipt_store.py::Evidence::test_an_absent_receipt_is_refused_not_none",
-      "reason": "plan 4.3 S5: the path that ships this control refuses argument_missing, lock_held, schema_refused through receipt_store.py; the module itself is a library or a check CLI that prints no code a seed could name"
-    },
-    {
-      "id": "ctl-receipt-store-receipt-exists",
-      "module": "core/receipt_store.py",
-      "owner_step": "S5",
-      "requirement": "LED-3",
-      "codes": [
-        "receipt_exists"
-      ],
-      "acceptance_test": "core/tests/test_receipt_store.py::LedgerCoupling::test_a_receipt_event_without_its_row_is_refused",
-      "reason": "plan 4.3 S5: the path that ships this control refuses receipt_exists through receipt_store.py; the module itself is a library or a check CLI that prints no code a seed could name"
-    },
-    {
-      "id": "ctl-receipt-store-receipt-incomplete",
-      "module": "core/receipt_store.py",
-      "owner_step": "S5",
-      "requirement": "LED-3",
-      "codes": [
-        "receipt_incomplete"
-      ],
-      "acceptance_test": "core/tests/test_receipt_store.py::Coupling::test_a_failed_receipt_flipped_to_passed_is_refused",
-      "reason": "plan 4.3 S5: the path that ships this control refuses receipt_incomplete through receipt_store.py; the module itself is a library or a check CLI that prints no code a seed could name"
-    },
-    {
-      "id": "ctl-receipt-store-receipt-origin-unknown",
-      "module": "core/receipt_store.py",
-      "owner_step": "S5",
-      "requirement": "LED-3",
-      "codes": [
-        "receipt_origin_unknown"
-      ],
-      "acceptance_test": "core/tests/test_receipt_store.py::Origin::test_an_unknown_origin_is_refused",
-      "reason": "plan 4.3 S5: the path that ships this control refuses receipt_origin_unknown through receipt_store.py; the module itself is a library or a check CLI that prints no code a seed could name"
-    },
-    {
-      "id": "ctl-receipt-store-receipt-spool-supplied",
-      "module": "core/receipt_store.py",
-      "owner_step": "S5",
-      "requirement": "LED-3",
-      "codes": [
-        "receipt_spool_supplied"
-      ],
-      "acceptance_test": "core/tests/test_receipt_store.py::Spool::test_a_request_supplying_a_result_is_refused",
-      "reason": "plan 4.3 S5: the path that ships this control refuses receipt_spool_supplied through receipt_store.py; the module itself is a library or a check CLI that prints no code a seed could name"
-    },
-    {
-      "id": "ctl-receipt-store-receipt-tree-mismatch",
-      "module": "core/receipt_store.py",
-      "owner_step": "S5",
-      "requirement": "LED-3",
-      "codes": [
-        "receipt_tree_mismatch"
-      ],
-      "acceptance_test": "core/tests/test_receipt_store.py::Tree::test_a_receipt_for_another_tree_is_rejected",
-      "reason": "plan 4.3 S5: the path that ships this control refuses receipt_tree_mismatch through receipt_store.py; the module itself is a library or a check CLI that prints no code a seed could name"
     },
     {
       "id": "ctl-remote-writes-illegal-transition",
@@ -2461,16 +2287,6 @@
       "reason": "plan 4.3 S7a: dispatch refuses a target whose config is invalid (STO-7) and writes are gated there; a failing policy is PolicyRefused"
     },
     {
-      "id": "ctl-sto-6-outbound-gate",
-      "requirement": "STO-6",
-      "module": "core/outbound_gate.py",
-      "owner_step": "S5",
-      "acceptance_test": "core/tests/test_outbound_gate.py::Policy::test_a_fail_closed_policy_blocks_and_a_permitting_one_passes",
-      "codes": [],
-      "raises": "OutboundGateRefused",
-      "reason": "plan 4.3 S5: the remote gate is the bar's, where a write is approved or refused before it leaves; the gate refuses by OutboundGateRefused, and its codes are the policy's, not a CLI's"
-    },
-    {
       "id": "ctl-sto-6-outbound-stub",
       "requirement": "STO-6",
       "module": "core/outbound_scan.py",
@@ -2566,7 +2382,7 @@
       "codes": [
         "test_unreadable"
       ],
-      "reason": "plan 4.3 S6: a cited test that is not in the tree is test_unreadable \u2014 the report never claims a test it cannot hash"
+      "reason": "plan 4.3 S6: a cited test that is not in the tree is test_unreadable — the report never claims a test it cannot hash"
     },
     {
       "id": "ctl-usage-argument-missing",
@@ -2607,7 +2423,7 @@
       "module": "core/usage_log.py",
       "owner_step": "S7a",
       "acceptance_test": "core/tests/test_usage_log.py::Refused::test_a_busy_store_is_lock_held",
-      "reason": "plan 4.3 S7a: a busy store is lock_held \u2014 a refusal to retry, never a write taken as landed",
+      "reason": "plan 4.3 S7a: a busy store is lock_held — a refusal to retry, never a write taken as landed",
       "codes": [
         "lock_held"
       ]
@@ -2687,7 +2503,7 @@
       "module": "core/usage_log.py",
       "owner_step": "S7a",
       "acceptance_test": "core/tests/test_usage_log.py::Refused::test_an_absent_row_is_usage_unknown",
-      "reason": "plan 4.3 S7a: an absent usage row is usage_unknown, never a zero \u2014 a missing reading is not a free call",
+      "reason": "plan 4.3 S7a: an absent usage row is usage_unknown, never a zero — a missing reading is not a free call",
       "codes": [
         "usage_unknown"
       ]
@@ -3753,6 +3569,28 @@
         "b_run_without_record": "scripts/tests/test_check_sprint_manifest.py::Record::test_a_finished_b_without_its_record_is_refused"
       },
       "reason": "the sprint's own manifest and the B run's record are read from a repository and the code host's runs, so no seed's files make them; the checks are shown by the tests above, one per leg, and the generator-digest control is the registered row of the same module; the lane is S11-s2, whose workflow work the plan runs as S11-inc"
+    },
+    {
+      "id": "ctl-plan-1-3-tags-only-harness",
+      "requirement": "MRG-4",
+      "module": "packages/arguspilot/bar/drift.py",
+      "owner_step": "S11-inc",
+      "codes": [
+        "tag_unrecorded"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_pend_bar_views.py::Drift::test_a_tag_no_harness_record_made_is_tag_unrecorded",
+      "reason": "moved back from live: the check exists (drift.Reader.tags, refused with tag_unrecorded) but no shipped path feeds it. The host interface states no tag list (core/interfaces.py is frozen, no CodeHost method lists tags) and the lease register records a tag lease with no reader that lists them, so the governor's drift read has no tags to compare. Plan line 109 (1.3, the lease register / one branch per ticket) is the mechanism; the read needs an interface version, and S11-inc is the step that carries it"
+    },
+    {
+      "id": "ctl-plan-1-3-duplicate-ticket",
+      "requirement": "LED-4",
+      "module": "packages/arguspilot/views.py",
+      "owner_step": "S6",
+      "codes": [
+        "duplicate_title"
+      ],
+      "acceptance_test": "packages/arguspilot/tests/test_pend_bar_views.py::Propose::test_a_title_that_normalises_to_an_open_one_is_refused",
+      "reason": "moved back from live: the rule is built (views.propose refuses duplicate_title after normalising) but no shipped path creates a ticket, so nothing calls it. The frozen TrackerAdapter has comment, transition, publish_plan and set_field only, and core/ledger.create_ticket writes the harness's own ticket, not the tracker's. Plan line 422 (S6, the ported tracker module) is where a creation is added; until then the row is pending"
     }
   ]
 }

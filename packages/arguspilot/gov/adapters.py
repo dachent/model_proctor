@@ -107,6 +107,8 @@ CREDENTIAL_OUTPUT_LIMIT = 4096
 #: seconds, and a tick asks several times. Never a file, a log, a record, an
 #: environment variable or an error text; a 401 drops it.
 CREDENTIAL_TTL_S = 300.0
+#: A project config is a small document; past this it is not one.
+PROJECT_LIMIT = 4 * 1024 * 1024
 
 
 class AdapterRefused(RuntimeError):
@@ -298,19 +300,27 @@ def _kimi_code(*, conn=None, leases=None, config=None, wait=None, options=None):
     return Adapters("kimi-code", tracker, code_host, session)
 
 
-def _project(config, options):
-    """The project's config, validated by `core/project_config` (CFG-1).
+def read_project(config, options=None):
+    """The project's config, validated, and its accepted SHA-256 -- from ONE read.
 
-    And the one that was accepted: its SHA-256, recorded by the installer in the
-    block or by `ops init` in `<state>/init.json`, must be the file's own. A
-    config whose hash is not the accepted one is a refusal at start -- never a
-    silent new rule set (a lane can write the file).
+    `config` is the governor's configuration (it names `project` and the hash the
+    installer or `ops init` accepted); `options` may name them instead, as the
+    family block does. The bytes are read once: the hash is of exactly what is
+    validated, so a file cannot be hashed as one text and read as another. A file
+    whose hash is not the accepted one, or a project with no accepted hash, is a
+    refusal here -- never a silent new rule set (a lane can write the file).
+
+    `gov/wiring.py` reads the board over the same call, so the governor and its
+    adapters see one project and one hash.
     """
     import project_config
+    options = dict(options or {})
     source = options.get("project")
     if source is None:
+        source = (config or {}).get("project")
+    if source is None:
         raise AdapterRefused(
-            "build", ifc.ARGUMENT_MISSING,
+            "read_project", ifc.ARGUMENT_MISSING,
             "the kimi-code family is built from the project's config (CFG-1) and "
             "none is named: give 'project' as the config's file or its object")
     try:
@@ -321,21 +331,46 @@ def _project(config, options):
         elif isinstance(source, str) and source.strip():
             path = os.path.abspath(source)
             with open(path, "rb") as handle:
-                mine = hashlib.sha256(handle.read()).hexdigest()
-            body = project_config.load(path)
+                raw = handle.read(PROJECT_LIMIT + 1)
+            if len(raw) > PROJECT_LIMIT:
+                raise AdapterRefused("read_project", ifc.SCHEMA_REFUSED,
+                                     "the project's config is past %d bytes"
+                                     % PROJECT_LIMIT)
+            mine = hashlib.sha256(raw).hexdigest()
+            body = project_config.validate(_document(raw))
         else:
-            raise AdapterRefused("build", ifc.ARGUMENT_MISSING,
+            raise AdapterRefused("read_project", ifc.ARGUMENT_MISSING,
                                  "project is the config's file path or its object")
         _accepted(config, options, mine)
-        return body
+        return body, mine
     except OSError as exc:
-        raise AdapterRefused("build", ifc.ADAPTER_UNKNOWN,
+        raise AdapterRefused("read_project", ifc.ADAPTER_UNKNOWN,
                              "the project's config cannot be read (%s)"
                              % type(exc).__name__) from None
     except ifc.InterfaceRefused as exc:
-        raise AdapterRefused("build", exc.code,
+        raise AdapterRefused("read_project", exc.code,
                              "the project's config: %s" % (exc.detail or "")
                              ) from None
+
+
+def _document(raw):
+    """The one JSON document in these bytes, or a named refusal."""
+    try:
+        body = json.loads(raw.decode("utf-8-sig"))
+    except (UnicodeError, ValueError) as exc:
+        raise ifc.InterfaceRefused(
+            "ProjectConfig", "read", ifc.SCHEMA_REFUSED,
+            "the file is not one JSON document (%s)" % type(exc).__name__
+        ) from None
+    if not isinstance(body, dict):
+        raise ifc.InterfaceRefused("ProjectConfig", "read", ifc.SCHEMA_REFUSED,
+                                  "the file is not a JSON object")
+    return body
+
+
+def _project(config, options):
+    """The family's project: `read_project`, and nothing read twice."""
+    return read_project(config, options)[0]
 
 
 def _accepted(config, options, mine):

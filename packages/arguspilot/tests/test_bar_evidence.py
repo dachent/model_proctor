@@ -393,6 +393,9 @@ def github_table(sha, base, token_header="Bearer tok-gh-0123456789"):
         ("GET", "%s/git/commits/%s" % (root, sha)): reply({"tree": {"sha": "tree-head"}}),
         ("GET", "%s/git/commits/%s" % (root, base)): reply({"tree": {"sha": "tree-base"}}),
         ("GET", "%s/git/commits/merge-1" % root): reply({"tree": {"sha": "tree-head"}}),
+        # the ref whose settings are read: a branch the platform states
+        ("GET", "%s/git/ref/heads/integration%%2Fs1" % root): reply({
+            "object": {"sha": base}}),
     }
     return table
 
@@ -477,6 +480,8 @@ class Transports(unittest.TestCase):
                  "users": [{"nickname": "owner"}], "branches": [{"name": "main"}]},
                 {"kind": "require_passing_builds_to_merge",
                  "branches": [{"name": "integration/s1"}]}]}),
+            ("GET", "%s/refs/branches/integration%%2Fs1" % api): reply({
+                "target": {"hash": base}}),
         }
         recording = Recording(table)
         host = hosts.build("bitbucket", recording, "example/repo")

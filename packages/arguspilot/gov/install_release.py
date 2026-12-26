@@ -416,15 +416,24 @@ def write_config(root, folder, at=None, family="kimi-code", target=None,
     # a machine with no incidents.json has to state: there was nothing to import.
     try:
         import incidents_migrate
-        incidents_migrate.import_no_source(
-            store, actor="installer",
-            source_id="install:" + Path(folder).name, role="owner",
-            reason="a release is installed; no JSON incident store existed")
-    except Exception as exc:                   # noqa: BLE001 - one named refusal
-        raise InstallRefused(
-            "write_config", getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
-            "the store's incident import could not be recorded (%s: %s)"
-            % (type(exc).__name__, str(exc)[:200])) from None
+        import incidents_store as incidents_store_module
+        try:
+            incidents_migrate.import_no_source(
+                store, actor="installer",
+                source_id="install:" + Path(folder).name, role="owner",
+                reason="a release is installed; no JSON incident store existed")
+        except incidents_store_module.ImportAlreadyDone:
+            # an upgrade over the same root: the store already carries its one
+            # record, and the second release must not need a second import
+            pass
+        except Exception as exc:               # noqa: BLE001 - one named refusal
+            raise InstallRefused(
+                "write_config",
+                getattr(exc, "code", None) or ifc.SCHEMA_REFUSED,
+                "the store's incident import could not be recorded (%s): %s; a "
+                "JSON store that exists is imported by `python "
+                "core/incidents_migrate.py` (import_json) instead of declared "
+                "absent" % (type(exc).__name__, str(exc)[:300])) from None
     finally:
         store.close()
     where = Path(target or folder)

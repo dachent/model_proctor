@@ -258,5 +258,63 @@ class Installed(unittest.TestCase):
             self.fail("a project config the installer did not accept was built")
 
 
+class Upgrade(unittest.TestCase):
+    """Two releases over one store: the import record stands once."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="wire-c-upgrade-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(str(self.tmp),
+                                                           ignore_errors=True))
+        self.project = fx.project_file(self.tmp)
+
+    def write(self, root, folder, **over):
+        import install_release
+        return install_release.write_config(
+            root, Path(root) / "releases" / folder, project=self.project,
+            credentials={"profile": "code-host",
+                         "profiles": {"code-host": [sys.executable, "-c",
+                                                    "print('x')"]}},
+            **over)
+
+    def test_a_second_release_over_one_store_records_its_import_once(self):
+        import incidents_store
+        import state_schema
+        root = self.tmp / "gov1"
+        root.mkdir()
+        first = self.write(root, "aaa")
+        second = self.write(root, "bbb")
+        self.assertTrue(Path(first).is_file() and Path(second).is_file(),
+                        "an upgrade installs: %s" % ([first, second],))
+        conn = state_schema.open_control(root / "control.db", create=False)
+        try:
+            self.assertEqual(incidents_store.source(conn), "control.db",
+                             "one store, one import record")
+            rows = conn.execute(
+                "SELECT COUNT(*) FROM incident_imports").fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(rows[0], 1, "the record stands once")
+
+    def test_a_json_store_at_the_derived_place_is_named_and_told_its_command(self):
+        import incidents_migrate
+        import state_schema
+        root = self.tmp / "gov2"
+        root.mkdir()
+        store = state_schema.open_control(root / "control.db", create=True)
+        try:
+            where = incidents_migrate.store_path(store)
+        finally:
+            store.close()
+        Path(where).write_text("[]", encoding="utf-8")
+        import install_release
+        try:
+            self.write(root, "ccc")
+        except install_release.InstallRefused as exc:
+            self.assertIn("incidents_migrate", exc.detail)
+            self.assertIn("import_json", exc.detail)
+        else:
+            self.fail("a JSON store at the derived place was declared absent")
+
+
 if __name__ == "__main__":
     unittest.main()

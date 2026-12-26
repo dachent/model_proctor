@@ -600,6 +600,55 @@ class Transport(World):
         self.assertEqual(opened, ["api.example.test"],
                          "one address opened: the Location is never followed")
 
+    def test_a_slow_server_ends_at_the_deadline_not_at_its_own_pace(self):
+        """One budget for the whole call: a drip of a byte at a time cannot hold it."""
+        import time as clock
+        import http_transport
+        seen = []
+
+        class Sock:
+            def settimeout(self, seconds):
+                seen.append(seconds)
+
+        class Answer:
+            status = 200
+
+            def __init__(self):
+                self.pieces = 0
+
+            def read(self, size=None):
+                self.pieces += 1
+                clock.sleep(0.05)          # one piece every fifty milliseconds
+                return b"x"                # a byte at a time
+
+            def getheaders(self):
+                return ()
+
+        class Connection:
+            def __init__(self):
+                self.sock = Sock()
+                self.answer = Answer()
+
+            def request(self, *args, **kwargs):
+                return None
+
+            def getresponse(self):
+                return self.answer
+
+            def close(self):
+                return None
+
+        transport = http_transport.HTTPTransport(
+            timeout=0.3, connect=lambda parts, timeout: Connection())
+        started = clock.monotonic()
+        with self.assertRaises(http_transport.Refused) as caught:
+            transport("GET", "https://api.example.test/x", (), None)
+        spent = clock.monotonic() - started
+        self.assertIn("did not finish", str(caught.exception))
+        self.assertLess(spent, 1.5, "the deadline is the call's, not the socket's")
+        self.assertTrue(seen, "what is left of the budget arms the socket")
+        self.assertLessEqual(max(seen), 0.3 + 0.01)
+
     def test_the_platform_s_certificate_is_checked_and_the_answer_bounded(self):
         import ssl
         import http_transport
@@ -763,6 +812,54 @@ class Slots(World):
             self._roots = gov_kit.Roots()
             self.addCleanup(self._roots.close)
         return self._roots
+
+
+class Foreign(World):
+    """A selection that names another project's ticket is refused, by name."""
+
+    def config_with(self, project="DEMO", kind="jira", keys=("Z-9",)):
+        body = json.loads(Path(self.project).read_text(encoding="utf-8"))
+        body["tracker"]["kind"] = kind
+        body["tracker"]["project"] = project
+        body["selection"] = {"keys": list(keys)}
+        return body
+
+    def test_a_selection_key_of_another_project_is_refused(self):
+        body = self.config_with()
+        exc = refused(self, project_config.validate, body)
+        self.assertEqual(exc.code, ifc.SCHEMA_REFUSED)
+        self.assertIn("Z-9", exc.detail)
+        self.assertIn("DEMO", exc.detail)
+
+    def test_a_selection_key_of_the_named_project_is_accepted(self):
+        body = self.config_with(keys=("DEMO-1", "DEMO-7"))
+        parsed = project_config.validate(body)
+        self.assertEqual(list(parsed["selection"]["keys"]), ["DEMO-1", "DEMO-7"])
+
+    def test_a_board_row_of_another_project_is_refused_by_readiness(self):
+        """A query selection cannot be checked at the config: the board is."""
+        config = self.config_with(keys=("DEMO-1",))
+        config["selection"] = {"epic": "DEMO-1"}          # a query: rows unbound
+        parsed = project_config.validate(config)
+
+        class Board:
+            """A tracker answering one row of another project."""
+
+            def list_ready(self, query):
+                if int(query.get("page") or 1) > 1:
+                    return []
+                return [ifc.TicketView("Z-9", "To Do", 0, dependencies=())]
+
+            def read_ticket(self, key):
+                raise ifc.InterfaceRefused("TrackerAdapter", "read_ticket",
+                                           ifc.ADAPTER_UNKNOWN, key)
+
+        read = readiness.judge(readiness.scan(Board(), parsed))
+        self.assertEqual(read.status, readiness.BLOCKED)
+        named = [row for row in read.blocked if row.get("reason") == "foreign_key"]
+        self.assertTrue(named, read.blocked)
+        self.assertEqual(named[0]["key"], "Z-9")
+        self.assertIn("DEMO", named[0]["cause"])
 
 
 class Suite(World):
