@@ -57,7 +57,7 @@ PROJECT = {
     "schema": "bvh.project-config/v1",
     "project_id": "proj-kit",
     "tracker": {"kind": "fixture", "url": "https://tracker.invalid",
-                "project": "DEMO",
+                "project": "PROJ",
                 "statuses": {"workable": ["In Progress", "CODING"],
                              "done": ["DONE"], "held": ["BLOCKED"]}},
     "code": {"host": "fixture-host", "repo": "org/name"},

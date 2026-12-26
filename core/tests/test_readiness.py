@@ -69,8 +69,9 @@ def config(**overrides):
     body = {
         "schema": "bvh.project-config/v1",
         "project_id": "proj-fixture",
+        # no `project`: these fixtures judge the board's rules, not one project's
+        # keys (the prefix rule lives in project_config's own tests)
         "tracker": {"kind": "fixture", "url": "https://tracker.invalid",
-                    "project": "DEMO",
                     "statuses": {"workable": ["CODING", "READY"],
                                  "done": ["DONE"],
                                  "held": ["BLOCKED"]}},

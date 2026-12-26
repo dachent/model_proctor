@@ -400,6 +400,44 @@ def github_table(repo="example/assignment", main=None):
     }
 
 
+def bitbucket_table(repo="example/assignment"):
+    """What one tick reads from the target repos' host, invented.
+
+    Bitbucket states a push restriction as its own rule, so `no_direct_push` can
+    be present there (the CFG-2 preflight's mandatory set) -- the GitHub recording
+    cannot say it, which is a host gap, not a family one.
+    """
+    api = "https://api.bitbucket.org/2.0/repositories/%s" % repo
+    sha = "b" * 40
+    restrictions = {"values": [
+        {"kind": "push", "pattern": "", "branch_match_kind": "glob",
+         "users": [], "groups": []},
+        {"kind": "delete", "pattern": "", "branch_match_kind": "glob"},
+        {"kind": "force", "pattern": "", "branch_match_kind": "glob"},
+        {"kind": "require_passing_builds_to_merge", "value": 1,
+         "pattern": "", "branch_match_kind": "glob"},
+        {"kind": "require_approvals_to_merge", "value": 1,
+         "pattern": "", "branch_match_kind": "glob"}]}
+    table = {}
+    for ref in ("main", "integration%2Fs1", "integration/s1"):
+        table[("GET", "%s/refs/branches/%s" % (api, ref))] = reply(
+            {"name": ref, "target": {"hash": sha}})
+    for base in ("main", "integration/s1", "integration%2Fs1"):
+        table[("GET", "%s/pullrequests?state=OPEN&pagelen=50&q=%s"
+               % (api, base))] = reply({"values": []})
+        table[("GET", "%s/pullrequests?state=OPEN&pagelen=50" % api)] = reply(
+            {"values": []})
+    table[("GET", "%s/branch-restrictions?pagelen=50" % api)] = reply(
+        restrictions)
+    table[("GET", "%s/pipelines?target.commit.hash=%s&pagelen=20" % (api, sha))] =         reply({"values": []})
+    return table
+
+
+def bitbucket_transport():
+    """The factory a config names for the target repos' host."""
+    return Recording(bitbucket_table())
+
+
 # -- the session host's own server ------------------------------------------
 class GoHost:
     """The strict fake host on loopback, publishing the record and bearer it serves.

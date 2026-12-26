@@ -61,6 +61,7 @@ class Smoke(unittest.TestCase):
         self.scene_path = self.tmp / "scene.json"
         self.host_folder = self.tmp / "instances"
         self.host = None
+        self.bitbucket = False
         self.guest = []
         self.addCleanup(self._tidy)
 
@@ -117,6 +118,14 @@ class Smoke(unittest.TestCase):
         env[selftest_gate.ENV] = jira_adapter.selftest_token()
         env["KIMI_FIXTURES_SCENE"] = str(self.scene_path)
         return env
+
+    def use_bitbucket(self):
+        """The target repos' host: it can state the push restriction GitHub cannot."""
+        body = json.loads(Path(self.project).read_text(encoding="utf-8"))
+        body["code"]["host"] = "bitbucket"
+        Path(self.project).write_text(json.dumps(body), encoding="utf-8")
+        self.bitbucket = True
+        return self.project
 
     def write_scene(self, **over):
         body = fx.scene(key=TICKET, state="To Do",
@@ -185,6 +194,7 @@ class Smoke(unittest.TestCase):
         build, the gate, the dispatch, the session host — is the shipped one.
         """
         self.write_scene()
+        self.use_bitbucket()
         self.start_host()
         import gov
         import tick
@@ -206,19 +216,19 @@ class Smoke(unittest.TestCase):
         # tracker (TRK-1's reader, wired by WIRE-A's package 1).
         self.assertEqual(report.dispatch["readiness"]["status"], "READY",
                          report.dispatch["readiness"])
-        # Dispatch itself is refused before a session: the CFG-2 preflight reads
-        # `no_direct_push` from the bar's GitHub host, which answers "absent" for
-        # every ref (the host derives it from a rule kind it never sets). The
-        # refusal is named with the setting -- a host gap for WIRE-D, recorded in
-        # the lane's report, and the reason this row's start is BLOCKED, not PASS.
+        # The CFG-2 preflight reads the mandatory settings from the host. On the
+        # target repos' host the push restriction is stated (it is a rule kind
+        # there); `owner_only_merge` is not stated by either shipped host, so
+        # dispatch is refused with that setting named -- a hosts gap (WIRE-D) and
+        # the reason the lane-start row is BLOCKED, never PASS.
         refused_dispatch = [row for row in report.dispatch["refused"]
                             if row.get("target") == "t-1"]
         self.assertTrue(refused_dispatch, report.dispatch)
         self.assertEqual(refused_dispatch[0]["code"], "policy_refused")
         self.assertEqual(refused_dispatch[0]["settings"]["setting"],
-                         "no_direct_push")
+                         "owner_only_merge")
         sessions = self.host_call({"call": "state"})["sessions"]
-        self.assertEqual(sessions, {}, "nothing was started: the gate refused")
+        self.assertEqual(sessions, {}, "nothing was started: the preflight refused")
         self.assertEqual(self.comments(), [], "a clean tick writes none")
 
     def test_a_status_in_no_list_holds_the_ticket_and_is_named_once(self):
@@ -263,9 +273,14 @@ class Smoke(unittest.TestCase):
 
     def block_for_process(self):
         """The family's block with the objects themselves (a config JSON cannot)."""
+        import hashlib
         return {"family": "kimi-code", "project": str(self.project),
+                "project_sha256": hashlib.sha256(
+                    Path(self.project).read_bytes()).hexdigest(),
                 "tracker_transport": fx.FileScene(self.scene_path),
-                "code_transport": fx.Recording(fx.github_table()),
+                "code_transport": fx.Recording(
+                    fx.bitbucket_table() if self.bitbucket
+                    else fx.github_table()),
                 "code_credential": fx.credential(),
                 "session_root": str(self.host_folder),
                 "session_token": str(self.host_folder / "server.token")}
