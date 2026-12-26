@@ -515,7 +515,8 @@ def roster(timeout=ROSTER_TIMEOUT, catalog=None):
     try:
         done = subprocess.run(
             py_start.start(sys.executable, path, ["--json"],
-                           extra_flags=("-X", "utf8")),
+                           extra_flags=("-X", "utf8"),
+                           root=py_start.tree_root(__file__)),
             capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise DispatchRefused("roster", ifc.ADAPTER_UNKNOWN,

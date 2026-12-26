@@ -235,7 +235,8 @@ def command(body, queue_path, *, python=None):
                            "--work", str(body["work"]),
                            "--queue", str(queue_path),
                            "--base-ref", str(body["branch"]),
-                           "--run-cmd", str(body["run_cmd"])], root=_REPO)
+                           "--run-cmd", str(body["run_cmd"])],
+                          root=py_start.tree_root(__file__))
     if body.get("lease"):
         argv += ["--lease", str(body["lease"])]
     if body.get("runs"):

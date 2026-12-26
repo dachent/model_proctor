@@ -219,6 +219,29 @@ class Walk(unittest.TestCase):
             nxt = body.find("\ndef ", start + 1)
             chunk = body[start:nxt if nxt != -1 else len(body)]
             self.assertIn("py_start", chunk, place)
+            # one folder per release: every governor start names the root of the
+            # module that builds it, never the folder the child happens to be in
+            self.assertTrue("root=py_start.tree_root(__file__)" in chunk
+                            or "root=_py_start.tree_root(__file__)" in chunk,
+                            place)
+            self.assertNotIn("root=_HERE", chunk, place)
+
+    def test_every_governor_start_names_one_folder(self):
+        tree = py_start.tree_root(str(_ROOT / "packages" / "arguspilot" / "gov"
+                                      / "tick.py"))
+        self.assertEqual(tree, _ROOT, "the tree root of a release module")
+        for module in ("packages/arguspilot/gov/worker.py",
+                       "packages/arguspilot/gov/probes.py",
+                       "packages/arguspilot/gov/dispatch.py",
+                       "packages/arguspilot/gov/planner.py",
+                       "packages/arguspilot/bar/train.py"):
+            self.assertEqual(py_start.tree_root(str(_ROOT / module)), _ROOT,
+                             module)
+        self.assertEqual(py_start.prefix(_ROOT / "core" / "merge_train.py"),
+                         _ROOT / py_start.NO_BYTECODE)
+        self.assertEqual(py_start.prefix(_ROOT / "x" / "-c"),  # a `-c` start
+                         py_start.tree_root(str(_ROOT / "x" / "-c"))
+                         / py_start.NO_BYTECODE)
 
 
 class Child(unittest.TestCase):
@@ -345,6 +368,45 @@ class Start(unittest.TestCase):
         self.assertEqual(done.returncode, 2, done.stdout[-800:])
         self.assertEqual(body.get("code"), "policy_refused", body)
         self.assertIn("without a bytecode prefix", body.get("detail") or "")
+
+    def run_with_prefix(self, prefix, writing):
+        """The dead-man as a real process under a prefix; `(rc, body)`."""
+        config = self.roots.tmp / "deadman-prefixed.json"
+        config.write_text(__import__("json").dumps({
+            "manifest": str(self.roots.tmp / "no-manifest.json"),
+            "db": str(self.roots.db), "family": "fake",
+            "heartbeat_ticket": "PROJ-1", "page_ticket": "PROJ-1",
+            "state": str(self.roots.state)}), encoding="utf-8")
+        env = {key: value for key, value in os.environ.items()
+               if not key.upper().startswith("PYTHON")}
+        argv = [sys.executable, "-X", "pycache_prefix=%s" % prefix]
+        if not writing:
+            argv.append("-B")
+        argv += [str(_ROOT / "packages" / "arguspilot" / "gov" / "deadman.py"),
+                 "--config", str(config), "--now", "1798290000"]
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=180,
+                              env=env, cwd=str(self.roots.tmp))
+        lines = [one for one in (done.stdout or "").splitlines() if one.strip()]
+        return done.returncode, (__import__("json").loads("\n".join(lines))
+                                 if lines else {})
+
+    def test_the_deadman_refuses_a_prefix_that_holds_a_planted_pyc(self):
+        """Red first: the dead-man accepted a cache folder holding a planted pyc."""
+        planted = self.roots.tmp / "planted-prefix"
+        planted.mkdir(parents=True, exist_ok=True)
+        (planted / "a-module.cpython-310.pyc").write_bytes(b"planted")
+        rc, body = self.run_with_prefix(planted, writing=False)
+        self.assertEqual(rc, 2, body)
+        self.assertEqual(body.get("code"), "policy_refused", body)
+        self.assertIn("holds files", body.get("detail") or "")
+
+    def test_the_deadman_refuses_a_prefix_with_bytecode_writing_on(self):
+        empty_prefix = self.roots.tmp / "writing-on-prefix"
+        empty_prefix.mkdir(parents=True, exist_ok=True)
+        rc, body = self.run_with_prefix(empty_prefix, writing=True)
+        self.assertEqual(rc, 2, body)
+        self.assertEqual(body.get("code"), "policy_refused", body)
+        self.assertIn("bytecode writing on", body.get("detail") or "")
 
 
 if __name__ == "__main__":

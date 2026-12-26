@@ -595,7 +595,7 @@ def main(argv=None):
     # development tree says so in the report instead of passing silently.
     import py_start
     start_state, start_code, start_why = py_start.check(config.get("manifest"))
-    if start_state == "refused":
+    if start_state in ("refused", "unstarted"):
         return refused(start_code, start_why)
     heartbeat_ticket = str(config.get("heartbeat_ticket") or "").strip()
     page_ticket = str(config.get("page_ticket") or "").strip()

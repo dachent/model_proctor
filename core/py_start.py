@@ -91,28 +91,44 @@ def writing_on(flags=None):
 
 
 def check(manifest=None, environ=None, flags=None):
-    """(state, code, detail) for the start of *this* process.
+    """(state, code, detail) for the start of *this* process — the one rule.
 
-    Three answers, never a silence:
-      * `ok` — the process runs under a prefix (writing off) or writing is off
-        and the tree is a development one;
-      * `refused` — no prefix while a release manifest is present: the release
-        ships a definition that would have passed one, so a hand start of it is
-        refused by name;
-      * `no_prefix` — a development tree (no manifest) and no prefix: the report
-        carries the named state; the tick runs, and says why the protection does
-        not hold here.
+    The tick's environment and the dead-man's start ask the same three questions
+    here, so the two cannot disagree:
+
+      * **a prefix with bytecode writing on** is refused (`refused`): the cache
+        would be written outside the lock (STO-1 R22);
+      * **a prefix whose folder holds files** is refused (`refused`): a bytecode
+        cache planted there would be read like one planted beside a source
+        (STO-1[4]);
+      * **no prefix at all** with a release manifest present is `unstarted` — a
+        *start* is refused by name (the release ships a definition that would
+        have passed one) while an in-process governor names it and runs;
+      * no prefix in a development tree is `no_bytecode_prefix`, named in the
+        report with its why, and the run goes on.
     """
     import sys
     environ = dict(os.environ if environ is None else environ)
+    flags = sys.flags if flags is None else flags
     named = getattr(sys, "pycache_prefix", None) or \
         environ.get("PYTHONPYCACHEPREFIX")
+    writing = not (getattr(flags, "dont_write_bytecode", False)
+                   or environ.get("PYTHONDONTWRITEBYTECODE") not in
+                   (None, "", "0"))
+    if named and writing:
+        return ("refused", "policy_refused",
+                "a bytecode cache prefix is in force with bytecode writing on: "
+                "the cache would be written outside the lock (STO-1 R22)")
+    if named and not empty(named):
+        return ("refused", "policy_refused",
+                "the bytecode cache prefix %s holds files: bytecode planted "
+                "there would be loaded (STO-1 [4])" % (named,))
     if named:
         return "ok", None, ""
     present = isinstance(manifest, str) and bool(manifest.strip()) \
         and os.path.isfile(manifest)
     if present:
-        return ("refused", "policy_refused",
+        return ("unstarted", "policy_refused",
                 "the governor was started without a bytecode prefix while the "
                 "release manifest %s is present: start it by its definition "
                 "(STO-1[4]: -X pycache_prefix=<release>/%s -B)"

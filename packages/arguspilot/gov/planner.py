@@ -652,7 +652,8 @@ def council_command(planner):
         sys.executable, council,
         ["run", "--draft", "{draft}", "--ticket", "{ticket}",
          "--plan-id", "{plan_id}", "--tier", "{tier}", "--db", "{db}",
-         "--round", "{round}", "--work", "{work}", "--config", "{config}"])
+         "--round", "{round}", "--work", "{work}", "--config", "{config}"],
+        root=py_start.tree_root(__file__))
 
 
 def record_of(config, ticket, round_no):

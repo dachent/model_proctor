@@ -213,7 +213,8 @@ def launch(brief, *, agent, workspace, run_dir, delegate=None, python=None,
     argv = py_start.start(python, delegate,
                           ["--workspace", workspace, "--agent", str(agent),
                            "--task-file", path,
-                           "--timeout", "%g" % float(timeout)], root=_HERE)
+                           "--timeout", "%g" % float(timeout)],
+                          root=py_start.tree_root(__file__))
     record = {"state": "failed", "agent": agent, "workspace": workspace,
               "argv": list(argv), "env_names": sorted(env),
               "required": list(required or ()),
