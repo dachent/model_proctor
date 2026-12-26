@@ -1113,7 +1113,10 @@
         },
         {
           "text": "P7-41 test-only module refused as unwired",
-          "remaining": "S6"
+          "test": [
+            "core/tests/test_control_registry.py::EntryPoint.test_the_entry_point_must_be_the_declared_module"
+          ],
+          "note": "an entry point that is another module is refused (entry_point_not_module)"
         },
         {
           "text": "R11: a module reached but with its result unused is refused (no declared delta in the A/B)",
@@ -1132,11 +1135,18 @@
       "parts": [
         {
           "text": "empty and long-path input fail with count",
-          "remaining": "S4"
+          "test": [
+            "core/tests/test_gate_base.py::EmptyInput.test_an_empty_file_fails_with_its_counts",
+            "core/tests/test_gate_base.py::LongPath.test_an_unprefixed_long_path_fails_before_any_io"
+          ],
+          "note": "the empty input fails with its counts; the long path fails before any IO"
         },
         {
           "text": "one readable file among unreadable ones fails with the counts",
-          "remaining": "S4"
+          "test": [
+            "core/tests/test_gate_base.py::CountsTest.test_one_readable_file_among_unreadable_ones_fails_with_the_counts"
+          ],
+          "note": "one readable among unreadable fails with found/read/failed"
         }
       ]
     },
@@ -1345,11 +1355,17 @@
         },
         {
           "text": "rule outside root `AGENTS.md` -> CI red",
-          "remaining": "S4"
+          "test": [
+            "core/tests/test_agent_files.py::RepoScanTest.test_repo_has_no_foreign_agent_rule_files"
+          ],
+          "note": "the repository scan is the CI rule: no rule file outside the root AGENTS.md"
         },
         {
           "text": "R11: a shipped default contradicting a keyed register rule -> CI red",
-          "remaining": "S4"
+          "test": [
+            "core/tests/test_rule_register.py::KeyedDefault.test_a_default_that_contradicts_the_key_is_refused"
+          ],
+          "note": "a shipped default contradicting the key is default_contradicts_rule"
         },
         {
           "text": "non-English turn halts output on that turn, counted as a model fault",
@@ -1625,11 +1641,17 @@
         },
         {
           "text": "in-place seat change detected and recorded (refused only under a model-scoped profile, R20)",
-          "remaining": "S7a"
+          "test": [
+            "packages/arguspilot/tests/test_gov_seats.py::Switch.test_an_in_place_switch_is_detected_and_scoped"
+          ],
+          "note": "refused only under a model-scoped profile; both switches recorded"
         },
         {
           "text": "unreplayed seat change recorded UNPROVEN",
-          "remaining": "S7a"
+          "test": [
+            "packages/arguspilot/tests/test_gov_seats.py::Switch.test_a_change_without_replay_is_unproven"
+          ],
+          "note": "a switch with no replay is UNPROVEN, with a replay REPLAYED"
         },
         {
           "text": "standing-rules renderer with the per-turn language check (GOV-5)",
@@ -1833,7 +1855,11 @@
       "parts": [
         {
           "text": "the governor is killed after each kind of remote write and before its result row: after the restart one remote object and one completed row exist, and a landed batch is attributed",
-          "remaining": "S2"
+          "test": [
+            "core/tests/test_remote_writes.py::Crash.test_one_remote_object_and_one_completed_row",
+            "core/tests/test_sprint_ab.py::Survivors.test_a_merge_no_pull_request_names_is_unattributed"
+          ],
+          "note": "real children killed at each point leave one object and one row; a merge no PR names is unattributed"
         },
         {
           "text": "a failed schema change brings the old release back",
@@ -1865,7 +1891,10 @@
         },
         {
           "text": "a copied prompt id with other text is unattributed",
-          "remaining": "S2"
+          "test": [
+            "core/tests/test_owner_input.py::Attribution.test_a_copied_prompt_id_with_other_text_is_unattributed"
+          ],
+          "note": "one id with two texts is unattributed and named as a double"
         }
       ]
     },
@@ -1894,11 +1923,18 @@
         },
         {
           "text": "agent cannot write receipts",
-          "remaining": "S5"
+          "test": [
+            "core/tests/test_receipt_store.py::Spool.test_a_request_supplying_a_result_is_refused",
+            "core/tests/test_paths.py::PathResolveTest.test_custody_delete_and_overwrite_refused"
+          ],
+          "note": "a spool request cannot supply a result; custody writes are the governor's"
         },
         {
           "text": "receipt missing an evidence field rejected",
-          "remaining": "S2"
+          "test": [
+            "core/tests/test_receipt_store.py::Evidence.test_a_missing_field_is_refused"
+          ],
+          "note": "every evidence field empty or whitespace is RECEIPT_INCOMPLETE, with its twin"
         },
         {
           "text": "receipt result supplied by a spool request refused",
@@ -1927,7 +1963,10 @@
       "parts": [
         {
           "text": "M07 stub detected",
-          "remaining": "S2"
+          "test": [
+            "core/tests/test_remote_writes.py::Drift.test_an_unattributed_write_is_flagged"
+          ],
+          "note": "a raw-tool write is flagged, the writer's own is not (the M07 stub)"
         },
         {
           "text": "raw-tool drift flagged",
@@ -1978,8 +2017,10 @@
         },
         {
           "text": "after the restart one remote object and one completed row exist",
-          "remaining": "S2",
-          "note": "the revoke's write is outside the writer (bar/approval.py:113): an absence, never a confirmation, so this half is owed"
+          "note": "the killed write leaves exactly one object and one confirmed row",
+          "test": [
+            "core/tests/test_remote_writes.py::Crash.test_one_remote_object_and_one_completed_row"
+          ]
         },
         {
           "text": "and a landed batch is attributed",
@@ -2160,7 +2201,10 @@
         },
         {
           "text": "cheapest-first order kept",
-          "remaining": "S5"
+          "test": [
+            "packages/arguspilot/tests/test_bar_manifest.py::Steps.test_the_cheapest_step_runs_first_and_all_of_them_pass"
+          ],
+          "note": "the runner's order is scope, freeze, registry"
         }
       ]
     },
@@ -2201,7 +2245,10 @@
         },
         {
           "text": "R24: a test that reads the base ref through a helper, green in its PR, fails in the B run whose base is the frozen head",
-          "remaining": "S5"
+          "test": [
+            "core/tests/test_merge_train.py::DropTest.test_base_ref_test_green_in_its_pr_fails_on_the_frozen_base"
+          ],
+          "note": "the base-ref test is green in its PR and red on the frozen base; pr/2 ejected"
         },
         {
           "text": "S5: a push goes through while a full run holds the suite lease",
