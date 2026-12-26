@@ -320,10 +320,13 @@ def _child_argv(document, brief_path, argv):
 def start(argv, *, kind, owner, ttl_seconds=None, config=None, db=None, tree=None,
           out=None, brief_text=None, session_id=None, output_file=None,
           limits=None, target=None, observed=None, lock=None, environ=None,
-          store=None, child_log=None, sandbox_root=None):
+          store=None, child_log=None, sandbox_root=None, perf_claim_id=None,
+          perf_statement=None):
     """Gate, lease, brief, child, record, release. Returns the run's report."""
     try:
         return _start(argv, kind=kind, owner=owner, ttl_seconds=ttl_seconds,
+                      perf_claim_id=perf_claim_id,
+                      perf_statement=perf_statement,
                       config=config, db=db, tree=tree, out=out,
                       brief_text=brief_text, session_id=session_id,
                       output_file=output_file, limits=limits, target=target,
@@ -334,6 +337,56 @@ def start(argv, *, kind, owner, ttl_seconds=None, config=None, db=None, tree=Non
         raise
     except BaseException as exc:            # noqa: BLE001 - the frame of last resort
         raise _as_refusal(exc, started=False) from None
+
+
+def _perf_claim(db_path, measurement_id, tree, statement=None):
+    """PUB-1d: the run's own store, read by `perf_claim`, over the runner's row.
+
+    The claim is built from what the row holds (the measurement's id, its
+    script and its two candidates' results) and the tree's head as the script's
+    commit; `perf_claim.claim` then answers. A refused claim never fails the run:
+    it is named in the report with the reader's own reason.
+    """
+    import perf_claim
+    try:
+        conn = schema.open_control(Path(db_path))
+        try:
+            row = conn.execute(
+                "SELECT script_sha256, results FROM measurements WHERE id=?",
+                (measurement_id,)).fetchone()
+        finally:
+            conn.close()
+    except Exception as exc:                     # noqa: BLE001 - the store's words
+        return {"ok": False, "code": getattr(exc, "code", None)
+                or type(exc).__name__, "detail": str(exc)[:300]}
+    if row is None:
+        return {"ok": False, "code": "unknown_measurement",
+                "detail": "the store holds no %r" % (measurement_id,)}
+    try:
+        results = json.loads(row["results"] or "{}")
+    except ValueError:
+        results = {}
+    arms = sorted(results) if isinstance(results, dict) else []
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(tree),
+                          capture_output=True, text=True, timeout=120)
+    commit = (head.stdout or "").strip()
+    document = {"schema": perf_claim.SCHEMA,
+                "claim_id": "run-%s" % (measurement_id,),
+                "statement": statement or (
+                    "the two arms of %s differ in their measured work"
+                    % (measurement_id,)),
+                "arms": arms,
+                "measurement": {"measurement_id": measurement_id,
+                                "script_sha256": row["script_sha256"],
+                                "script_commit": commit,
+                                "results": results}}
+    try:
+        answer = perf_claim.claim(document, store=str(db_path), repo=str(tree))
+    except perf_claim.Refused as exc:
+        return {"ok": False, "code": exc.code, "detail": exc.detail}
+    return {"ok": bool(answer.ok), "detail": answer.detail,
+            "measurement_id": answer.measurement_id,
+            "arms": sorted(answer.results)}
 
 
 def _child_home(out_path, kind, report):
@@ -373,7 +426,8 @@ def _child_environment(child_home):
 
 def _start(argv, *, kind, owner, ttl_seconds, config, db, tree, out, brief_text,
            session_id, output_file, limits, target, observed, lock, environ,
-           store, child_log, sandbox_root=None):
+           store, child_log, sandbox_root=None, perf_claim_id=None,
+           perf_statement=None):
     """The body; every fault inside it is turned into `RunRefused`."""
     # -- everything checkable, before a store is opened or a lease is taken --
     if kind not in KINDS:
@@ -512,6 +566,11 @@ def _start(argv, *, kind, owner, ttl_seconds, config, db, tree, out, brief_text,
         except Exception:                   # noqa: BLE001
             pass
     report["child_exit"] = waited
+    if perf_claim_id:
+        # PUB-1d: a performance claim is read from THIS run's store, by the
+        # shipped reader, over the row the measurement runner wrote
+        report["perf_claim"] = _perf_claim(db_path, perf_claim_id, tree_path,
+                                           perf_statement)
 
     # -- after the child ran: a fault here is named beside the report (S2) --
     try:
@@ -614,6 +673,12 @@ def main(given=None):
     runner.add_argument("--sandbox", default=None,
                         help="a dry run's sandbox root: --out must lie inside it "
                              "(STO-1; nothing outside it is written)")
+    runner.add_argument("--perf-claim", default=None,
+                        help="a measurement id in this store: the run reads it "
+                             "with perf_claim and prints whether the claim "
+                             "stands (PUB-1d)")
+    runner.add_argument("--perf-statement", default=None,
+                        help="the sentence the claim makes about the pair")
     runner.add_argument("--json", action="store_true")
     runner.add_argument("child", nargs=argparse.REMAINDER,
                         help="-- <argv...>")
@@ -664,7 +729,9 @@ def main(given=None):
                        brief_text=brief_text, session_id=args.session_id,
                        output_file=args.output, limits=limits,
                        target=args.target, observed=observed, lock=args.lock,
-                       child_log=args.child_log, sandbox_root=args.sandbox)
+                       child_log=args.child_log, sandbox_root=args.sandbox,
+                       perf_claim_id=args.perf_claim,
+                       perf_statement=args.perf_statement)
     except RunRefused as exc:
         return _print_refusal(exc)
     except BaseException as exc:            # noqa: BLE001 - always JSON

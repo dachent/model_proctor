@@ -318,6 +318,61 @@ class Pins(unittest.TestCase):
                              str(work.root / "out" / "home"), marker)
 
 
+class Perf(unittest.TestCase):
+    """PUB-1d: a performance claim read from the run's own store, by the reader."""
+
+    def _measurement(self, db):
+        """One measurement row as the runner writes it: a ruling, its row, its event."""
+        import state_schema
+        conn = state_schema.open_control(Path(db), create=True)
+        try:
+            conn.execute(
+                "INSERT INTO definitional_rulings(id, question, owner_verbatim, "
+                "condition_state, created_at) VALUES(?,?,?,?,?)",
+                ("R-1", "which arm is faster", "the owner's words", "OPEN",
+                 "2026-12-26T00:00:00Z"))
+            conn.execute(
+                "INSERT INTO measurements(id, definitional_id, attempt_no, "
+                "script_path, script_sha256, script_commit, run_by, "
+                "started_at, ended_at, results, discriminating, "
+                "refused_reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("M-fixture", "R-1", 2, "tests/fixtures/perf/time_pair.py",
+                 "0" * 64, "1" * 40, "a fixture",
+                 "2026-12-26T00:00:00Z", "2026-12-26T00:00:01Z",
+                 json.dumps({"slow": {"steps": 2}, "fast": {"steps": 1}}),
+                 1, None))
+            conn.execute(
+                "INSERT INTO events(id, seq, kind, entity_type, entity_id, at, "
+                "payload) VALUES(?,?,?,?,?,?,?)",
+                ("measurement:M-fixture:1", 1, "decision", "measurement",
+                 "M-fixture", "2026-12-26T00:00:01Z",
+                 json.dumps({"origin": "runner"})))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_the_run_reads_its_measurement_with_perf_claim(self):
+        with _temp(prefix="lease-perf-") as tmp:
+            work = Harness(tmp)
+            work.store(create=True)
+            self._measurement(work.db)
+            run = work.cli(work.start_args(
+                extra=["--out", "out", "--perf-claim", "M-fixture",
+                       "--perf-statement", "the fixture's pair differs"],
+                child=work.child()), cwd=work.root)
+            out, err = run.communicate(timeout=180)
+            self.assertEqual(run.returncode, 0, out + err)
+            payload = json.loads(out)
+            claim = payload.get("perf_claim") or {}
+            # the reader ran over THIS store's row and answered about it; the
+            # verdict is the fixture's business (the product path is the point)
+            self.assertIn("ok", claim, claim)
+            self.assertFalse(claim.get("ok"), claim)
+            # the reader's own reason, about the document THIS run built: the
+            # fixture tree is not a git commit, so the claim cannot stand
+            self.assertIn("script commit", claim.get("detail") or "", claim)
+
+
 class Hooks(unittest.TestCase):
     """CTL-4 at a run's start: the tree's hook is checked before the lease."""
 
