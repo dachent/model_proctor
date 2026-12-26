@@ -31,6 +31,8 @@ MEANINGS = {
     "run_not_success": ("rule", "the run of this head did not succeed"),
     "pr_not_open": ("read", "the pull request is not open, so there is nothing "
                             "to approve"),
+    "merged_head_differs": ("rule", "the pull request was merged at a head the "
+                                    "governor did not evaluate (MRG-1)"),
     "diff_unread": ("read", "the diff was not read: no path list was handed in "
                             "and the host states none"),
     "tree_unread": ("read", "no tested tree was handed in: nothing to compare "
@@ -118,6 +120,28 @@ MEANINGS = {
     "paths_unruled": ("rule", "the diff reaches a T3 path without a ruling id"),
     "tier_unruled": ("rule", "the declared tier is under the tier the diff "
                              "reaches"),
+    "tier_retiered": ("rule", "the diff re-tiers the change to T3 at merge "
+                              "(an under-declared plan, COU-1)"),
+    "scope_outside": ("rule", "a changed path lies outside the owner's ruled "
+                              "scope of the ticket (AUT-4)"),
+    "directive_unwritten": ("rule", "the ticket carries an owner directive with "
+                                    "no write-back row: dispatch is refused"),
+    "change_unknown": ("read", "the change set handed to the scope rule is empty "
+                               "or is not a list of relative paths"),
+    "go_held": ("rule", "the ticket's text holds the owner's own step: "
+                        "'do not start <key>'"),
+    "go_untracked": ("rule", "the ticket's text calls a GO that no owner-written "
+                             "directive names"),
+    "scope_not_newest": ("rule", "the scope ruling named is not the newest one "
+                                 "for the ticket"),
+    "scope_not_owner": ("rule", "the scope ruling named is not the owner's"),
+    "scope_order_unknown": ("read", "two scope rulings of the ticket cannot be "
+                                    "ordered: the owner is asked"),
+    "scope_withdrawn": ("rule", "the newest scope act of the ticket withdraws "
+                                "its scope and names no new one"),
+    "scope_register_unread": ("read", "the ruling register cannot be read, so no "
+                                      "scope is ruled: refused, never 'none'"),
+    "scope_refused": ("rule", "the ticket's own scope rule refused at dispatch"),
     "receipt_missing": ("rule", "an acceptance receipt the bar requires is "
                                 "absent or does not validate"),
     "grant_expired": ("rule", "the approval relied on a grant that has expired"),
@@ -161,6 +185,9 @@ MEANINGS = {
     "push_in_window": ("write", "a push landed between the evaluation and the "
                                 "approval, so no approval stands"),
     "manifest_missing": ("read", "the pre-push manifest is absent"),
+    "manifest_missing_job": ("rule", "a required CI job has no step in the "
+                                     "pre-push manifest, so a push would skip "
+                                     "the job that judges it (MRG-2)"),
     "environment_failure": ("read", "the tool version differs from the "
                                     "manifest's: an environment failure, not a "
                                     "code finding"),

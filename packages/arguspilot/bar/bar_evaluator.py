@@ -9,7 +9,9 @@ Every check runs, every failure is its own reason, and an input the bar did not
 get is a refusal rather than a pass. `Verdict.necessity` says whether the
 governor's verdict is required by the rule as the repo states it; `met_without`
 is the CFG-2 outcome (the rule can be met by an account the agent profile can
-use), `owner_override` is the plan's 'override by <account>, actor unknown'.
+use), `owner_override` is the plan's 'override by <account>, actor unknown', and
+`Verdict.override` names those accounts — the record names the account, never
+who used it.
 """
 import os
 import re
@@ -69,7 +71,12 @@ JOB_STATES = ("success", "failure", "skipped", "cancelled", "canceled",
 
 
 class Verdict(NamedTuple):
-    """The answer, its reasons, what the rule says, and what is only listed."""
+    """The answer, its reasons, what the rule says, and what is only listed.
+
+    `override` names the counted accounts whose approvals met the rule without
+    the governor's vote: CFG-2's "override by <account>, actor unknown" — the
+    record names the account, never who used it.
+    """
 
     approved: bool
     reasons: tuple = ()
@@ -77,6 +84,7 @@ class Verdict(NamedTuple):
     read: object = None
     checks: tuple = ()
     notes: tuple = ()
+    override: tuple = ()
 
     @property
     def codes(self):
@@ -87,6 +95,7 @@ class Verdict(NamedTuple):
                 "reasons": [one.as_dict() for one in self.reasons],
                 "notes": [one.as_dict() for one in self.notes],
                 "necessity": self.necessity,
+                "override": list(self.override),
                 "checks": list(self.checks),
                 "read": None if self.read is None else self.read.as_dict()}
 
@@ -119,20 +128,21 @@ def job_states(jobs):
     return out
 
 
-def tier_of(paths):
-    """The tier the diff reaches, from S8's one classifier (`tier._path_tier`).
+def tier_of(paths, declared="T3", classes=None, rows=None):
+    """COU-1: the tier the diff reaches, from S8's one computation (`tier.merge`).
 
-    An unknown answer is T3 (`tier.TIERS`' rule: an unknown value is T3 for that
-    row), so a path the classifier cannot read is never a low tier.
+    The project's `extend` rows are passed in as `classes` (`tier.path_classes`
+    reads them from the config), so a class a project adds is judged at merge the
+    way the table says. `rows` states the diff-level terms the paths cannot
+    (data, undo cost); an absent one is `tier`'s own T3, never a default here.
+    An under-declared change is **re-tiered** to T3 by `tier._result` and comes
+    back with `retiered: True`; the caller records it.
     """
-    best = None
-    for path in paths or ():
-        one = tier_module._path_tier(str(path))
-        if one == "unknown":
-            return "T3"
-        if best is None or tier_module.TIER_RANK[one] > tier_module.TIER_RANK[best]:
-            best = one
-    return best
+    diff = {"paths": [str(one) for one in paths or ()]}
+    for name in ("data", "undo_hours"):
+        if isinstance(rows, dict) and rows.get(name):
+            diff[name] = str(rows[name])
+    return tier_module.merge(declared, diff, classes=classes)
 
 
 def reached_tier(paths):
@@ -215,8 +225,12 @@ def evaluate(read, cfg=None):
 
     # -- the required-job inventory and the run of this head --------------
     stock = cfg.get("inventory")
-    for one in inventory_module.reasons(stock):
+    given_problems = tuple(cfg.get("inventory_problems") or ())
+    for one in given_problems:
         log.add(one.code, one.subject, one.detail)
+    if not given_problems:
+        for one in inventory_module.reasons(stock):
+            log.add(one.code, one.subject, one.detail)
     required = stock.names() if stock is not None else ()
     run = read.run
     ambiguous = any(one.code == "run_ambiguous" for one in log.reasons)
@@ -251,6 +265,8 @@ def evaluate(read, cfg=None):
     # -- the rule the repo states, and the approvals it counts ------------
     rule = read.rule
     count = None
+    necessity = "unknown"
+    override = ()
     if rule is None or rule.state != "read":
         log.add("rule_unread", pr.base_ref, "the rule at the base was not read")
     else:
@@ -304,12 +320,14 @@ def evaluate(read, cfg=None):
                     "rule asks for %d" % (len(counted), len(counted) + 1, count))
         governor_is_one = bool(cfg.get("governor_accounts")
                               and set(counted) & set(cfg["governor_accounts"]))
-        without = len([one for one in counted
-                       if one not in set(cfg.get("governor_accounts") or ())])
-        if without >= count:
+        without = [one for one in counted
+                   if one not in set(cfg.get("governor_accounts") or ())]
+        if len(without) >= count:
             necessity = "owner_override" if count >= 1 and \
                 len(owner_votes) >= count else "met_without"
-        elif governor_is_one or (without + 1 >= count):
+            # CFG-2: the accounts whose counted approvals met the rule alone
+            override = tuple(sorted(set(without)))
+        elif governor_is_one or (len(without) + 1 >= count):
             necessity = "governor_required"
         else:
             necessity = "unknown"
@@ -400,8 +418,25 @@ def evaluate(read, cfg=None):
     unruled = _ruled(paths, given_rulings)
     for path in unruled:
         log.add("paths_unruled", path, "a T3 path no owner's ruling names")
-    reached = reached_tier(paths)
     declared = cfg.get("declared_tier")
+    classes = None
+    try:
+        classes = tier_module.path_classes(cfg.get("path_classes"))
+    except tier_module.TierRefused as exc:
+        log.add(getattr(exc, "code", None) or "tier_declaration_refused",
+                "the project's path classes", str(exc)[:200])
+    reached_result = tier_of(paths, declared if declared in TIERS else "T3",
+                             classes,
+                             {"data": cfg.get("diff_data"),
+                              "undo_hours": cfg.get("diff_undo")})
+    reached = reached_result.get("tier")
+    if reached_result.get("retiered"):
+        # COU-1: the diff is recomputed at merge; an under-declared change is
+        # re-tiered to T3 and cannot be merged at the declared tier
+        log.add("tier_retiered", str(declared),
+                "the diff re-tiers this change to %s: %s"
+                % (reached, "; ".join(str(one) for one in
+                                      reached_result.get("reasons") or ())[:300]))
     if reached and declared in TIERS and TIERS.index(declared) < TIERS.index(reached)             and not unruled:
         # an unruled path is already the sharper reason; this one is for a ruling
         # that covers the file but a tier declared below what the diff reaches
@@ -455,7 +490,7 @@ def evaluate(read, cfg=None):
 
     approved = not log.reasons
     return Verdict(approved, tuple(log.reasons), necessity, read, tuple(checks),
-                   tuple(notes))
+                   tuple(notes), tuple(override))
 
 
 if __name__ == "__main__":

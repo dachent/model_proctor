@@ -12,11 +12,14 @@ reader itself, out of stores that exist:
   * **the diff and the head's texts** from the host.
 
 A config cannot carry a Python callable — it is JSON — so nothing here is taken
-from it but names, refs and the account. Each tick the hook does the drift read
-(pages through `gov/pages`, once per condition), one decide per open PR, the
-approval through the governor's `RemoteWriter` and gate, and the revoke of every
-approval of ours whose decision now refuses — on another head or on this one. A
-revoke that did not answer is kept and retried until the host shows it gone.
+from it but names, refs, the account and the registered sprint branch. Each tick
+the hook does the drift read (pages through `gov/pages`, once per condition), one
+decide per open PR — for a PR into `main`, the sprint's admission through
+`bar/admission.check` and the A/B verdict the store states — the approval through
+the governor's `RemoteWriter` and gate, the revocation of every approval of ours
+whose decision now refuses (on another head or on this one), and the page for a
+PR merged at a head this hook never evaluated. A revoke that did not answer is
+kept and retried until the host shows it gone.
 """
 import json
 import os
@@ -39,7 +42,22 @@ CONTROLS = ()
 STATE_NAME = "bar-drift.json"
 OUTCOMES_NAME = "bar-outcomes.jsonl"
 LISTS = ("agent", "owner", "governor")
-KEY_HEAD = __import__("re").compile(r"([0-9a-f]{40})")
+import re  # noqa: E402  (the hook's own name patterns)
+KEY_HEAD = re.compile(r"([0-9a-f]{40})")
+#: J-c's scope codes as the bar's own reasons: one code, one sentence, the
+#: module's name kept so a reader can find the rule that made it.
+_SCOPE_CODES = {
+    "scope_outside": "scope_outside",
+    "directive_unwritten": "directive_unwritten",
+    "change_unknown": "change_unknown",
+    "go_held": "go_held",
+    "go_untracked": "go_untracked",
+    "scope_not_newest": "scope_not_newest",
+    "scope_not_owner": "scope_not_owner",
+    "scope_order_unknown": "scope_order_unknown",
+    "scope_withdrawn": "scope_withdrawn",
+    "schema_refused": "scope_register_unread",
+}
 
 
 def _page_key(reason):
@@ -68,7 +86,8 @@ class Hook:
                  rulings=None, trees=None, page=None, posted=None,
                  state_path=None, settle=60, check_authors=None,
                  reports=None, conn=None, ledger=None, train=None,
-                 checkout=None):
+                 verdict=None, registered_branch="", path_classes=None,
+                 tickets=None, checkout=None):
         if not isinstance(account, str) or not account.strip():
             raise HookRefused("build", ifc.ARGUMENT_MISSING,
                               "the bar needs the account it approves as")
@@ -94,9 +113,14 @@ class Hook:
         self.conn = conn
         self.ledger = ledger
         self.train = train
+        self.verdict = verdict
+        self.registered_branch = str(registered_branch or "")
+        self.path_classes = path_classes
+        self.tickets = tuple(str(one) for one in (tickets or ()) if one)
         self.checkout = checkout
         self._seen = []
         self.pending_revokes = []
+        self.evaluated = {}
         self.last = {}
 
     # -- the one state file, both bodies ----------------------------------
@@ -170,7 +194,9 @@ class Hook:
         body = {"bar": {"pending_revokes": [list(one) for one in
                                             self.pending_revokes],
                         "seen": [list(one) for one in
-                                 getattr(self, "_seen", []) or []]}}
+                                 getattr(self, "_seen", []) or []],
+                        "evaluated": [[int(number), str(head)] for number, head
+                                      in sorted(self.evaluated.items())]}}
         if reader is not None:
             body["drift"] = reader.snapshot()
         else:
@@ -190,6 +216,13 @@ class Hook:
             self.pending_revokes = [tuple(one) for one in
                                     bar.get("pending_revokes") or ()]
             self._seen = [tuple(one) for one in bar.get("seen") or []]
+            loaded = {}
+            for one in bar.get("evaluated") or ():
+                try:
+                    loaded[int(one[0])] = str(one[1])
+                except (TypeError, ValueError, IndexError):
+                    continue
+            self.evaluated = loaded
 
     # -- one tick ----------------------------------------------------------
     def tick(self, governor=None, report=None, now=None, webhook=None):
@@ -197,9 +230,15 @@ class Hook:
         if isinstance(now, str):
             now = None
         out = {"refs": list(self.refs), "prs": [], "revokes": [], "drift": None,
-               "refused": None, "prs_unread": None, "train": None}
+               "refused": None, "prs_unread": None, "train": None,
+               "merged": [], "expiry": None}
         try:
             reader = self.reader()
+            # MRG-4: the register ends every grant past its expiry, once a tick,
+            # before the read: a grant the owner channel wrote with an expiry
+            # stops being live here, and the drift call below revokes what relied
+            # on it.
+            out["expiry"] = self._expire_grants()
             one = self.drift(reader, now=now, webhook=webhook,
                              revokes=self.pending_revokes)
             self._reader = reader
@@ -218,6 +257,8 @@ class Hook:
                     continue
                 for pr in listed:
                     out["prs"].append(self._one(pr, out))
+            opened = set(int(one.get("number", 0)) for one in out["prs"])
+            out["merged"] = self._merged(opened)
             train_reasons = ()
             if self.train is not None:
                 out["train"], train_reasons = self._train()
@@ -405,8 +446,140 @@ class Hook:
                  if str(getattr(one, "state", "")).lower() in ("open",
                                                                "opened")], "")
 
+    def _expire_grants(self):
+        """The register's own expiry writer, called once; a fault is named.
+
+        `core/grant_register.AuthorityRegister.expire_grants` is the one place a
+        grant stops being live; the bar does not keep a second clock and does not
+        write a grant row itself. The count is the register's answer, so the tick
+        can say what ended.
+        """
+        if self.conn is None:
+            return {"state": "not_read", "ended": [],
+                    "code": ifc.ADAPTER_UNKNOWN}
+        try:
+            import grant_register
+            import ledger as ledger_module
+            authority = self.ledger
+            if authority is None or not hasattr(authority, "connection"):
+                authority = ledger_module.Ledger(conn=self.conn)
+            ended = grant_register.AuthorityRegister(authority).expire_grants()
+        except Exception as exc:                   # noqa: BLE001 - named
+            return {"state": "refused", "ended": [],
+                    "code": getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN,
+                    "detail": str(exc)[:300]}
+        return {"state": "read", "ended": [str(one) for one in ended or ()]}
+
+    def _register(self):
+        """The grant register over this hook's own ledger (one store)."""
+        import grant_register
+        import ledger as ledger_module
+        authority = self.ledger
+        if authority is None or not hasattr(authority, "connection"):
+            authority = ledger_module.Ledger(conn=self.conn)
+        return grant_register.AuthorityRegister(authority)
+
+    def _ticket(self, texts):
+        """The ticket the head's own texts name, from the project's own list.
+
+        No guessing: the project config states the tickets it selected
+        (`selection.keys`), and a head that names none of them is not judged —
+        there is no ticket whose ruling could apply.
+        """
+        joined = "\n".join(str(text or "") for _source, text in texts or ())
+        for ticket in self.tickets or ():
+            if not ticket:
+                continue
+            if re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(str(ticket)),
+                         joined):
+                return str(ticket)
+        return None
+
+    def _scope(self, bar):
+        """J-c's `closure_scope.dispatch_verdict`, over the PR's own change set.
+
+        The bar holds the diff, the head's texts and the register, so the ticket's
+        rules are asked here: an owner directive not written back, a path outside
+        the owner's ruled scope, a held or untracked GO. **No ruling is not
+        judged** — the register's own answer that the ticket has no owner scope
+        ruling leaves the PR to the bar's other checks, never a refusal invented
+        from a missing row. An empty change set is not passed as an empty list:
+        the diff was already refused (`diff_unread`) if it could not be read.
+        """
+        import closure_scope
+        import refusal
+        texts = bar.get("texts")
+        changed = bar.get("diff_paths")
+        if texts is None or changed is None:
+            return None, None
+        ticket = self._ticket(texts)
+        if ticket is None:
+            return None, None
+        joined = "\n".join(str(text or "") for _source, text in texts)
+        try:
+            answer = closure_scope.dispatch_verdict(
+                self._register(), ticket, scope_ruling=None,
+                changed=list(changed), ticket_text=joined)
+        except closure_scope.ScopeRefused as exc:
+            code = str(getattr(exc, "code", "") or "")
+            if code == closure_scope.SCOPE_RULING_MISSING:
+                # the ticket has no owner scope ruling: nothing was ruled, so
+                # nothing is judged here (J-c's contract and the lead's rule)
+                return None, None
+            return refusal.make(_SCOPE_CODES.get(code, "scope_refused"),
+                                ticket,
+                                str(getattr(exc, "detail", "") or code)[:300]), None
+        except Exception as exc:                   # noqa: BLE001 - not read
+            return refusal.make("scope_refused", ticket,
+                                "%s: the register or the scope module did not "
+                                "answer" % type(exc).__name__), None
+        return None, answer
+
+    def _merged(self, opened):
+        """MRG-1: a PR merged at a head other than the evaluated one pages once.
+
+        Every head this hook evaluated is remembered (and restored from the one
+        state file). A PR that no longer lists as open is read at the host: a
+        merged one whose head is not the evaluated head is a merge the bar never
+        judged, and it is paged. A merge at the evaluated head, a close without
+        a merge, and an unreadable answer are each their own quiet: the first
+        two drop the memory, the third keeps it for the next tick.
+        """
+        import refusal
+        out = []
+        for number in sorted(set(self.evaluated) - set(opened)):
+            head = str(self.evaluated.get(number) or "")
+            try:
+                view = self.host.pr_state(int(number))
+            except Exception as exc:               # noqa: BLE001 - not read
+                out.append({"number": int(number), "state": "unread",
+                            "code": getattr(exc, "code", None)
+                            or ifc.ADAPTER_UNKNOWN})
+                continue
+            state = str(getattr(view, "state", "") or "").lower()
+            merged_head = str(getattr(view, "head_sha", "") or "")
+            self.evaluated.pop(number, None)
+            if state not in ("merged", "closed") or not head:
+                out.append({"number": int(number), "state": state or "unknown",
+                            "code": None})
+                continue
+            if state == "merged" and merged_head and merged_head != head:
+                reason = refusal.make(
+                    "merged_head_differs", str(number),
+                    "merged at %s; the evaluated head was %s"
+                    % (merged_head[:12], head[:12]))
+                self._page(reason, "merged_head_differs:%s:%s"
+                           % (number, merged_head))
+                out.append({"number": int(number), "state": state,
+                            "code": reason.code, "head": merged_head})
+                continue
+            out.append({"number": int(number), "state": state, "code": None})
+        return out
+
     def _one(self, pr, out):
+        import admission
         import approval
+        import bar_evaluator as evaluator
         import decision
         number = int(getattr(pr, "number", 0))
         stores = decision.Stores(
@@ -416,22 +589,63 @@ class Hook:
             accounts=self.accounts, texts=self._texts, check_authors=self.check_authors,
             expected_contains=bool(self._expect_tree(pr)))
         cfg = {"contains": None, "checkout": self.checkout}
-        answer = decision.decide(self.host, number, stores, cfg=cfg)
-        entry = {"number": number, "approved": answer.approved,
-                 "codes": answer.codes, "unread": list(answer.unread),
+        if self.path_classes is not None:
+            # COU-1: the project's own tier rows, read from the project config
+            cfg["path_classes"] = dict(self.path_classes)
+        read_for, verdict, admission_row, bar = None, None, None, {}
+        if self._expect_tree(pr):
+            # MRG-5: a PR into `main` is the sprint's admission; only the A/B
+            # verdict of S10-C's entry point gives it a check, and the bar's
+            # checks run on it exactly as on a step PR's.
+            read, bar, unread, _stock = decision.read_all(self.host, number,
+                                                          stores, cfg=cfg)
+            judged = (self.verdict(pr) if callable(self.verdict)
+                      else admission.judged(*(self.verdict or ("", "", ""))))
+            decided = admission.check(read, judged, dict(
+                bar, registered_branch=self.registered_branch))
+            approved, codes = decided.approved, decided.codes
+            read_for, verdict = read, decided.bar
+            admission_row = decided.as_dict()
+            del admission_row["bar"]
+        else:
+            read, bar, unread, _stock = decision.read_all(self.host, number,
+                                                          stores, cfg=cfg)
+            verdict = evaluator.evaluate(read, bar)
+            approved, codes = verdict.approved, verdict.codes
+            read_for = read
+        scope_reason, scope_answer = self._scope(bar)
+        if scope_reason is not None:
+            # J-c's call: the PR's own diff against the owner's ruled scope of
+            # its ticket. A refusal here is the bar's, before any write.
+            codes = list(codes) + [scope_reason.code]
+            approved = False
+        head = str(getattr(pr, "head_sha", "") or "")
+        if head:
+            # MRG-1: the SHA this verdict is for; the merge is read against it
+            self.evaluated[number] = head
+        entry = {"number": number, "approved": approved,
+                 "codes": list(codes), "unread": list(unread),
+                 "necessity": getattr(verdict, "necessity", "unknown"),
+                 "override": list(getattr(verdict, "override", ()) or ()),
                  "attempt": None, "stale_revoked": []}
-        if answer.approved:
+        if admission_row is not None:
+            entry["admission"] = admission_row
+        if scope_answer is not None:
+            entry["scope"] = scope_answer
+        elif scope_reason is not None:
+            entry["scope"] = scope_reason.as_dict()
+        if approved:
             attempt = approval.approve_one(
-                self._gated(), answer.read, answer.verdict, writer=self.writer,
+                self._gated(), read_for, verdict, writer=self.writer,
                 outcome_path=self._outcome_path(), settle=self.settle,
                 account=self.account)
             entry["attempt"] = attempt.as_dict()
-        if not answer.approved:
+        if not approved:
             # an approval of ours on a head whose decision now refuses is
             # withdrawn — on another head or on this one
-            for head in self._ours(pr):
-                self._revoke(number, "head_moved" if head != getattr(pr, "head_sha", "")
-                             else "approval_revoked", entry, head)
+            for head_at in self._ours(pr):
+                self._revoke(number, "head_moved" if head_at != getattr(pr, "head_sha", "")
+                             else "approval_revoked", entry, head_at)
         return entry
 
     def _texts(self, pr):
@@ -522,6 +736,7 @@ def build(config, *, host=None, writer=None, page=None, posted=None,
     if not isinstance(body, dict):
         raise HookRefused("build", ifc.REQUEST_INVALID,
                           "the bar block is not an object")
+    path_classes = _path_classes_reader(body)()
     # the governor's own store; a second copy of the path in the bar block is
     # not needed for the A/B verdict to be read
     body = dict(body, db=body.get("db") or config.get("db"))
@@ -548,16 +763,87 @@ def build(config, *, host=None, writer=None, page=None, posted=None,
                               "the train block is not an object")
         train = dict(body["train"])
     state_path = os.path.join(str(state_root), STATE_NAME) if state_root else None
+    sprint = str(body.get("sprint") or "").strip()
+    registered = str(body.get("registered_branch") or "").strip()
+    if not registered and sprint:
+        registered = "integration/%s" % sprint
     hook = Hook(host=host, account=account, writer=writer, gate=gate,
                 refs=body.get("refs") or (), expected=body.get("expected") or {},
                 bases=body.get("bases") or (), accounts=accounts,
                 receipts=receipts, rulings=rulings, trees=trees, page=page,
-                checkout=checkout,
                 posted=posted, state_path=state_path,
                 settle=body.get("settle") or 60, conn=conn, ledger=ledger,
-                train=train)
+                train=train, verdict=_verdict_reader(body, conn),
+                registered_branch=registered,
+                path_classes=path_classes, tickets=_tickets_reader(body)(),
+                checkout=body.get("repo_checkout") or (config or {}).get(
+                    "repo_checkout"))
     hook._load()
     return hook
+
+
+def _path_classes_reader(body):
+    """The project's tier rows, from the project config the governor read.
+
+    The bar's config names the project's config (a path) or the block itself; a
+    path is validated by `core/project_config` (so the project's file is the one
+    the governor read), and either way the rows go through `tier.path_classes` —
+    the one table — so a project can extend the classes and never shorten or
+    lower them.
+    """
+    def read():
+        import tier
+        source = body.get("path_classes")
+        if not source:
+            return None
+        if isinstance(source, str):
+            import project_config
+            loaded = project_config.load(source)
+            value = loaded.get("path_classes")
+            return _plain(value) if value else None
+        if not isinstance(source, dict):
+            raise ifc.InterfaceRefused("ProjectConfig", "path_classes",
+                                       ifc.SCHEMA_REFUSED,
+                                       "the path classes are not an object")
+        value = _plain(source)
+        try:
+            tier.path_classes(value)
+        except tier.TierRefused as exc:
+            raise ifc.InterfaceRefused("ProjectConfig", "path_classes",
+                                       ifc.SCHEMA_REFUSED,
+                                       getattr(exc, "code", "tier_refused")) \
+                from None
+        return value
+    return read
+
+
+def _plain(value):
+    """A validated config's frozen value as plain JSON: dicts, lists, strings.
+
+    `project_config.Validated` is frozen in depth (a mapping is a proxy), and
+    `tier.path_classes` takes the shape it documents, so the one rule is applied
+    to a plain copy and never to a proxy it would refuse for its type.
+    """
+    if isinstance(value, dict) or hasattr(value, "items"):
+        return {str(key): _plain(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
+    return value
+
+
+def _tickets_reader(body):
+    """The tickets the project selected, from the project config it read."""
+    def read():
+        import project_config
+        source = body.get("project")
+        if not isinstance(source, str) or not source:
+            source = body.get("tickets_from")
+        if not source:
+            return ()
+        loaded = project_config.load(source)
+        keys = (loaded.get("selection") or {}).get("keys") or ()
+        return tuple(str(one) for one in keys if one)
+    return read
 
 
 def _accounts_reader(body, conn):
@@ -715,6 +1001,43 @@ def _trees_reader(body, conn):
         if not answer.allowed:
             return None
         return tree
+    return read
+
+
+def _verdict_reader(body, conn):
+    """The sprint's A/B verdict, in the shape the admission's one judge takes.
+
+    `ab_verdict.may_close` is the rule (a newest verdict standing on that tree
+    and manifest, every item closed or waived): a verdict that is not a pass, or
+    one whose waivers are not complete, names no tested tree, so the admission
+    gets `verdict_failed` or `verdict_missing`. The head is not in the store's
+    columns, so the head check stays the tree's and the source's.
+    """
+    def read(pr):
+        import ab_verdict
+        import admission
+        sprint = str(body.get("sprint") or "").strip()
+        db = body.get("db")
+        if conn is None or not sprint or not db:
+            return admission.judged("", "", "")
+        try:
+            rows = ab_verdict._verdicts(conn, sprint)
+        except Exception:                          # noqa: BLE001 - not read
+            return admission.judged("", "", "")
+        if not rows:
+            return admission.judged("", "", "")
+        newest = rows[0]
+        verdict = str(newest.get("verdict") or "")
+        tree = str(newest.get("b_tree_sha") or "")
+        manifest = str(newest.get("b_manifest_hash") or "")
+        if verdict in admission.PASSING and tree and manifest:
+            try:
+                allowed = ab_verdict.may_close(db, sprint, tree, manifest).allowed
+            except Exception:                      # noqa: BLE001 - not read
+                allowed = False
+            if not allowed:
+                tree = ""
+        return admission.judged(verdict, tree, "")
     return read
 
 

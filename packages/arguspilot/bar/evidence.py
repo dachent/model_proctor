@@ -19,7 +19,8 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
 _PKG = os.path.dirname(_HERE)
 _CORE = os.path.join(_REPO, "core")
-for _path in (_CORE, _PKG):
+_GOV = os.path.join(_PKG, "gov")
+for _path in (_CORE, _PKG, _GOV):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
@@ -219,8 +220,15 @@ def choose(runs):
     return chosen, None, earlier
 
 
-def read(host, number, *, trees=("head", "base"), source=""):
-    """One read of PR `number`: every part attempted, every failure named."""
+def read(host, number, *, trees=("head", "base"), source="", checkout=None):
+    """One read of PR `number`: every part attempted, every failure named.
+
+    A tree is read through `gov/receipts.tree_of` — the host's answer first, and
+    on a transport that states none (Bitbucket) git's own object for the commit,
+    from the governor's checkout. So a no-tree host is not a host without trees:
+    the admission's tree test runs there too, and a checkout the read cannot use
+    is named (`adapter_unknown` with the reason), never silently no tree.
+    """
     log = []
     pr = None
     try:
@@ -290,28 +298,38 @@ def read(host, number, *, trees=("head", "base"), source=""):
                                 "read_pr_comments: %s" % _why(exc)))
 
     pairs = []
-    for rev in trees:
+    for rev in list(trees) + (["merge"] if pr.merge_sha else []):
         if rev == "head":
             rev = pr.head_sha
         elif rev == "base":
             rev = pr.base_sha or pr.base_ref
+        elif rev == "merge":
+            rev = pr.merge_sha
         if not rev:
             continue
-        try:
-            pairs.append((rev, host.tree_of(rev)))
-        except Exception as exc:                   # noqa: BLE001
-            if getattr(exc, "code", None) == ifc.NOT_IMPLEMENTED:
-                continue          # a transport that states no tree says so
-            log.append(refusal.make("adapter_unknown", rev,
-                                    "tree_of: %s" % _why(exc)))
-    if pr.merge_sha:
-        try:
-            pairs.append((pr.merge_sha, host.tree_of(pr.merge_sha)))
-        except Exception as exc:                   # noqa: BLE001
-            if getattr(exc, "code", None) != ifc.NOT_IMPLEMENTED:
-                log.append(refusal.make("adapter_unknown", pr.merge_sha,
-                                        "tree_of: %s" % _why(exc)))
+        answer = _tree_of(host, rev, checkout)
+        if answer.tree:
+            pairs.append((rev, answer.tree))
+            continue
+        log.append(refusal.make("adapter_unknown", rev,
+                                "tree_of: %s" % (answer.why or "no tree")))
 
     return Read(pr, run, tuple(answered), approvals, rule, comments,
                 tuple(pairs), tuple(log), source,
                 getattr(host, "same_tree", None))
+
+
+def _tree_of(host, rev, checkout):
+    """`gov/receipts.tree_of` from the bar: host first, then git's own object.
+
+    One function decides what a tree is for the bar and for the receipt's
+    evidence. The import is lazy because `gov/receipts.py` imports the bar's
+    modules; a module that cannot be read is a named unknown here, never a tree.
+    """
+    try:
+        import receipts
+    except Exception as exc:                       # noqa: BLE001 - not read
+        return type("Answer", (), {"tree": None, "why":
+                                   "the tree reader cannot be read: %s"
+                                   % type(exc).__name__})()
+    return receipts.tree_of(host, rev, checkout)

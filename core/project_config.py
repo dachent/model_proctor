@@ -45,6 +45,9 @@ import types
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
+_PKG = os.path.join(os.path.dirname(_HERE), "packages", "arguspilot")
+if _PKG not in sys.path:
+    sys.path.insert(0, _PKG)
 
 import decisions  # noqa: E402
 import gate_base  # noqa: E402
@@ -62,7 +65,7 @@ CONTROLS = ("ctl-cfg-1-project-config",)
 
 TOP_KEYS = ("schema", "project_id", "tracker", "code", "selection", "plan_home",
             "verification", "publish", "settings", "policy", "data_policy",
-            "owner_shell", "agent_tools", "owner_only_steps")
+            "owner_shell", "agent_tools", "owner_only_steps", "path_classes")
 #: What the ask filter (S9) reads: the shell the owner types in, what the agent
 #: can do itself, and the steps only the owner can take. All optional.
 OWNER_SHELLS = ("powershell", "cmd")
@@ -708,6 +711,31 @@ def _rule_of(detail, limit=64):
     return text or "a policy rule"
 
 
+def _path_classes(config):
+    """COU-1: a project may append tier rows; the one rule is `tier.path_classes`.
+
+    The bar judges a diff at merge against the same table the planner admitted
+    it on, so the extension lives here and nowhere else: `extend` rows only, and
+    a `replace`, an unknown field or a bad pattern is refused by `tier`'s own
+    rule — never a second copy of it. Absent is no extension at all.
+    """
+    value = config.get("path_classes")
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        _shape("path_classes", "must be an object with 'extend' rows")
+    try:
+        import tier as tier_module
+        tier_module.path_classes(copy.deepcopy(value))
+    except Exception as exc:                       # noqa: BLE001 - tier's refusal
+        code = getattr(exc, "code", None)
+        if code is None:
+            raise
+        _shape("path_classes", "%s: the table may be extended, never replaced "
+                               "or lowered" % (code,))
+    return copy.deepcopy(value)
+
+
 def validate(config):
     """Validate one project config; return a frozen `Validated`.
 
@@ -737,6 +765,7 @@ def validate(config):
     publish = _publish(config)
     settings = _settings(config)
     policy = _policy(config, verification, stated_verification)
+    path_classes = _path_classes(config)
 
     if "owner_shell" in config and config["owner_shell"] not in OWNER_SHELLS:
         _shape("owner_shell", "must be one of %s" % (sorted(OWNER_SHELLS),))
@@ -765,7 +794,8 @@ def validate(config):
                        "tracker": tracker, "code": code, "selection": selection,
                        "plan_home": plan_home, "verification": verification,
                        "publish": publish, "settings": settings,
-                       "policy": policy, "data_policy": data_policy})
+                       "policy": policy, "data_policy": data_policy,
+                       "path_classes": path_classes})
     return Validated(_frozen(normalised))
 
 

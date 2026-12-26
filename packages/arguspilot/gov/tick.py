@@ -786,6 +786,20 @@ class Governor:
         """
         import backups
         import dispatch
+        import os
+        import quota
+        try:
+            # RULES/GOV-6 (plan 3.4, row 141): the governor's own growing write
+            # asks its class cap before it is made; a refusal is named, never a
+            # half-written backup
+            quota.require_write("custody_total",
+                                _folder_bytes(self.backups_folder),
+                                os.path.getsize(self.db))
+        except quota.QuotaRefused as exc:
+            return {"state": backups.REFUSED, "at": report.at,
+                    "code": ifc.POLICY_REFUSED,
+                    "detail": "the backup would exceed custody_total: %s"
+                              % (exc,)}
         try:
             body = backups.hour(self._store(), self._store().connection(),
                                 self.backups_folder, self.backup_interval,
