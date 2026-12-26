@@ -555,6 +555,11 @@ class JoinCase(GovCase):
             key = "N-%d" % index
             governor._raw_tracker.tickets[key] = ifc.TicketView(
                 key, "In Progress", 0, title=key, body="the acceptance text")
+        # WIRE-A: a queued ticket is dispatched only on a published plan; the
+        # kit's own seeding is what records it (PLN-3), as the plan step would
+        self.seed_plans(governor, self.roots.config(
+            targets=[{"tracker_ticket": "N-%d" % index}
+                     for index in range(1, count + 1)]))
 
     @staticmethod
     def _plus(stamp, seconds):
@@ -731,6 +736,31 @@ class N3Orphan(JoinCase):
                          if one.get("lane") == "s7b/n2"],
                         "the next waiting lane did not start: %s"
                         % (old.dispatch,))
+
+    def test_an_orphan_of_a_lane_the_tick_never_decides_ends_with_the_window(self):
+        # a lane whose target is refused never reaches the decision stage, so
+        # only the release stage can free its slot: without the window there,
+        # the doubt would hold it for ever
+        targets = [self._target(2)]
+        governor = self.governor(
+            cap=dict(gov_kit.CAP, provider_max_in_flight=1),
+            targets=targets)
+        self._seed(governor, 2)
+        base = governor.now()
+        governor._clock.set(base)
+        orphan = self._orphan(governor, "s7b/n1")
+        governor._clock.set(self._plus(base, 30))
+        young = governor.run_tick()
+        self.assertTrue([one for one in young.dispatch["idle"]["kept"]
+                         if one.get("session_id") == orphan],
+                        "the young orphan's slot was released: %s"
+                        % (young.dispatch["idle"],))
+        governor._clock.set(self._plus(base, 301))
+        old = governor.run_tick()
+        self.assertTrue([one for one in old.dispatch["idle"]["released"]
+                         if one.get("session_id") == orphan],
+                        "the orphan's slot outlived the window: %s"
+                        % (old.dispatch["idle"],))
 
 
 class J4ConfigReaders(unittest.TestCase):

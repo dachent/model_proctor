@@ -1,0 +1,8 @@
+{
+  "schema": "bvh.mission.variant/1",
+  "fault": "duplicate-write",
+  "note": "The seeded fault: after the kill the page is written again under a new intent key instead of being settled by its look-up.",
+  "kill": "K1",
+  "resend_page": true,
+  "red_code": "duplicate_page"
+}

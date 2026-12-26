@@ -85,6 +85,7 @@ COUNCIL_PROVIDER_FAILED = "council_provider_failed"
 COUNCIL_CHAIR_FAILED = "council_chair_failed"
 COUNCIL_CHAIR_DISSENT = "council_chair_dissent"
 COUNCIL_ROW_REFUSED = "council_row_refused"
+COUNCIL_OUTBOUND_REFUSED = "council_outbound_refused"
 COUNCIL_ROWS_EXIST = "council_rows_exist"
 COUNCIL_PLAN_MISSING = "council_plan_missing"
 COUNCIL_LOCK_HELD = "council_lock_held"
@@ -137,11 +138,28 @@ def hash_text(lines):
     return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
 
 
-def http_post_json(url, headers, body, timeout_s=DEFAULT_TIMEOUT_S, opener=None):
+def http_post_json(url, headers, body, timeout_s=DEFAULT_TIMEOUT_S, opener=None,
+                   policy=None, scanner=None):
     """The one provider call. A non-2xx reply is returned for the caller to
-    judge; a timeout or a transport error is a ProviderFailure."""
+    judge; a timeout or a transport error is a ProviderFailure.
+
+    STO-6: a call that goes to the wire passes `core/outbound_scan.require_allowed`
+    on the **exact bytes** it is about to send, before the request is built. A
+    policy the caller does not name is the unwired scanner, which refuses every
+    write (fail closed); a recorded transport (`opener`) is a reply replayed in
+    this process, not a write that leaves it.
+    """
     data = body if isinstance(body, (bytes, bytearray)) else \
         json.dumps(body, sort_keys=True).encode("utf-8")
+    if opener is None:
+        import outbound_scan
+        try:
+            outbound_scan.require_allowed("write", url, body=bytes(data),
+                                          policy=policy, scanner=scanner)
+        except outbound_scan.OutboundRefused as exc:
+            raise CouncilRefused(COUNCIL_OUTBOUND_REFUSED,
+                                 "the review call is not allowed to leave: %s"
+                                 % (exc.reason,)) from None
     request = urllib.request.Request(url, data=bytes(data),
                                      headers=dict(headers or {}),
                                      method="POST")
