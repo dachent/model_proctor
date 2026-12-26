@@ -157,7 +157,10 @@ def _grant(governor, ticket, record_hash):
     grant is handed back here rather than read as "no answer" and re-asked.
     """
     register = governor.register()
-    scope = done_ask.grant_scope(ticket, record_hash)
+    occurrence = _open_occurrence(governor, ticket, record_hash)
+    if occurrence is None:
+        return None                        # no open question: no grant to use
+    scope = done_ask.grant_scope(ticket, record_hash, occurrence)
     action = "done:%s:%s" % (ticket, record_hash[:12])
     try:
         return register.require_grant(scope)
@@ -313,6 +316,11 @@ def _state(governor, ticket, landed, at):
                 "record": record.record_hash, "grant": grant.grant_id,
                 "status": state,
                 "missing": [] if state == "DONE" else ["the Done transition"]}
+    open_now = _open_occurrence(governor, ticket, record.record_hash)
+    if open_now is not None:
+        return {"ticket": ticket, "state": "asked", "record": record.record_hash,
+                "ask": "open", "occurrence": open_now,
+                "missing": ["the owner's DONE line"], "owed_by": "the owner"}
     page = _page(governor, ticket, record)
     if not page:
         return {"ticket": ticket, "state": "named", "code": "page_refused",
@@ -564,6 +572,19 @@ def _merged_pr(governor, ticket):
         return None
 
 
+def _open_occurrence(governor, ticket, record_hash):
+    """The occurrence of this record's open ask, or None when none is open.
+
+    A grant answers one question: the one that was open when the owner wrote.
+    After a withdrawal no question is open, so the same record's grant from
+    before must not close it; the next tick asks again, with a new occurrence.
+    """
+    for ask in reversed(_open_asks(governor, ticket)):
+        if str(ask.get("record_hash") or "") == str(record_hash):
+            return int(ask.get("occurrence") or 1)
+    return None
+
+
 def _completion(governor, ticket):
     """`dispatch.ask_done`'s newest row for the ticket, open, or None.
 
@@ -675,6 +696,7 @@ def _mark_withdrawn(governor, ticket, ask, reason):
             ticket_key=str(ticket),
             payload={"state": "withdrawn", "ticket": str(ticket),
                      "record_hash": str(ask.get("record_hash")),
+                     "occurrence": int(ask.get("occurrence") or 1),
                      "question": question,
                      "comment_id": str(ask.get("comment_id") or ""),
                      "why": reason}), revision)

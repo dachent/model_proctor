@@ -317,10 +317,17 @@ def _tickets(value, call, batch=False):
 GATE_ENTITY = "done_ask_gate"
 
 
-def ask_key(ticket, record_hash):
-    """One ask per ticket and record: the same record is not asked twice."""
-    return "%ss6-ask:%s:%s" % (KEY_PREFIX, ticket,
-                               (record_hash or "")[:12])
+def ask_key(ticket, record_hash, occurrence=1):
+    """One ask per ticket, record and occurrence: a withdrawn ask is not reused.
+
+    A record that was asked, withdrawn and asked again carries the same hash, so
+    its event ids and its comment key would be the same and the second question
+    could never be written or answered. The occurrence is the episode, as
+    `gov/pages.py` numbers one; the first ask is 1.
+    """
+    return "%ss6-ask:%s:%s:%d" % (KEY_PREFIX, ticket,
+                                  (record_hash or "")[:12],
+                                  max(1, int(occurrence or 1)))
 
 
 def done_key(ticket, record_hash):
@@ -329,13 +336,15 @@ def done_key(ticket, record_hash):
                                 (record_hash or "")[:12])
 
 
-def grant_scope(ticket, record_hash):
-    """One grant, one Done: the scope names the ticket and the record's hash.
+def grant_scope(ticket, record_hash, occurrence=1):
+    """One grant, one Done: the scope names the ticket, the record and the ask.
 
-    A grant for another ticket (or for an older record of this one) is simply not
-    this close's grant, so it is refused without being spent (AUT-1, C4).
+    A grant for another ticket, an older record, or an ask that was withdrawn
+    and asked again is simply not this close's grant, so it is refused without
+    being spent (AUT-1, C4). The occurrence is the question's own number.
     """
-    return "%s:%s:%s" % (SCOPE, ticket, (record_hash or "")[:12])
+    return "%s:%s:%s:%d" % (SCOPE, ticket, (record_hash or "")[:12],
+                            max(1, int(occurrence or 1)))
 
 
 def done_line(ticket, record_hash):
@@ -538,7 +547,7 @@ class DoneGate:
         self._after(matches[0], comments, ticket, record_hash)
         try:
             import ask as ask_module
-            question = ask_key(ticket, record_hash)
+            question = self._question(ticket, record_hash)
             ask_module.record_answer(
                 ask_module.stores_for(self._ledger, self._register),
                 question_id=question, subject=question, text=record_hash,
@@ -550,6 +559,30 @@ class DoneGate:
                                   "the owner's answer could not be recorded: %s"
                                   % (exc,)) from None
         return matches[0]
+
+    def _question(self, ticket, record_hash):
+        """The open ask's own key for this record, occurrence included."""
+        try:
+            rows = self._conn.execute(
+                "SELECT payload FROM events WHERE entity_type='done_ask_gate' "
+                "AND entity_id=? ORDER BY seq DESC", (str(ticket),)).fetchall()
+        except Exception:                      # noqa: BLE001 - no store
+            return ask_key(ticket, record_hash)
+        for row in rows:
+            try:
+                body = json.loads(row["payload"] or "{}")
+            except ValueError:
+                continue
+            if not isinstance(body, dict):
+                continue
+            if str(body.get("record_hash") or "") != str(record_hash):
+                continue
+            if str(body.get("state") or "open") != "open":
+                continue
+            return str(body.get("question")
+                       or ask_key(ticket, record_hash,
+                                  int(body.get("occurrence") or 1)))
+        return ask_key(ticket, record_hash)
 
     def _after(self, act_comment, comments, ticket, record_hash):
         """A later owner comment refuses: the owner's **newest** word rules (C1).
@@ -802,8 +835,11 @@ class DoneGate:
                     "ask", TICKET_NOT_READY,
                     "ticket %r is %r in the ledger: an ask for a Done it cannot "
                     "make closes nothing" % (ticket, state))
+            occurrence = self._occurrence(ticket, record.record_hash)
             plan.append({"ticket": ticket, "record_hash": record.record_hash,
-                         "intent_key": ask_key(ticket, record.record_hash),
+                         "occurrence": occurrence,
+                         "intent_key": ask_key(ticket, record.record_hash,
+                                               occurrence),
                          "body": text if text is not None else ask_body(
                              ticket, record, verdict, record.items or (),
                              found.lines() if found else ())})
@@ -848,6 +884,34 @@ class DoneGate:
                                 len(states)))
         return result
 
+    def _occurrence(self, ticket, record_hash):
+        """The open ask's occurrence, or the next one after a withdrawal.
+
+        A repeated ask for a record whose question is still open is the same
+        question (the same key, one comment). A question that was withdrawn is
+        not: the next ask is a new occurrence, a new key and a new comment.
+        """
+        try:
+            rows = self._conn.execute(
+                "SELECT payload FROM events WHERE entity_type='done_ask_gate' "
+                "AND entity_id=? ORDER BY seq", (str(ticket),)).fetchall()
+        except Exception:                      # noqa: BLE001 - no store, first
+            return 1
+        highest = 0
+        latest = None
+        for row in rows:
+            try:
+                body = json.loads(row["payload"] or "{}")
+            except ValueError:
+                continue
+            if not isinstance(body, dict) or str(body.get("record_hash") or "")                     != str(record_hash):
+                continue
+            highest = max(highest, int(body.get("occurrence") or 1))
+            latest = str(body.get("state") or "open")
+        if highest == 0:
+            return 1
+        return highest if latest == "open" else highest + 1
+
     def _record_ask(self, one, comment_id):
         """One `done_ask` row per asked record: the comment id is its floor."""
         ticket = str(one["ticket"])
@@ -856,12 +920,14 @@ class DoneGate:
                                                  ticket)
         try:
             self._ledger.append(self._conn, ifc.Event(
-                event_id="%s:%s:%s" % (GATE_ENTITY, ticket,
-                                       one["record_hash"][:12]),
+                event_id="%s:%s:%s:%d" % (GATE_ENTITY, ticket,
+                                          one["record_hash"][:12],
+                                          int(one.get("occurrence") or 1)),
                 kind="decision", entity_type=GATE_ENTITY, entity_id=ticket,
                 at=self._record_now(), ticket_key=ticket,
                 payload={"state": "open", "ticket": ticket,
                          "record_hash": str(one["record_hash"]),
+                         "occurrence": int(one.get("occurrence") or 1),
                          "question": question,
                          "comment_id": str(comment_id or ""),
                          "asked_by": "DoneGate.ask",

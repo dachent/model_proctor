@@ -402,6 +402,7 @@ def _open_asks(governor):
             continue
         out.append({"id": "ask:" + question, "kind": "ask", "ticket": ticket,
                     "subject": ticket, "scope": ticket,
+                    "occurrence": int(body.get("occurrence") or 1),
                     "floor": body.get("floor"),
                     "page_parts": [("ask", question)],
                     "action": "done", "options": (),
@@ -737,7 +738,8 @@ def _apply(governor, act, item, comment, owner, at):
         # action id its `_spend_grant` consumes
         import done_ask
         record = str(act.value or "")
-        scope = done_ask.grant_scope(str(act.ticket), record)
+        scope = done_ask.grant_scope(str(act.ticket), record,
+                                     int(item.get("occurrence") or 1))
         action = "done:%s:%s" % (act.ticket, record[:12])
     done = {"scope": scope, "source": source, "via": item["kind"],
             "item": item["id"], "action": action}

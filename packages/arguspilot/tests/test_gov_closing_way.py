@@ -161,11 +161,12 @@ class Base(KitBase):
                              at=kit.NOW)
 
     # -- the shipped writers ----------------------------------------------
-    def completion(self, governor, body=None):
+    def completion(self, governor, body=None, code_host=None):
         body = body or self.bodies[TICKET]
         return dispatch.ask_done(
             governor.store(), governor.store().connection(), TICKET,
-            code_host=governor.code_host, leases=governor.leases(),
+            code_host=code_host or governor.code_host,
+            leases=governor.leases(),
             repo=kit.REPO, base_ref=BASE, lane=LANE, branch="step/" + LANE,
             verified_sha=kit.HEAD, acceptance=body, at=kit.NOW)
 
@@ -691,3 +692,90 @@ class Worktree(Base):
         (path / "README.md").write_text("changed\n", encoding="utf-8")
         got, dirty = closing_module._local_state(governor, target)
         self.assertTrue(dirty, "a changed file is dirt")
+class AskedAgain(Base):
+    """Point 4: asked, withdrawn, asked again is a new question, answerable."""
+
+    def test_a_second_ask_is_a_new_question_and_the_old_line_does_not_count(self):
+        governor = self.prepare(merged=False)
+        self.completion(governor)
+        self.merge()
+        first = self.tick(governor)
+        asked = self.row(first)
+        self.assertEqual(asked["state"], "asked", asked)
+        record = asked["record"]
+        # the owner's line arrives before the withdrawal
+        self.answer(governor, done_ask.done_line(TICKET, record), comment_id=6001)
+        # the ticket's words move (the record moves) and are moved back
+        tracker = governor._raw_tracker
+        seat = tracker.tickets[TICKET]
+        moved = kit.body(kit.PROOF,
+                         [kit.ITEM_ONE + ", now changed", kit.ITEM_TWO])
+        tracker.tickets[TICKET] = ifc.TicketView(
+            seat.key, seat.state, seat.revision + 1, title=seat.title,
+            body=moved, dependencies=seat.dependencies)
+        tracker._save()
+        second = self.tick(governor)
+        self.assertEqual(self.row(second)["state"], "withdrawn", second.closing)
+        self.assertEqual(self.ticket_state(), "INTEGRATE")
+        back = kit.body(kit.PROOF, [kit.ITEM_ONE, kit.ITEM_TWO])
+        seat = tracker.tickets[TICKET]
+        tracker.tickets[TICKET] = ifc.TicketView(
+            seat.key, seat.state, seat.revision + 1, title=seat.title,
+            body=back, dependencies=seat.dependencies)
+        tracker._save()
+        # the completion read-back, again, as the lane reports it once more
+        # (the platform's own answer: the PR as it stood when the lane closed)
+        inner = governor._raw_code_host
+        number = self.number
+
+        class Standing:
+            repo = inner.repo
+
+            def __getattr__(self, name):
+                return getattr(inner, name)
+
+            def pr_state(self, value):
+                import dataclasses
+                return dataclasses.replace(inner.pr_state(value), state="open")
+
+            def list_prs(self, base_ref):
+                import dataclasses
+                return [dataclasses.replace(inner.pr_state(number),
+                                            state="open")]
+        self.completion(governor, code_host=Standing())
+        third = self.tick(governor)
+        row = self.row(third)
+        self.assertEqual(row["state"], "asked", third.closing)
+        self.assertEqual(row["record"], record, row)
+        self.assertNotEqual(row["ask"], "already", row)
+        # a second question: two distinct governor questions, the first not resent
+        questions = [one for one in self.comments(governor, MINE)
+                     if "May %s be marked done?" % TICKET in (one.body or "")]
+        self.assertEqual(len(questions), 2, [one.body for one in questions])
+        rows = self.rows("SELECT payload FROM events WHERE "
+                         "entity_type='done_ask_gate' AND entity_id=? "
+                         "ORDER BY seq", (TICKET,))
+        bodies = [json.loads(one["payload"]) for one in rows]
+        asked_rows = [body for body in bodies
+                      if body.get("state") != "withdrawn"]
+        withdrawn = [body for body in bodies
+                     if body.get("state") == "withdrawn"]
+        self.assertEqual([body.get("occurrence") for body in asked_rows],
+                         [1, 2], bodies)
+        self.assertEqual([body.get("state") for body in asked_rows],
+                         ["open", "open"], bodies)
+        self.assertEqual([body.get("occurrence") for body in withdrawn],
+                         [1], bodies)
+        # the line written before the withdrawal does not count for this question
+        fourth = self.tick(governor)
+        self.assertEqual(self.row(fourth)["state"], "asked", fourth.closing)
+        self.assertEqual(self.ticket_state(), "INTEGRATE")
+        # the owner answers the second question: it closes
+        self.answer(governor, done_ask.done_line(TICKET, record), comment_id=6002)
+        fifth = self.tick(governor)
+        self.assertEqual(self.row(fifth)["state"], "done", fifth.closing)
+        self.assertEqual(self.ticket_state(), "DONE")
+        transitions = self.rows(
+            "SELECT intent_id FROM remote_write_intents WHERE "
+            "kind='status_write' AND target=?", (TICKET,))
+        self.assertEqual(len(transitions), 1, transitions)
