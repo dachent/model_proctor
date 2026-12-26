@@ -70,6 +70,7 @@ MANIFEST_NAME = "release-manifest.json"
 AUTHORIZED_NAME = "authorized.json"
 RELEASES_DIR = "releases"
 LOCKS_DIR = "locks"
+BIN_DIR = "bin"
 PARTIAL_SUFFIX = ".partial"
 RUNTIME_DIR = "runtime"
 CONFIG_NAME = "config.json"
@@ -775,6 +776,39 @@ def install_release(repo, revision, root, *, principal=None, runtime_source=None
     return _lock_and_finish(record, root, sha, principal, first_tick, at)
 
 
+def _shim_python(folder):
+    """The interpreter the shims name: the release's own copy, when it is there."""
+    runtime = Path(folder) / RUNTIME_DIR / "python.exe"
+    return runtime if runtime.is_file() else None
+
+
+def write_shims(root, folder, python=None):
+    """The two names OPS-1 writes, as `.cmd` files beside the release (never in it).
+
+    `<gov>/bin/arguspilot.cmd` and `<gov>/bin/runproctor.cmd` name the release's
+    own interpreter and `console.py`, so `arguspilot status --state <s>` works in
+    a shell without a launcher script. They sit outside the locked release: the
+    release is read-only after the lock, the two names must follow the next one.
+    `root` is the root the caller has already resolved (the install entry is the
+    one place the write-path policy applies).
+    """
+    root = Path(root)
+    folder = Path(folder)
+    interpreter = Path(python) if python is not None else folder / RUNTIME_DIR / "python.exe"
+    console = folder / "packages" / "arguspilot" / "console.py"
+    names = {}
+    for name in ("arguspilot", "runproctor"):
+        target = root / BIN_DIR / (name + ".cmd")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        body = ('@echo off\r\n"%s" "%s" --as %s %%*\r\n'
+                % (interpreter, console, name))
+        temporal = target.with_suffix(".cmd.tmp")
+        temporal.write_text(body, encoding="utf-8", newline="")
+        os.replace(str(temporal), str(target))
+        names[name] = str(target)
+    return names
+
+
 def _lock_and_finish(record, root, sha, principal, first_tick, at=None):
     """The lock, the compare again, the authorization, and the first tick."""
     final = Path(record["folder"])
@@ -790,6 +824,7 @@ def _lock_and_finish(record, root, sha, principal, first_tick, at=None):
             "install_release", ifc.CHECK_REFUSED,
             "the release changed while it was being locked (changed %s, extra %s)"
             % (after.changed, after.extra), record=record)
+    record["shims"] = write_shims(root, final, python=_shim_python(final))
     previous = authorized(str(root))
     record["previous"] = previous
     if previous is None:
@@ -807,6 +842,7 @@ def _finish_ready(record, root, sha, principal, first_tick, at=None):
     """A release that is already installed and locked: repeat, upgrade, or tick."""
     final = Path(record["folder"])
     record.update(state="installed", after="ready")
+    record["shims"] = write_shims(root, final, python=_shim_python(final))
     current = authorized(str(root))
     record["previous"] = current
     standing = _standing_switch(root)
