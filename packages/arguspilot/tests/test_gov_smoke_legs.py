@@ -37,6 +37,7 @@ if str(_HERE / "smoke") not in sys.path:
 
 import smoke_s7b1  # noqa: E402
 import smoke_s7b2  # noqa: E402
+import remote_writes  # noqa: E402  (smoke_s7b1 put core/ on the path)
 
 
 class Legs(unittest.TestCase):
@@ -71,6 +72,40 @@ class Legs(unittest.TestCase):
                          measured.get("pages"))
         self.assertEqual(measured.get("keys"), 1, measured)
         self.assertEqual(len(case.tracker_lines()), 1, case.tracker_lines())
+        # the killed page's row is completed by the restart: no intent is left
+        # open and every one of them ended CONFIRMED (LED-4, plan R096)
+        self.assertEqual(measured.get("open_intents"), 0, measured)
+        self.assertEqual(set(measured.get("intents") or ()), {"CONFIRMED"},
+                         measured.get("intents"))
+
+    def test_every_writer_kind_is_killed_as_a_process_or_named(self):
+        """LED-2#5/LED-4#7: the process killed for every kind a tick writes.
+
+        The writer's table is the authority: each of its kinds is either killed
+        as a governor process here (`page`), named with the world fact this smoke
+        has not got (`comment`, `field_write`, `approval`, `status_write`), or
+        named with its owner because no tick writes it (the train's, the
+        planner's, the host's, the anchor's, custody's). A kind added to the
+        table falls out of all three sets and is red; so is a second measured
+        kind nobody aimed at.
+        """
+        measured = set(smoke_s7b1.MEASURED)
+        named = set(smoke_s7b1.NOT_REACHED_HERE)
+        no_tick = set(smoke_s7b1.NO_TICK_KIND)
+        self.assertEqual(measured | named, set(smoke_s7b1.TICK_WRITE_KINDS))
+        self.assertEqual(sorted(measured | named | no_tick),
+                         sorted(remote_writes.KIND_TABLE))
+        self.assertEqual((measured & named, measured & no_tick, named & no_tick),
+                         (set(), set(), set()))
+        self.assertEqual(sorted(measured), ["page"])
+        for kind in sorted(named):
+            row = smoke_s7b1.kill_kind(kind, self._args(4309))
+            self.assertEqual(row["state"], "named", row)
+            self.assertEqual(row["why"], smoke_s7b1.NOT_REACHED_HERE[kind], row)
+        for kind in sorted(no_tick):
+            row = smoke_s7b1.kill_kind(kind, self._args(4309))
+            self.assertEqual(row["state"], "no_tick", row)
+            self.assertEqual(row["why"], smoke_s7b1.NO_TICK_KIND[kind], row)
 
     def test_the_db_kind_reads_the_store_after_a_killed_tick(self):
         self._case("db", 4302)

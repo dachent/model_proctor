@@ -623,6 +623,28 @@ class Reclaim(LeaseCase):
         self.refuse(ifc.LEASE_NOT_EXPIRED, self.store.release_overdue,
                     lease.lease_id, "lead-1", "cleanup", ())
 
+    def test_an_unexpired_lease_whose_owner_died_is_reclaimed_for_a_writer(self):
+        """LED-4 R24: the owner's death is the evidence; the end time is not.
+
+        A governor killed inside a write leaves a lease with a minute left and
+        no process of its own. `dead_owner=True` reclaims it — after every
+        recorded process and descendant has been shown dead — and still refuses
+        a living owner, which is `lease_child_alive`.
+        """
+        child, live = self.spawn()
+        lease = self.store.acquire("worktree", "lane-dead", "run-1", (live,),
+                                   600, None)
+        self.kill_pid(child.pid)
+        child.wait()
+        got = self.store.reclaim(lease.lease_id, (), dead_owner=True)
+        self.assertEqual(got.state, "reclaimed")
+        child2, live2 = self.spawn()
+        lease2 = self.store.acquire("worktree", "lane-live", "run-1", (live2,),
+                                    600, None)
+        self.refuse(ifc.LEASE_CHILD_ALIVE, self.store.reclaim,
+                    lease2.lease_id, (), dead_owner=True)
+        self.assertEqual(self.held("lane-live"), [lease2.lease_id])
+
     @staticmethod
     def kill_pid(pid):
         try:

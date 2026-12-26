@@ -494,24 +494,28 @@ class RemoteWriter:
 
     @contextlib.contextmanager
     def holding(self, ttl_seconds=60):
-        """Take this call's own lease, or refuse; release it afterwards."""
+        """Take this call's own lease, or refuse; release it afterwards.
+
+        A lease of the same repo held by anybody else is `lease_held` while its
+        owner can be shown *alive* (a process of it, or a descendant, reads
+        alive or unreadable) — and is reclaimed when every one of them reads
+        dead, whether or not its end time has passed: a governor killed inside a
+        write leaves a minute of its lease behind, and the restart's one lookup
+        must not wait it out (LED-4 R24). The store makes the death test; this
+        call only names the refusal.
+        """
         self._release_own_leftovers()
         owner = self._owner()
         for lease in self._leases.held(scope=self.repo):
-            if lease.kind != "remote_write":
+            if lease.kind != "remote_write" or lease.owner_id == owner:
                 continue
-            if str(lease.ends_at) > self._now() and lease.owner_id != owner:
-                raise RemoteWriteRefused(
-                    "lease", ifc.LEASE_HELD,
-                    f"{self.repo} is held by {lease.owner_id!r} until "
-                    f"{lease.ends_at}")
             try:
-                self._leases.reclaim(lease.lease_id, ())
+                self._leases.reclaim(lease.lease_id, (), dead_owner=True)
             except ifc.InterfaceRefused as exc:
                 raise RemoteWriteRefused(
                     "lease", ifc.LEASE_HELD,
-                    f"an expired lease of {lease.owner_id!r} is still live "
-                    f"({exc.code})") from None
+                    f"{self.repo} is held by {lease.owner_id!r} until "
+                    f"{lease.ends_at} ({exc.code})") from None
         try:
             lease = self._leases.acquire_remote_write(
                 self.repo, owner, self._processes, ttl_seconds)
