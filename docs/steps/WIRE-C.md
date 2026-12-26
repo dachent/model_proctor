@@ -49,6 +49,12 @@ lead says so; the packages below land in this order, each with its own commit.
   `origin/step/E2E-A` (0826596, the lead's correction), the mission lane's double (P2).
 - `packages/arguspilot/jira_adapter.py` — `comment_body`, the exported builder
   `plan_body` already is for plans (P4, the lead's ruling on Q2).
+- `packages/arguspilot/gov/http_transport.py` — the shipped transport: https only,
+  the platform's certificate checked, no redirect followed, one time limit, a bounded
+  answer; the code host's default when the block names none (P5).
+- `packages/arguspilot/tests/test_gov_adapters_kimi_install.py` — the installed form
+  (the shipped installer into a temp tree, then a first tick as a process) and the
+  accepted hash (P5).
 - `packages/arguspilot/gov/pages.py` — stores the adapter's bytes; a writer verdict
   other than CONFIRMED/LANDED is a refused page (P4).
 - `packages/arguspilot/tests/kimi_fixtures.py` — the recordings and the invented
@@ -95,6 +101,11 @@ text under our key → refused, nothing written, the row not confirmed.
 | a governor process: one ticket read, a lane started, a page written once | `test_gov_adapters_kimi_tick.Smoke.test_a_tick_runs_the_family_and_starts_a_lane`, `test_one_condition_is_one_page_over_two_ticks` |
 | a kill during the write, settled by the real lookup | `Smoke.test_a_kill_during_the_page_write_is_settled_by_the_real_lookup` |
 | the `fake` family's file-backed code host | `FakeFamily.test_a_fake_code_host_is_kept_in_a_file_beside_the_tracker` |
+| the shipped transport | `Transport.*` |
+| the installed form and the accepted hash | `test_gov_adapters_kimi_install`; `Binding.*` |
+| the credential's life and its drop on a 401 | `Cache.*` |
+| the session host's store and slot gate with the tick | `Slots.*` |
+| a word in no list, held, one verdict per board | `Smoke.test_a_status_in_no_list_holds_the_ticket_and_is_named_once` |
 
 ## Known limits (see the lane report)
 
