@@ -443,10 +443,10 @@ def _receipts_reader(body, conn, ledger=None, host=None, trees=None):
                 "SELECT acceptance_item, id, terminal_status FROM receipts "
                 "WHERE tree_hash=? ORDER BY rowid DESC", (tree,)).fetchall()
         except Exception as exc:                   # noqa: BLE001 - named
-            raise ifc.InterfaceRefused("ReceiptStore", "read",
-                                       ifc.ADAPTER_UNKNOWN,
+            code = getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN
+            raise ifc.InterfaceRefused("ReceiptStore", "read", code,
                                        "the receipts are unreadable (%s)"
-                                       % type(exc).__name__)
+                                       % (code,))
         newest = {}
         for item, receipt_id, status in rows:
             newest.setdefault(item, (receipt_id, status))

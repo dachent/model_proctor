@@ -1,0 +1,370 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "core/receipt_store.py",
+  "controls": [
+    {
+      "id": "ctl-receipt-store-receipt-tree-mismatch",
+      "requirement": "LED-3",
+      "owner_step": "S5",
+      "module": "core/receipt_store.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/receipt_store.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\"mode\": \"issue\", \"receipts\": [{\"id\": \"R-1\", \"tree_hash\": \"tree-head\", \"acceptance_item\": \"row 16\", \"observed_tree_hash\": \"tree-other\"}]}"
+        },
+        "expect_exit": 1,
+        "expect_code": "receipt_tree_mismatch"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\"mode\": \"issue\", \"receipts\": [{\"id\": \"R-1\", \"tree_hash\": \"tree-head\", \"acceptance_item\": \"row 16\"}]}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_pend_receipts_gate.py::Receipts::test_a_receipt_for_another_tree_is_receipt_tree_mismatch",
+      "note": "a receipt observed on another tree is refused before it is stored"
+    },
+    {
+      "id": "ctl-led-3-receipts",
+      "requirement": "LED-3",
+      "owner_step": "S5",
+      "module": "core/receipt_store.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/receipt_store.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\"mode\": \"issue\", \"receipts\": [{\"id\": \"R-1\", \"tree_hash\": \"tree-head\", \"acceptance_item\": \"row 16\", \"observed_tree_hash\": \"tree-other\"}]}"
+        },
+        "expect_exit": 1,
+        "expect_code": "receipt_tree_mismatch"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\"mode\": \"issue\", \"receipts\": [{\"id\": \"R-1\", \"tree_hash\": \"tree-head\", \"acceptance_item\": \"row 16\"}]}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_pend_receipts_gate.py::Receipts::test_a_receipt_for_another_tree_is_receipt_tree_mismatch",
+      "note": "same refusal as ctl-receipt-store-receipt-tree-mismatch: one code, one module, so both pending ids stand over one seed rather than one going inert"
+    },
+    {
+      "id": "ctl-receipt-store-receipt-exists",
+      "requirement": "LED-3",
+      "owner_step": "S5",
+      "module": "core/receipt_store.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/receipt_store.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\"mode\": \"issue\", \"receipts\": [{\"id\": \"R-1\", \"tree_hash\": \"tree-head\", \"acceptance_item\": \"row 16\"}, {\"id\": \"R-1\", \"tree_hash\": \"tree-head\", \"acceptance_item\": \"row 17\"}]}"
+        },
+        "expect_exit": 1,
+        "expect_code": "receipt_exists"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\"mode\": \"issue\", \"receipts\": [{\"id\": \"R-1\", \"tree_hash\": \"tree-head\", \"acceptance_item\": \"row 16\"}]}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_pend_receipts_gate.py::Receipts::test_the_same_receipt_id_twice_is_receipt_exists",
+      "note": "the same receipt id twice is refused, never an overwrite"
+    },
+    {
+      "id": "ctl-receipt-exists",
+      "requirement": "LED-3",
+      "owner_step": "S5",
+      "module": "core/receipt_store.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/receipt_store.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\"mode\": \"issue\", \"receipts\": [{\"id\": \"R-1\", \"tree_hash\": \"tree-head\", \"acceptance_item\": \"row 16\"}, {\"id\": \"R-1\", \"tree_hash\": \"tree-head\", \"acceptance_item\": \"row 17\"}]}"
+        },
+        "expect_exit": 1,
+        "expect_code": "receipt_exists"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\"mode\": \"issue\", \"receipts\": [{\"id\": \"R-1\", \"tree_hash\": \"tree-head\", \"acceptance_item\": \"row 16\"}]}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_pend_receipts_gate.py::Receipts::test_the_same_receipt_id_twice_is_receipt_exists",
+      "note": "same refusal as ctl-receipt-store-receipt-exists: one code, one module, both pending ids over one seed"
+    },
+    {
+      "id": "ctl-receipt-store-receipt-incomplete",
+      "requirement": "LED-3",
+      "owner_step": "S5",
+      "module": "core/receipt_store.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/receipt_store.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\"mode\": \"issue\", \"receipts\": [{\"id\": \"R-1\", \"tree_hash\": \"tree-head\", \"acceptance_item\": \"row 16\", \"provider_kind\": \"local\"}]}"
+        },
+        "expect_exit": 1,
+        "expect_code": "receipt_incomplete"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\"mode\": \"issue\", \"receipts\": [{\"id\": \"R-1\", \"tree_hash\": \"tree-head\", \"acceptance_item\": \"row 16\"}]}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_pend_receipts_gate.py::Receipts::test_a_field_outside_its_list_is_receipt_incomplete",
+      "note": "a field outside its closed list is receipt_incomplete"
+    },
+    {
+      "id": "ctl-receipt-fields",
+      "requirement": "LED-3",
+      "owner_step": "S5",
+      "module": "core/receipt_store.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/receipt_store.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\"mode\": \"issue\", \"receipts\": [{\"id\": \"R-1\", \"tree_hash\": \"tree-head\", \"acceptance_item\": \"row 16\", \"provider_kind\": \"local\"}]}"
+        },
+        "expect_exit": 1,
+        "expect_code": "receipt_incomplete"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\"mode\": \"issue\", \"receipts\": [{\"id\": \"R-1\", \"tree_hash\": \"tree-head\", \"acceptance_item\": \"row 16\"}]}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_pend_receipts_gate.py::Receipts::test_a_field_outside_its_list_is_receipt_incomplete",
+      "note": "same refusal as ctl-receipt-store-receipt-incomplete: one code, one module, both pending ids over one seed"
+    },
+    {
+      "id": "ctl-receipt-missing-field",
+      "requirement": "LED-3",
+      "owner_step": "S5",
+      "module": "core/receipt_store.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/receipt_store.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\"mode\": \"issue\", \"receipts\": [{\"id\": \"R-1\", \"tree_hash\": \"tree-head\", \"acceptance_item\": \"row 16\", \"assignment_id\": \"\"}]}"
+        },
+        "expect_exit": 1,
+        "expect_code": "receipt_incomplete"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\"mode\": \"issue\", \"receipts\": [{\"id\": \"R-1\", \"tree_hash\": \"tree-head\", \"acceptance_item\": \"row 16\"}]}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_pend_receipts_gate.py::Receipts::test_an_empty_field_is_receipt_incomplete",
+      "note": "an evidence field left empty is receipt_incomplete; its own seed because the refusal comes from a different check than the field list"
+    },
+    {
+      "id": "ctl-receipt-store-receipt-spool-supplied",
+      "requirement": "LED-3",
+      "owner_step": "S5",
+      "module": "core/receipt_store.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/receipt_store.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\"mode\": \"issue\", \"receipts\": [{\"id\": \"R-1\", \"tree_hash\": \"tree-head\", \"acceptance_item\": \"row 16\", \"origin\": \"spool\"}]}"
+        },
+        "expect_exit": 1,
+        "expect_code": "receipt_spool_supplied"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\"mode\": \"issue\", \"receipts\": [{\"id\": \"R-1\", \"tree_hash\": \"tree-head\", \"acceptance_item\": \"row 16\"}]}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_pend_receipts_gate.py::Receipts::test_a_spool_supplied_result_is_refused",
+      "note": "a spool request that supplies its own result is refused"
+    },
+    {
+      "id": "ctl-receipt-spool-supplied",
+      "requirement": "LED-3",
+      "owner_step": "S5",
+      "module": "core/receipt_store.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/receipt_store.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\"mode\": \"issue\", \"receipts\": [{\"id\": \"R-1\", \"tree_hash\": \"tree-head\", \"acceptance_item\": \"row 16\", \"origin\": \"spool\"}]}"
+        },
+        "expect_exit": 1,
+        "expect_code": "receipt_spool_supplied"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\"mode\": \"issue\", \"receipts\": [{\"id\": \"R-1\", \"tree_hash\": \"tree-head\", \"acceptance_item\": \"row 16\"}]}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_pend_receipts_gate.py::Receipts::test_a_spool_supplied_result_is_refused",
+      "note": "same refusal as ctl-receipt-store-receipt-spool-supplied: one code, one module, both pending ids over one seed"
+    },
+    {
+      "id": "ctl-receipt-store-receipt-origin-unknown",
+      "requirement": "LED-3",
+      "owner_step": "S5",
+      "module": "core/receipt_store.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/receipt_store.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\"mode\": \"issue\", \"receipts\": [{\"id\": \"R-1\", \"tree_hash\": \"tree-head\", \"acceptance_item\": \"row 16\", \"origin\": \"a provider\"}]}"
+        },
+        "expect_exit": 1,
+        "expect_code": "receipt_origin_unknown"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\"mode\": \"issue\", \"receipts\": [{\"id\": \"R-1\", \"tree_hash\": \"tree-head\", \"acceptance_item\": \"row 16\"}]}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_pend_receipts_gate.py::Receipts::test_an_unknown_origin_is_refused",
+      "note": "an origin the interface does not name is refused"
+    },
+    {
+      "id": "ctl-receipt-store-plumbing",
+      "requirement": "LED-3",
+      "owner_step": "S5",
+      "module": "core/receipt_store.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/receipt_store.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\"mode\": \"read\", \"no_store\": true, \"id\": \"R-1\"}"
+        },
+        "expect_exit": 1,
+        "expect_code": "schema_refused"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\"mode\": \"issue\", \"receipts\": [{\"id\": \"R-1\", \"tree_hash\": \"tree-head\", \"acceptance_item\": \"row 16\"}]}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_pend_receipts_gate.py::Receipts::test_a_store_without_its_receipts_table_is_schema_refused",
+      "note": "a store whose receipts table is gone is schema_refused, not an empty answer; argument_missing and lock_held are the store's own codes and are carried by its acceptance test"
+    },
+    {
+      "id": "ctl-receipt-store-argument-missing",
+      "requirement": "LED-3",
+      "owner_step": "S5",
+      "module": "core/receipt_store.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/receipt_store.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\"mode\": \"read\", \"id\": \"\"}"
+        },
+        "expect_exit": 1,
+        "expect_code": "argument_missing"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\"mode\": \"issue\", \"receipts\": [{\"id\": \"R-1\", \"tree_hash\": \"tree-head\", \"acceptance_item\": \"row 16\"}]}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_pend_receipts_gate.py::Receipts::test_a_read_without_an_id_is_argument_missing",
+      "note": "a read asked for no receipt id is argument_missing, the store's own code for a missing argument"
+    },
+    {
+      "id": "ctl-receipt-store-lock-held",
+      "requirement": "LED-3",
+      "owner_step": "S5",
+      "module": "core/receipt_store.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/receipt_store.py",
+        "--scene",
+        "{tree}/scene.json"
+      ],
+      "seed": {
+        "files": {
+          "scene.json": "{\"mode\": \"issue\", \"busy\": true, \"receipts\": [{\"id\": \"R-1\", \"tree_hash\": \"tree-head\", \"acceptance_item\": \"row 16\"}]}"
+        },
+        "expect_exit": 1,
+        "expect_code": "lock_held"
+      },
+      "twin": {
+        "files": {
+          "scene.json": "{\"mode\": \"issue\", \"receipts\": [{\"id\": \"R-1\", \"tree_hash\": \"tree-head\", \"acceptance_item\": \"row 16\"}]}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_pend_receipts_gate.py::Receipts::test_a_store_held_by_another_writer_is_lock_held",
+      "note": "a store another writer holds exclusively is lock_held, the store's own code for a busy store, never a silent retry"
+    }
+  ]
+}
