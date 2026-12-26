@@ -421,6 +421,25 @@ def _child_home(out_path, kind, report, db_path=None):
     return home, record
 
 
+def _remove_home(home, report):
+    """The home this run made under the store's folder, removed once the child ended.
+
+    Nothing else cleans that folder, so the run that made it removes it — only
+    that one, and only after the child has ended. A removal that fails is named
+    in the report (`child_home.remove_refused`) and never fails the run: the
+    child has already run, and a leftover folder is an operator's to sweep.
+    """
+    import shutil
+    record = report.setdefault("child_home", {})
+    try:
+        shutil.rmtree(str(home))
+        record["removed"] = True
+    except OSError as exc:                       # noqa: BLE001 - named, not raised
+        record["removed"] = False
+        record["remove_refused"] = "%s: %s" % (type(exc).__name__, exc)
+    return record
+
+
 def _child_environment(child_home):
     """The child's environment: its own home when one was seeded (RUN-4)."""
     env = dict(os.environ)
@@ -486,6 +505,7 @@ def _start(argv, *, kind, owner, ttl_seconds, config, db, tree, out, brief_text,
               "started": False, "released": False, "overdue": []}
     held = None
     lease = None
+    made_home = None
     child = None
     identity = None
     recorded = False
@@ -509,6 +529,8 @@ def _start(argv, *, kind, owner, ttl_seconds, config, db, tree, out, brief_text,
         # before the child exists — a pin drift refuses the run here
         child_home, pinned = _child_home(out_path, kind, report,
                                          db_path=db_path)
+        made_home = child_home if (report.get("child_home") or {}).get(
+            "where") == "state" else None
         try:
             child = subprocess.Popen(argv_list, cwd=str(tree_path),
                                      stdout=log_handle, stderr=log_handle,
@@ -572,6 +594,9 @@ def _start(argv, *, kind, owner, ttl_seconds, config, db, tree, out, brief_text,
         except Exception:                   # noqa: BLE001
             pass
     report["child_exit"] = waited
+    if made_home is not None:
+        # the child has ended; the folder this run made under the store goes
+        _remove_home(made_home, report)
     if perf_claim_id:
         # PUB-1d: a performance claim is read from THIS run's store, by the
         # shipped reader, over the row the measurement runner wrote
