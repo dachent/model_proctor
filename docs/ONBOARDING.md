@@ -21,13 +21,24 @@ for nothing here.
 git -C <repo-root> config core.hooksPath .githooks
 ```
 
-and `.githooks/pre-push`, whole and exactly this (it refuses the seeded file the
-check plants and passes the clean one, which is what the check asks for):
+and `.githooks/pre-push`, whole and exactly this — it runs the project's own gate
+(`packages/arguspilot/bar/cli.py prepush --run`: its steps and the secret scan),
+refuses on any non-zero answer or a missing tool, and refuses a tree that still
+carries the probe marker the check plants:
 
 ```sh
 #!/bin/sh
-# a pre-push gate: refuse any tracked file that still carries the probe marker
+# the project's pre-push gate: the bar's own run, then the probe marker
 set -eu
+GATE="packages/arguspilot/bar/cli.py"
+if [ ! -f "$GATE" ]; then
+  echo "pre-push: the gate is not here; the push is refused" >&2
+  exit 1
+fi
+if ! python "$GATE" prepush --run >/dev/null 2>&1; then
+  echo "pre-push: the project's gate refused; the push is refused" >&2
+  exit 1
+fi
 if git grep -q "bvh-probe-seeded" -- . 2>/dev/null; then
   echo "pre-push: a file still carries the probe marker; the push is refused" >&2
   exit 1
@@ -342,8 +353,8 @@ prints it.
 ## 4. The deferred live rows
 
 Each row closes on one observation from the first live sprint, and on nothing
-else. A sprint that produces no such observation leaves the row open and holds
-nothing back.
+else. A sprint without that observation leaves the row open and holds nothing
+back.
 
 | row | the observation that closes it |
 |---|---|
@@ -416,7 +427,7 @@ run reads the store's heartbeat and pages once when it is more than fifteen minu
 old.
 
 ```powershell
-python packages/arguspilot/gov/deadman.py --config <gov-config>
+& "<release>/runtime/python.exe" -X pycache_prefix="<release>/.pycache-never-read" -B "<release>/packages/arguspilot/gov/deadman.py" --config "<release>/config.json"
 ```
 
 Exit 0 is "the heartbeat is fresh, nothing to page"; a stale heartbeat is one page
@@ -512,10 +523,12 @@ governor pages it once — that page is the honest limit, not a refusal.
 ### A governor that does not start
 
 Run one tick by hand. Exit 0 is one completed tick; exit 2 is a refusal before the
-first tick, and the JSON names the reason and the call that refused.
+first tick, and the JSON names the reason and the call that refused. A release
+manifest present means the tick's own task line is the one that starts it, with
+the safe-start flags the installer writes; a hand start without them is refused.
 
 ```powershell
-python packages/arguspilot/gov/tick.py --config <gov-config> --once
+& "<release>/runtime/python.exe" -X pycache_prefix="<release>/.pycache-never-read" -B "<release>/packages/arguspilot/gov/tick.py" --config "<release>/config.json" --once
 ```
 
 | code | what it says | what you do |
@@ -525,7 +538,8 @@ python packages/arguspilot/gov/tick.py --config <gov-config> --once
 | `schema_refused` (the store) | the store is missing | `arguspilot init` first |
 | `schema_refused` (the manifest) | the release manifest cannot be read | `scripts/install.py --governor-release` |
 | `adapter_unknown` | the config names a family this build does not have | `fake` or `kimi-code`, nothing else |
-| `schema_refused` (the environment) | a Python bytecode cache prefix is in force, so the release's bytecode would land outside the lock | clear `PYTHONPYCACHEPREFIX` for the task and start again |
+| `policy_refused` | a Python bytecode cache prefix is in force **with bytecode writing on** (the cache would land outside the lock), or the prefix it names holds files (bytecode planted there would be loaded) | start the tick with `-B` and a prefix nothing writes — the installed task does both (`-X pycache_prefix=<release>/.pycache-never-read -B`); clear `PYTHONPYCACHEPREFIX` otherwise |
+| `schema_refused` | the store is missing, or the release manifest cannot be read | `arguspilot init` for the first; `scripts/install.py --governor-release` for the second |
 
 A tracker kind other than `jira`, or a code host outside the bar's two, is
 refused at start by name in the same way.
