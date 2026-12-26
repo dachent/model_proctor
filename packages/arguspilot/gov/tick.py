@@ -159,6 +159,7 @@ class TickReport:
     wal: dict = field(default_factory=dict)
     anchor: dict = field(default_factory=dict)
     figures: dict = field(default_factory=dict)
+    stops: dict = field(default_factory=dict)
     dispatch: dict = field(default_factory=dict)
     sweep: dict = field(default_factory=dict)
     sessions: list = field(default_factory=list)
@@ -183,7 +184,7 @@ class TickReport:
         return {name: getattr(self, name) for name in
                 ("at", "tick", "adapters", "release", "schema", "env", "spool",
                  "hold", "cap", "backup", "wal", "anchor", "dispatch",
-                 "sweep", "figures",
+                 "sweep", "figures", "stops",
                  "sessions", "pages", "incidents", "turns",
                  "closure_drift", "conditions", "drain",
                  "moved_aside", "named", "heartbeat", "asks", "elapsed_ns",
@@ -479,6 +480,7 @@ class Governor:
         else:
             report.conditions.append({"state": "clear", "code": "release_changed"})
         report.spool = self._spool(report)
+        report.stops = self._stops(report)
         report.hold = self._holds(report)
         seen.extend(report.hold.pop("_conditions", []))
         report.cap = self._cap()
@@ -579,6 +581,16 @@ class Governor:
         finally:
             commands.close()
         return {"answers": len(answers), "named": named, "held": held}
+
+    def _stops(self, report):
+        """GOV-4: every open stop takes its next pass; the tick never waits."""
+        import upkeep
+        try:
+            return upkeep.stops(self, report, at=report.at)
+        except Exception as exc:               # noqa: BLE001 - one named fault
+            return {"state": "refused", "code": getattr(exc, "code", None)
+                    or ifc.ADAPTER_UNKNOWN,
+                    "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
 
     def _holds(self, report):
         import dispatch

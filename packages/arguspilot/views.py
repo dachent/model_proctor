@@ -53,6 +53,10 @@ SCHEMA = "bvh.views/1"
 CLOSED_STATES = ("DONE", "CLOSED", "CANCELLED", "CANCELED", "REJECTED")
 OK, STALE, UNREADABLE, NOT_RECORDED, UNKNOWN = (
     "OK", "STALE", "UNREADABLE", "NOT_RECORDED", "UNKNOWN")
+#: A governor whose configuration leaves a check switched off is not clean: the
+#: anchor (LED-1) posts nothing, and that is a state of the governor, not a
+#: missing figure.
+NOT_CONFIGURED = "NOT_CONFIGURED"
 #: name, label, staleness bound (None: a count), and the step that records it.
 SOURCES = (
     ("last_tick", "last completed tick", 60, "S7a"),
@@ -70,6 +74,7 @@ SOURCES = (
     ("governor_restarts", "governor restarts", None, "S7b"),
     ("code_host_requests", "code-host requests (last hour)", 3600, "S5"),
     ("code_host_429", "code-host 429 replies (last hour)", 3600, "S5"),
+    ("anchor", "the chain anchor", None, "WIRE-E"),
 )
 TIME_SHAPES = ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M:%S.%f",
                "%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S.%f%z")
@@ -299,6 +304,30 @@ def _status_rows(root, db, now, spool_root=None):
                              why="no WAL file (nothing uncheckpointed)"))
     except OSError as exc:
         rows.append(_row("wal_bytes", "WAL bytes", UNREADABLE, why=str(exc)))
+    try:
+        anchor = _one(conn, "SELECT payload FROM events WHERE "
+                            "entity_type='anchor_state' ORDER BY seq DESC LIMIT 1")
+    except sqlite3.Error as exc:
+        rows.append(_row("anchor", "the chain anchor", UNREADABLE,
+                         why=str(exc)))
+    else:
+        if anchor is None:
+            rows.append(_row("anchor", "the chain anchor", NOT_RECORDED,
+                             why="no tick has stated the anchor's setting yet",
+                             step="WIRE-E"))
+        else:
+            import json
+            try:
+                body = json.loads(anchor[0] or "{}")
+            except ValueError:
+                body = {}
+            if body.get("state") == "configured":
+                rows.append(_row("anchor", "the chain anchor", OK,
+                                 value=body.get("anchor_issue")))
+            else:
+                rows.append(_row("anchor", "the chain anchor", NOT_CONFIGURED,
+                                 why=body.get("why") or "the anchor is off",
+                                 step="WIRE-E"))
     missing = {"tracker_read": "S5", "restriction_read": "S5"}
     present = {row["name"] for row in rows}
     for name, label, bound, step in SOURCES:

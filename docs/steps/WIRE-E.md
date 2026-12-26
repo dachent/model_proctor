@@ -121,3 +121,34 @@ the host reported nothing for is stored UNKNOWN with no numbers, a reported row
 is stored as reported, and a rate-limited turn is counted once (3 errors and 1
 failure on the base; the "reported" case exercises `usage_log` directly and is
 the guard for the branch the fixture host cannot produce).
+
+## 5. The lead's four corrections (round 2)
+
+**C1 — `code_host_429` counts the code host's own replies (Q6 was wrong).** A
+provider's 429 is not a code-host 429: the writer is now `adapters._observe`,
+the wrapper every code-host reply passes through, which counts a status 429 with
+the wait the platform stated (its body's field — `session_host.Answer` carries no
+headers — and the source is recorded, never a zero). The tick drains the count
+(`adapters.take_rate_limits`) and writes one event per reply; a provider failure
+is not counted, and the twin asserts exactly that.
+
+**C2 — `governor_restarts` counts restarts.** The first start a store sees is
+`governor_start`; only a different instance than the last tick's writes
+`governor_restart`, with the previous instance in the payload.
+
+**C3 — a stop is a state, not a moment.** GOV-4's read-back is a loop, so the
+tick never waits: a cancel (or a hold on `stop`) opens a `stop` row in the
+ledger and takes **one step** — abort the queue, then cancel, then the tree —
+and every following tick reads back and takes the next. Quiet closes the row
+with the proof; the pass after the last step gives it up and **one** page
+(`stop_unproven`). A closed row is not reopened for the same episode (a hold's
+id, an operator's request id), so a stop that stands is not redone every tick;
+a governor killed between two passes finds the row and carries on. The spool's
+answer is written once (the service's own rule): it names the pass and the
+row, and the row's last event is the proof.
+
+**C4 — an unconfigured anchor is visible.** Every tick writes one
+`anchor_state` event (`configured` / `not_configured` with the reason), the
+snapshot carries it, and `status`/`doctor` render a row for it in the new
+`NOT_CONFIGURED` state — a governor that posts no chain head is not clean. The
+installer's `SETTINGS` list takes `anchor_issue` and `anchor_author`.
