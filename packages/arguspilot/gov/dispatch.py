@@ -1143,6 +1143,14 @@ def _one_target(governor, target, views, active_holds, stamp, models=None,
     ok, scope = _guarded("scope %s" % target.key, scope_gate.check, governor,
                          target, report=report, at=stamp, cache=cache)
     if not ok:
+        # READ7-B: a gate that could not answer this tick is not a cure for what
+        # it paged at the last tick -- its conditions stay open
+        import pages as pages_module
+        for one in pages_module.open_conditions(
+                governor.store().connection(), part=("target", target.key)):
+            if report is not None and one["entity"] \
+                    not in report.conditions_blind:
+                report.conditions_blind.append(one["entity"])
         return {"target": target.key, "state": "refused", "code": scope.code,
                 "detail": "the scope gate could not answer: %s" % scope.detail}
     if scope is not None:
@@ -1831,7 +1839,7 @@ def page_condition(governor, report, code, parts, text, at=None):
     """One page, one condition: the key is the kind and its stable subject (W7)."""
     ok, entry = _guarded("page %s" % code, governor._page, code,
                          pages_module.digest_of(list(parts)), text, report,
-                         at=at)
+                         at=at, parts=list(parts))
     if ok and isinstance(entry, dict) and report is not None:
         report.pages.append(entry)
         entity = entry.get("entity")
@@ -1842,27 +1850,93 @@ def page_condition(governor, report, code, parts, text, at=None):
     return entry if ok else entry.as_dict()
 
 
+STALL_UNREAD = "stall_unread"
+
+
+def _unread_since(governor, lane, stamp, why):
+    """(since, first): the moment this lane's progress was first unread.
+
+    The fact is the ledger's own note, so a restart does not restart the clock;
+    a good reading closes the episode (`since: None`) and the next failure opens
+    a new one.
+    """
+    conn = governor.store().connection()
+    row = conn.execute("SELECT payload FROM events WHERE entity_type=? AND "
+                       "entity_id=? ORDER BY seq DESC LIMIT 1",
+                       (STALL_UNREAD, lane)).fetchone()
+    last = {}
+    if row is not None:
+        try:
+            last = json.loads(row[0] or "{}")
+        except ValueError:
+            last = {}
+    since = last.get("since")
+    if isinstance(since, str) and since:
+        return since, False
+    store = governor.store()
+    store.append(conn, ifc.Event(
+        event_id="stall_unread:%s:%s" % (lane, stamp), kind="note",
+        entity_type=STALL_UNREAD, entity_id=lane, at=clock.now(stamp),
+        payload={"since": stamp, "why": why, "state": "unread"}),
+        store.current_revision(conn, STALL_UNREAD, lane))
+    return stamp, True
+
+
+def _stall_read_again(governor, lane, stamp):
+    """A good reading ends the unread episode, once."""
+    conn = governor.store().connection()
+    row = conn.execute("SELECT payload FROM events WHERE entity_type=? AND "
+                       "entity_id=? ORDER BY seq DESC LIMIT 1",
+                       (STALL_UNREAD, lane)).fetchone()
+    if row is None:
+        return None
+    try:
+        last = json.loads(row[0] or "{}")
+    except ValueError:
+        return None
+    if not last.get("since"):
+        return None
+    store = governor.store()
+    store.append(conn, ifc.Event(
+        event_id="stall_unread:%s:%s:read" % (lane, stamp), kind="note",
+        entity_type=STALL_UNREAD, entity_id=lane, at=clock.now(stamp),
+        payload={"since": None, "until": last["since"], "state": "read"}),
+        store.current_revision(conn, STALL_UNREAD, lane))
+    return last["since"]
+
+
 def _missed_progress(governor, target, view, stamp, report=None):
     """GOV-2's missed-progress page: a running turn whose progress stands still.
 
     The progress fact is the host's own `updated_at` for the session — the one
-    timestamp the host moves while its turn does work; a session whose progress
-    cannot be read is UNKNOWN and pages nothing, because an unreadable answer is
-    not a stall. One page per stall episode: the condition's key carries the
-    progress stamp it stalled at, so a lane that moves again and stalls later is
-    a new condition, and the ledger's own record is what stops a second page.
+    timestamp the host moves while its turn does work. **A reading that cannot be
+    taken is its own answer** (READ7-B): the dispatch row says
+    `measurement_degraded` with the reason, the lane's open stall conditions stay
+    **open** (the tick did not read the opposite, so it cannot say they were
+    cured), and a page goes out once when the blind spell lasts longer than the
+    lane's stall window. One page per stall episode: the condition's key carries
+    the progress stamp it stalled at, so a lane that moves again and stalls later
+    is a new condition, and the ledger's own record is what stops a second page.
     """
     import liveness
+    import pages
     host = getattr(governor, "host", None)
     if host is None or not view.session_id or not hasattr(host, "session"):
         return None
+    record, why = None, ""
     try:
         record = host.session(view.session_id)
-    except Exception:                          # noqa: BLE001 - unreadable is not a stall
-        return None
-    progress = getattr(record, "updated_at", None)
+    except Exception as exc:                   # noqa: BLE001 - unreadable, named
+        why = "the session cannot be read (%s: %s)" % (
+            getattr(exc, "code", None) or type(exc).__name__,
+            str(getattr(exc, "detail", "") or exc)[:160])
+    progress = getattr(record, "updated_at", None) if record is not None else None
     if isinstance(progress, bool) or not isinstance(progress, (int, float)):
-        return None
+        if not why:
+            why = ("the host states no progress: updated_at is %r"
+                   % (progress,))
+        return _degraded(governor, target, view, stamp, report, why)
+    _stall_read_again(governor, target.lane, stamp)
     now_s = clock.epoch(stamp)
     if now_s is None:
         return None
@@ -1879,6 +1953,35 @@ def _missed_progress(governor, target, view, stamp, report=None):
         "The governor has seen no progress from this lane for %d s (its window "
         "is %d s): the lane is watched, not restarted."
         % (int(flag["silent_s"]), int(flag["window_s"])), stamp)
+
+
+def _degraded(governor, target, view, stamp, report, why):
+    """A stall nobody read: named, its conditions kept open, one page after the window."""
+    import liveness
+    import pages
+    since, _first = _unread_since(governor, target.lane, stamp, why)
+    conn = governor.store().connection()
+    kept = pages.open_conditions(conn, code="missed_progress",
+                                 part=("lane", target.lane))
+    if report is not None:
+        for one in kept:
+            if one["entity"] not in report.conditions_blind:
+                report.conditions_blind.append(one["entity"])
+    body = {"state": "measurement_degraded", "why": why,
+            "session": view.session_id, "since": since,
+            "conditions_kept_open": [one["entity"] for one in kept]}
+    start_s = clock.epoch(since)
+    now_s = clock.epoch(stamp)
+    if start_s is not None and now_s is not None \
+            and (now_s - start_s) >= liveness.WINDOW_S:
+        body["page"] = page_condition(
+            governor, report, "missed_progress_unread",
+            [("lane", target.lane), ("since", since)],
+            "The governor cannot read this lane's progress (%s) and has not "
+            "read it for %d s (its window is %d s): nothing watches this lane "
+            "until the host answers, and its stall condition is kept open."
+            % (why, int(now_s - start_s), int(liveness.WINDOW_S)), stamp)
+    return body
 
 
 # -- the ask as its own open item (W9, B14) --------------------------------
