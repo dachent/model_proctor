@@ -59,6 +59,7 @@ import outbound_gate  # noqa: E402
 import pages  # noqa: E402
 import release as release_module  # noqa: E402
 import remote_writes  # noqa: E402
+import standing_rules  # noqa: E402
 import state_commands  # noqa: E402
 import state_schema  # noqa: E402
 
@@ -168,6 +169,7 @@ class TickReport:
     pages: list = field(default_factory=list)
     incidents: dict = field(default_factory=dict)
     turns: dict = field(default_factory=dict)
+    standing: dict = field(default_factory=dict)
     closure_drift: dict = field(default_factory=dict)
     planner: dict = field(default_factory=dict)
     alarm: dict = field(default_factory=dict)
@@ -188,7 +190,7 @@ class TickReport:
                 ("at", "tick", "adapters", "release", "schema", "env", "spool",
                  "hold", "cap", "backup", "wal", "anchor", "dispatch",
                  "sweep", "figures", "stops",
-                 "sessions", "pages", "incidents", "turns",
+                 "sessions", "pages", "incidents", "turns", "standing",
                  "closure_drift", "planner", "alarm", "conditions", "drain",
                  "moved_aside", "named", "heartbeat", "asks", "elapsed_ns",
                  "refused")}
@@ -492,6 +494,7 @@ class Governor:
         report.incidents = self._incidents(report)
         import council_gate
         council_gate.reset_cache(self)
+        report.standing = standing_rules.read(self, report, at=report.at)
         # the turn end runs **before** the dispatch: a turn's own record decides
         # what the lane is told once, and a turn the scan has not seen gets no
         # wake this tick (one answer per ended turn, decided in one place)

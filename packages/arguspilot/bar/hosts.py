@@ -107,6 +107,10 @@ class NotThere(ifc.InterfaceRefused):
 
     def __init__(self, call, detail=""):
         super().__init__(INTERFACE, call, ifc.ADAPTER_UNKNOWN, detail)
+        #: The platform stated the absence (a 404), not a failed read. The code
+        #: is the contract's ADAPTER_UNKNOWN; this is the fact a reader needs to
+        #: tell "no such file" from "the host could not answer".
+        self.not_found = True
 
 
 class NotImplementedRefusal(ifc.InterfaceRefused):
