@@ -762,11 +762,18 @@ def _session(conn, leases, config, wait, options):
         raise AdapterRefused("build", ifc.ARGUMENT_MISSING,
                              "session_transport is a callable that answers a "
                              "request, not a value")
-    return session_host.SessionHost(
+    adapter = session_host.SessionHost(
         instances, transport=transport, conn=conn,
         slots=session_host.SlotGate(leases) if leases is not None else None,
         pages=config.get("host_pages"),
         wait=wait or (lambda seconds: None))
+    try:
+        # the instance the lane's turns run in: a start writes its process on
+        # the lane's lease (GOV-4's tree's root; the killer never ends it)
+        adapter.instance = instances.read()
+    except Exception:                          # noqa: BLE001 - a start refuses
+        adapter.instance = None
+    return adapter
 
 
 def _resolve(value, what):

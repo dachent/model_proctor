@@ -204,8 +204,10 @@ def build_tree(workdir, spec):
     return tree
 
 
-def _run(argv, cwd, timeout):
+def _run(argv, cwd, timeout, paths=None):
     env = dict(os.environ)
+    for key, folder in (paths or {}).items():
+        env["BVH_PATH_" + key.upper()] = os.path.join(cwd, *folder.split("/"))
     env[ACTIVE_ENV] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
     # A child that starts PowerShell (a hook, a launcher) keeps its module cache
@@ -344,7 +346,8 @@ def run_control(entry, root, workdir, run_at_tests=True):
     seed = entry.seed
     tree = build_tree(os.path.join(base, "seed"), seed)
     argv = substitute(command(entry, root, tree, seed.get("args") or ()), root, tree)
-    exit_code, stdout, stderr, problem = _run(argv, tree, SEED_TIMEOUT)
+    exit_code, stdout, stderr, problem = _run(
+        argv, tree, SEED_TIMEOUT, entry.seed.get("paths"))
     failure = _seed_problem(seed, exit_code, stdout, stderr, problem)
     if failure is not None:
         result.seed = result.reason = failure[0]
@@ -356,7 +359,8 @@ def run_control(entry, root, workdir, run_at_tests=True):
     twin_tree = build_tree(os.path.join(base, "twin"), twin)
     twin_argv = substitute(command(entry, root, twin_tree, twin.get("args") or ()),
                            root, twin_tree)
-    exit_code, stdout, stderr, problem = _run(twin_argv, twin_tree, SEED_TIMEOUT)
+    exit_code, stdout, stderr, problem = _run(
+        twin_argv, twin_tree, SEED_TIMEOUT, entry.twin.get("paths"))
     failure = _twin_problem(exit_code, stdout, stderr, problem)
     if failure is not None:
         result.twin = "clean_twin_failed"

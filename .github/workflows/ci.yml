@@ -145,6 +145,14 @@ jobs:
         run: |
           python core/seed_runner.py --all
           if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: "The hooks are the checked ones, in CI too (CTL-4)"
+        shell: pwsh
+        run: |
+          # The launcher and the pre-push hook read this check; CI repeats it on
+          # a scratch repository (this checkout has no hooks of its own): a hook
+          # that refuses the seeded file passes, an empty hook is refused.
+          python scripts/ci_hooks_check.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: "A reviewer's violation for the merge, Done, publish and custody controls (CTL-1 R11)"
         shell: pwsh
         run: |

@@ -115,6 +115,8 @@ class Report:
     partly: int = 0
     named: int = 0
     pending: int = 0
+    receipts: int = 0
+    void_receipts: List[str] = field(default_factory=list)
     pending_steps: Dict[str, int] = field(default_factory=dict)
 
     @property
@@ -134,10 +136,12 @@ class Report:
             word = "COMPLETE"
         head = ("%s: %d lesson row(s), %d row(s) of 5.1, %d extra row(s), %d "
                 "#121 id(s) -- covered now %d, partly covered %d, named not "
-                "checked %d, pending on a step %d, gaps %d"
+                "checked %d, pending on a step %d, receipts %d (%d void), "
+                "gaps %d"
                 % (word, len(self.lessons), len(self.five_one), len(self.extra),
                    len(self.issue121), self.covered, self.partly, self.named,
-                   self.pending, self.gap_count))
+                   self.pending, self.receipts, len(self.void_receipts),
+                   self.gap_count))
         lines = [head]
         if self.pending_steps:
             lines.append("  pending: " + ", ".join(
@@ -361,14 +365,64 @@ def load_dispositions(path) -> Dict[str, Dict[str, Any]]:
         if not isinstance(row, dict) or not row.get("ids"):
             raise ReportRefused("dispositions_invalid", "a row has no ids")
         kind = row.get("kind")
-        if kind not in ("at", "deferral", "drop", "superseded", "gap"):
+        if kind not in ("at", "deferral", "drop", "superseded", "gap",
+                        "receipt"):
             raise ReportRefused("dispositions_invalid", f"{row['ids']}: kind {kind!r}")
+        if kind == "receipt":
+            # S11f's second class: a test one CI unit cannot hold, with its run,
+            # the revision it ran on and the later changes that void it. A
+            # receipt that names none of them is not a receipt.
+            for field_name in ("receipt", "step", "revision", "voided_by"):
+                value = row.get(field_name)
+                if not value or (isinstance(value, list) and not value):
+                    raise ReportRefused(
+                        "dispositions_invalid",
+                        f"{row['ids']}: a receipt needs {field_name!r}")
         for key in row["ids"].split(","):
             for one in _expand(key):
                 if one in out:
                     raise ReportRefused("disposition_duplicate", one)
                 out[one] = row
     return out
+
+
+def receipt_standing(row, changed_since=None):
+    """(True, why) when a receipt is void: a voiding file changed, or unknown."""
+    voided = row.get("voided_by") or []
+    if not isinstance(voided, (list, tuple)):
+        voided = [str(voided)]
+    revision = str(row.get("revision") or "")
+    if changed_since is None:
+        return True, ("%s: the changes since revision %s cannot be read, so the "
+                      "receipt is not shown standing" % (row.get("ids"),
+                                                          revision))
+    try:
+        changed = changed_since(revision)
+    except Exception as exc:                   # noqa: BLE001 - unreadable is void
+        return True, ("%s: the changes since %s cannot be read (%s: %s)"
+                      % (row.get("ids"), revision, type(exc).__name__,
+                         str(exc)[:120]))
+    if changed is None:
+        return True, ("%s: revision %s is not in this repository, so the "
+                      "receipt is not shown standing" % (row.get("ids"),
+                                                          revision))
+    touched = sorted({str(one) for one in voided} & set(changed))
+    if touched:
+        return True, ("%s: a file the receipt names changed since %s: %s"
+                      % (row.get("ids"), revision, touched))
+    return False, ""
+
+
+def _receipt_detail(row):
+    """A receipt's one line: what ran, on which revision, and what voids it."""
+    if row.get("kind") != "receipt":
+        return ""
+    voided = row.get("voided_by") or []
+    if not isinstance(voided, (list, tuple)):
+        voided = [str(voided)]
+    return "%s (%s, revision %s; void if %s changes)" % (
+        row.get("receipt"), row.get("step"), row.get("revision"),
+        ", ".join(str(one) for one in voided))
 
 
 def load_registry(path) -> Dict[str, Any]:
@@ -673,15 +727,20 @@ def _part_state(part, at_id: str, index: int, root: Path,
         return SHOWN_NAMED
     review = str(checked_by.get("review") or "")
     words = str(checked_by.get("words") or "").strip()
-    if not (review.startswith("http") or re.fullmatch(r"R-\d+|#?\d+", review)):
-        notes.append("%s part %d: the review is neither a URL nor an id -- named, "
-                     "not checked" % (at_id, index))
+    row = str(checked_by.get("row") or "").strip()
+    findings = _review_file(reviews, review)
+    if findings is None and not review.startswith("http"):
+        notes.append("%s part %d: the review %r names no review file beside the "
+                     "registry -- named, not checked" % (at_id, index, review))
+        return SHOWN_NAMED
+    if not row:
+        notes.append("%s part %d: the review's row is absent -- named, not checked"
+                     % (at_id, index))
         return SHOWN_NAMED
     if not words:
         notes.append("%s part %d: the review's own words are absent -- named, not "
                      "checked" % (at_id, index))
         return SHOWN_NAMED
-    findings = _review_file(reviews, review)
     part_id = "%s#%d" % (at_id, index)
     held = findings.read_text(encoding="utf-8", errors="replace") \
         if findings is not None else ""
@@ -840,7 +899,7 @@ def _state_of(at_ids: Sequence[str], resolve) -> str:
 
 
 def check(*, plan, contract, registry, dispositions, root, id_index=None,
-          trace_index=None, skipped=None) -> Report:
+          trace_index=None, skipped=None, changed_since=None) -> Report:
     """Build the report; every gap it names fails it."""
     plan_text = _read(plan, "plan")
     plan_folded = _folded(plan_text)
@@ -1006,9 +1065,21 @@ def check(*, plan, contract, registry, dispositions, root, id_index=None,
                                "D-11 drop or the 2026-12-04 supersession" % row_id)
         else:
             entry.state = disposition["kind"]
+            if disposition["kind"] == "receipt":
+                # S11f: a receipt stands only while the step's files it names
+                # are unchanged since its revision. A file on the voiding list
+                # that differs between that revision and this head is VOID —
+                # never printed as standing, and never counted as one.
+                report.receipts += 1
+                voiding, why = receipt_standing(
+                    disposition, changed_since)
+                entry.state = "receipt" if not voiding else "receipt_void"
+                if voiding:
+                    report.void_receipts.append(why)
             entry.detail = (disposition.get("at") or disposition.get("deferral")
                             or disposition.get("drop")
                             or disposition.get("superseded")
+                            or _receipt_detail(disposition)
                             or disposition.get("about") or "")
             if disposition["kind"] == "at":
                 at_ids = req_ids(disposition.get("at") or "")
@@ -1087,6 +1158,42 @@ def check(*, plan, contract, registry, dispositions, root, id_index=None,
     return report
 
 
+def changed_since(root, revision):
+    """The files changed between one revision and this head, from git.
+
+    The revision a receipt names is the commit it ran on;  means it is not
+    in this repository (an unreadable answer is not a standing receipt). A
+    revision that is not a commit (a run id, a sentence) is refused the same way:
+    a receipt is judged by a diff or not shown standing at all.
+    """
+    import subprocess
+    revision = str(revision or "").strip()
+    if not revision or " " in revision and not _looks_like_revision(revision):
+        return None
+    for candidate in (_first_token(revision), revision):
+        if not candidate:
+            continue
+        done = subprocess.run(
+            ["git", "-C", str(root), "diff", "--name-only",
+             "%s..HEAD" % candidate],
+            capture_output=True, text=True, timeout=60)
+        if done.returncode == 0:
+            return sorted({line.strip() for line in done.stdout.splitlines()
+                           if line.strip()})
+    return None
+
+
+def _first_token(text):
+    for one in str(text or "").split():
+        if len(one) >= 7 and all(ch in "0123456789abcdef" for ch in one.lower()):
+            return one
+    return ""
+
+
+def _looks_like_revision(text):
+    return bool(_first_token(text))
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--plan", required=True, help="design/HARNESS_V3_PLAN.md")
@@ -1113,7 +1220,8 @@ def main(argv=None) -> int:
                        registry=args.registry, dispositions=args.dispositions,
                        root=args.root, id_index=args.id_index,
                        trace_index=args.trace_index,
-                       skipped=args.skipped_tests)
+                       skipped=args.skipped_tests,
+                       changed_since=lambda rev: changed_since(root, rev))
     except ReportRefused as exc:
         print(f"{exc.code}: {exc.detail}", file=sys.stderr)
         return 2

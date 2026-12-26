@@ -26,6 +26,8 @@ ENTRY_POINTS = [
     ("selected_set", "main"),
     ("validate_receipt", "main"),
     ("tier", "main"),
+    # the bar's own command line, a shipped entry point like the others (COU-4)
+    ("bar/cli", "main"),
 ]
 
 

@@ -27,7 +27,9 @@ def main(argv=None):
     args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
 
     report = {"pid": os.getpid(), "cwd": os.getcwd(), "held": [],
-              "brief": args.brief, "error": None}
+              "brief": args.brief, "error": None,
+              # RUN-4: the launcher gives its child its own home
+              "kimi_code_home": os.environ.get("KIMI_CODE_HOME")}
     try:
         sys.path.insert(0, args.lib)
         import lease_store  # noqa: E402

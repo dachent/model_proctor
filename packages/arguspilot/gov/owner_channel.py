@@ -203,6 +203,39 @@ def channel_state(governor, channel="tracker"):
     return "ok"
 
 
+def owner_comments(governor, ticket):
+    """The comments on a ticket the owner wrote, oldest first; [] is not read.
+
+    One guard for every reader of the owner's own words, in one place: the
+    account the project config names as the tracker's owner (the platform's
+    `author_id`, never a display name), a channel the platform says is not
+    shared with the governor (`channel_state` is `ok`; under one login an unknown
+    or shared account takes nothing), and never a comment the governor wrote
+    itself (its own remote ids and its own marker). An unreadable thread is `[]`:
+    no words, and the caller names nothing it did not read.
+    """
+    tracker_owner = accounts(governor)[0]
+    if not tracker_owner:
+        return []
+    if channel_state(governor, "tracker") != "ok":
+        return []
+    own = _own_comments(governor)
+    try:
+        comments = list(governor.tracker.read_comments(ticket) or ())
+    except Exception:                          # noqa: BLE001 - unreadable, no words
+        return []
+    out = []
+    for comment in comments:
+        if not getattr(comment, "comment_id", None):
+            continue
+        if _is_ours(comment, own):
+            continue
+        if str(getattr(comment, "author_id", "") or "") != tracker_owner:
+            continue
+        out.append(comment)
+    return out
+
+
 def source_of(governor, comment_id, channel="tracker"):
     """`<host>:comment:<id>`, the register's one form, or a named refusal."""
     tracker_owner, code_owner, tracker_kind, code_host = accounts(governor)

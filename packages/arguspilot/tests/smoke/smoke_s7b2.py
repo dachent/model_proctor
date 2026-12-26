@@ -58,6 +58,7 @@ for _path in (_REPO / "core", _REPO / "core" / "tests", _PKG, _TESTS,
         sys.path.insert(0, str(_path))
 
 import durable_tracker  # noqa: E402
+import gov_kit  # noqa: E402
 import install_release  # noqa: E402
 import deadman  # noqa: E402
 import preflight  # noqa: E402
@@ -97,7 +98,8 @@ def junction(link, target):
 class Case:
     """One case's world: the release, the root, the host process, the tracker."""
 
-    def __init__(self, root, name, *, cap=None, wait_base_s=None, targets=None):
+    def __init__(self, root, name, *, cap=None, wait_base_s=None, targets=None,
+                 machine=False):
         self.name = name
         self.root = Path(root) / name
         if self.root.exists():
@@ -129,6 +131,15 @@ class Case:
         self.targets = list(targets or [])
         self.cap = dict(cap or CAP)
         self.wait_base_s = wait_base_s
+        # the kit's machine (a runner has no Kimi, no plugin and no gitleaks):
+        # written only when the caller asks; the long command keeps this machine's
+        if machine:
+            gov_kit.machine_env(self.root)
+        self._seed_plans()
+        # a start places its lane's folder from a real clone (Q13): the kit's
+        # one helper makes it, and its base is the branch the same helper pushes
+        self._kit = gov_kit.Roots()
+        self.checkout, self.checkout_sha = self._kit.checkout()
         self._build_release()
         self._write_config()
         self.host = subprocess.Popen(
@@ -169,15 +180,25 @@ class Case:
         self.python_home = home
         self.config_path = self.release / "config.json"
         lock = self.root / "versions.lock.json"
-        observed = preflight.observe_all()
-        lock.write_text(json.dumps(
-            {"schema": "bvh.versions/v1",
-             "components": {name: {"version": value.get("version"),
-                                   "licence": "n/a", "sha256": None}
-                            for name, value in observed.items()}}, indent=2),
-            encoding="utf-8")
+        if (self.root / "machine").is_dir():
+            gov_kit.machine_lock(self.root, environment=self.env(), lock=lock)
+        else:
+            observed = preflight.observe_all()
+            lock.write_text(json.dumps(
+                {"schema": "bvh.versions/v1",
+                 "components": {name: {"version": value.get("version"),
+                                       "licence": "n/a", "sha256": None}
+                                for name, value in observed.items()}}, indent=2),
+                encoding="utf-8")
         self.lock = lock
+
+    # -- the plan the start's order reads ----------------------------------
+    def _seed_plans(self):
+        """The owner's plan for each target's ticket (see `gov_kit.seed_plans`)."""
+        gov_kit.seed_plans(self.control, self.tracker, self.targets)
+
     def _write_config(self):
+        project = self._project()
         body = {"db": str(self.control), "spool": str(self.spool),
                 "state": str(self.state), "custody": str(self.custody),
                 "gov": str(self.gov), "sessions": str(self.sessions),
@@ -188,6 +209,11 @@ class Case:
                 "targets": self.targets, "cap": dict(self.cap),
                 "roster": list(ROSTER), "lock": str(self.lock),
                 "seats": dict(SEATS), "fake_host": str(self.host_dir),
+                "repo_checkout": str(self.checkout),
+                "project": project,
+                "project_sha256": hashlib.sha256(
+                    json.dumps(project, sort_keys=True).encode("utf-8")
+                ).hexdigest(),
                 "fake_tracker": str(self.tracker_path)}
         if self.wait_base_s is not None:
             body["retry"] = {"wait_base_s": self.wait_base_s}
@@ -252,6 +278,14 @@ class Case:
                            ("SESSIONS", self.sessions), ("WT", self.root / "wt"),
                            ("CACHE", self.root / "cache")):
             body["BVH_PATH_" + key] = str(value)
+        if (self.root / "machine").is_dir():
+            # the kit's room (a runner's 25 GB would pause dispatch) and its
+            # machine's paths, which the preflight's observers read in the child
+            body.update(gov_kit.machine_env(self.root, write=False))
+            parts = [str(gov_kit.LOW_DISK)] + [
+                one for one in (body.get("PYTHONPATH") or "").split(os.pathsep)
+                if one]
+            body["PYTHONPATH"] = os.pathsep.join(parts)
         return body
 
     # -- the governor, as the release's own command -----------------------
@@ -324,6 +358,11 @@ class Case:
                 if word in str(one.get("body") or "")
                 or str(one.get("key") or "").startswith(word)]
 
+    # -- the project -------------------------------------------------------
+    def _project(self):
+        """The kit's project with this board's own words, selected for its keys."""
+        return gov_kit.project_for_board(self.targets, prefix="S7B2")
+
     def close(self):
         try:
             self.ask({"call": "stop"})
@@ -333,12 +372,27 @@ class Case:
             self.host.wait(timeout=20)
         except Exception:                      # noqa: BLE001
             pass
+        self._kit.close()
+
+
+def _ticket(name):
+    """The board's key for a case's lane name: a `fixture` key is prefixed.
+
+    The kind's key table wants `<PREFIX>-<digits>`, and the project's selection
+    is validated against it; the digits carry no leading zero, because the
+    ledger's own key shape (`closure_scope._ticket_key`) has none and the bar
+    refuses `S7B2-01` as "not a ticket key as the ledger writes it".
+    """
+    if name == "lane-a":
+        return "S7B2-1"
+    digits = "".join(ch for ch in str(name) if ch.isdigit()).lstrip("0")
+    return "S7B2-" + (digits or "1")
 
 
 def _targets(names):
     return [{"key": "t-" + name, "lane": "s7b2/" + name,
-             "repo": "example/" + name, "tracker_ticket": "S7B2-" + name,
-             "base_ref": "refs/heads/main",
+             "repo": "example/" + name, "tracker_ticket": _ticket(name),
+             "base_ref": gov_kit.TARGET["base_ref"],
              "data_policy": {"scan": "secret-engine/v1", "fail_closed": True}}
             for name in names]
 
@@ -350,9 +404,13 @@ def _ok(case, entry):
 
 
 # -- (a) the lane floor -----------------------------------------------------
-def floor(root, seed, ticks):
-    """12 injected items, cap 3: the floor from the ledger, the idle runs counted."""
-    items = ["i%02d" % index for index in range(1, 13)]
+def floor(root, seed, ticks, machine=False, items=12):
+    """`items` injected items, cap 3: the floor from the ledger, idle runs counted.
+
+    Twelve is the long smoke's size; a CI node runs a few, and the arithmetic
+    (`ready >= 3`, `busy` from the ledger) is the same at either size.
+    """
+    items = ["i%02d" % index for index in range(1, int(items) + 1)]
     drawn = random.Random(seed)
     # a seeded order: which items hold their turn to the end, which fail their
     # target's config, and when the rest finish
@@ -366,13 +424,13 @@ def floor(root, seed, ticks):
     targets, good = [], []
     for item in items:
         one = _targets([item])[0]
-        one["tracker_ticket"] = "S7B2-" + item
+        one["tracker_ticket"] = _ticket(item)
         if item in fails:
             one["data_policy"] = {"scan": "no-such-engine/v9", "fail_closed": True}
         targets.append(one)
         if item not in fails:
             good.append(item)
-    case = Case(root, "floor", targets=targets)
+    case = Case(root, "floor", targets=targets, machine=machine)
     failures = []
     try:
         done = set()
@@ -410,7 +468,7 @@ def floor(root, seed, ticks):
                 running_since.setdefault(item, number)
                 if item in finishes and number - running_since[item] >=                         finishes[item]:
                     case.finish(sid, "completed")
-                    case.tracker.finish("S7B2-" + item)
+                    case.tracker.finish(_ticket(item), "Done")
                     done.add(item)
         readings = case.rows("SELECT at, provider_in_flight FROM cap_readings "
                              "ORDER BY rowid")
@@ -476,9 +534,9 @@ def floor(root, seed, ticks):
 
 
 # -- (b) the stall ----------------------------------------------------------
-def stall(root, seed, ticks):
+def stall(root, seed, ticks, machine=False):
     """Progress standing still, a resumed turn, a passing and a permanent failure."""
-    case = Case(root, "stall", wait_base_s=2, targets=_targets(["lane-a"]))
+    case = Case(root, "stall", wait_base_s=2, targets=_targets(["lane-a"]), machine=machine)
     lane = "s7b2/lane-a"
     report = {"case": "stall", "seed": seed}
     failures = []
@@ -602,9 +660,9 @@ def _prompts(case, lane):
 
 
 # -- (c) the off-machine dead-man ------------------------------------------
-def deadman_case(root, seed, ticks):
+def deadman_case(root, seed, ticks, machine=False):
     """The shipped rule's logic on the tracker file's clock and page channel."""
-    case = Case(root, "deadman", targets=_targets(["lane-a"]))
+    case = Case(root, "deadman", targets=_targets(["lane-a"]), machine=machine)
     report = {"case": "deadman", "seed": seed}
     try:
         first = case.tick()
@@ -628,8 +686,7 @@ def deadman_case(root, seed, ticks):
                 state=state_in, known=_known(case))
             runs.append({"label": label, "at": at,
                          "decision": answer["decision"].get("page"),
-                         "page": (answer.get("page") or {}).get("delivery")
-                         if answer.get("page") else None})
+                         "page": answer.get("page")})
             return answer
 
         healthy = run(beat + 60, "healthy", state)
@@ -648,8 +705,12 @@ def deadman_case(root, seed, ticks):
                              "bvh:heartbeat:%.3f" % (beat + 1000))
         case.tracker.reload()
         after_beat = run(beat + 1200, "fresh_beat", restarted["state"])
+        # the page channel is also the governor's (its beat tick pages a release
+        # change), so the rule's pages are counted by the keys the rule made
+        rule_keys = [one["page"].get("key") for one in runs
+                     if isinstance(one.get("page"), dict) and one["page"].get("key")]
         pages = len([one for one in case.page_comments()
-                     if str(one.get("key") or "").startswith("bvh:page:")])
+                     if one.get("key") in rule_keys])
         report.update({
             "beat_epoch": beat,
             "first_page_after_s": round(stale_at - beat, 3),
@@ -724,9 +785,9 @@ def _read_back(case):
 
 
 # -- (d) the three page types, each exactly once ---------------------------
-def pages_case(root, seed, ticks):
+def pages_case(root, seed, ticks, machine=False):
     """Dead-man, missed progress and an open scan incident, once each."""
-    case = Case(root, "pages", targets=_targets(["lane-a"]))
+    case = Case(root, "pages", targets=_targets(["lane-a"]), machine=machine)
     report = {"case": "pages", "seed": seed}
     failures = []
     try:
@@ -735,7 +796,10 @@ def pages_case(root, seed, ticks):
             failures.append("the first tick did not complete")
         lane = "s7b2/lane-a"
         sid = case.session_of(lane)
-        _open_incident(case, lane)
+        report["session"] = sid
+        # STO-4: an incident holds *its own* lane (dispatch there is refused),
+        # so the scan incident is another lane's — the stall stays this one's
+        _open_incident(case, "s7b2/scan-lane")
         aged = int((time.time() - 900) * 1000)
         _age(case, sid, aged)
         for _ in range(3):
@@ -748,7 +812,8 @@ def pages_case(root, seed, ticks):
         again = _page_kinds(case)
         report["after_five_ticks"] = again
         report["counts"] = {kind: len([one for one in case.page_comments()
-                                       if kind in one["body"]])
+                                       if kind in str(one["body"] or "")
+                                       or kind in str(one.get("key") or "")])
                             for kind in ("open_incident", "missed_progress")}
         if not report["counts"]["open_incident"] == 1:
             failures.append("the open-incident page was not exactly once (%s)"
@@ -756,7 +821,8 @@ def pages_case(root, seed, ticks):
         if not report["counts"]["missed_progress"] >= 1:
             failures.append("no missed-progress page")
         if len([one for one in case.page_comments()
-                if "missed_progress" in one["body"]]) > 1:
+                if "missed_progress" in str(one["body"] or "")
+                or "missed_progress" in str(one.get("key") or "")]) > 1:
             failures.append("the missed-progress page was sent twice")
         if failures:
             report["failures"] = failures
@@ -774,11 +840,11 @@ def _open_incident(case, lane):
 def _page_kinds(case):
     out = []
     for one in case.page_comments():
-        body = one["body"] or ""
+        text = str(one["body"] or "") + " " + str(one.get("key") or "")
         for kind in ("open_incident", "missed_progress", "governor_stale",
                      "governor_unknown", "release_changed", "ticket_unreadable",
                      "session_gone"):
-            if kind in body:
+            if kind in text:
                 out.append(kind)
     return out
 

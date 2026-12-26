@@ -70,6 +70,30 @@ PROJECT = {
     "policy": {},
     "data_policy": {"scan": "secret-engine/v1", "fail_closed": True},
 }
+#: The doubled board's own words (`durable_tracker.read_settings`): `Done` and
+#: `Won't Do` are its done statuses. A project that states other words is drift
+#: and the settings gate refuses its dispatch; the kit's own tests do not read
+#: this (they override the tracker's `read_settings`), but a case that runs the
+#: tracker file itself must take the words it will be judged against.
+BOARD_STATUSES = {"workable": ["In Progress", "CODING"],
+                  "done": ["Done", "Won't Do"], "held": ["BLOCKED"]}
+
+
+def project_for_board(targets, prefix="S7B2"):
+    """`PROJECT` with the board's truthful words, selected for the targets' keys."""
+    import copy
+    body = copy.deepcopy(PROJECT)
+    body["tracker"]["project"] = prefix
+    body["tracker"]["statuses"] = copy.deepcopy(BOARD_STATUSES)
+    keys = []
+    for one in targets or ():
+        ticket = one.get("tracker_ticket") if isinstance(one, dict) else None
+        if ticket and ticket not in keys:
+            keys.append(ticket)
+    body["selection"] = {"keys": keys or [adapter_doubles.TICKET]}
+    return body
+
+
 #: The plan every kit target starts on: the fake tracker's own row for a ticket
 #: (`StrictTracker.plans`), recorded as an owner plan the ledger approves. The
 #: text is the row's body and the digest is that text's own: a start's order
@@ -93,6 +117,113 @@ def _give_room():
 
 
 _give_room()
+
+
+#: The kit's machine, for a governor started as a *process*: GitHub's runner has
+#: no Kimi app, no Superpowers plugin and no gitleaks under the tools root, so a
+#: seat there would be refused before any lane. These are the values the files
+#: below carry; the scanner's one question (`gitleaks version`) is answered by
+#: `smoke/low_disk`, which reads `BVH_MISSION_GITLEAKS`.
+MACHINE = {"kimi_code": "2.11.0", "superpowers": "7.0.1",
+           "gitleaks": "8.28.0"}
+#: The four observers' files, relative to `<tmp>/machine` (core/preflight.py).
+MACHINE_FILES = (
+    ("kimi/server/instances/kit.json",
+     {"host_version": MACHINE["kimi_code"], "heartbeat_at": 1}),
+    ("kimi/plugins/managed/superpowers/package.json",
+     {"version": MACHINE["superpowers"]}),
+    ("tools/gitleaks.exe", "answered by smoke/low_disk"),
+)
+
+
+def machine_env(tmp, *, write=True):
+    """The kit's machine under `<tmp>/machine`: its files, and the paths to them.
+
+    One helper for every fixture that starts a governor as its own process (the
+    mission and the S7b smokes). With `write=False` only the overrides are
+    returned, for a child environment built beside an existing folder.
+    """
+    machine = Path(tmp) / "machine"
+    if write:
+        for rel, body in MACHINE_FILES:
+            out = machine / rel
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(body if isinstance(body, str) else json.dumps(body),
+                           encoding="utf-8")
+    return {"BVH_PATH_KIMI_HOME": str(machine / "kimi"),
+            "BVH_PATH_SKILLS": str(machine / "kimi" / "skills"),
+            "BVH_PATH_TOOLS": str(machine / "tools"),
+            "BVH_MISSION_GITLEAKS": MACHINE["gitleaks"]}
+
+
+def machine_lock(tmp, *, environment=None, lock=None):
+    """The RUN-1 lock the kit's machine answers; the path, and the env it read.
+
+    The lock names exactly what the machine's own observers then report, so the
+    seat preflight passes for the reason it is meant to pass: the four components
+    are there and match. The gitleaks reading is the kit's value (the file is a
+    placeholder; `smoke/low_disk` answers the program's question).
+    """
+    import preflight
+    env = dict(environment if environment is not None else os.environ)
+    env.update(machine_env(tmp, write=False))
+    observed = {name: preflight.observe(name, env)
+                for name in preflight.REQUIRED if name != "gitleaks"}
+    observed["gitleaks"] = {"version": MACHINE["gitleaks"]}
+    licences = {"kimi_code": "proprietary", "superpowers": "MIT",
+                "gitleaks": "MIT", "python": "PSF-2.0"}
+    components = {}
+    for name in preflight.REQUIRED:
+        seen = observed.get(name) or {}
+        components[name] = {"version": str(seen.get("version") or "0"),
+                            "licence": licences.get(name, "unknown"),
+                            "sha256": None}
+    path = Path(lock) if lock is not None else Path(tmp) / "versions.lock.json"
+    path.write_text(json.dumps({"schema": "bvh.versions/v1",
+                                "components": components}, indent=1,
+                               sort_keys=True), encoding="utf-8")
+    return str(path), env
+
+
+def seed_plans(db, tracker, targets, *, at="2026-12-24T00:00:00"):
+    """The owner's plan for each target's ticket: a start is ordered on one.
+
+    PLN-3: the ledger must hold a current plan whose digest is the text the
+    tracker answers. The text is this kit's (`KIT_PLAN`), and the rows are the
+    owner's act — a fixture that runs the governor as a process seeds them in the
+    store the process opens, and publishes the text where its tracker holds it.
+    """
+    import interfaces as ifc
+    import ledger as ledger_module
+    import plan_home
+    digest = plan_home.digest_of(KIT_PLAN_TEXT)
+    store = ledger_module.Ledger.open(db)
+    try:
+        conn = store.connection()
+        for target in targets or ():
+            ticket = target.get("tracker_ticket") if isinstance(target, dict) \
+                else None
+            if not ticket:
+                continue
+            current = tracker.read_plan(ticket)
+            tracker.publish_plan(
+                ticket, ifc.PlanView("comment:1", digest, "",
+                                      KIT_PLAN_TEXT),
+                current.version, "bvh:plan:%s" % ticket)
+            plan = tracker.read_plan(ticket)
+            if conn.execute("SELECT 1 FROM tickets WHERE key=?",
+                            (ticket,)).fetchone() is None:
+                store.create_ticket(conn, ticket, "the kit's ticket", at=at)
+            store.record_plan(conn, "plan-" + ticket, ticket, plan.locator,
+                              digest, state="VERIFIED",
+                              digest_source="owner_plan",
+                              owner_source_id=KIT_PLAN["author"], at=at)
+            plan_home.record_current(
+                store, conn, ticket, digest=digest, locator=plan.locator,
+                version=plan.version, author_source=KIT_PLAN["author"],
+                cause="owner_plan_consumed", at=at)
+    finally:
+        store.close()
 
 
 def install_lane_workspace(case):

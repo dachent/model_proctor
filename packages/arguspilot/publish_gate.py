@@ -31,6 +31,14 @@ Two records, and only two:
   needs a receipt of **another** run, with the same credential name and the same
   target and a read-back: a probe alone is a claim (COU-3, table 5 #37).
 
+* **The count.** PUB-1a (table 5 #22, R11): a published total comes from a
+  registered count script, never from a number typed by hand. A config that
+  names a count corpus (`publish.count`, a repo-relative path) makes the typed
+  count a condition of publishing: the run must carry a
+  `bvh.counts.record/1` measured on that corpus, and `counts.check_record`
+  re-runs the script on the corpus and on the project's own rows before the
+  permission is written. A config that names no corpus publishes no count.
+
 The write the permission makes is an outbound write, so it passes
 `core/outbound_scan.py` first (STO-6): with no policy naming a wired engine the
 fail-closed stub refuses, and so does this gate.
@@ -83,6 +91,7 @@ CODES = (
     "publish_output_corrupt",
     "publish_ticket_closed",
     "publish_claim_unproven",
+    "publish_count_unchecked",
     "publish_scan_refused",
     "stale_permission_left",
     "publish_invalid",
@@ -240,12 +249,21 @@ def validate_config(document):
                       "publish.gates is not a non-empty list of gate names")
     if len(set(gates)) != len(gates):
         raise Refused("publish_invalid", "publish.gates names a gate twice")
-    unknown = sorted(set(publish) - {"stage", "credential", "gates"})
+    count = publish.get("count")
+    if count is not None:
+        if not _string(count):
+            raise Refused("publish_invalid",
+                          "publish.count is not a corpus path")
+        if os.path.isabs(count) or ".." in count.replace("\\", "/").split("/"):
+            raise Refused("publish_invalid",
+                          "publish.count must be a repo-relative path inside the "
+                          "repository, not %r" % (count,))
+    unknown = sorted(set(publish) - {"stage", "credential", "gates", "count"})
     if unknown:
         raise Refused("publish_invalid",
                       "publish carries %s, which no rule reads" % ", ".join(unknown))
     return {"stage": publish["stage"], "credential": publish["credential"],
-            "gates": list(gates)}
+            "gates": list(gates), "count": count}
 
 
 def validate_run(document, run_path=None, out=None):
@@ -313,6 +331,11 @@ def validate_run(document, run_path=None, out=None):
         if not isinstance(probe, dict) or not isinstance(probe.get("attempted"), bool) \
                 or not isinstance(probe.get("refused"), bool):
             raise Refused("publish_invalid", "the claim names no probe")
+    count = document.get("count")
+    if count is not None:
+        if not isinstance(count, dict) or not _string(count.get("schema")):
+            raise Refused("publish_invalid",
+                          "the run's count is not a typed count record")
     return {"run_id": document["run_id"], "target": document["target"],
             "trigger": document["trigger"], "ref": document["ref"],
             "at": document["at"] if _string(document.get("at")) else None,
@@ -322,6 +345,7 @@ def validate_run(document, run_path=None, out=None):
                          "written": artifact["written"],
                          "complete": artifact["complete"]},
             "ticket": {"key": ticket.get("key"), "state": ticket["state"]},
+            "count": count,
             "claim": claim}
 
 
@@ -441,6 +465,49 @@ def _artifact_digest(path, run_path):
     return len(raw), hashlib.sha256(raw).hexdigest()
 
 
+def _count_checked(count, declared, run_path):
+    """PUB-1a: the typed count the config at main requires, checked by the script.
+
+    `declared` is the corpus path the config names (repo-relative); the record
+    must name the same corpus, so a pull request cannot point the count at a
+    corpus of its own. Then `counts.check_record` re-runs the record's script on
+    the corpus and on the project's own rows; any of its refusals is this
+    gate's refusal, with the count's own code in the detail.
+    """
+    try:
+        import counts  # beside this module; it imports this one, so lazily
+    except ImportError as exc:  # pragma: no cover - a broken install
+        raise Refused("publish_count_unchecked",
+                      "the count contract module cannot be read: %s"
+                      % type(exc).__name__) from None
+    corpus_field = count.get("corpus")
+    path = corpus_field.get("path") if isinstance(corpus_field, dict) else None
+    if not _string(path):
+        raise Refused("publish_count_unchecked",
+                      "the count names no corpus it was measured on")
+    target = Path(str(path))
+    if not target.is_absolute():
+        if run_path is None:
+            raise Refused("publish_count_unchecked",
+                          "the count's corpus path %r is relative and the run's "
+                          "own path is unknown" % (path,))
+        target = Path(os.path.abspath(str(run_path))).parent / target
+    named = str(target).replace("\\", "/").rstrip("/")
+    tail = str(declared).replace("\\", "/").strip("/").rstrip("/")
+    if not (named == tail or named.endswith("/" + tail)):
+        raise Refused("publish_count_unchecked",
+                      "the count was measured on %s, not on the corpus the config "
+                      "at main names (%s)" % (named, tail))
+    try:
+        _folder, _classes, _rows, expected = counts.read_corpus(target)
+        row = counts.check_record(count, target, expected)
+    except counts.Refused as exc:
+        raise Refused("publish_count_unchecked",
+                      "%s: %s" % (exc.code, exc.detail)) from None
+    return {"script": row["script"]["path"].replace("\\", "/"),
+            "rows": row["rows"], "total": row["total"]}
+
+
 def decide(config, config_commit, config_sha, run, run_path, scan_policy):
     """(publish, parked, code, detail, record) for one run; raises Refused."""
     # RUN-3: the config the run loaded is the one this gate read from main.
@@ -502,6 +569,16 @@ def decide(config, config_commit, config_sha, run, run_path, scan_policy):
                 % (run["run_id"], run["target"], receipt.get("run_id")), None)
 
     # RUN-3, table 5 #27: the artifact on disk is the artifact the gates passed.
+    # PUB-1a: a config that names a count corpus gets no permission without the
+    # typed count measured on it.
+    counted = None
+    if config.get("count") is not None:
+        if run["count"] is None:
+            raise Refused("publish_count_unchecked",
+                          "the config at main names the count corpus %r and this "
+                          "run carries no typed count; a total with no script that "
+                          "measured it is a number, not a count" % config["count"])
+        counted = _count_checked(run["count"], config["count"], run_path)
     if not artifact["written"]:
         raise Refused("publish_output_corrupt",
                       "the artifact %s was never written" % artifact["path"])
@@ -535,6 +612,8 @@ def decide(config, config_commit, config_sha, run, run_path, scan_policy):
     }
     if run["at"]:
         record["decided_at"] = run["at"]
+    if counted is not None:
+        record["count"] = counted
 
     # STO-6: the permission is an outbound write and passes the scan first.
     body = json.dumps(record, sort_keys=True)

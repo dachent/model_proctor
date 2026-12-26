@@ -1006,7 +1006,12 @@ class Slots(MeterCase):
             subprocess.run(["taskkill", "/PID", str(pid), "/F"],
                            capture_output=True)
         root.wait(timeout=15)
-        time.sleep(0.3)
+        # taskkill returns before the process is gone; a parent still in the
+        # process table makes the grandchild visible and holds the slot
+        until = time.monotonic() + 30
+        while (any(ifc.process_creation_time(pid) for pid in pids[:-1])
+               and time.monotonic() < until):
+            time.sleep(0.05)
         self.clock.advance(minutes=1)
         tick = meter.tick()
         self.assertEqual(tick.reclaimed, (slot.slot_id,))

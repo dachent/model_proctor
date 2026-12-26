@@ -86,18 +86,55 @@ def run(train, queue, *, environ=None, derived=False, page=None):
     return report
 
 
+def _batch_numbers(batch):
+    """The PR numbers one batch landed, from the record's own fields.
+
+    A batch's `landed` is the verdict word for the batch (`True`), not a list of
+    numbers: the numbers are in its `merges`. Reading the word as an iterable
+    raised on the first train that really landed.
+    """
+    names = ("merges",) if isinstance(batch.get("merges"), list) else (
+        "landed_numbers",)
+    for name in names:
+        value = batch.get(name)
+        if not isinstance(value, list):
+            continue
+        out = []
+        for one in value:
+            if isinstance(one, dict):
+                number = one.get("number")
+                if number is not None:
+                    out.append(number)
+            elif isinstance(one, (int, str)) and not isinstance(one, bool):
+                out.append(one)
+        return out
+    return []
+
+
 def outside_train(report, open_prs, *, page=None):
     """Merged but not in the batch record: named, and paged where a page is given."""
     landed = set()
     for batch in (report or {}).get("batches") or ():
-        for one in batch.get("landed") or ():
+        for one in _batch_numbers(batch):
             landed.add(int(one) if str(one).isdigit() else one)
     for one in (report or {}).get("landed") or ():
-        landed.add(int(one) if str(one).isdigit() else one)
+        # one entry per batch: the PR numbers of that batch
+        group = one if isinstance(one, list) else [one]
+        for number in group:
+            if isinstance(number, dict):
+                number = number.get("number")
+            if number is None:
+                continue
+            landed.add(int(number) if str(number).isdigit() else number)
     reasons = []
     for pr in open_prs or ():
         number = int(getattr(pr, "number", 0) or 0)
-        if not number or not pr_words.is_merged(getattr(pr, "state", "")):
+        # a merged listing (hosts.MergedPr) states its word on its view; the
+        # feed is the merged side now, not the open one
+        word = getattr(pr, "state", None)
+        if word is None:
+            word = getattr(getattr(pr, "view", None), "state", "")
+        if not number or not pr_words.is_merged(word):
             continue
         if number in landed:
             continue
@@ -173,8 +210,14 @@ def queue_document(queue):
     for one in queue or ():
         if not getattr(one, "ref", ""):
             continue
-        prs.append({"number": int(one.number), "ref": str(one.ref),
-                    "head_sha": str(getattr(one, "head_sha", "") or "")})
+        entry = {"number": int(one.number), "ref": str(one.ref),
+                 "head_sha": str(getattr(one, "head_sha", "") or "")}
+        run_id = str(getattr(one, "entry_run", "") or "")
+        if run_id:
+            # MRG-3's rule 1: a PR enters on the run that was green on its own
+            # head; without its id the script reads it as "no entry run"
+            entry["entry_run"] = run_id
+        prs.append(entry)
     return {"prs": prs}
 
 
@@ -188,6 +231,8 @@ def command(body, queue_path, *, python=None):
             "--run-cmd", str(body["run_cmd"])]
     if body.get("lease"):
         argv += ["--lease", str(body["lease"])]
+    if body.get("runs"):
+        argv += ["--runs", str(body["runs"])]
     if body.get("land"):
         argv += ["--land"]
     return argv
