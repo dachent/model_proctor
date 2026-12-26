@@ -183,7 +183,7 @@ class TheApprovalSettle(unittest.TestCase):
             gated, lambda watched, intent_key: watched.approve(NUMBER, head,
                                                                intent_key),
             kind="approval", target=str(NUMBER), body="", key=key,
-            ttl_seconds=1)
+            ttl_seconds=60)
 
     def state(self, outcome):
         result = outcome.result

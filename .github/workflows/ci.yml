@@ -16,7 +16,9 @@ jobs:
     # 45, not 30 (S2): the sprint's last PRs bring about 15 minutes of tests on
     # top of the 30 a clean run needed, and the merge train's own suite is the
     # slowest in core/tests. The timeout is a backstop, not a schedule.
-    timeout-minutes: 45
+    # 60 (S2, train 6): the suites take about 50 minutes one after another, so
+    # they run two at a time (about 30); 45 cancelled a run in core/tests.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -84,14 +86,19 @@ jobs:
           )
           $failed = 0
           $current = [ordered]@{}
-          foreach ($s in $suites) {
-            Write-Host "=== $s ==="
+          # The longest first, so the short ones fill the second place.
+          $order = @("core/tests") + @($suites | Where-Object { $_ -ne "core/tests" })
+          $order | ForEach-Object -ThrottleLimit 2 -Parallel {
+            $s = $_
             # One result per test beside the same text: the sprint's A/B compare
             # (S11-inc-B) reads one report per arm, and nothing else writes it.
             $report = "test-reports/$($s.Replace('/', '__')).json"
-            python scripts/run_report.py run --suite $s --out $report 2>&1 | Tee-Object -Variable out
-            $code = $LASTEXITCODE
-            $text = $out | Out-String
+            $out = python scripts/run_report.py run --suite $s --out $report 2>&1
+            [pscustomobject]@{ suite = $s; code = $LASTEXITCODE; text = ($out | Out-String) }
+          } | ForEach-Object {
+            $s = $_.suite; $code = $_.code; $text = $_.text
+            Write-Host "=== $s ==="
+            Write-Host $text
             $ran = [regex]::Match($text, '(?m)^Ran (\d+) tests? in')
             $skip = [regex]::Match($text, 'skipped=(\d+)')
             $bad = 0
