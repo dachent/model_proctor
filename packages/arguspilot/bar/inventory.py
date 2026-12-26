@@ -40,6 +40,11 @@ PREPUSH_PATH = ".bvh/prepush.json"
 MANIFEST_SCHEMA = "bvh.ab.manifest/1"
 JOBS_KEY = "workflows"
 WORKFLOW_KEY = "workflows"
+#: A path a required job runs or reads, as its own file text states it: a repo
+#: path under the tree's own roots with a file extension (MRG-1's pipeline edit).
+CALLED = re.compile(
+    r"(?<![\w/.-])((?:\./)?(?:\.github|scripts|core|packages|harnesses|tools|"
+    r"evals|docs)/[A-Za-z0-9_./-]+\.(?:py|sh|ps1|cmd|bat|yml|yaml|json|js|ts))")
 #: A workflow file's own shape: its display name and the ids under `jobs:`.
 NAME_LINE = re.compile(r"^name:\s*(.+?)\s*$")
 JOBS_LINE = re.compile(r"^jobs:\s*$")
@@ -71,11 +76,17 @@ class Job(NamedTuple):
 
 
 class Workflow(NamedTuple):
-    """One workflow as its own file at the base states it: name, path, job ids."""
+    """One workflow as its own file at the base states it: name, path, job ids.
+
+    `calls` is every repo file the workflow's own text names (a `run:` step's
+    script, a baseline it reads): MRG-1's "a PR that edits the required pipeline
+    or a script it runs" is read from this, never from a list kept elsewhere.
+    """
 
     name: str
     path: str
     jobs: tuple = ()
+    calls: tuple = ()
 
 
 class Step(NamedTuple):
@@ -130,10 +141,30 @@ class Inventory(NamedTuple):
         return {"python": self.python, "source": self.source,
                 "jobs": [job.as_dict() for job in self.jobs],
                 "workflows": [{"name": one.name, "path": one.path,
-                               "jobs": list(one.jobs)}
+                               "jobs": list(one.jobs), "calls": list(one.calls)}
                               for one in self.workflows],
                 "steps": [one.as_dict() for one in self.steps],
                 "problems": [one.as_dict() for one in self.problems]}
+
+    def called(self):
+        """Every repo file the required pipeline runs or reads.
+
+        The workflow files themselves, the files their text names, the command
+        of every pre-push step, and the two manifest files: MRG-1 and MRG-2 ask
+        whether the diff edits one of these, and nothing else is "the pipeline".
+        """
+        out = set()
+        for one in self.workflows:
+            out.add(_normal(str(one.path)))
+            out.update(_normal(path) for path in one.calls)
+        for step in self.steps:
+            for part in step.command:
+                path = _normal(str(part))
+                if CALLED.fullmatch(path):
+                    out.add(path)
+        out.add(PREPUSH_PATH)
+        out.add(PATH)
+        return frozenset(path for path in out if path)
 
 
 def _text(value, what):
@@ -231,6 +262,36 @@ def workflow_jobs(body, path="the workflow"):
     return name, tuple(jobs)
 
 
+def _normal(path):
+    """A repo path as a diff states it: forward slashes, no `./`, no trailing `.`."""
+    text = str(path or "").strip().replace("\\", "/")
+    while text.startswith("./"):
+        text = text[2:]
+    return text.rstrip(".,;:)")
+
+
+def workflow_calls(body, path="the workflow"):
+    """Every repo file a workflow's own text names, in file order, once each.
+
+    A workflow states what its jobs run and read; this reads the text it already
+    has (no YAML parser, no second schema) and keeps the repo paths with a file
+    extension. MRG-1's pipeline-edit rule is "a required job calls this file",
+    and these are the files a required job calls.
+    """
+    if isinstance(body, (bytes, bytearray)):
+        try:
+            body = bytes(body).decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError("%s is not UTF-8" % path)
+    out, seen = [], set()
+    for hit in CALLED.finditer(str(body)):
+        one = _normal(hit.group(1))
+        if one and one not in seen:
+            seen.add(one)
+            out.append(one)
+    return tuple(out)
+
+
 def mapping(prepush_body, prepush_source=PREPUSH_PATH):
     """Which workflow file(s) each display name stands for, as the file states it."""
     if prepush_body is None:
@@ -275,7 +336,7 @@ def parse(manifest_body, prepush_body=None, source=PATH,
                 "the manifest names this workflow and no file stands for it; "
                 "its jobs cannot be read"))
             continue
-        one_jobs, one_ok = [], False
+        one_jobs, one_calls, one_ok = [], [], False
         for path in paths:
             body = bodies.get(path)
             if body is None:
@@ -296,9 +357,16 @@ def parse(manifest_body, prepush_body=None, source=PATH,
                     % (stated, workflow)))
                 continue
             one_jobs.extend(ids)
+            try:
+                one_calls.extend(workflow_calls(body, path))
+            except ValueError as exc:
+                problems.append(refusal.make("inventory_unreadable", path,
+                                             str(exc)))
+                continue
             one_ok = True
         if one_ok:
-            found.append(Workflow(workflow, paths[0], tuple(one_jobs)))
+            found.append(Workflow(workflow, paths[0], tuple(one_jobs),
+                                  tuple(dict.fromkeys(one_calls))))
             for name in one_jobs:
                 listed_jobs.append(Job(name, workflow))
     for path in bodies:

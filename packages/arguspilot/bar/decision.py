@@ -155,6 +155,28 @@ def _check_authors(host, pr):
         return None
 
 
+def _pipeline_edit(stock, diff):
+    """The first changed path a required job runs or reads, or `None`.
+
+    MRG-1: a PR that edits the required pipeline or a script it runs is refused
+    on its own reason, whatever its jobs say. The set is read from the base's
+    own files (`inventory.Inventory.called`), so a PR cannot drop itself from it.
+    """
+    if stock is None:
+        return None
+    required = getattr(stock, "called", None)
+    if not callable(required):
+        return None
+    called = required()
+    for path in diff or ():
+        text = str(path).replace("\\", "/")
+        while text.startswith("./"):
+            text = text[2:]
+        if text in called:
+            return str(path)
+    return None
+
+
 def read_all(host, number, stores=None, *, cfg=None):
     """Read every input once: the read, the bar cfg, what could not be read."""
     stores = stores if isinstance(stores, Stores) else Stores(**(stores or {}))
@@ -176,6 +198,9 @@ def read_all(host, number, stores=None, *, cfg=None):
         diff, why = _call(stores.diff, pr.base_sha, pr.head_sha)
         if diff is not None:
             bar["diff_paths"] = tuple(diff)
+            edit = _pipeline_edit(stock, diff)
+            if edit is not None:
+                bar["pipeline_edit"] = edit
         else:
             unread.append("diff: %s" % why)
         tested, why = _call(stores.tested_tree, pr)
