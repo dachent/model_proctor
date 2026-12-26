@@ -440,5 +440,136 @@ class Twins(Base):
         self.assertNotEqual(row["state"], "closed")
 
 
+class Unreadable(Base):
+    """A refused read is never an end: the child stays open, named, and is retried."""
+
+    def test_a_refused_prompts_read_keeps_the_child_open(self):
+        governor, parent = self.started()
+        self.child(governor, parent)
+        opened = self.tick(governor).spool["children"][0]
+        child_sid = opened["child_sid"]
+        governor.host.fake.finish(child_sid, "completed")
+        real = governor.host.prompts
+
+        def refused(*args, **kwargs):
+            raise ifc.InterfaceRefused("SessionHost", "prompts",
+                                       ifc.ADAPTER_UNKNOWN, "the host is busy")
+
+        governor.host.prompts = refused
+        self.addCleanup(setattr, governor.host, "prompts", real)
+        report = self.tick(governor)
+        one = [one for one in report.spool.get("children") or ()
+               if one.get("child_sid") == child_sid][0]
+        self.assertEqual(one.get("state"), "opened", one)
+        self.assertTrue(one.get("unreadable"), one)
+        row = self.conn.execute("SELECT state FROM sessions WHERE sid=?",
+                                (child_sid,)).fetchone()
+        self.assertNotEqual(row["state"], "closed", "ended on a refusal")
+        governor.host.prompts = real
+        again = self.tick(governor)
+        ended = [one for one in again.spool.get("children") or ()
+                 if one.get("state") == "ended"]
+        self.assertTrue(ended, again.spool)
+
+    def test_a_refused_turns_read_is_not_kept_no_text(self):
+        governor, parent = self.started()
+        self.child(governor, parent)
+        opened = self.tick(governor).spool["children"][0]
+        child_sid = opened["child_sid"]
+        governor.host.fake.finish(child_sid, "completed")
+        real = governor.host.turns
+
+        def refused(*args, **kwargs):
+            raise ifc.InterfaceRefused("SessionHost", "turns",
+                                       ifc.ADAPTER_UNKNOWN, "the host is busy")
+
+        governor.host.turns = refused
+        self.addCleanup(setattr, governor.host, "turns", real)
+        report = self.tick(governor)
+        one = [one for one in report.spool.get("children") or ()
+               if one.get("child_sid") == child_sid][0]
+        self.assertEqual(one.get("state"), "opened", one)
+        self.assertEqual(one.get("unreadable"), "child_turns_unreadable", one)
+        row = self.conn.execute("SELECT state FROM sessions WHERE sid=?",
+                                (child_sid,)).fetchone()
+        self.assertNotEqual(row["state"], "closed")
+        self.assertFalse(governor.host.fake.prompts_seen("child-done-%s"
+                                                         % child_sid),
+                         "the parent was told it said nothing")
+        governor.host.turns = real
+        again = self.tick(governor)
+        self.assertTrue([one for one in again.spool.get("children") or ()
+                         if one.get("state") == "ended"], again.spool)
+
+
+class Unheard(Base):
+    def test_a_refused_result_keeps_its_own_step_and_is_retried(self):
+        import child_sessions
+        governor, parent = self.started()
+        self.child(governor, parent)
+        opened = self.tick(governor).spool["children"][0]
+        child_sid = opened["child_sid"]
+        governor.host.fake.finish(child_sid, "completed")
+        real = child_sessions._tell_parent
+
+        def fails(*args, **kwargs):
+            if kwargs.get("done"):
+                raise child_sessions.ChildRefused("child_parent_uninformed",
+                                                  "the parent cannot be told")
+            return real(*args, **kwargs)
+
+        child_sessions._tell_parent = fails
+        self.addCleanup(setattr, child_sessions, "_tell_parent", real)
+        first = self.tick(governor)
+        ended = [one for one in first.spool.get("children") or ()
+                 if one.get("state") == "ended"][0]
+        self.assertEqual(ended["child_sid"], child_sid)
+        self.assertEqual((ended.get("notice") or {}).get("state"), "refused",
+                         ended)
+        slot = self.conn.execute(
+            "SELECT 1 FROM slot_leases WHERE session_id=? AND state='held'",
+            (child_sid,)).fetchone()
+        self.assertIsNone(slot, "the slot went back at the end, not the notice")
+        child_sessions._tell_parent = real
+        second = self.tick(governor)
+        told = [one for one in second.spool.get("children") or ()
+                if one.get("child_sid") == child_sid
+                and (one.get("notice") or {}).get("state") in ("delivered",
+                                                              "done")]
+        self.assertTrue(told, second.spool)
+        self.assertTrue(governor.host.fake.prompts_seen("child-done-%s"
+                                                        % child_sid))
+
+
+class HostsWord(Base):
+    def test_an_unknown_order_answer_is_kept_and_read_back_before_any_end(self):
+        import child_sessions
+        governor, parent = self.started()
+        real = child_sessions._send_order
+
+        def unknown(governor_, child_sid, order, policy):
+            sent = real(governor_, child_sid, order, policy)
+            return dict(sent, state="unknown")
+
+        child_sessions._send_order = unknown
+        self.addCleanup(setattr, child_sessions, "_send_order", real)
+        self.child(governor, parent)
+        report = self.tick(governor)
+        one = (report.spool.get("children") or [{}])[0]
+        self.assertEqual(one.get("state"), "opened", one)
+        step = one.get("order_step") or {}
+        self.assertEqual(step.get("state"), "unknown",
+                         "the host's word, not a made-up delivered")
+        self.assertTrue(step.get("read_back"), step)
+        # the child's turn ends at once; an unknown order answer is no ground
+        # for calling it finished, so it is retried, never ended
+        governor.host.fake.finish(one["child_sid"], "completed")
+        second = self.tick(governor)
+        again = [one for one in second.spool.get("children") or ()
+                 if one.get("child_sid")][0]
+        self.assertIn(again.get("state"), ("opened", "created"), again)
+        self.assertEqual(again.get("code"), None, again)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -178,6 +178,13 @@ def open_pending(governor, report=None, at=None):
             else:
                 out.append(_attempt(governor, key, body, at, report,
                                     _finish_step))
+        elif state == "ended":
+            # the child is closed and its slot is back; its result still has to
+            # reach the parent, under the same prompt id, until it does
+            if (body.get("notice") or {}).get("state") not in (
+                    "delivered", "done"):
+                out.append(_attempt(governor, key, body, at, report,
+                                    _notify_done))
     return out
 
 
@@ -326,9 +333,13 @@ def _order_step(governor, key, body, at=None, report=None):
             body, order_step={"state": "refused", "code": exc.code,
                               "detail": exc.detail, "at": clock.now(at)}), at)
         return dict(body, state="created", code=exc.code)
-    opened = dict(body, state="opened",
-                  order_step=dict(sent, state="delivered"),
-                  at=clock.now(at))
+    step = dict(sent)
+    if step.get("state") != "done":
+        # the host's own answer is kept, and an unknown one is read back through
+        # its prompts under the same id before anything is believed
+        step["read_back"] = _prompt_seen(governor, child_sid,
+                                         str(step.get("prompt_id") or ""))
+    opened = dict(body, state="opened", order_step=step, at=clock.now(at))
     _note(governor.store(), conn, key, opened, at)
     opened["notice"] = _tell_and_note(governor, conn, key, parent, opened, at,
                                       policy)
@@ -342,6 +353,20 @@ def _gone(exc):
     text = str(exc or "").lower()
     return code == ifc.KEY_LOOKUP_MISSING or "key_lookup_missing" in text \
         or "session not found" in text or "40401" in text
+
+
+def _prompt_seen(governor, sid, prompt_id):
+    """Is that prompt among the session's queued or finished ones? (host's read)"""
+    if not prompt_id:
+        return False
+    try:
+        pending = governor.host.prompts(sid)
+    except Exception:                            # noqa: BLE001 - unreadable is no
+        return False
+    active = getattr(pending, "active", None) or {}
+    if isinstance(active, dict) and active.get("prompt_id") == prompt_id:
+        return True
+    return prompt_id in (getattr(pending, "queued", ()) or ())
 
 
 def _known(governor, sid):
@@ -380,6 +405,24 @@ def _end_child(governor, key, body, at=None, *, code="child_closed",
     return ended
 
 
+def _notify_done(governor, key, body, at=None, report=None):
+    """The result, to the parent, on its own step: nothing else moves."""
+    conn = governor.store().connection()
+    parent = conn.execute("SELECT * FROM sessions WHERE sid=?",
+                          (body["parent_sid"],)).fetchone()
+    if parent is None or str(parent["state"] or "") == "closed":
+        ended = dict(body, notice={"state": "dropped",
+                                   "reason": "the parent is closed"},
+                     at=clock.now(at))
+        _note(governor.store(), conn, key, ended, at)
+        return ended
+    notice = _tell_parent(governor, parent, body, at, _policy(governor),
+                          done=True)
+    ended = dict(body, notice=notice, at=clock.now(at))
+    _note(governor.store(), conn, key, ended, at)
+    return ended
+
+
 def _finish_step(governor, key, body, at=None, report=None):
     """A child whose turn has ended is read, told, closed and its slot freed."""
     child_sid = str(body["child_sid"])
@@ -387,28 +430,40 @@ def _finish_step(governor, key, body, at=None, report=None):
         record = governor.host.session(child_sid)
     except Exception as exc:                     # noqa: BLE001 - by its own words
         if not _gone(exc):
-            return {"intent": key, "state": "opened",
-                    "unreadable": getattr(exc, "code", None) or "unknown"}
+            return dict(body, state="opened",
+                        unreadable=getattr(exc, "code", None) or "unknown")
         record = None
     if record is None:
         ended = _end_child(governor, key, body, at,
                            code="child_session_gone",
                            outcome="the host no longer knows the session")
         return ended
+    # only a stated end finishes a child: an empty or unknown activity is not one
+    finished_states = ("idle", "completed", "interrupted", "ended")
     activity = str(getattr(record, "activity", None) or "").lower()
-    if activity and activity not in ("idle", "completed", "interrupted",
-                                     "ended"):
-        # a running child follows the lane's own stall rule: watched, one page
-        _stalled(governor, body, record, at, report)
-        return {"intent": key, "state": "opened", "activity": activity}
+    if activity not in finished_states:
+        if activity:
+            # a running child follows the lane's own stall rule: watched, one page
+            _stalled(governor, body, record, at, report)
+        return dict(body, state="opened", activity=activity or None)
+    order_state = str((body.get("order_step") or {}).get("state") or "")
+    if order_state != "done":
+        # a child that never took its order looks idle too: the order is retried
+        # (and read back) before anything is called finished
+        return _order_step(governor, key, body, at=at, report=report)
     try:
         pending = governor.host.prompts(child_sid)
-    except ifc.InterfaceRefused:
-        pending = None
-    if pending is not None and (getattr(pending, "active", None)
-                                or getattr(pending, "queued", ())):
-        return {"intent": key, "state": "opened", "pending": True}
-    text = _last_message(governor, child_sid)
+    except Exception as exc:                     # noqa: BLE001 - unreadable, named
+        return dict(body, state="opened",
+                    unreadable=getattr(exc, "code", None)
+                    or "prompts_unreadable")
+    if getattr(pending, "active", None) or getattr(pending, "queued", ()):
+        return dict(body, state="opened", pending=True)
+    try:
+        text = _last_message(governor, child_sid)
+    except ChildRefused as exc:
+        # the turns could not be read: the child is not ended on a refusal
+        return dict(body, state="opened", unreadable=exc.code)
     where = _write_message(governor, body, text)
     parent = governor.store().connection().execute(
         "SELECT * FROM sessions WHERE sid=?", (body["parent_sid"],)).fetchone()
@@ -422,9 +477,11 @@ def _finish_step(governor, key, body, at=None, report=None):
         except ChildRefused as exc:
             notice = {"state": "refused", "code": exc.code,
                       "detail": exc.detail}
-    ended = _end_child(governor, key, dict(body, message_file=where), at,
+    ended = _end_child(governor, key, dict(body, message_file=where,
+                                           outcome=(text or "")[:400]), at,
                        code="child_done", outcome=(text or "")[:400])
     ended["notice"] = notice
+    _note(governor.store(), governor.store().connection(), key, ended, at)
     return ended
 
 
@@ -459,8 +516,11 @@ def _last_message(governor, child_sid):
     """The child's last turn, as text (the host's own read; empty when none)."""
     try:
         turns = governor.host.turns(child_sid)
-    except ifc.InterfaceRefused:
-        return ""
+    except Exception as exc:                     # noqa: BLE001 - by its own words
+        raise ChildRefused(
+            "child_turns_unreadable",
+            "the child's turns cannot be read: %s"
+            % (getattr(exc, "code", None) or type(exc).__name__,)) from None
     if isinstance(turns, (list, tuple)):
         items = list(turns)
     else:
