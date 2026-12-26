@@ -981,38 +981,106 @@ def _bar_repair(state, dialect, number):
     return repaired
 
 
-def _bar_tick(world, host, state, number, base_ref, account):
-    """One bar tick over this host, on the mission's store; the reading returned."""
-    import bar_hook
-    import outbound_gate
-    import remote_writes
-    config = project_config.validate(
-        project_config.load(world.mission_dir / "target.json"))
-    store = world.ledger()
+BAR_TICKET = "DEMO-99"
+BAR_RUN = "run-bar"
+BAR_LEASE = "lease-bar"
+BAR_BRANCH = "step/7"
+BAR_DIGEST = "d" * 64
+
+
+def _bar_lane(world, governor, target, at):
+    """The bar's lane started the way it ships: ticket, run, binding, assignment.
+
+    The receipt the bar reads is the governor's own record, so the lane has to be
+    one the governor started: a ticket of its own (no earlier state binds it), a
+    run bound to `step/7` (the PR's branch), a plan home and the minted
+    assignment. Nothing here writes a receipt — the tick's stage does.
+    """
+    import ledger as ledger_module
+    import mint
+    import plan_home
+    store = ledger_module.Ledger.open(world.db)
     try:
         conn = store.connection()
-        policy = config["data_policy"]
-        gate = outbound_gate.OutboundGate(conn=conn, lane="governor",
-                                          policy=policy)
-        writer = remote_writes.RemoteWriter(
-            world.db, lane="governor", policy=policy,
-            repo=config["code"]["repo"], gate=gate)
-        body = {"bar": {"account": account,
-                        "bases": [base_ref],
-                        "refs": [base_ref],
-                        "db": str(world.db),
-                        "accounts": {"owner": ["owner-account-1"],
-                                     "agent": ["agent-bot"],
-                                     "governor": [account]}},
-                "db": str(world.db)}
-        hook = bar_hook.build(body, host=host, writer=writer, gate=gate,
-                              state_root=world.roots.state, conn=conn,
-                              ledger=store)
-        if hook is None:
-            raise RuntimeError("the bar block built no hook")
-        return hook.tick(None, None)
+        if conn.execute("SELECT 1 FROM tickets WHERE key=?",
+                        (BAR_TICKET,)).fetchone() is None:
+            store.create_ticket(conn, BAR_TICKET, "the bar's lane", at=at)
+        if conn.execute("SELECT 1 FROM runs WHERE id=?",
+                        (BAR_RUN,)).fetchone() is None:
+            store.open_run(conn, BAR_RUN, BAR_TICKET, at=at)
+        held = conn.execute("SELECT branch FROM tickets WHERE key=?",
+                            (BAR_TICKET,)).fetchone()
+        if not (held["branch"] or "").strip():
+            store.bind_run(conn, BAR_RUN, "sid-bar", BAR_BRANCH,
+                           store.current_revision(conn, "run", BAR_RUN), at=at)
+        if plan_home.current(conn, BAR_TICKET) is None:
+            if conn.execute("SELECT 1 FROM plans WHERE id=?",
+                            ("plan-bar",)).fetchone() is None:
+                store.record_plan(conn, "plan-bar", BAR_TICKET, "comment:1",
+                                  BAR_DIGEST, state="VERIFIED",
+                                  digest_source="owner_plan",
+                                  owner_source_id="acct-owner", at=at)
+            plan_home.record_current(store, conn, BAR_TICKET,
+                                     digest=BAR_DIGEST, locator="comment:1",
+                                     version="v1", author_source="acct-owner",
+                                     cause="owner_plan_consumed", at=at)
     finally:
         store.close()
+    minted = mint.mint_for_start(governor, target, BAR_DIGEST, BAR_LEASE,
+                                 BAR_RUN, branch=BAR_BRANCH, at=at)
+    return minted
+
+
+def _bar_governor(world, host, base_ref, account, dialect):
+    """The shipped governor, its adapters bound to this platform and the mission."""
+    import adapters as adapters_module
+    import durable_tracker
+    import targets as targets_module
+    import tick as tick_module
+    config = project_config.validate(
+        project_config.load(world.mission_dir / "target.json"))
+    policy = project_config._thaw(config["data_policy"])
+    target = {"key": "t-bar", "lane": "7", "repo": config["code"]["repo"],
+              "tracker_ticket": BAR_TICKET, "base_ref": base_ref,
+              "data_policy": policy,
+              "selection": {"keys": [BAR_TICKET]}}
+    body = {"db": str(world.db), "spool": str(world.roots.spool),
+            "state": str(world.roots.state), "custody": str(world.roots.custody),
+            "gov": str(world.roots.gov), "manifest": str(world.roots.manifest),
+            "authorized": str(world.roots.authorized_path),
+            "adapters": "fake", "targets": [target], "roster": [], "cap": None,
+            "policy": policy,
+            "bar": {"account": account, "bases": [base_ref], "refs": [base_ref],
+                    "accounts": {"owner": ["owner-account-1"],
+                                 "agent": ["agent-bot"],
+                                 "governor": [account]}}}
+    family = adapters_module.Adapters(
+        "mission-bar",
+        durable_tracker.JsonTracker(str(world.tracker_path)), host, None)
+    governor = tick_module.Governor(body, adapters=family)
+    return governor, targets_module.read(target)
+
+
+def _bar_tick(world, host, state, number, base_ref, account, dialect, at):
+    """One governor tick over this host; the bar's part of its report.
+
+    The tick runs in this process, so the bytecode-cache prefix this session may
+    carry is taken back for the call (the governor refuses to run under one, and
+    a process tick gets a clean environment).
+    """
+    governor, target = _bar_governor(world, host, base_ref, account, dialect)
+    saved = sys.pycache_prefix
+    saved_env = os.environ.pop("PYTHONPYCACHEPREFIX", None)
+    sys.pycache_prefix = None
+    try:
+        _bar_lane(world, governor, target, at)
+        report = governor.run_tick()
+        return report.bar or {}
+    finally:
+        sys.pycache_prefix = saved
+        if saved_env is not None:
+            os.environ["PYTHONPYCACHEPREFIX"] = saved_env
+        governor.close()
 
 
 def _bar_sees(host, number, head):
@@ -1028,43 +1096,27 @@ def _bar_sees(host, number, head):
 def state_bar_repair(world, ctx):
     """The merge bar on a red head, then on the repaired head, on this host.
 
-    Both platform dialects are driven: the mission's host variant is the one
-    the world was started with, and the other is read as the platform's own
-    limitation — Bitbucket states no tree id, so a decision that needs one for
-    the acceptance receipt refuses (`TREE_OF_FAMILY`), which is the bar being
-    right, not the bar failing.
+    Both platform dialects are driven by the **shipped governor**, and the
+    receipt is the one its own stage writes from what the host states: a red head
+    gets none and no approval, the repaired head gets one and the approval. The
+    other dialect is read as the platform's own limitation — Bitbucket states no
+    tree id and this world has no checkout for git to prove one from, so a
+    decision that needs one for the acceptance receipt refuses, which is the bar
+    being right, not the bar failing.
     """
     import platform_double
-    import receipt_store
     readings = {}
+    at = "2026-12-24T12:00:00Z"
     for dialect in ("github", "bitbucket"):
         state, host, number, base_ref = _bar_world(world, dialect)
         account = ("gh-app:%s" % platform_double.APP
-                   if dialect == "github" else "gov-bot")
-        red = _bar_tick(world, host, state, number, base_ref, account)
+                   if dialect == "github" else "acc-gov")
+        red = _bar_tick(world, host, state, number, base_ref, account, dialect,
+                        at)
         at_red = _bar_sees(host, number, platform_double.HEAD_SHA)
         repaired = _bar_repair(state, dialect, number)
-        if dialect == "github":
-            store = world.ledger()
-            try:
-                _ensure_ticket(store, world.mission["tickets"]["owner"]["key"],
-                               world.mission["tickets"]["owner"]["title"])
-                receipt_store.ReceiptStore(store).issue(ifc.Receipt(
-                    receipt_id="R-mission-%s" % dialect,
-                    ticket_key=world.mission["tickets"]["owner"]["key"],
-                    acceptance_item="row 1", assignment_id="A-1",
-                    provider_kind="session", provider_id="sid-1",
-                    origin="governor", input_hash="in" * 8,
-                    artifact_hash="art" * 8,
-                    tree_hash=state.commits[repaired]["tree"],
-                    observed_tree_hash=state.commits[repaired]["tree"],
-                    terminal_status="passed",
-                    verified_tree=state.commits[repaired]["tree"],
-                    issued_by="governor",
-                    issued_at="2026-12-24T12:00:00Z"))
-            finally:
-                store.close()
-        fixed = _bar_tick(world, host, state, number, base_ref, account)
+        fixed = _bar_tick(world, host, state, number, base_ref, account, dialect,
+                          at)
         at_repaired = _bar_sees(host, number, repaired)
         readings[dialect] = {
             "red": {"prs": (red.get("prs") or [{}])[0].get("codes"),

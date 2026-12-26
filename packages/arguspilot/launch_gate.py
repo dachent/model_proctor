@@ -53,6 +53,7 @@ for _path in (str(_ROOT / "core"), str(_HERE)):
         sys.path.insert(0, _path)
 
 import gate_base  # noqa: E402
+import hooks_check  # noqa: E402
 import preflight  # noqa: E402
 
 SCHEMA = "bvh.launch/1"
@@ -207,6 +208,29 @@ def _report(config, lock_path, components, surfaces, credentials):
             "credentials": list(credentials)}
 
 
+def _hooks(repo, report):
+    """CTL-4 at a start: the tree's git hooks, or a refusal that names its code.
+
+    A tree that is not a repository has no hook that could be inert, so that
+    answer is recorded and the launch goes on (`hooks_check.NO_REPOSITORY`);
+    every other code — unset, missing, empty, unreadable — is a refusal.
+    """
+    if repo is None:
+        return {"ok": None, "code": None, "repo": None,
+                "why": "no repository was named to check"}
+    try:
+        hook = hooks_check.check(str(repo), hook="pre-push")
+    except hooks_check.HookRefused as exc:
+        raise LaunchRefused("hooks_refused", str(repo),
+                            ["%s: %s" % (exc.code, exc.detail or exc.code)],
+                            report) from None
+    if hook.code is not None and hook.code not in hooks_check.NO_REPOSITORY:
+        raise LaunchRefused("hooks_refused", str(repo),
+                            ["%s: %s" % (hook.code, hook.detail or hook.code)],
+                            report)
+    return hook.as_dict()
+
+
 def _surface_report(config):
     out = {}
     for name in sorted(config.surfaces):
@@ -221,13 +245,17 @@ def _surface_report(config):
     return out
 
 
-def require_launch(config=None, lock=None, observed=None, environ=None):
+def require_launch(config=None, lock=None, observed=None, environ=None,
+                   repo=None):
     """Every check, in order; returns the report or raises `LaunchRefused`.
 
     `config` is a path or a `LaunchConfig`; `lock` overrides the config's lock;
     `observed` is a readings mapping (a test or a CI run passes one, an ordinary
     launch probes this machine); `environ` is where the credential names are
-    looked up. Nothing here starts, stops or opens anything.
+    looked up; `repo` is the tree the run will happen in, whose git hooks are
+    checked here (CTL-4: "checked at start") — a tree that is not a repository is
+    recorded as `unknown`, never read as a pass. Nothing here starts, stops or
+    opens anything.
     """
     cfg = config if isinstance(config, LaunchConfig) else load_config(config)
     lock_path = Path(lock) if lock is not None else (
@@ -258,6 +286,7 @@ def require_launch(config=None, lock=None, observed=None, environ=None):
         raise LaunchRefused(missing_credentials[0][0],
                             problems=[detail for _, detail in missing_credentials],
                             report=report)
+    report["hooks"] = _hooks(repo, report)
     report["ok"] = True
     report["code"] = None
     return report
@@ -278,11 +307,14 @@ def main(argv=None):
     parser.add_argument("--lock", default=None, help="versions.lock.json to check")
     parser.add_argument("--observed", default=None,
                         help="a JSON file of readings instead of probing this machine")
+    parser.add_argument("--repo", default=None,
+                        help="the tree whose git hooks are checked (CTL-4)")
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
     try:
         observed = readings(args.observed) if args.observed else None
-        report = require_launch(args.config, lock=args.lock, observed=observed)
+        report = require_launch(args.config, lock=args.lock, observed=observed,
+                                repo=args.repo)
     except LaunchRefused as exc:
         report = dict(exc.report)
         report.update(ok=False, code=exc.code, detail=exc.detail,

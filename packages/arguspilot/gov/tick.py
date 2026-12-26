@@ -239,6 +239,8 @@ class Governor:
         self.targets = config.get("targets") or ()
         self.cap_config = config.get("cap")
         self.policy = config.get("policy")
+        # WIRE-D: the checkout git proves a tree from where the host states none
+        self.checkout = config.get("repo_checkout")
         self.seat_table = config.get("seats")
         self.lock_path = config.get("lock")
         self.installed = bool(config.get("installed"))
@@ -502,6 +504,13 @@ class Governor:
         report.alarm = self._alarm(report)
         report.closure_drift = self._closure_drift(report)
         seen.extend(report.dispatch.pop("_conditions", []))
+        import receipts as receipts_module
+        report.receipts = receipts_module.stage(self, report, at=report.at)
+        import at_receipts as at_receipts_module
+        report.at_receipts = at_receipts_module.stage(self, report, at=report.at)
+        import item_receipts as item_receipts_module
+        report.item_receipts = item_receipts_module.stage(self, report,
+                                                          at=report.at)
         report.bar = self._bar(report)
         report.sweep = self._sweep()
         report.sessions = self._sessions(report)

@@ -287,6 +287,37 @@ class Launcher(unittest.TestCase):
                                 "the new run took the dead run's lease")
 
 
+class Hooks(unittest.TestCase):
+    """CTL-4 at a run's start: the tree's hook is checked before the lease."""
+
+    def git(self, args, cwd):
+        return subprocess.run(["git", *args], cwd=str(cwd), check=True,
+                              capture_output=True, text=True, timeout=120)
+
+    def test_a_tree_whose_hook_is_unset_is_refused_before_the_child(self):
+        with _temp(prefix="lease-hooks-") as tmp:
+            work = Harness(tmp)
+            self.git(["init", "-q", str(work.tree)], work.root)
+            with self.assertRaises(run_lease.RunRefused) as caught:
+                run_lease.start(**work.settings())
+            self.assertEqual(caught.exception.code, "hooks_refused")
+            self.assertFalse(caught.exception.started)
+            self.assertIsNone(work.marker(), "the child started despite the refusal")
+
+    def test_a_tree_with_its_hook_in_force_starts(self):
+        with _temp(prefix="lease-hooks-ok-") as tmp:
+            work = Harness(tmp)
+            self.git(["init", "-q", str(work.tree)], work.root)
+            self.git(["config", "core.hooksPath", ".git/hooks"], work.tree)
+            hook = work.tree / ".git" / "hooks" / "pre-push"
+            hook.parent.mkdir(parents=True, exist_ok=True)
+            hook.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8", newline="")
+            report = run_lease.start(**work.settings())
+            self.assertTrue(report["ok"], report)
+            self.assertTrue(report["gate"]["hooks"]["ok"], report["gate"]["hooks"])
+            self.assertIsNotNone(work.marker(), "the child never started")
+
+
 class Overlap(unittest.TestCase):
     def test_an_overlapping_tree_is_found_and_named(self):
         with _temp(prefix="lease-overlap-") as tmp:
@@ -698,10 +729,18 @@ class Faults(unittest.TestCase):
 
                 # 3. taskkill itself fails: the refusal names that it did not kill
                 stop = work.root / "stop"      # never written: only a kill ends it
+                real_run = subprocess.run
+
+                def only_taskkill(*args, **kwargs):
+                    argv = args[0] if args else kwargs.get("args") or ()
+                    if argv and str(argv[0]).lower().endswith("taskkill"):
+                        raise OSError("no taskkill")
+                    return real_run(*args, **kwargs)
+
                 with mock.patch.object(run_lease.ifc, "process_creation_time",
                                        side_effect=OSError("injected")), \
                         mock.patch.object(run_lease.subprocess, "run",
-                                          side_effect=OSError("no taskkill")):
+                                          side_effect=only_taskkill):
                     with self.assertRaises(run_lease.RunRefused) as caught:
                         run_lease.start(**work.settings(
                             argv=work.child(wait=stop)))
