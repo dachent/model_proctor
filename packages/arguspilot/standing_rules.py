@@ -373,8 +373,19 @@ def read(governor, report=None, at=None):
         if base and base not in bases:
             bases.append(base)
     standing = {}
+    cache = _register_cache(governor)
     for base in bases:
-        body = _read_base(code_host, base)
+        head = None
+        try:
+            head = code_host.read_head(base) if code_host is not None else None
+        except Exception:                       # noqa: BLE001 - the read names it
+            head = None
+        key = (str(base), str(head)) if head else None
+        body = cache.get(key) if (cache is not None and key is not None) else None
+        if body is None:
+            body = _read_base(code_host, base, head=head)
+            if cache is not None and key is not None:
+                cache[key] = body
         if body["state"] == "refused":
             _page_refusal(governor, report, base, body, at)
         elif body["state"] == "unknown":
@@ -399,20 +410,40 @@ def read(governor, report=None, at=None):
     return {"bases": standing, "state": summary}
 
 
-def _read_base(code_host, base):
+def _register_cache(governor):
+    """This governor process's register reads, by (base, head sha).
+
+    A head is a commit: the same head cannot carry another register, so the read
+    is kept under its sha and a tick that finds the head unchanged reads the
+    head and nothing else (test_gov_at_receipts: an unchanged head costs only
+    the head and the runs). A new process reads once more, and a moved head is
+    another key.
+    """
+    holder = getattr(governor, "_standing_by_head", None)
+    if not isinstance(holder, dict):
+        holder = {}
+        try:
+            governor._standing_by_head = holder
+        except Exception:                         # noqa: BLE001 - a viewer object
+            return None
+    return holder
+
+
+def _read_base(code_host, base, head=None):
     """One base's register: readable base + no file = none; else the read."""
     empty = {"rules": [], "languages": list(DEFAULT_LANGUAGES),
              "policy": None, "canary": None, "register": REGISTER_PATH}
     if code_host is None:
         return dict(empty, state="unknown", code=ifc.ADAPTER_UNKNOWN,
                     detail="the governor has no code host to read %r" % (base,))
-    try:
-        code_host.read_head(base)
-    except Exception as exc:                        # noqa: BLE001
-        return dict(empty, state="unknown",
-                    code=getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN,
-                    detail="the base %r cannot be read: %s"
-                           % (base, str(exc)[:200]))
+    if not head:
+        try:
+            head = code_host.read_head(base)
+        except Exception as exc:                    # noqa: BLE001
+            return dict(empty, state="unknown",
+                        code=getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN,
+                        detail="the base %r cannot be read: %s"
+                               % (base, str(exc)[:200]))
     try:
         raw = code_host.read_blob(base, REGISTER_PATH)
     except Exception as exc:                        # noqa: BLE001

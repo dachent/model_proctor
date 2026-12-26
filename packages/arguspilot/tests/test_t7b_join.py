@@ -176,13 +176,26 @@ class Owner(Base):
         self.assertEqual([one.get("code") for one in second.pages], [],
                          second.pages)
 
-    def test_the_accounts_figure_is_fresh_then_unknown_never_configured(self):
+    def test_the_accounts_figure_is_fresh_then_configured_then_unknown(self):
+        import grant_register
         governor = self.governor(project=self.project())
         self.tick(governor)
         self.assertEqual(owner_channel.figure(governor).get("state"), "fresh")
         rows = [one for one in views.status(self.roots.state, db_path=self.roots.db)["rows"]
                 if one["name"] == "owner_account"]
         self.assertEqual([one["state"] for one in rows], [views.OK], rows)
+        # nothing is judged yet: it is still the fresh store's own word
+        self.tick(governor)
+        self.assertEqual(owner_channel.figure(governor).get("state"), "fresh")
+        # a page out for a hold is the first judgement: configured
+        hold = self.hold(governor)
+        self.tick(governor)
+        self.tick(governor)
+        self.assertEqual(owner_channel.figure(governor).get("state"),
+                         "configured")
+        # the hold gone: no channel to judge, and a figure already written
+        governor.register().release_hold(hold.hold_id, "the test ends the hold",
+                                         "jira:comment:9001")
         self.tick(governor)
         self.assertEqual(owner_channel.figure(governor).get("state"), "unknown")
         rows = [one for one in views.status(self.roots.state, db_path=self.roots.db)["rows"]
