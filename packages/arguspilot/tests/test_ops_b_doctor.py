@@ -87,15 +87,26 @@ class Sources(unittest.TestCase):
                                 % (name, relative, token))
         self.assertEqual(problems, [])
 
-    def test_the_two_count_rows_read_zero_as_a_reading(self):
-        """A count of events that did not happen is 0, not an absent figure."""
+    def test_the_two_count_rows_are_built_from_a_recorded_reading(self):
+        """A count of 0 is a reading only when the store says it was read.
+
+        OPS-B's promise is kept by the writers, not by an unconditional OK: the
+        governor records its own process row (`governor_start` /
+        `governor_restart`) and one rate-limit read per tick
+        (`code_host_429_read`, zero included), so a healthy store reads 0 with a
+        time; a store where nothing wrote either reads NOT_RECORDED (test_doctor).
+        """
         source = (PKG / "views.py").read_text(encoding="utf-8")
-        for name in ("governor_restarts", "code_host_429"):
-            self.assertNotIn('_row("%s", "governor restarts"\n' % name, source)
-        # the rows are built unconditionally, with their count
-        self.assertIn('_row("governor_restarts", "governor restarts", OK,', source)
-        self.assertIn('_row("code_host_429", "code-host 429 replies (last hour)",',
-                      source)
+        for token in ("'governor_start'", "'code_host_429_read'"):
+            self.assertIn(token, source)
+        upkeep = (GOV / "upkeep.py").read_text(encoding="utf-8")
+        for token in ('"governor_start"', '"governor_restart"',
+                      '"code_host_429_read"'):
+            self.assertIn(token, upkeep)
+        # the rows are built from that reading: each count has its NOT_RECORDED
+        # branch, taken when nothing wrote the reading
+        for token in ('if not process["n"]:', 'if not read["n"]:'):
+            self.assertIn(token, source)
 
 
 class CleanStore(GovCase):
@@ -181,6 +192,12 @@ class CleanStore(GovCase):
                 not in ops.DOCTOR_EXEMPT]
         self.assertEqual(owed, [], body["not_clean"])
         self.assertTrue(body["clean"], body["not_clean"])
+        # the two count rows a healthy install reads: 0, recorded with its time
+        rows = {one["name"]: one for one in body["rows"]}
+        for name in ("governor_restarts", "code_host_429"):
+            self.assertEqual(rows[name]["state"], views.OK, rows[name])
+            self.assertEqual(rows[name]["value"], 0, rows[name])
+            self.assertTrue(rows[name]["at"], rows[name])
         # 4.10's per-lane line, from the ledger: the lane, the session, the age
         # of the last turn the governor checked
         lanes = [one for one in body["status"]["lanes"]

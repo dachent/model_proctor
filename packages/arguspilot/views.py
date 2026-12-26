@@ -230,24 +230,47 @@ def _status_body(conn, now):
             rows.append(_aged(_row("usage", "last usage reported", OK,
                                    value="reported", at=usage["reported_at"]),
                               3600, now))
-        # a count of events that did not happen is 0, not an absent figure: a
-        # healthy install never restarts, and a doctor that reads NOT_RECORDED
-        # for ever is a doctor nobody can pass (the lead's OPS-B, 2026-12-26)
-        restarts = _one(conn, "SELECT COUNT(*) AS n FROM events "
-                              "WHERE entity_type='governor_restart'")
-        rows.append(_row("governor_restarts", "governor restarts", OK,
-                         value=restarts["n"]))
+        # OPS-1's two counts are readings when the store says they were read:
+        # the governor records every process it starts (`governor_start` /
+        # `governor_restart`) and one rate-limit read per tick
+        # (`code_host_429_read`). A zero is then a reading with its own time; a
+        # store where nothing recorded the count reads NOT_RECORDED, never a
+        # zero nobody wrote ("nobody recorded it" and "fresh" are two words).
+        process = _one(conn, "SELECT COUNT(*) AS n, MAX(at) AS at FROM events "
+                             "WHERE entity_type IN ('governor_start', "
+                             "'governor_restart')")
+        if not process["n"]:
+            rows.append(_row("governor_restarts", "governor restarts",
+                             NOT_RECORDED, step="S7b",
+                             why="no tick has stated the governor's restarts "
+                                 "yet"))
+        else:
+            restarts = _one(conn, "SELECT COUNT(*) AS n FROM events "
+                                  "WHERE entity_type='governor_restart'")["n"]
+            rows.append(_row("governor_restarts", "governor restarts", OK,
+                             value=restarts, at=process["at"]))
         requests = _one(conn, "SELECT COUNT(*) AS n FROM remote_write_intents "
                               "WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%S', "
                               "'now','-1 hour')")
         rows.append(_row("code_host_requests", "code-host requests (last hour)",
                          OK, value=requests["n"]))
-        # the same rule as the restarts: no 429 in the hour is a reading of 0
-        replies = _one(conn, "SELECT COUNT(*) AS n FROM events "
-                             "WHERE entity_type='code_host_429' AND at >= "
-                             "strftime('%Y-%m-%dT%H:%M:%S','now','-1 hour')")
-        rows.append(_row("code_host_429", "code-host 429 replies (last hour)",
-                         OK, value=replies["n"]))
+        # a `code_host_429` row is one reading of a reply; `code_host_429_read`
+        # is the tick that met none and said so
+        read = _one(conn, "SELECT COUNT(*) AS n, MAX(at) AS at FROM events "
+                          "WHERE entity_type IN ('code_host_429', "
+                          "'code_host_429_read')")
+        if not read["n"]:
+            rows.append(_row("code_host_429",
+                             "code-host 429 replies (last hour)", NOT_RECORDED,
+                             step="S5",
+                             why="no tick has stated the code host's 429s yet"))
+        else:
+            replies = _one(conn, "SELECT COUNT(*) AS n FROM events "
+                                 "WHERE entity_type='code_host_429' AND at >= "
+                                 "strftime('%Y-%m-%dT%H:%M:%S','now','-1 hour')")
+            rows.append(_row("code_host_429",
+                             "code-host 429 replies (last hour)", OK,
+                             value=replies["n"], at=read["at"]))
     except sqlite3.Error as exc:
         raise ViewRefused("status", "store_unreadable", str(exc)) from None
     return rows
@@ -374,9 +397,13 @@ def _status_rows(root, db, now, spool_root=None, published=None):
                          why=str(exc)))
     else:
         if figure is None:
-            rows.append(_row("owner_account", "the owner's accounts",
-                             NOT_RECORDED,
-                             why="no tick has stated the owner's accounts yet"))
+            # the channel's own first word: a store where nothing about the
+            # owners is written yet is `fresh`, and it is clean in the doctor
+            # (OPS-B); NOT_RECORDED is for a figure nobody can record
+            rows.append(_row("owner_account", "the owner's accounts", OK,
+                             value="fresh",
+                             why="nothing is written yet: no owner item has "
+                                 "been paged and no channel compared"))
         else:
             import json as _json
             try:

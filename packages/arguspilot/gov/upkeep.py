@@ -652,13 +652,17 @@ def _anchor_state(governor, report, at):
 
 
 def _rate_limits(governor, report, at):
-    """One event per 429 the code host answered since the last tick.
+    """One event per 429 the code host answered since the last tick, and one
+    read per tick stating how many there were (zero included).
 
     The count is made where the reply is seen (`adapters._observe`, the wrapper
     around the code host's transport), never from a provider's failure: the
     platform's own status is the only source, and the wait it stated travels
     with it (a header is not in the answer, so the body's field or 'not
-    stated' is what is recorded).
+    stated' is what is recorded). The read row is OPS-1's "each with the time
+    of the reading": a healthy tick that met no 429 states a reading of 0, and
+    a store whose governor never took the count has neither row, so views reads
+    NOT_RECORDED instead of a zero nobody wrote.
     """
     import adapters as adapters_module
     taken = adapters_module.take_rate_limits()
@@ -677,7 +681,13 @@ def _rate_limits(governor, report, at):
             "source": "the code host's own 429 reply"}, suffix=base + number)
         if event:
             written.append(event)
-    return {"written": written}
+    # OPS-1: the tick also states that it read the count, zero included. A
+    # healthy install that met no 429 then has a reading with its own time, and
+    # a store whose governor never took the count reads NOT_RECORDED instead of
+    # a zero nobody wrote (a count of replies is still the rows above).
+    read = _event(governor, "code_host_429_read", at,
+                  {"count": len(taken), "at": at})
+    return {"written": written, "read": read}
 
 
 def usage_of(turn):
@@ -770,8 +780,10 @@ def figures(governor, report, at=None):
     `tracker_read` and `restriction_read` are the governor's own reads: the board
     and the settings, when this tick made them. `governor_restart` counts the
     processes that tick. `code_host_429` counts the rate-limited turn failures.
-    `usage` is `usage()` above. Every one of them writes only what happened: a
-    tick that read nothing writes nothing, and views says NOT_RECORDED.
+    `usage` is `usage()` above. A figure writes only what happened, with one
+    exception on OPS-1's own word ("each with the time of the reading"): the
+    code host's rate-limit count states its reading every tick, zero included;
+    a tick that read nothing else writes nothing, and views says NOT_RECORDED.
     """
     at = at or (report.at if report is not None else governor.now())
     dispatch = (getattr(report, "dispatch", None) or {}) if report else {}
