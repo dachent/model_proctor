@@ -92,16 +92,25 @@ RULE_KEY = "RULE"
 REASONS = {
     "no_code_host": "no code host is built, so no merge can be read back",
     "ticket_missing": "the store holds no such ticket",
-    "not_landed": "the ticket's branch has not landed: no merge to read back",
+    "not_landed": "the ticket's branch has no merged pull request",
     "pr_unreadable": "the ticket's pull request could not be read",
+    "pr_ambiguous": "more than one open pull request carries the branch",
+    "pr_not_merged": "the ticket's own pull request is not merged",
+    "not_in_base": "the merge is not in the base branch's present head",
     "head_unreadable": "the base branch's head could not be read",
     "landed_unknown": "no landed tree is recorded for the ticket's base",
+    "tree_unread": "a tree could not be proved for the commit",
+    "run_missing": "no green run of the merge commit or its head",
     "acceptance_unreadable": "the ticket's acceptance text could not be read",
     "proof_unknown_item": "a Proof line names an item the ticket does not have",
     "proof_empty": "a Proof line names no test and no AT",
     "proof_missing": "an item has no Proof line",
     "proof_unknown_form": "a Proof value is neither a test node nor an AT id",
-    "test_missing": "a named test is not in the commit, in file, class or method",
+    "test_no_method": "a test node names a file or a class, not a method",
+    "test_missing": "the host states no such file at the commit",
+    "blob_unreadable": "a file at the commit could not be read, and it is not a 404",
+    "test_skipped": "a named test is skipped: it proves nothing",
+    "test_expected_failure": "a named test is expected to fail: it proves nothing",
     "test_outside": "a named test's file is outside the suites a required job runs",
     "at_unknown": "a named AT is not in the registry at the commit",
     "at_partial": "a named AT's parts are not all proven",
@@ -218,6 +227,23 @@ def proof_of(body):
     return out
 
 
+def _orphans(items, proof):
+    """The Proof lines that name no item of this ticket, and the Proof's own faults."""
+    out = []
+    numbers = {one.get("number") for one in items or () if one.get("number")}
+    for number in sorted((proof.get("lines") or {})):
+        if number not in numbers:
+            out.append(_reason("proof_unknown_item", "item %d" % int(number),
+                               "the ticket has no such acceptance item"))
+    if (proof.get("rule") or []) and not any(one.get("item") == RULE_KEY
+                                            for one in items or ()):
+        out.append(_reason("proof_unknown_item", RULE_KEY,
+                           "the ticket has no definitional ruling for a rule "
+                           "item"))
+    out.extend(proof.get("problems") or ())
+    return out
+
+
 def node_kind(value):
     """`test`, `at`, or None: a node id carries `::` or a path; an AT is upper case."""
     text = str(value or "").strip()
@@ -234,36 +260,80 @@ def node_kind(value):
 # The commit: what a node names, read from the blob.
 # ---------------------------------------------------------------------------
 
-def _blob_text(host, head, path):
+def blob_text(host, head, path):
+    """`(text, code, detail)`: the file at the commit, or why it cannot be read.
+
+    Only the host's own 404 (`hosts.NotThere`) is an absence — `test_missing`. Any
+    other failed read is `blob_unreadable`: a file this stage cannot read is not a
+    file that is not there, and nothing is written on a guess.
+    """
+    import hosts as hosts_module
     try:
         raw = host.read_blob(head, path)
-    except ifc.InterfaceRefused:
-        return None
+    except hosts_module.NotThere:
+        return None, "test_missing", "%s is not in the commit %s" % (path, head[:12])
+    except ifc.InterfaceRefused as exc:
+        return None, "blob_unreadable", "%s: %s: %s" % (path, exc.code,
+                                                       exc.detail or "")
+    except Exception as exc:                       # noqa: BLE001 - unreadable
+        return None, "blob_unreadable", "%s: %s" % (path, type(exc).__name__)
     try:
-        return raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
+        return (raw.decode("utf-8") if isinstance(raw, (bytes, bytearray))
+                else str(raw)), None, ""
     except UnicodeDecodeError:
-        return None
+        return None, "blob_unreadable", "%s is not UTF-8" % (path,)
+
+
+#: A decorator that says the test does not run, or is expected to fail.
+SKIP_NAMES = ("skip", "skipif", "skipunless")
+XFAIL_NAMES = ("expectedfailure", "xfail")
+
+
+def _decorator_problem(nodes):
+    """`(code, detail)` for a skip/xfail decorator on one of these nodes."""
+    for one in nodes:
+        for decorator in getattr(one, "decorator_list", ()) or ():
+            target = decorator.func if isinstance(decorator, ast.Call) else decorator
+            name = ""
+            if isinstance(target, ast.Attribute):
+                name = target.attr
+            elif isinstance(target, ast.Name):
+                name = target.id
+            name = name.lower()
+            if name in SKIP_NAMES:
+                return "test_skipped", "%s is decorated %s" % (
+                    getattr(one, "name", "?"), name)
+            if name in XFAIL_NAMES:
+                return "test_expected_failure", "%s is decorated %s" % (
+                    getattr(one, "name", "?"), name)
+    return None, ""
 
 
 def test_problem(host, head, node, dirs):
-    """`(code, detail)` for a test node that is not at the commit, or `(None, "")`."""
+    """`(code, detail)` for a test node that proves nothing at the commit, or none.
+
+    A node names a **method**: `file.py::method` or `file.py::Class.method`. A file
+    alone, or a class alone, is refused by name (`test_no_method`); a method whose
+    class or self carries a skip or an expected-failure decorator proves nothing
+    (`test_skipped`, `test_expected_failure`).
+    """
     path, *segments = [one.strip() for one in str(node).split("::")]
     names = [part for segment in segments for part in segment.split(".") if part]
     if not path:
         return "proof_unknown_form", "a test node names no file"
+    if not names:
+        return "test_no_method", "%s names no method" % (node,)
     if not any(path == suite or path.startswith(suite + "/") for suite in dirs):
         return "test_outside", "%s is not in a suite a required job runs" % (path,)
-    text = _blob_text(host, head, path)
+    text, code, detail = blob_text(host, head, path)
     if text is None:
-        return "test_missing", "%s is not in the commit" % (path,)
+        return code, detail
     try:
         tree = ast.parse(text)
     except SyntaxError as exc:
-        return "test_missing", "%s does not parse: %s" % (path, exc.msg)
-    scope = tree.body
+        return "blob_unreadable", "%s does not parse: %s" % (path, exc.msg)
+    walked, scope = [], tree.body
     for name in names:
-        if not name:
-            continue
         found = None
         for one in scope:
             if isinstance(one, (ast.ClassDef, ast.FunctionDef,
@@ -272,7 +342,14 @@ def test_problem(host, head, node, dirs):
                 break
         if found is None:
             return "test_missing", "%s does not name %r" % (node, name)
+        walked.append(found)
         scope = getattr(found, "body", [])
+    last = walked[-1]
+    if not isinstance(last, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return "test_no_method", "%s names a class, not a method" % (node,)
+    code, detail = _decorator_problem(walked)
+    if code is not None:
+        return code, detail
     return None, ""
 
 
@@ -289,11 +366,12 @@ def at_problem(host, head, at_id, dirs):
         return "at_partial", "%s: %s" % (at_id, {key: value
                                                 for key, value in skipped.items()
                                                 if value})
-    problem, detail = (None, "")
-    for node in rows[0]["tests"]:
-        problem, detail = test_problem(host, head, node, dirs)
-        if problem is not None:
-            return problem, detail
+    # the AT's own test *node ids*, each checked as a node (a method, unskipped)
+    for part in row.get("parts") or ():
+        for node in at_receipts._tests(part):
+            problem, detail = test_problem(host, head, node, dirs)
+            if problem is not None:
+                return problem, "%s: %s" % (at_id, detail)
     return None, ""
 
 
@@ -333,6 +411,43 @@ def _ticket_row(conn, ticket):
         return None
 
 
+def _find_pr(governor, host, target, branch, ticket, at=None):
+    """`(number, why)`: the ticket's PR, found through the host when not recorded.
+
+    `list_prs` lists the **open** pull requests on both hosts, so the moment the PR
+    is open is the moment to record its number on the ticket — `ledger.record_pr`
+    is the one writer of `tickets.pr_number`. No open PR and none on the record is
+    `not_landed`; two open PRs from one branch cannot be told apart
+    (`pr_ambiguous`), and neither is guessed at.
+    """
+    try:
+        listed = list(host.list_prs(str(target.base_ref)) or ())
+    except ifc.InterfaceRefused as exc:
+        return None, _reason("pr_unreadable", str(branch), "%s: %s"
+                             % (exc.code, exc.detail or ""))
+    mine = [one for one in listed
+            if str(getattr(one, "head_ref", "")) == str(branch)]
+    if not mine:
+        return None, _reason("not_landed", str(branch),
+                             "no open PR carries it and the ticket records none")
+    if len(mine) > 1:
+        return None, _reason("pr_ambiguous", str(branch),
+                             "open PRs %s carry it"
+                             % ([getattr(one, "number", None) for one in mine],))
+    number = getattr(mine[0], "number", None)
+    if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+        return None, _reason("pr_unreadable", str(branch),
+                             "an open PR states no number")
+    try:
+        governor.store().record_pr(governor.store().connection(), str(ticket),
+                                   number, at=clock.now(at))
+    except ifc.InterfaceRefused as exc:
+        return None, _reason("pr_unreadable", str(ticket),
+                             "the ticket's record refused the number: %s"
+                             % (exc.code,))
+    return number, None
+
+
 def landed(governor, ticket, at=None):
     """`(answer, why)`: the ticket's branch is landed, and the tree it landed on."""
     host = getattr(governor, "code_host", None)
@@ -349,51 +464,94 @@ def landed(governor, ticket, at=None):
     if why is not None:
         return None, why
     number = row["pr_number"]
-    state = ""
-    if number is not None:
-        try:
-            view = host.pr_state(int(number))
-        except ifc.InterfaceRefused as exc:
-            return None, _reason("pr_unreadable", str(number),
-                                 "%s: %s" % (exc.code, exc.detail or ""))
-        if str(getattr(view, "head_ref", "")) != branch:
-            return None, _reason("not_landed", str(ticket),
-                                 "PR %s is not the branch %s"
-                                 % (number, branch))
-        state = str(getattr(view, "state", "") or "")
-        if state.lower() != "merged":
-            return None, _reason("not_landed", branch, "the PR is %r" % (state,))
-    else:
-        # no PR number on the ticket's record: the host's own answer that the
-        # base contains the branch's head is the merge read back
-        try:
-            head_now = host.read_head(branch)
-            compared = host.compare(str(target.base_ref), branch)
-        except ifc.InterfaceRefused as exc:
-            return None, _reason("pr_unreadable", branch, "%s: %s"
-                                 % (exc.code, exc.detail or ""))
-        if getattr(compared, "ahead", None) != 0:
-            return None, _reason("not_landed", branch,
-                                 "the base does not contain %s"
-                                 % (str(head_now)[:12],))
-    head, why = at_receipts._head(host, str(target.base_ref))
+    if number is None:
+        number, why = _find_pr(governor, host, target, branch, str(ticket), at=at)
+        if why is not None:
+            return None, why
+    try:
+        view = host.pr_state(int(number))
+    except ifc.InterfaceRefused as exc:
+        return None, _reason("pr_unreadable", str(number),
+                             "%s: %s" % (exc.code, exc.detail or ""))
+    if str(getattr(view, "head_ref", "")) != branch:
+        return None, _reason("not_landed", str(ticket),
+                             "PR %s is not the branch %s" % (number, branch))
+    if str(getattr(view, "state", "") or "").lower() != "merged":
+        return None, _reason("pr_not_merged", str(number),
+                             "the PR is %r" % (getattr(view, "state", ""),))
+    merge = str(getattr(view, "merge_sha", "") or "")
+    if not merge:
+        return None, _reason("pr_not_merged", str(number),
+                             "the PR states no merge commit")
+    # the merge is in the base branch's present head: a base moved back is not
+    # landed, and neither is a merge the base no longer contains
+    try:
+        compared = host.compare(str(target.base_ref), merge)
+    except ifc.InterfaceRefused as exc:
+        return None, _reason("pr_unreadable", str(number),
+                             "%s: %s" % (exc.code, exc.detail or ""))
+    if getattr(compared, "ahead", None) != 0:
+        return None, _reason("not_in_base", merge,
+                             "the base's head does not contain the merge (%s ahead)"
+                             % (getattr(compared, "ahead", "?"),))
+    # **the ticket's own merge commit**, not the base's present head: a later
+    # merge of anybody else must not move this ticket's tree (CLO-1 R11, "the
+    # landed SHA"), and a closure record bound to it stays current
+    required, why = receipts_module._required(host, str(target.base_ref))
+    if why is not None:
+        return None, _reason("suite_unreadable", why.get("subject", ""),
+                             why.get("detail", ""))
+    tree, why = _tree_of(host, governor, merge)
     if why is not None:
         return None, why
-    record = at_receipts.landed(conn, str(target.repo), str(target.base_ref))
-    if not record or not record.get("tree"):
-        return None, _reason("landed_unknown",
-                             "%s@%s" % (target.repo, target.base_ref))
-    if record.get("head") != head:
-        # the record is of another head than the base states now: observe first
-        return None, _reason("landed_unknown", head,
-                             "the record names %s"
-                             % (str(record.get("head"))[:12],))
+    run_id, basis, why = _evidence(host, governor, str(target.repo), merge,
+                                   str(getattr(view, "head_sha", "") or ""),
+                                   tree, required)
+    if why is not None:
+        return None, why
     return {"ticket": str(ticket), "branch": branch,
-            "number": int(number) if number is not None else None,
+            "number": int(number), "merge": merge,
             "repo": str(target.repo), "base_ref": str(target.base_ref),
-            "head": head, "tree": str(record.get("tree")),
-            "run": str(record.get("run") or ""),
-            "verdict": str(record.get("verdict") or "")}, None
+            "head": merge, "tree": tree, "run": run_id, "run_on": basis,
+            "verdict": "passed"}, None
+
+
+def _tree_of(host, governor, rev):
+    """`(tree, why)` for one commit, through RECEIPT's own reader and checkout."""
+    answer = receipts_module.tree_of(host, rev,
+                                     checkout=receipts_module.checkout_of(
+                                         governor))
+    if not answer.tree:
+        return None, _reason("tree_unread", rev, answer.why or "no tree")
+    return answer.tree, None
+
+
+def _evidence(host, governor, repo, merge, head, tree, required):
+    """`(run_id, basis, why)`: the required run of the merge commit, or of the head.
+
+    The verdict is the **merge commit's own** runs. A host that ran nothing on the
+    merge commit itself but on the PR head counts that run **only when the two
+    trees are equal** — the receipt then says `@pr_head` after the run id, because
+    the tree, not the commit, is what a receipt verifies.
+    """
+    read_runs, why = receipts_module._runs(host, repo, merge)
+    if why is None:
+        chosen, red = receipts_module._verdict(read_runs, merge, required)
+        if chosen is not None:
+            return str(getattr(chosen, "run_id", "") or ""), "merge", None
+    else:
+        red = why
+    if head and head != merge:
+        head_tree, why_tree = _tree_of(host, governor, head)
+        if why_tree is None and head_tree == tree:
+            head_runs, why_runs = receipts_module._runs(host, repo, head)
+            if why_runs is None:
+                chosen, _red = receipts_module._verdict(head_runs, head, required)
+                if chosen is not None:
+                    return (str(getattr(chosen, "run_id", "") or ""), "pr_head",
+                            None)
+    return None, None, red or _reason(
+        "run_missing", merge, "no green run of the merge commit or its head")
 
 
 def proof_hash_of(body):
@@ -511,6 +669,7 @@ def items_for(governor, ticket, rule=None):
             named.append(_reason(problem,
                                  "%s %s" % (one["item"], answer["ticket"]),
                                  detail))
+    named.extend(_orphans(items, proof))
     result = {"ticket": answer["ticket"], "tree": answer["tree"],
               "head": answer["head"], "run": answer["run"],
               "verdict": answer["verdict"], "items": out,
@@ -569,6 +728,7 @@ def issue(governor, ticket, at=None, after_item=None, rule=None,
                 "verdict": answer["verdict"], "items": [], "issued": [],
                 "covered": [], "named": [], "deferred": [],
                 "remaining": budget}
+    body_out["named"].extend(_orphans(items, proof))
     if answer["verdict"] != "passed":
         body_out["state"] = "not_green"
         body_out["named"].append(_reason(
@@ -619,7 +779,9 @@ def issue(governor, ticket, at=None, after_item=None, rule=None,
             receipt_id=receipt_id, ticket_key=answer["ticket"],
             acceptance_item=one["text"],
             assignment_id="landed:%s" % (answer["head"][:12],),
-            provider_kind=PROVIDER, provider_id=answer["run"] or "landed",
+            provider_kind=PROVIDER,
+            provider_id=(answer["run"] + ("@pr_head" if answer.get("run_on")
+                                          == "pr_head" else "")) or "landed",
             origin=ORIGIN, input_hash=answer["head"],
             artifact_hash=proof_hash(nodes), tree_hash=answer["tree"],
             observed_tree_hash=answer["tree"], terminal_status="passed",
