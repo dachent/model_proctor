@@ -356,21 +356,30 @@ def copy_runtime(source, folder, skip=("test", "idlelib", "tkinter",
                              "the runtime copy holds no python.exe")
     return {"runtime": str(target), "files": copied, "hashes": hashes,
             "source": str(source)}
-def write_config(root, folder, at=None, family="kimi-code", target=None):
+def write_config(root, folder, at=None, family="kimi-code", target=None,
+                 project=None):
     """The governor's configuration; `folder` is the release it names.
 
     With `target` the file is written there but still names `folder`: a partial
     folder becomes the release under another name, and its config must already
     name the release it will live in (P2).
+
+    `project` is the project's own config file (CFG-1). A family that is built
+    from the project (`kimi-code`) is refused at start without it, so the block
+    the config carries names it as a path; the `fake` family keeps the plain
+    name it has always been.
     """
     root = Path(root)
+    adapters = family
+    if project and family != "fake":
+        adapters = {"family": family, "project": str(Path(project).absolute())}
     body = {"db": str(root / "control.db"), "spool": str(root / "spool"),
             "state": str(root / "state"), "custody": str(root / "custody"),
             "gov": str(root), "sessions": str(root / "sessions"),
             "manifest": str(Path(folder) / MANIFEST_NAME),
             "authorized": str(root / AUTHORIZED_NAME),
             # the host adapter family the tick wires; the release's own config
-            "adapters": family}
+            "adapters": adapters}
     for key in ("spool", "state", "custody", "sessions"):
         Path(body[key]).mkdir(parents=True, exist_ok=True)
     import state_schema
@@ -703,7 +712,7 @@ def _write_manifest(folder, sha, source, files=None, at=None):
     os.replace(str(temporal), str(manifest))
     return release_module.read_manifest(str(manifest))
 def install_release(repo, revision, root, *, principal=None, runtime_source=None,
-                    first_tick=True, family="kimi-code", at=None):
+                    first_tick=True, family="kimi-code", at=None, project=None):
     """Export, check, lock, check again, authorize (or point), then one tick.
 
     A repeat is not a failure: a complete and locked release says "installed". A
@@ -761,7 +770,8 @@ def install_release(repo, revision, root, *, principal=None, runtime_source=None
     runtime = copy_runtime(runtime_source or sys.base_prefix, partial)
     record["runtime"] = {key: runtime[key]
                          for key in ("runtime", "files", "source")}
-    write_config(root, final, at=at, family=family, target=partial)
+    write_config(root, final, at=at, family=family, target=partial,
+                 project=project)
     hashes = dict(landed)              # the commit's files, hashed as they landed
     hashes.update(runtime["hashes"])
     hashes[CONFIG_NAME] = _sha256(partial / CONFIG_NAME)

@@ -1,0 +1,81 @@
+# WIRE-C — the `kimi-code` adapter family (sprint 2)
+
+Owner: WIRE-C lane. Base: `step/S7b` (7d0d158) into `integration/s2`. One PR, when the
+lead says so; the packages below land in this order, each with its own commit.
+
+## What the step delivers
+
+`gov/adapters.py` builds the production family from the project's own config
+(`contracts/project-config.schema.json`, CFG-1) instead of refusing it:
+
+| family | tracker | code host | session host |
+|---|---|---|---|
+| `fake` | the strict fake, or `tests/durable_tracker.py` behind `fake_tracker` | the strict fake, or `tests/durable_code_host.py` behind `fake_code_host` | S7a-A's fake host behind the real adapter |
+| `kimi-code` | `jira_adapter.JiraTrackerAdapter` over the port's live calls (S6) | `bar.hosts.GitHubHost`/`BitbucketHost` over an HTTP transport (S5) | `session_host.SessionHost` over the host's own instance record and bearer (SES-1) |
+
+- **From the config only.** `tracker.kind`, `tracker.blocks_link`, `tracker.statuses`,
+  `code.host`, `code.repo`. The project's config is named by the family block's
+  `project` (a file or the validated object); the installer writes that block when it
+  is given a project (`install_release.write_config(..., project=...)`).
+- **Refused at start, by name.** A `tracker.kind` other than `jira`; a `code.host`
+  outside the bar's two; no `code.repo`; no HTTP transport for the code host; no
+  credential; a profile with no command; an unreadable host bearer; a name that cannot
+  be imported; a key the block does not read.
+- **Credentials are names.** The tracker keeps `jira_plan`'s own admitted transport
+  (`acli` and its sign-in unchanged; an injected transport only under
+  `ARGUS_SELFTEST` with that module's token). The session host reads the bearer
+  beside the instance record at use time. A code host's reader comes from the
+  machine's `credential_profiles` — a name to an argv list that prints the
+  credential, run per call, output held only for that call, stderr never repeated; a
+  timeout, a non-zero exit, empty output or more than one line is a named refusal.
+  Every named profile is resolved once at start and thrown away.
+- **Statuses are the project's words.** `adapters.statuses()` is the one mapping
+  (`workable`, `done`, `held`) from `tracker.statuses`; the tracker's finished filter
+  is the project's `done` list; a status in no list is unknown and `core/readiness.py`
+  holds that ticket with the same names from the same call (R1).
+- **Writes** go through the gate and the remote-write intents as they already do: the
+  tick wraps the raw pair (`gated_tracker` / `gated_code_host`), `gov/pages.py` writes
+  through `RemoteWriter`, the session host's intents are its own. The builder returns
+  the raw adapters, once, reused.
+
+## Files
+
+- `packages/arguspilot/gov/adapters.py` — the family (P1).
+- `packages/arguspilot/gov/install_release.py` — `write_config`/`install_release` take
+  `project` and write the block (P1).
+- `packages/arguspilot/gov/tick.py` — one key, `fake_code_host`, in the optional list
+  (P2; the lead's ruling of 2026-12-25, J4 in `test_gov_join.py`).
+- `packages/arguspilot/tests/durable_code_host.py` — taken unchanged from
+  `origin/step/E2E-A` (82e1a21), the mission lane's double (P2).
+- `packages/arguspilot/tests/kimi_fixtures.py` — the recordings and the invented
+  project (P1).
+- `packages/arguspilot/tests/test_gov_adapters_kimi.py` — build, refusals, answers,
+  statuses, the `fake` family's file-backed host, and the frozen suite on the tracker
+  (P1/P2).
+- `packages/arguspilot/tests/test_gov_adapters_kimi_tick.py` — a tick of its own, the
+  lane start, one page over two ticks, and a kill inside the page write (P3).
+
+## Acceptance items → tests
+
+| item | test |
+|---|---|
+| the three real adapters from the project's config | `Build.test_the_project_config_builds_the_three_real_adapters` |
+| one construction, reused | `Build.test_one_construction_is_reused_and_no_second_copy_is_made` |
+| unknown kind/host refused by name | `Refusals.test_a_tracker_kind_with_no_adapter_is_refused_by_name`, `...code_host_outside_the_bar_s_two...` |
+| credential as a name; missing/refused at start | `Refusals.test_a_missing_credential_is_refused_at_start`, `test_a_profile_named_with_no_command_is_refused_by_its_name`, `test_a_profile_s_command_that_fails...`, `test_a_profile_that_does_not_answer_within_its_time...`, `test_a_named_profile_is_run_at_start_and_again_at_each_call` |
+| bearer absent | `Refusals.test_an_unreadable_bearer_is_refused_at_start` |
+| the project's words | `Build.test_the_finished_filter_is_the_project_s_own_words`, `test_a_status_in_no_list_is_unknown_and_holds_that_ticket` |
+| 401/403/404/429/unreadable named, never "no tickets" | `Answers.*` |
+| the frozen suite on the tracker | `Suite.test_the_tracker_conforms_in_implemented_mode_with_no_skips` |
+| a governor process: one ticket read, a lane started, a page written once | `test_gov_adapters_kimi_tick.Smoke.test_a_tick_runs_the_family_and_starts_a_lane`, `test_one_condition_is_one_page_over_two_ticks` |
+| a kill during the write, settled by the real lookup | `Smoke.test_a_kill_during_the_page_write_is_settled_by_the_real_lookup` |
+| the `fake` family's file-backed code host | `FakeFamily.test_a_fake_code_host_is_kept_in_a_file_beside_the_tracker` |
+
+## Known limits (see the lane report)
+
+- The bar's `CodeHost` does not pass the frozen suite: no `contract_seed`, a tuple
+  where the interface says a list, and argument checks after a platform read. That is
+  `bar/hosts.py` (S5), not this step's file; the family wires it as it stands.
+- A page written through `RemoteWriter` + `JiraTrackerAdapter` stands once but does not
+  confirm: the adapter prefixes and re-keys a body, so the writer's hash differs. Named
+  in the report as the page path's open point.
