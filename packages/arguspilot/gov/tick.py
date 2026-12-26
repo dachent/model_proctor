@@ -73,10 +73,10 @@ CONFIG_REQUIRED = ("db", "spool", "state", "custody", "gov", "manifest",
 CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
                    "bar", "instance_id", "host_pages", "installed", "roster",
                    "seats", "lock", "fake_host", "fake_tracker",
-                   "heartbeat_ticket", "retry", "host_ttl_seconds",
-                   "backups", "backup_interval_seconds", "wal_ceiling_bytes",
-                   "wal_read_bound_seconds", "project", "anchor_issue",
-                   "anchor_author")
+                   "fake_code_host", "heartbeat_ticket", "retry",
+                   "host_ttl_seconds", "backups", "backup_interval_seconds",
+                   "wal_ceiling_bytes", "wal_read_bound_seconds", "project",
+                   "project_sha256", "anchor_issue", "anchor_author")
 ERROR_ALREADY_EXISTS = 183
 MARKER_KEYS = ("sid", "log", "trace")
 #: A marker that cannot be read is paged after this many ticks (Z1).

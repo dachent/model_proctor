@@ -1,0 +1,564 @@
+#!/usr/bin/env python3
+"""One platform, two dialects: a recorded code host for the frozen CodeHost suite.
+
+The shapes come from the providers' published API documents (GitHub REST for
+repos/refs/commits/pulls/checks/runs/contents/compare; Bitbucket Cloud 2.0 for
+refs/commits/src/pullrequests/statuses/branch-restrictions/pipelines). Every
+endpoint the two hosts in `bar/hosts.py` call is answered from **one** state;
+any other path raises `Unrecorded`, so a test that needs a new endpoint fails
+loudly here instead of reading a 404 as "the platform says no".
+
+Invented data only: one base branch, one commit on top of it, one blob, two runs
+of the head. `contract_seed()` declares exactly what the state holds, and both
+dialects pass it through, so the suite's seeds are the platform's own words.
+
+The file is reusable: `platform()` gives the state, `github(state)` and
+`bitbucket(state)` give the transports, and a consumer that wants another
+adapter wraps the same state.
+"""
+import json
+import re
+from urllib.parse import unquote, urlparse
+
+BASE_BRANCH = "integration/s1"
+REPO = "example/repo"
+BASE_SHA = "a" * 40
+HEAD_SHA = "b" * 40
+RUN_ONE = "run-1"
+RUN_TWO = "run-2"
+APP = "svc-bvh-gov"
+PATTERN = "release/*"
+
+
+class Unrecorded(AssertionError):
+    """A path neither dialect records: a test's failure, never a platform 404."""
+
+
+class Answer:
+    def __init__(self, status, body=b"", headers=()):
+        self.status = int(status)
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body).encode("utf-8")
+        elif isinstance(body, str):
+            body = body.encode("utf-8")
+        self.body = body or b""
+        self._headers = dict(headers or ())
+
+    def header(self, name):
+        for key, value in self._headers.items():
+            if key.lower() == name.lower():
+                return value
+        return None
+
+
+class Platform:
+    """The state one test's platform holds, with the seed that describes it."""
+
+    def __init__(self):
+        self.repo = REPO
+        self.branches = {BASE_BRANCH: BASE_SHA}
+        self.commits = {
+            BASE_SHA: {"tree": "tree-base", "message": "base", "parents": []},
+            HEAD_SHA: {"tree": "tree-head", "message": "one change",
+                       "parents": [BASE_SHA]},
+        }
+        self.trees = {
+            "tree-base": {"README.md": "blob-base"},
+            "tree-head": {"README.md": "blob-head", "src.py": "blob-src"},
+        }
+        self.blobs = {"blob-base": b"the base\n", "blob-head": b"the change\n",
+                      "blob-src": b"print('ok')\n"}
+        self.prs = {}
+        self.reviews = {}
+        self.comments = {}
+        self.checks = {}
+        self.statuses = {}
+        self.settings = {BASE_BRANCH: {
+            "no_direct_push": "absent", "required_approvals": "present",
+            "required_checks": "present", "no_force_push": "present",
+            "no_deletion": "present"},
+            PATTERN: {"no_direct_push": "absent",
+                      "required_approvals": "absent",
+                      "required_checks": "absent",
+                      "no_force_push": "absent", "no_deletion": "absent"}}
+        self.rules = {BASE_BRANCH: [
+            {"type": "deletion"},
+            {"type": "non_fast_forward"},
+            {"type": "required_status_checks",
+             "parameters": {"required_status_checks": [{"context": "suites"}]}}]}
+        self.runs = {
+            RUN_ONE: {"sha": HEAD_SHA, "status": "completed",
+                      "conclusion": "success", "started_at": "2026-12-24T10:00:00Z",
+                      "jobs": [{"name": "suites", "conclusion": "success"}]},
+            RUN_TWO: {"sha": HEAD_SHA, "status": "completed",
+                      "conclusion": "failure", "started_at": "2026-12-24T11:00:00Z",
+                      "jobs": [{"name": "suites", "conclusion": "failure"}]},
+        }
+        self.next_pr = 1
+        self.next_check = 900
+        self.next_comment = 90
+        self.calls = []
+
+    # -- the fixture's own words -------------------------------------------
+    def contract_seed(self):
+        return {"base_ref": BASE_BRANCH, "repo": REPO,
+                "head_sha": HEAD_SHA, "base_sha": BASE_SHA,
+                "blob_path": "README.md", "run_id": RUN_ONE,
+                "run_ids": [RUN_ONE, RUN_TWO], "run_commit": HEAD_SHA,
+                "host_settings": {BASE_BRANCH: dict(self.settings[BASE_BRANCH])},
+                "host_patterns": {PATTERN: dict(self.settings[PATTERN])},
+                "count_settings": ("required_approvals",),
+                "settle_seconds": 0}
+
+    # -- the state's own moves ---------------------------------------------
+    def merges_cleanly(self, number):
+        pr = self.prs[int(number)]
+        return (pr["state"] == "open" and pr["mergeable"]
+                and pr["head"] in self.commits and pr["base"] in self.commits)
+
+    def merge_now(self, number):
+        pr = self.prs[int(number)]
+        self.prs[int(number)] = dict(pr, state="merged", merge_sha=pr["head"])
+        self.branches[pr["base_ref"]] = pr["head"]
+        return pr["head"]
+
+    def add_pr(self, head_ref, base_ref, title, body):
+        number = self.next_pr
+        self.next_pr += 1
+        self.prs[number] = {"number": number, "head_ref": head_ref,
+                            "base_ref": base_ref, "head": self.branches[head_ref],
+                            "base": self.branches[base_ref], "title": title,
+                            "body": body, "state": "open", "mergeable": True,
+                            "merge_sha": None, "author": {"id": 11,
+                                                          "login": "agent-bot"}}
+        self.reviews[number] = []
+        self.comments[number] = []
+        return number
+
+
+# ---------------------------------------------------------------------------
+# GitHub's dialect: the documented paths and shapes of the REST API.
+# ---------------------------------------------------------------------------
+class GitHub:
+    API = "https://api.github.com"
+
+    def __init__(self, state):
+        self.state = state
+        self.contract_seed = state.contract_seed
+
+    def __call__(self, method, url, headers, payload):
+        self.state.calls.append((method, url))
+        body = json.loads(payload) if payload else {}
+        path = unquote(urlparse(url).path)
+        query = urlparse(url).query
+        s = self.state
+        root = "/repos/%s" % s.repo
+
+        if method == "GET" and path == "/search/issues":
+            return Answer(200, {"items": []})
+        if not path.startswith(root):
+            raise Unrecorded("%s %s" % (method, url))
+        tail = path[len(root):]
+
+        if method == "GET" and tail.startswith("/git/ref/heads/"):
+            name = tail[len("/git/ref/heads/"):]
+            if name not in s.branches:
+                return Answer(404, {"message": "Not Found"})
+            return Answer(200, {"object": {"sha": s.branches[name]}})
+        if method == "GET" and tail.startswith("/git/commits/"):
+            sha = tail[len("/git/commits/"):]
+            one = s.commits.get(sha)
+            if one is None:
+                return Answer(404, {"message": "Not Found"})
+            return Answer(200, {"sha": sha, "tree": {"sha": one["tree"]},
+                                "commit": {"message": one["message"]}})
+        if method == "POST" and tail == "/git/refs":
+            name = str(body.get("ref") or "").replace("refs/heads/", "")
+            if name in s.branches:
+                return Answer(422, {"message": "Reference already exists"})
+            sha = str(body.get("sha") or "")
+            if sha not in s.commits:
+                return Answer(422, {"message": "Object does not exist"})
+            s.branches[name] = sha
+            return Answer(201, {"ref": "refs/heads/%s" % name,
+                                "object": {"sha": sha}})
+        if method == "PATCH" and tail.startswith("/git/refs/heads/"):
+            name = tail[len("/git/refs/heads/"):]
+            if name not in s.branches:
+                return Answer(404, {"message": "Not Found"})
+            sha = str(body.get("sha") or "")
+            if sha not in s.commits:
+                return Answer(422, {"message": "Object does not exist"})
+            s.branches[name] = sha
+            return Answer(200, {"object": {"sha": sha}})
+        if method == "GET" and tail == "/pulls":
+            base = re.search(r"base=([^&]+)", query)
+            base = unquote(base.group(1)) if base else None
+            rows = [{"number": one["number"]} for one in s.prs.values()
+                    if one["state"] == "open" and one["base_ref"] == base]
+            return Answer(200, rows)
+        if method == "POST" and tail == "/pulls":
+            head_ref = str(body.get("head") or "")
+            base_ref = str(body.get("base") or "")
+            if head_ref not in s.branches or base_ref not in s.branches:
+                return Answer(422, {"message": "Validation Failed"})
+            if s.branches[head_ref] == s.branches[base_ref]:
+                return Answer(422, {"message": "No commits between"})
+            number = s.add_pr(head_ref, base_ref, str(body.get("title") or ""),
+                              str(body.get("body") or ""))
+            return Answer(201, {"number": number})
+        if method == "GET" and re.fullmatch(r"/pulls/\d+", tail):
+            one = s.prs.get(int(tail.split("/")[-1]))
+            if one is None:
+                return Answer(404, {"message": "Not Found"})
+            return Answer(200, {
+                "number": one["number"], "state": one["state"].lower(),
+                "mergeable": one["mergeable"],
+                "head": {"ref": one["head_ref"], "sha": one["head"]},
+                "base": {"ref": one["base_ref"], "sha": one["base"]},
+                "user": one["author"], "merge_commit_sha": one["merge_sha"]})
+        if method == "PUT" and re.fullmatch(r"/pulls/\d+/merge", tail):
+            number = int(tail.split("/")[2])
+            one = s.prs.get(number)
+            if one is None:
+                return Answer(404, {"message": "Not Found"})
+            if str(body.get("sha") or "") != one["head"]:
+                return Answer(409, {"message": "Head branch was modified"})
+            if one["state"] != "open":
+                return Answer(405, {"message": "Pull Request is not mergeable"})
+            sha = s.merge_now(number)
+            return Answer(200, {"merged": True, "sha": sha})
+        if method == "GET" and re.fullmatch(r"/pulls/\d+/reviews", tail):
+            number = int(tail.split("/")[2])
+            return Answer(200, s.reviews.get(number, []))
+        if method == "POST" and tail == "/check-runs":
+            sha = str(body.get("head_sha") or "")
+            s.next_check += 1
+            run = {"id": s.next_check, "name": body.get("name"),
+                   "head_sha": sha, "status": "completed",
+                   "conclusion": body.get("conclusion"),
+                   "output": body.get("output") or {},
+                   "app": {"slug": APP},
+                   "started_at": "2026-12-24T10:00:0%dZ" % (s.next_check % 10)}
+            s.checks.setdefault(sha, []).append(run)
+            return Answer(201, run)
+        if method == "GET" and re.fullmatch(r"/commits/[^/]+/check-runs", tail):
+            sha = tail.split("/")[2]
+            rows = list(s.checks.get(sha, []))
+            name = re.search(r"check_name=([^&]+)", query)
+            if name:
+                rows = [one for one in rows if one["name"] == unquote(name.group(1))]
+            return Answer(200, {"total_count": len(rows), "check_runs": rows})
+        if method == "GET" and re.fullmatch(r"/commits/[^/]+/statuses", tail):
+            sha = tail.split("/")[2]
+            return Answer(200, list(s.statuses.get(sha, [])))
+        if method == "GET" and tail == "/search/issues":
+            return Answer(200, {"items": []})
+        if method == "GET" and re.fullmatch(r"/issues/\d+/comments", tail):
+            return Answer(200, s.comments.get(int(tail.split("/")[2]), []))
+        if method == "GET" and tail.startswith("/branches/") and tail.endswith("/protection"):
+            ref = tail[len("/branches/"):-len("/protection")]
+            if ref not in s.settings:
+                return Answer(404, {"message": "Branch not protected"})
+            stated = s.settings[ref]
+            body = {"required_pull_request_reviews":
+                    {"required_approving_review_count": 1}
+                    if stated.get("required_approvals") == "present" else None,
+                    "required_status_checks":
+                    {"strict": False, "contexts": ["suites"]}
+                    if stated.get("required_checks") == "present" else None,
+                    "enforce_admins": {"enabled":
+                                       stated.get("no_direct_push") == "present"},
+                    "allow_force_pushes":
+                    {"enabled": stated.get("no_force_push") != "present"},
+                    "allow_deletions":
+                    {"enabled": stated.get("no_deletion") != "present"}}
+            return Answer(200, body)
+        if method == "GET" and tail.startswith("/rules/branches/"):
+            ref = tail[len("/rules/branches/"):]
+            return Answer(200, list(s.rules.get(ref, [])))
+        if method == "GET" and tail == "/actions/runs":
+            sha = re.search(r"head_sha=([^&]+)", query)
+            sha = sha.group(1) if sha else ""
+            rows = [{"id": rid, "head_sha": one["sha"],
+                     "status": one["status"], "conclusion": one["conclusion"],
+                     "run_started_at": one["started_at"]}
+                    for rid, one in s.runs.items() if one["sha"] == sha]
+            return Answer(200, {"total_count": len(rows), "workflow_runs": rows})
+        if method == "GET" and re.fullmatch(r"/actions/runs/[^/]+", tail):
+            rid = tail.split("/")[3]
+            one = s.runs.get(rid)
+            if one is None:
+                return Answer(404, {"message": "Not Found"})
+            return Answer(200, {"id": rid, "head_sha": one["sha"],
+                                "status": one["status"],
+                                "conclusion": one["conclusion"],
+                                "run_started_at": one["started_at"]})
+        if method == "GET" and re.fullmatch(r"/actions/runs/[^/]+/jobs", tail):
+            rid = tail.split("/")[3]
+            one = s.runs.get(rid)
+            if one is None:
+                return Answer(404, {"message": "Not Found"})
+            return Answer(200, {"total_count": len(one["jobs"]),
+                                "jobs": one["jobs"]})
+        if method == "GET" and tail.startswith("/contents/"):
+            rel = tail[len("/contents/"):]
+            rev = re.search(r"ref=([^&]+)", query)
+            rev = unquote(rev.group(1)) if rev else ""
+            sha = s.branches.get(rev, rev)
+            tree = s.commits.get(sha, {}).get("tree")
+            blob = s.trees.get(tree, {}).get(rel)
+            if blob is None:
+                return Answer(404, {"message": "Not Found"})
+            return Answer(200, s.blobs[blob])
+        if method == "GET" and tail.startswith("/compare/"):
+            left, right = tail[len("/compare/"):].split("...")
+            left_sha = s.branches.get(left, left)
+            right_sha = s.branches.get(right, right)
+            ahead, behind = _distance(s.commits, left_sha, right_sha)
+            return Answer(200, {"status": "ahead" if ahead else "identical",
+                                "ahead_by": ahead, "behind_by": behind,
+                                "files": [], "files_count": 0,
+                                "commits": []})
+        raise Unrecorded("%s %s" % (method, url))
+
+
+# ---------------------------------------------------------------------------
+# Bitbucket's dialect: the documented 2.0 paths and shapes.
+# ---------------------------------------------------------------------------
+class Bitbucket:
+    API = "https://api.bitbucket.org/2.0/repositories/%s" % REPO
+
+    def __init__(self, state):
+        self.state = state
+        self.contract_seed = state.contract_seed
+
+    def __call__(self, method, url, headers, payload):
+        self.state.calls.append((method, url))
+        body = json.loads(payload) if payload else {}
+        parsed = urlparse(url)
+        path = unquote(parsed.path)
+        s = self.state
+        api = "/2.0/repositories/%s" % s.repo
+        if path == "/user":
+            return Answer(200, {"uuid": "{me}", "account_id": "acc-gov",
+                                "nickname": "gov"})
+        if not path.startswith(api):
+            raise Unrecorded("%s %s" % (method, url))
+        tail = path[len(api):]
+        if method == "GET" and tail.startswith("/refs/branches/"):
+            name = tail[len("/refs/branches/"):]
+            if name not in s.branches:
+                return Answer(404, {"type": "error", "error": {}})
+            return Answer(200, {"name": name,
+                                "target": {"hash": s.branches[name]}})
+        if method == "POST" and tail == "/refs/branches":
+            name = str(body.get("name") or "")
+            if name in s.branches:
+                return Answer(409, {"type": "error", "error": {}})
+            sha = str((body.get("target") or {}).get("hash") or "")
+            if sha not in s.commits:
+                return Answer(400, {"type": "error", "error": {}})
+            s.branches[name] = sha
+            return Answer(201, {"name": name, "target": {"hash": sha}})
+        if method == "POST" and tail.startswith("/refs/branches/"):
+            name = tail[len("/refs/branches/"):]
+            sha = str((body.get("target") or {}).get("hash") or "")
+            if name not in s.branches:
+                return Answer(404, {"type": "error", "error": {}})
+            s.branches[name] = sha
+            return Answer(200, {"name": name, "target": {"hash": sha}})
+        if method == "GET" and tail.startswith("/commit/") and \
+                tail.count("/") == 2:
+            sha = tail[len("/commit/"):]
+            one = s.commits.get(sha)
+            if one is None:
+                return Answer(404, {"type": "error", "error": {}})
+            return Answer(200, {"hash": sha, "message": one["message"]})
+        if method == "GET" and tail.startswith("/src/"):
+            rest = tail[len("/src/"):]
+            rev, _, rel = rest.partition("/")
+            sha = s.branches.get(rev, rev)
+            tree = s.commits.get(sha, {}).get("tree")
+            blob = s.trees.get(tree, {}).get(rel)
+            if blob is None:
+                return Answer(404, {"type": "error", "error": {}})
+            return Answer(200, s.blobs[blob])
+        if method == "GET" and tail == "/commits":
+            include = re.search(r"include=([^&]+)", parsed.query)
+            exclude = re.search(r"exclude=([^&]+)", parsed.query)
+            inc = unquote(include.group(1)) if include else ""
+            exc = unquote(exclude.group(1)) if exclude else ""
+            ahead, _behind = _distance(s.commits, s.branches.get(exc, exc),
+                                       s.branches.get(inc, inc))
+            return Answer(200, {"size": ahead, "values": []})
+        if method == "GET" and tail == "/pullrequests":
+            if "state=OPEN" in parsed.query:
+                rows = [{"id": one["number"],
+                         "destination": {"branch": {"name": one["base_ref"]}}}
+                        for one in s.prs.values() if one["state"] == "open"]
+                return Answer(200, {"values": rows})
+            return Answer(200, {"values": []})
+        if method == "POST" and tail == "/pullrequests":
+            head_ref = str(((body.get("source") or {}).get("branch") or {})
+                           .get("name") or "")
+            base_ref = str(((body.get("destination") or {}).get("branch") or {})
+                           .get("name") or "")
+            if head_ref not in s.branches or base_ref not in s.branches:
+                return Answer(400, {"type": "error", "error": {}})
+            if s.branches[head_ref] == s.branches[base_ref]:
+                return Answer(400, {"type": "error", "error": {}})
+            number = s.add_pr(head_ref, base_ref, str(body.get("title") or ""),
+                              str(body.get("description") or ""))
+            return Answer(201, {"id": number})
+        if method == "GET" and re.fullmatch(r"/pullrequests/\d+", tail):
+            one = s.prs.get(int(tail.split("/")[2]))
+            if one is None:
+                return Answer(404, {"type": "error", "error": {}})
+            participants = []
+            for review in s.reviews.get(one["number"], []):
+                participants.append({"user": review["user"],
+                                     "approved": review["state"] == "APPROVED",
+                                     "state": "approved"
+                                     if review["state"] == "APPROVED" else
+                                     "changes_requested"})
+            return Answer(200, {
+                "id": one["number"], "state": one["state"].upper(),
+                "author": {"account_id": "acc-agent"},
+                "source": {"branch": {"name": one["head_ref"]},
+                           "commit": {"hash": one["head"]}},
+                "destination": {"branch": {"name": one["base_ref"]},
+                                "commit": {"hash": one["base"]}},
+                "participants": participants,
+                "merge_commit": ({"hash": one["merge_sha"]}
+                                 if one["merge_sha"] else None)})
+        if method == "GET" and re.fullmatch(r"/pullrequests/\d+/merge", tail):
+            one = s.prs.get(int(tail.split("/")[2]))
+            return Answer(200, {"mergeable": bool(one and one["state"] == "open"
+                                                  and one["mergeable"])})
+        if method == "POST" and re.fullmatch(r"/pullrequests/\d+/merge", tail):
+            one = s.prs.get(int(tail.split("/")[2]))
+            if one is None or one["state"] != "open":
+                return Answer(400, {"type": "error", "error": {}})
+            sha = s.merge_now(one["number"])
+            return Answer(200, {"merge_commit": {"hash": sha}})
+        if method == "POST" and re.fullmatch(r"/pullrequests/\d+/approve", tail):
+            number = int(tail.split("/")[2])
+            s.next_comment += 1
+            s.reviews.setdefault(number, []).append(
+                {"state": "APPROVED", "commit_id": s.prs[number]["head"],
+                 "submitted_at": "2026-12-24T10:00:00Z",
+                 "user": {"account_id": "acc-gov", "nickname": "gov"}})
+            return Answer(200, {})
+        if method == "DELETE" and re.fullmatch(r"/pullrequests/\d+/approve", tail):
+            number = int(tail.split("/")[2])
+            s.reviews[number] = [one for one in s.reviews.get(number, [])
+                                 if one["state"] != "APPROVED"]
+            return Answer(204)
+        if method == "GET" and re.fullmatch(r"/pullrequests/\d+/comments", tail):
+            return Answer(200, {"values": s.comments.get(
+                int(tail.split("/")[2]), [])})
+        if method == "POST" and re.fullmatch(r"/commit/[^/]+/statuses", tail):
+            sha = tail.split("/")[2]
+            s.next_comment += 1
+            row = {"key": body.get("key"), "state": body.get("state"),
+                   "name": body.get("name"),
+                   "description": body.get("description"),
+                   "creator": {"account_id": "acc-gov"}}
+            s.statuses.setdefault(sha, []).append(row)
+            return Answer(201, row)
+        if method == "GET" and re.fullmatch(r"/commit/[^/]+/statuses", tail):
+            sha = tail.split("/")[2]
+            return Answer(200, {"values": list(s.statuses.get(sha, []))})
+        if method == "GET" and tail == "/branch-restrictions":
+            rows = []
+            for ref, stated in s.settings.items():
+                for name, state in stated.items():
+                    kind = {v: k for k, v in _BB_KINDS.items()}.get(name)
+                    if not kind or state != "present":
+                        continue
+                    rows.append({"kind": kind, "pattern": ref,
+                                 "branch_match_kind": "glob" if "*" in ref
+                                 else "exact", "value": 1})
+            return Answer(200, {"values": rows})
+        if method == "GET" and tail == "/pipelines":
+            sha = re.search(r"target\.commit\.hash=([^&]+)", parsed.query)
+            sha = sha.group(1) if sha else ""
+            rows = [{"uuid": rid, "created_on": one["started_at"],
+                     "state": {"name": "COMPLETED",
+                               "result": {"name":
+                                          "SUCCESSFUL" if one["conclusion"] ==
+                                          "success" else "FAILED"}}}
+                    for rid, one in s.runs.items() if one["sha"] == sha]
+            return Answer(200, {"values": rows})
+        if method == "GET" and re.fullmatch(r"/pipelines/[^/]+", tail):
+            rid = tail.split("/")[2].strip("{}")
+            one = s.runs.get(rid)
+            if one is None:
+                return Answer(404, {"type": "error", "error": {}})
+            return Answer(200, {"uuid": rid,
+                                "created_on": one["started_at"],
+                                "target": {"commit": {"hash": one["sha"]}},
+                                "state": {"name": "COMPLETED",
+                                          "result": {"name":
+                                                     "SUCCESSFUL"
+                                                     if one["conclusion"] ==
+                                                     "success" else "FAILED"}}})
+        if method == "GET" and re.fullmatch(r"/pipelines/[^/]+/steps", tail):
+            rid = tail.split("/")[2].strip("{}")
+            one = s.runs.get(rid)
+            if one is None:
+                return Answer(404, {"type": "error", "error": {}})
+            rows = [{"step": {"name": job["name"]},
+                     "state": {"name": "COMPLETED",
+                               "result": {"name": "SUCCESSFUL"
+                                          if job["conclusion"] == "success"
+                                          else "FAILED"}}}
+                    for job in one["jobs"]]
+            return Answer(200, {"values": rows})
+        raise Unrecorded("%s %s" % (method, url))
+
+
+_BB_KINDS = {"push": "no_direct_push", "delete": "no_deletion",
+             "force": "no_force_push",
+             "require_approvals_to_merge": "required_approvals",
+             "require_passing_builds_to_merge": "required_checks"}
+
+
+def _distance(commits, left, right):
+    """(ahead of left, ahead of right) over the commit graph, by parents."""
+    def ancestors(sha):
+        seen, todo = set(), [sha]
+        while todo:
+            one = todo.pop()
+            if one in seen or one not in commits:
+                continue
+            seen.add(one)
+            todo.extend(commits[one]["parents"])
+        return seen
+    left_side, right_side = ancestors(left), ancestors(right)
+    return len(right_side - left_side), len(left_side - right_side)
+
+
+def platform():
+    return Platform()
+
+
+def github(state):
+    return GitHub(state)
+
+
+def bitbucket(state):
+    return Bitbucket(state)
+
+#: The cases the frozen suite cannot hold for Bitbucket by the platform's nature:
+#: its REST surface states no tree id, so `tree_of` answers `not_implemented`
+#: (the CodeHost interface's own name for it) and every fixture that asks for a
+#: tree id on the way to its own call stops there. The suite's words in
+#: implemented mode: "a consumer cannot use it".
+TREE_OF_FAMILY = (
+    "tree_of", "compare", "open_pr", "pr_state", "merge", "post_check",
+    "approve", "revoke_approval", "lookup_by_key", "list_prs",
+    "read_pr_comments", "validate_delivery",
+)
+

@@ -29,11 +29,11 @@ STATES = list(state_commands.WORK_STATES)
 CONFIG = {
     "schema": "bvh.project-config/v1", "project_id": "proj-fixture",
     "tracker": {"kind": "fixture", "url": "https://tracker.invalid",
-                "project": "DEMO",
+                "project": "PROJ",
                 "statuses": {"workable": ["CODING"], "done": ["DONE"],
                              "held": ["BLOCKED"]}},
     "code": {"host": "fixture-host", "repo": "org/name"},
-    "selection": {"keys": ["A-1"]},
+    "selection": {"keys": ["PROJ-1"]},
     "plan_home": {"kind": "comment", "allowed_authors": ["owner"]},
     "verification": {"trusted_commands": [["make"]], "verify_timeout_s": 600,
                      "stagnation_threshold": 3, "max_dispatches": 3},
