@@ -137,7 +137,88 @@ carry a prefix, `selection.keys` outside `tracker.project` is refused at once
 (`'OTHER-1' is not a key of project 'WIDG' on a 'jira' tracker`), not later as a
 ticket the tracker does not have.
 
-## 2. Live-sprint readiness
+## 2. The governor's own config
+
+The governor is one process the scheduled task starts. Its configuration is one
+JSON file: the installer writes it, and you edit the keys it leaves to you. Every
+path in it is absolute, and the installer creates the folders.
+
+| key | required | what it is |
+|---|---|---|
+| `db` | yes | The store: `<state-root>/control.db`. |
+| `spool` | yes | Where requests wait for the next tick (`pause`, `resume`, `cancel`). |
+| `state` | yes | The state root: the init record, probes and the planner's own folders. |
+| `custody` | yes | Where quarantined artifacts are held. |
+| `gov` | yes | The governor's root: releases, the lock record, `bin\`. |
+| `manifest` | yes | The installed release's manifest. |
+| `authorized` | yes | The revision the governor is authorized to run. |
+| `adapters` | yes | The family, as a name or as the block below. |
+| `project` | no | The project's config file (CFG-1). |
+| `project_sha256` | no | The digest of the project config that was accepted. |
+| `anchor_issue` | no | The ticket the chain head is posted to. |
+| `anchor_author` | no | The account the chain head is posted as. |
+| `planner` | no | The planner block, below. |
+| `targets` | no | The lanes to dispatch, one `bvh.target/v1` document each: `key`, `lane`, `repo`, `tracker_ticket`, `base_ref`, `data_policy`. |
+| `cap` | no | The concurrency meter's own settings. |
+| `page_ticket` | no | The ticket a page is written to. |
+| `heartbeat_ticket` | no | The ticket the tick's heartbeat is written to. |
+| `seats` | no | The model seat table: each seat's routes, tried in order. |
+| `roster` | no | The delegate roster the worker starts from. |
+| `policy` | no | The project's own hold predicates and dispatch policy. |
+| `retry` | no | The retry settings the tick uses. |
+| `backups` | no | The backup folder, absolute. Default `<db folder>/backups`. |
+| `backup_interval_seconds` | no | The interval, a positive whole number. Default 3600. |
+| `wal_ceiling_bytes` | no | The write-ahead log's ceiling. Default 512 MiB. |
+| `wal_read_bound_seconds` | no | How long one read may hold the log open. Default 5. |
+| `installed` | no | True when this config belongs to an installed release. |
+| `lock` | no | The file that keeps one governor on one state root. |
+| `sessions` | no | Where the host's session records are kept. |
+| `instance_id`, `host_pages`, `host_ttl_seconds` | no | The session host's instance name, its page channel and the lease a start takes. |
+| `fake_host`, `fake_tracker` | no | The test family's stand-ins. Never set on a real project. |
+| `bar` | no | A bar hook registered by name, for tests. |
+
+An unknown key is refused at start by name, never ignored.
+
+### The project it governs
+
+`project` names the project's config file and `project_sha256` the digest that was
+accepted. With neither named, the store's own `<state-root>/init.json` record is
+the accepted digest. A file whose digest differs is refused at start, the two
+digests printed: a config a lane wrote cannot become the rule set, and onboarding
+the file again is the act that accepts it. Onboarding records the digest, so do it
+before the governor starts.
+
+### Where the chain head is posted
+
+`anchor_issue` and `anchor_author` are the ticket the governor posts the chain
+head to and the account it posts as. Without them nothing is posted, and
+`doctor`'s `anchor` row says which of the two is missing.
+
+### The planner block
+
+A missing or harness-written plan is drafted by one planner child and challenged by
+the council, with a round record bound to the plan's digest. The block has no seat
+of its own: the draft runs on the worker's route, with the worker's environment
+allowlist and read-only tools.
+
+| key | what it is |
+|---|---|
+| `command` | The argv of the drafting child, with the placeholders the planner fills (`{brief}`, `{ticket}`, `{work}`). No `command`, no planning: the block reports `not_configured` and drafts nothing. |
+| `council_command` | The argv of the council run. Absent, the shipped `council.py run` is used. |
+| `author` | `{"id": ..., "family": ...}` — who the generated plan is attributed to. |
+| `reviewers` | The council's reviewers, by seat. An empty list refuses the council step rather than running an empty council. |
+| `chair` | The council's chair. |
+| `declarations` | Per ticket: `{"declared": ..., "declaration": {...}}` — the tier the ticket is admitted at. A ticket with no declared tier and no carried one is not drafted; one page says so. |
+| `timeout_s` | The drafting child's time limit. Default 900. |
+| `council_timeout_s` | The council child's time limit. |
+| `allow_env` | Environment names the child may inherit. |
+| `inject` | A named credential to inject into the child, never a value in the file. |
+
+The planner starts nothing while the lane is held, while the lane has an open
+incident, or while the cap has no room beside the live planner and council
+children; each tick names which of the three stopped it.
+
+## 3. Live-sprint readiness
 
 Before your first live sprint, every line below must give the answer beside it.
 "Agent" is a harness lane running the command and recording the output; "owner"
@@ -179,7 +260,7 @@ adapter family (`kimi-code`) refuses to start with `not_implemented`, naming its
 missing tracker (S-PLN) and code host (S5). The test family (`fake`) starts, and
 smoke runs use it.
 
-## 3. The deferred live rows
+## 4. The deferred live rows
 
 Each row closes on one observation from the first live sprint, and on nothing
 else. A sprint that produces no such observation leaves the row open and holds
@@ -192,7 +273,7 @@ nothing back.
 | The whole mission on that target | Your Done after a landed receipt, in this order: ticket, plan, code, verify, pull request, governor approval, your merge, the closure record with the A/B verdict, your Done — killed and resumed at a state you chose. |
 | The fault boundaries at states you choose | A kill during a write, at a state you chose, resumed to the same ledger state with no duplicate remote write. |
 
-## 4. The monitor
+## 5. The monitor
 
 The monitor is a second model session — a harness profile with repository read
 and tracker browse — told to change nothing. Under one Windows login that is an
@@ -239,27 +320,51 @@ the probe starts itself. They do not cover a push, a tracker transition, a
 mutating verb or a prompt into a lane's session; those are reported by hand
 until a later step probes them.
 
-## 5. Recovery
+## 6. Recovery
 
-### Restore a backup
+### Back up, restore, and accept the restore
 
-There is no command for this on this build. Nothing calls the backup module's
-take or restore from a verb, so the drill — take a backup, stop the governor,
-restore under it, restart — cannot be run from a shell yet; the verb comes with
-the governor's backup case (S7b). The doctor shows the age of the last backup and
-reads `NOT_RECORDED` with the step that fills it. What the module already holds,
-and a restore will hold to: it verifies before it writes and again after, it
-refuses while a governor is running, and it refuses a backup with a non-empty
-write-ahead log beside it.
-<!-- WIRE-B: when the backup and restore verbs land, this section becomes the two
-     commands and their exit codes, the doctor row for the backup age is read
-     rather than NOT_RECORDED, and the test's backup claim (no __main__ in
-     core/backup.py) is replaced by a run of the verb. -->
+A backup is a copy of the store taken by the backup API, with a record beside it
+and a sha256 over the whole copy. Take one now, through the tick's own decision:
+
+```powershell
+arguspilot backup --state <state-root>
+```
+
+Exit 0 and `"state": "taken"`; the answer names the backup's id, its path under
+`<state-root>/backups`, its sha256, its event count and the chain head it holds.
+Exit 1 with `store_missing` when there is no store to copy.
+
+A restore refuses while a governor holds the store, refuses a damaged backup
+before touching anything (record, hash, chain, count and head), and refuses a
+backup that has a non-empty write-ahead log beside it. Restoring over a store that
+is there is your deliberate act, so it needs `--replace`:
+
+```powershell
+arguspilot restore --state <state-root> --backup <backup-file> --replace
+```
+
+Exit 0 and a drill record with `"outcome": "passed"`, and the store that was there
+is kept beside the new one as `<db-file>.replaced-<stamp>` — nothing is deleted.
+Without `--replace` on an existing store it exits 1 with `schema_refused` and says
+so. `--drill-id` names the drill in your own records.
+
+A restored store's chain head is posted by the governor, and a post that would
+contradict the restored history waits for you. Accepting it writes one event:
+
+```powershell
+arguspilot accept-restore --state <state-root> --actor <your-account> --reason "<why>"
+```
+
+Exit 0 names the acceptance; with no withheld post it exits 1 with
+`anchor_missing` and says to let the governor post first. Under one login the
+actor cannot be proven, so the record says **stated, not proven**, and the
+governor pages it once — that page is the honest limit, not a refusal.
 
 ### A governor that does not start
 
-Run one tick by hand. Exit 0 is one completed tick; exit 2 is a refusal before
-the first tick, and the JSON names the reason and the call that refused.
+Run one tick by hand. Exit 0 is one completed tick; exit 2 is a refusal before the
+first tick, and the JSON names the reason and the call that refused.
 
 ```powershell
 python packages/arguspilot/gov/tick.py --config <gov-config> --once
@@ -267,10 +372,15 @@ python packages/arguspilot/gov/tick.py --config <gov-config> --once
 
 | code | what it says | what you do |
 |---|---|---|
-| `not_implemented` | this family has no tracker or no code host yet (`kimi-code`: tracker S-PLN, code host S5) | smoke runs use `fake`; a real target waits for those steps |
-| `adapter_unknown` | the config names a family this build does not have | correct the name to `fake` or `kimi-code` |
-| `policy_refused` | a Python bytecode cache prefix is in force, so the release's bytecode would land outside the lock | clear `PYTHONPYCACHEPREFIX` for the task and start the tick again |
-| `schema_refused` | the store is missing, or the release manifest cannot be read | `ops.py init` for the first; `scripts/install.py --governor-release` for the second |
+| `argument_missing` | the production family is built from the project's config and none is named | give `adapters` the family block, with `project` as the file |
+| `schema_refused` (the digest) | the project config is not the one accepted; both digests are printed | onboard that file again, then start |
+| `schema_refused` (the store) | the store is missing | `arguspilot init` first |
+| `schema_refused` (the manifest) | the release manifest cannot be read | `scripts/install.py --governor-release` |
+| `adapter_unknown` | the config names a family this build does not have | `fake` or `kimi-code`, nothing else |
+| `policy_refused` | a Python bytecode cache prefix is in force, so the release's bytecode would land outside the lock | clear `PYTHONPYCACHEPREFIX` for the task and start again |
+
+A tracker kind other than `jira`, or a code host outside the bar's two, is
+refused at start by name in the same way.
 
 ### A held lane
 
@@ -279,45 +389,62 @@ thing that applies them. Both exit 0 with `"queued": true`, which means queued
 and not done.
 
 ```powershell
-python packages/arguspilot/ops.py pause --state <state-root> --scope <lane-scope>
-python packages/arguspilot/ops.py resume --state <state-root> --scope <lane-scope>
+arguspilot pause --state <state-root> --scope <lane-scope>
+arguspilot resume --state <state-root> --scope <lane-scope>
 ```
 
-A pause that will not clear is therefore one of two things: no governor is
-running to apply it, which the doctor shows as the oldest spool request growing
-past five minutes into `STALE`, or a hold the governor keeps. Leases are read
-apart. This prints one line for every live lease and a line starting `PAGE` for
-one that is overdue; it exits 0 with no page row and 1 with one.
+A pause that will not clear is one of two things: no governor is running to apply
+it, which `doctor` shows as the oldest spool request growing past five minutes
+into `STALE`, or a hold the governor keeps. `doctor` and `status` name the held
+lanes and why. Leases are read apart: this prints one line per live lease and a
+line starting `PAGE` for one that is overdue, and exits 0 with no page row and 1
+with one.
 
 ```powershell
 python packages/arguspilot/run_lease.py status --db <db-file>
 ```
 
 One more reader answers "what may happen next" for a session the ledger has
-imported: it prints exactly one action, or a named reason with no action. A store
-with no imported session refuses, names the session and exits 1 with
-`policy_refused`.
+imported: exactly one action, or a named reason with no action. A store with no
+imported session refuses, names the session and exits 1 with `policy_refused`.
 
 ```powershell
-python packages/arguspilot/ops.py next --state <state-root> --sid <sid> --tickets <ticket-key>
+arguspilot next --state <state-root> --sid <sid> --tickets <ticket-key>
 ```
+
+### An incident that blocks a lane
+
+A scan or a withheld anchor opens an incident against a lane. Until it is closed
+that lane does nothing: the governor refuses to start or wake it with
+`lane_blocked` and the incident's id, the outbound gate refuses its writes the
+same way, and the planner names `planner_blocked` instead of drafting. `doctor`
+counts them in `open_incidents`.
+
+Closing one is yours alone: the incident store takes your record, which must name
+the incident, and your channel's source id. No command on this build closes one,
+so a lane with an open incident stays blocked until that record is written.
 
 ### An OUTCOME_UNKNOWN row
 
 An outbound write whose return mark never arrived: it was sent, and nothing yet
-says whether it landed. The doctor counts them in `outcome_unknown`, and a count
-above zero is a row waiting for a lookup.
+says whether it landed. `doctor` counts them in `outcome_unknown`.
 
 ```powershell
-python packages/arguspilot/ops.py reconcile --state <state-root> --tickets <ticket-key>
+arguspilot reconcile --state <state-root> --tickets <ticket-key>
 ```
 
-It exits 0 and reports `"intents"` with the state `not_given`, because the
-command runs with the reader role and no adapter is wired to it: it reports the
-open rows and settles none of them. Only a lookup settles one — the same key, the
-same kind and the same content hash is landed, anything else is doubt — and the
-lookup runs in the governor, so until a governor release is installed the row
-stays open and the count is the honest answer.
-<!-- WIRE-B: when the reconcile names the rows it did not settle, replace
-     "reports the open rows and settles none of them" with that answer and drop
-     the `intents: not_given` claim from the paragraph and from test_6. -->
+It exits 0 and its `not_settled` answer says how many rows it left and why: the
+board read settles no remote row. The governor's own lookup settles them every
+tick. To settle one between ticks, record what the code host or the tracker
+answered and give that file:
+
+```powershell
+arguspilot settle --state <state-root> --lookup <lookup-file>
+```
+
+The file is one JSON object with `"schema": "bvh.lookup/1"` and an `objects` map
+from the write's key to one answer — `{"found": true, ...}`, `{"found": false}`
+or `{"code": "<refusal>"}`. With no open row it exits 0 and says "nothing to
+settle"; with an open row and no `--lookup` it exits 1 with `lookup_required` and
+says the governor's own lookup is what settles it; with a lookup it settles what
+the file proves and exits 1 while any row is still open.
