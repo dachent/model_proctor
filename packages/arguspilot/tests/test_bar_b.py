@@ -54,6 +54,15 @@ class PipelineHost(real.FakeHost):
             return repo_bytes(rel)
         return super().read_blob(rev, path)
 
+    def pr_state(self, number):
+        """The PR as the real host states it, the merge result included."""
+        one = self.prs[int(number)]
+        view = super().pr_state(number)
+        view.merge_sha = one.merge_sha
+        view.mergeable = one.mergeable
+        view.head_ref = one.head_ref
+        return view
+
 
 def a_green_run(*, head=HEAD, jobs=("suites:success", "pinned:success")):
     return ifc.RunView("r1", head, "success", jobs=tuple(jobs),
@@ -239,6 +248,73 @@ class Merged(Base):
         host.prs[1].state = "merged"
         hook.tick()
         self.assertEqual(self.pages, [])
+
+
+class Admission(Base):
+    """Hole 7 (MRG-5): a PR into `main` is judged by `admission.check` in the tick."""
+
+    def setUp(self):
+        super().setUp()
+        self.bed.receipt("tree-head")
+
+    def host(self, verdict="PASS", tree="tree-head"):
+        host = host_for(base="main", settings={
+            "main": (ifc.SettingView("owner_only_merge", "present", "owner"),
+                     ifc.SettingView("required_approvals", "present",
+                                     "required: 1")),
+            "integration/s2": SPRINT_SETTINGS})
+        host.prs[1].head_ref = "integration/s2"
+        host.prs[1].merge_sha = NEXT
+        host.trees[NEXT] = tree
+        if verdict is not None:
+            self.verdict(verdict, tree)
+        return host
+
+    def verdict(self, word, tree):
+        """A complete A/B record for this sprint, as the store states one."""
+        for run, arm in (("A-1", "A"), ("A-2", "A"), ("B-1", "B")):
+            self.bed.conn.execute(
+                "INSERT INTO ab_runs(id, arm, sprint, attempt_no, tree_sha, "
+                "manifest_hash, status) VALUES(?,?,?,?,?,?,?)",
+                (run, arm, "s2", 1 if run != "A-2" else 2,
+                 "tree-main" if arm == "A" else tree, "m" * 64, "complete"))
+        self.bed.conn.execute(
+            "INSERT INTO ab_verdicts(id, sprint, a_run, a_repeat_run, b_run, "
+            "a_tree_sha, b_tree_sha, attempt_no, verdict, planted_checked, "
+            "compared_paths, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("V-1", "s2", "A-1", "A-2", "B-1", "tree-main", tree, 1, word, 1,
+             json.dumps([]), "2026-12-24T10:00:00Z"))
+        self.bed.conn.commit()
+
+    def tick_main(self, host):
+        return self.tick(host, bases=["main"])
+
+    def test_no_verdict_gives_the_admission_no_check(self):
+        host = self.host(verdict=None)
+        one = self.answer(self.tick_main(host))
+        self.assertIn("verdict_missing", one["codes"], one)
+        self.assertFalse(one["approved"])
+        self.assertEqual(host.writes, [])
+
+    def test_a_failed_verdict_gives_the_admission_no_check(self):
+        host = self.host(verdict="FAIL")
+        one = self.answer(self.tick_main(host))
+        self.assertIn("verdict_failed", one["codes"], one)
+        self.assertEqual(host.writes, [])
+
+    def test_a_pass_on_the_head_s_tree_approves_the_admission(self):
+        host = self.host()
+        one = self.answer(self.tick_main(host))
+        self.assertTrue(one["approved"], one)
+        self.assertEqual(one["attempt"]["state"], "approved")
+        self.assertEqual(len(host.writes), 1)
+
+    def test_a_head_of_another_branch_gets_no_check(self):
+        host = self.host()
+        host.prs[1].head_ref = "step/99"
+        one = self.answer(self.tick_main(host))
+        self.assertIn("source_not_registered", one["codes"], one)
+        self.assertEqual(host.writes, [])
 
 
 if __name__ == "__main__":

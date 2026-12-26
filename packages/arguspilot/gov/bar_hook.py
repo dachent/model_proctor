@@ -67,7 +67,8 @@ class Hook:
                  expected=None, bases=(), accounts=None, receipts=None,
                  rulings=None, trees=None, page=None, posted=None,
                  state_path=None, settle=60, check_authors=None,
-                 reports=None, conn=None, ledger=None, train=None):
+                 reports=None, conn=None, ledger=None, train=None,
+                 verdict=None, registered_branch=""):
         if not isinstance(account, str) or not account.strip():
             raise HookRefused("build", ifc.ARGUMENT_MISSING,
                               "the bar needs the account it approves as")
@@ -93,6 +94,8 @@ class Hook:
         self.conn = conn
         self.ledger = ledger
         self.train = train
+        self.verdict = verdict
+        self.registered_branch = str(registered_branch or "")
         self._seen = []
         self.pending_revokes = []
         self.evaluated = {}
@@ -458,6 +461,7 @@ class Hook:
         return out
 
     def _one(self, pr, out):
+        import admission
         import approval
         import decision
         number = int(getattr(pr, "number", 0))
@@ -468,26 +472,46 @@ class Hook:
             accounts=self.accounts, texts=self._texts, check_authors=self.check_authors,
             expected_contains=bool(self._expect_tree(pr)))
         cfg = {"contains": None}
-        answer = decision.decide(self.host, number, stores, cfg=cfg)
+        read_for, verdict, admission_row = None, None, None
+        if self._expect_tree(pr):
+            # MRG-5: a PR into `main` is the sprint's admission; only the A/B
+            # verdict of S10-C's entry point gives it a check, and the bar's
+            # checks run on it exactly as on a step PR's.
+            read, bar, unread, _stock = decision.read_all(self.host, number,
+                                                          stores, cfg=cfg)
+            judged = (self.verdict(pr) if callable(self.verdict)
+                      else admission.judged(*(self.verdict or ("", "", ""))))
+            decided = admission.check(read, judged, dict(
+                bar, registered_branch=self.registered_branch))
+            approved, codes = decided.approved, decided.codes
+            read_for, verdict = read, decided.bar
+            admission_row = decided.as_dict()
+            del admission_row["bar"]
+        else:
+            decided = decision.decide(self.host, number, stores, cfg=cfg)
+            approved, codes, unread = decided.approved, decided.codes, decided.unread
+            read_for, verdict = decided.read, decided.verdict
         head = str(getattr(pr, "head_sha", "") or "")
         if head:
             # MRG-1: the SHA this verdict is for; the merge is read against it
             self.evaluated[number] = head
-        entry = {"number": number, "approved": answer.approved,
-                 "codes": answer.codes, "unread": list(answer.unread),
+        entry = {"number": number, "approved": approved,
+                 "codes": list(codes), "unread": list(unread),
                  "attempt": None, "stale_revoked": []}
-        if answer.approved:
+        if admission_row is not None:
+            entry["admission"] = admission_row
+        if approved:
             attempt = approval.approve_one(
-                self._gated(), answer.read, answer.verdict, writer=self.writer,
+                self._gated(), read_for, verdict, writer=self.writer,
                 outcome_path=self._outcome_path(), settle=self.settle,
                 account=self.account)
             entry["attempt"] = attempt.as_dict()
-        if not answer.approved:
+        if not approved:
             # an approval of ours on a head whose decision now refuses is
             # withdrawn — on another head or on this one
-            for head in self._ours(pr):
-                self._revoke(number, "head_moved" if head != getattr(pr, "head_sha", "")
-                             else "approval_revoked", entry, head)
+            for head_at in self._ours(pr):
+                self._revoke(number, "head_moved" if head_at != getattr(pr, "head_sha", "")
+                             else "approval_revoked", entry, head_at)
         return entry
 
     def _texts(self, pr):
@@ -602,13 +626,18 @@ def build(config, *, host=None, writer=None, page=None, posted=None,
                               "the train block is not an object")
         train = dict(body["train"])
     state_path = os.path.join(str(state_root), STATE_NAME) if state_root else None
+    sprint = str(body.get("sprint") or "").strip()
+    registered = str(body.get("registered_branch") or "").strip()
+    if not registered and sprint:
+        registered = "integration/%s" % sprint
     hook = Hook(host=host, account=account, writer=writer, gate=gate,
                 refs=body.get("refs") or (), expected=body.get("expected") or {},
                 bases=body.get("bases") or (), accounts=accounts,
                 receipts=receipts, rulings=rulings, trees=trees, page=page,
                 posted=posted, state_path=state_path,
                 settle=body.get("settle") or 60, conn=conn, ledger=ledger,
-                train=train)
+                train=train, verdict=_verdict_reader(body, conn),
+                registered_branch=registered)
     hook._load()
     return hook
 
@@ -767,6 +796,43 @@ def _trees_reader(body, conn):
         if not answer.allowed:
             return None
         return tree
+    return read
+
+
+def _verdict_reader(body, conn):
+    """The sprint's A/B verdict, in the shape the admission's one judge takes.
+
+    `ab_verdict.may_close` is the rule (a newest verdict standing on that tree
+    and manifest, every item closed or waived): a verdict that is not a pass, or
+    one whose waivers are not complete, names no tested tree, so the admission
+    gets `verdict_failed` or `verdict_missing`. The head is not in the store's
+    columns, so the head check stays the tree's and the source's.
+    """
+    def read(pr):
+        import ab_verdict
+        import admission
+        sprint = str(body.get("sprint") or "").strip()
+        db = body.get("db")
+        if conn is None or not sprint or not db:
+            return admission.judged("", "", "")
+        try:
+            rows = ab_verdict._verdicts(conn, sprint)
+        except Exception:                          # noqa: BLE001 - not read
+            return admission.judged("", "", "")
+        if not rows:
+            return admission.judged("", "", "")
+        newest = rows[0]
+        verdict = str(newest.get("verdict") or "")
+        tree = str(newest.get("b_tree_sha") or "")
+        manifest = str(newest.get("b_manifest_hash") or "")
+        if verdict in admission.PASSING and tree and manifest:
+            try:
+                allowed = ab_verdict.may_close(db, sprint, tree, manifest).allowed
+            except Exception:                      # noqa: BLE001 - not read
+                allowed = False
+            if not allowed:
+                tree = ""
+        return admission.judged(verdict, tree, "")
     return read
 
 
