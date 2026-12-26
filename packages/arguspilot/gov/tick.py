@@ -218,19 +218,6 @@ def _path(config, name, required):
     return value
 
 
-def _prefix_is_empty(prefix):
-    """Is the bytecode cache prefix absent or empty? An unreadable one is no."""
-    path = Path(str(prefix))
-    try:
-        if not path.exists():
-            return True
-        if not path.is_dir():
-            return False
-        return not any(path.iterdir())
-    except OSError:
-        return False
-
-
 class Governor:
     """The governor of one project: its mutex, its adapters, its one tick."""
 
@@ -599,8 +586,11 @@ class Governor:
         compiled from the source the release manifest hashed. A prefix with
         writing on is refused (the cache would land outside the lock, R22's own
         reason), and so is one that holds files: a cache planted *there* would be
-        read the same way.
+        read the same way. A start with **no** prefix is a named state in the
+        report — `no_bytecode_prefix` — and never a silence: `main` refuses such
+        a start by name when a release manifest is present.
         """
+        import py_start
         prefix = getattr(sys, "pycache_prefix", None) or \
             os.environ.get("PYTHONPYCACHEPREFIX")
         writing = not (getattr(sys.flags, "dont_write_bytecode", False)
@@ -610,14 +600,18 @@ class Governor:
                 "environment", ifc.POLICY_REFUSED,
                 "a bytecode cache prefix is in force with bytecode writing on: "
                 "the cache would be written outside the lock (STO-1 R22)")
-        if prefix and not _prefix_is_empty(prefix):
+        if prefix and not py_start.empty(prefix):
             raise GovRefused(
                 "environment", ifc.POLICY_REFUSED,
                 "the bytecode cache prefix %s holds files: bytecode planted "
                 "there would be loaded (STO-1 [4])" % (prefix,))
         sys.dont_write_bytecode = True
+        state, _code, why = py_start.check(self.manifest)
+        if not prefix and state == "refused":
+            state = py_start.NO_PREFIX_STATE          # in-process: said, not refused
         return {"dont_write": True,
-                "pycache_prefix": str(prefix) if prefix else None}
+                "pycache_prefix": str(prefix) if prefix else None,
+                "bytecode": state, "why": why}
 
     def _release(self, report):
         manifest = release_module.read_manifest(self.manifest)
@@ -1758,6 +1752,17 @@ def main(argv=None):                       # pragma: no cover - the shipped CLI
     except (OSError, ValueError) as exc:
         print(json.dumps({"state": "refused", "code": ifc.ARGUMENT_MISSING,
                           "detail": "%s: %s" % (type(exc).__name__, exc)}))
+        return EXIT_REFUSED
+    # STO-1[4]: a release's tick is started by its definition, which names the
+    # bytecode prefix; a hand start of a release is refused by name, and a
+    # development tree says so in the report instead of passing silently.
+    import py_start
+    start_state, start_code, start_why = py_start.check(
+        (config or {}).get("manifest") if isinstance(config, dict) else None)
+    if start_state == "refused":
+        print(json.dumps({"state": "refused", "call": "environment",
+                          "code": start_code, "detail": start_why},
+                         sort_keys=True))
         return EXIT_REFUSED
     try:
         governor = Governor(config)

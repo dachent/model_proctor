@@ -145,8 +145,9 @@ def child_env(tmp, offset=None):
 def run_python(args, tmp, timeout=180, clock_offset=None):
     env = child_env(tmp, clock_offset)
     started = time.perf_counter()
-    proc = subprocess.run([sys.executable, "-B"] + [str(one) for one in args],
-                          env=env, cwd=str(tmp), capture_output=True,
+    import py_start
+    argv = py_start.start(sys.executable, args[0], args[1:])
+    proc = subprocess.run(argv, env=env, cwd=str(tmp), capture_output=True,
                           text=True, timeout=timeout)
     return {"rc": proc.returncode, "out": proc.stdout, "err": proc.stderr[-3000:],
             "seconds": round(time.perf_counter() - started, 3),
@@ -306,9 +307,11 @@ class World:
                           self.tmp, timeout=timeout, clock_offset=clock_offset)
 
     def spawn_tick(self):
+        import py_start
         return subprocess.Popen(
-            [sys.executable, "-B", str(TICK), "--config", str(self.config_path),
-             "--once"], env=child_env(self.tmp), cwd=str(self.tmp),
+            py_start.start(sys.executable, TICK,
+                           ["--config", str(self.config_path), "--once"]),
+            env=child_env(self.tmp), cwd=str(self.tmp),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
     @staticmethod
@@ -695,12 +698,14 @@ def state_page_settle(world, ctx):
     """A page left open by a kill settles once its lease has ended.
 
     The condition is gone (the release file is the installed one again), nobody
-    asks for that key again, and the killed writer's remote-write lease (STO-2)
-    is the only thing standing: every tick inside the lease is refused by it and
-    says so in `settled_writes`; once it has ended the next tick looks the key up
-    in the tracker and confirms the row, with no second write. The wait is the
-    governor's clock moved past the lease's `ends_at` — the same tick, at the
-    time it would run — so the state does not sleep a minute for it.
+    asks for that key again, and the killed writer's lease is settled by the
+    one rule: a dead owner is not a live one, so the first restart reclaims the
+    lease and looks the key up in the tracker, confirming the row with no second
+    write (LED-4 R24). A lease that still stands — a live owner, an unreadable
+    one — is named by every tick inside it, and the clock is moved past its end
+    rather than the lease shortened. The wait is the governor's clock moved past
+    that end — the same tick, at the time it would run — so the state does not
+    sleep a minute for it.
 
     The page may be the one a state before this left open (the mission's K1);
     when the world holds none, this state makes one the same way, so it proves
@@ -792,7 +797,10 @@ def state_page_settle(world, ctx):
     if not rows:
         return {"ok": False, "reading": reading, "owed_by": OWED_BY["page-settle"],
                 "code": "page_never_written"}
-    if len(named) < len(inside):
+    if held and len(named) < len(inside):
+        # a lease that still stands is named by every tick inside it; a lease
+        # the first restart reclaimed (the killed owner is dead) has no wait to
+        # name — the intent settled there, and `left` above says it did
         return {"ok": False, "reading": reading, "owed_by": OWED_BY["page-settle"],
                 "code": "page_settle_wait_unnamed"}
     if not reading["keys_unique"]:

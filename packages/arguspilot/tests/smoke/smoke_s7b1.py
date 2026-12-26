@@ -312,8 +312,12 @@ def child_env(tmp, clock_offset=None, extra=()):
 
 
 def command(config_path, once=True):
-    return [sys.executable, "-B", str(TICK), "--config", str(config_path)] + \
-        (["--once"] if once else ["--interval", "3600"])
+    """The governor's own start, as shipped: `py_start`'s flags, then the tick."""
+    import py_start
+    return py_start.start(sys.executable, TICK,
+                          ["--config", str(config_path)]
+                          + (["--once"] if once else
+                             ["--interval", "3600"]))
 
 
 def run(config_path, tmp, timeout=180, clock_offset=None, extra=()):

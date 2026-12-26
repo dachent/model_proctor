@@ -646,11 +646,13 @@ def council_command(planner):
     if configured:
         return list(configured)
     # by path, never by import: COU-4 keeps the council out of this process
+    import py_start
     council = Path(__file__).resolve().parents[1] / "council.py"
-    return [sys.executable, str(council), "run",
-            "--draft", "{draft}", "--ticket", "{ticket}",
-            "--plan-id", "{plan_id}", "--tier", "{tier}", "--db", "{db}",
-            "--round", "{round}", "--work", "{work}", "--config", "{config}"]
+    return py_start.start(
+        sys.executable, council,
+        ["run", "--draft", "{draft}", "--ticket", "{ticket}",
+         "--plan-id", "{plan_id}", "--tier", "{tier}", "--db", "{db}",
+         "--round", "{round}", "--work", "{work}", "--config", "{config}"])
 
 
 def record_of(config, ticket, round_no):
