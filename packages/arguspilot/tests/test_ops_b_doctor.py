@@ -160,6 +160,14 @@ class CleanStore(GovCase):
                 not in ops.DOCTOR_EXEMPT]
         self.assertEqual(owed, [], body["not_clean"])
         self.assertTrue(body["clean"], body["not_clean"])
+        # 4.10's per-lane line, from the ledger: the lane, the session, the age
+        # of the last turn the governor checked
+        lanes = [one for one in body["status"]["lanes"]
+                 if one["lane"] == self.LANE]
+        self.assertEqual(len(lanes), 1, body["status"].get("lanes"))
+        self.assertEqual(lanes[0]["sid"], sid)
+        self.assertIsNotNone(lanes[0]["last_turn_at"], lanes[0])
+        self.assertIsNotNone(lanes[0]["age"], lanes[0])
 
 
 if __name__ == "__main__":

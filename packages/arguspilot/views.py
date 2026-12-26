@@ -377,6 +377,42 @@ def _status_rows(root, db, now, spool_root=None, published=None):
     return rows
 
 
+def lanes(db, now):
+    """One entry per bound session: its lane, its session, the last turn's age.
+
+    4.10's per-lane reading, from the ledger alone: `sessions` names the lane the
+    governor bound, and `gov/turns.py` writes one `turn_check` event per turn with
+    the session id and the time it was checked. A lane with no turn yet carries
+    `at: null, age: null` — the honest absence, never a guess at activity.
+    """
+    conn = _open(db)
+    try:
+        rows = [dict(one) for one in conn.execute(
+            "SELECT sid, lane, state FROM sessions WHERE lane IS NOT NULL "
+            "AND lane != '' ORDER BY lane, sid")]
+        stamps = {}
+        for one in conn.execute(
+                "SELECT entity_id, MAX(at) AS at FROM events WHERE "
+                "entity_type='turn_check' GROUP BY entity_id"):
+            stamps[str(one["entity_id"])] = one["at"]
+    except sqlite3.Error as exc:
+        raise ViewRefused("status", "store_unreadable", str(exc)) from None
+    finally:
+        conn.close()
+    out = []
+    for row in rows:
+        at = stamps.get(str(row["sid"]))
+        age = None
+        if at is not None:
+            stamp = _time(at)
+            if stamp is not None:
+                age = max(0.0, (now - stamp).total_seconds())
+        out.append({"lane": row["lane"], "sid": row["sid"],
+                    "state": row["state"], "last_turn_at": at,
+                    "age": age})
+    return out
+
+
 def status(state_root, now=None, db_path=None, spool_root=None):
     """Every figure from the store or the file that holds it."""
     reference = _now(now)
@@ -388,6 +424,7 @@ def status(state_root, now=None, db_path=None, spool_root=None):
         rows = _status_rows(root, db, reference, spool_root=spool_root,
                             published=snapshot.payload)
         rows.extend(probe_rows(root))
+        by_lane = lanes(db, reference)
         snap = {"stale": bool(snapshot.stale), "reason": snapshot.reason,
                 "tick": snapshot.tick, "tick_at": snapshot.tick_at}
     except ViewRefused as exc:
@@ -398,7 +435,7 @@ def status(state_root, now=None, db_path=None, spool_root=None):
                          for name, label, _b, step, module in SOURCES],
                 "read_at": reference.strftime("%Y-%m-%dT%H:%M:%S")}
     return {"schema": SCHEMA, "snapshot": snap, "rows": rows,
-            "read_at": reference.strftime("%Y-%m-%dT%H:%M:%S")}
+            "lanes": by_lane, "read_at": reference.strftime("%Y-%m-%dT%H:%M:%S")}
 
 
 def probe_rows(state_root, path=None):
