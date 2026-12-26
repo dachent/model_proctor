@@ -51,7 +51,9 @@ from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
 _REPO = _HERE.parents[1]
-for _path in (str(_REPO / "core"), str(_HERE)):
+#: `_worker_call` imports `worker` from the governor's own folder: the CLI runs
+#: this file as a script, where that folder is not on the path by default.
+for _path in (str(_REPO / "core"), str(_HERE), str(_HERE / "gov")):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
@@ -1325,7 +1327,9 @@ def run(draft, ticket, plan_id, tier, db, round_no, work, config_path, *,
                     % (digest[:12], plan_id, str(plan["digest"])[:12]))
         rows.preflight([digest])
     _scan_round(case, pool, case["rounds"][0], round_no, policy)
-    opener = _RunOpener(opener, specs, routes)
+    # the chair's call goes through the same route map: without it the chair's
+    # packet has no reviewer to reach and every chaired tier is NOT CONVERGED
+    opener = _RunOpener(opener, specs + ([chair] if chair else []), routes)
     if extra:
         spec = pool[0]
         packet = build_packet(case, spec["id"], round_no, case["final"])
