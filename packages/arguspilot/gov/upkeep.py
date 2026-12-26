@@ -41,7 +41,7 @@ ENDED = ("closed", "missing")
 #: AUT-1's register: a hold on an action gates that action for every lane).
 STOP_ACTION = "stop"
 #: One stop's own bounds: the read-back is looped, never slept through.
-STOP_WAIT_S = 0.2
+STOP_POLL_S = 0.2
 STOP_DEADLINE_S = 2.0
 
 
@@ -148,6 +148,10 @@ STOP_ENTITY = "stop"
 STOP_STEPS = ("abort", "cancel", "tree")
 #: Passes before a stop is given up: one per step, and then one page.
 STOP_LIMIT = len(STOP_STEPS)
+#: GOV-4's own wait between the read-back's passes (): a stop's
+#: passes are one per tick (the governor's interval, 30 s by default) and never
+#: closer to the last than this, however fast a tick is asked to run.
+STOP_GOV4_WAIT_S = 2.0
 
 
 def _stop_event(governor, scope, at, body, suffix):
@@ -205,6 +209,21 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
     same = previous is not None and previous.get("episode") == episode
     if same and previous.get("state") in ("closed", "given_up"):
         return dict(previous, done=True)
+    if same and previous.get("state") == "open":
+        # one pass per tick and scope: the tick's own sweep and a hold's call
+        # are one pass, and a pass is never closer to the last than GOV-4's
+        # wait (a tick asked to run faster does not make the stop faster)
+        if previous.get("at") == at:
+            return dict(previous, state="open", skipped="advanced this tick")
+        try:
+            import host_log
+            last = host_log.parse_time(str(previous.get("at") or ""))
+            now = host_log.parse_time(str(at))
+            if last is not None and now is not None and (now - last).                     total_seconds() < STOP_GOV4_WAIT_S:
+                return dict(previous, state="open",
+                            skipped="closer than GOV-4's wait")
+        except Exception:                  # noqa: BLE001 - an unreadable time
+            pass
     passes_done = int((previous or {}).get("passes") or 0) if same else 0
     sessions = tree(conn, scope)
     host = getattr(governor, "host", None)
@@ -229,7 +248,8 @@ def stop_lane(governor, scope, at=None, why="", report=None, episode=None,
     try:
         one = stop_module.stop(
             host, sessions, observed=recorded(conn, sessions),
-            steps=(step,), wait_seconds=0.0, deadline_s=0.0)
+            steps=(step,), wait_seconds=0.0,
+            deadline_s=STOP_DEADLINE_S)
         quiet = bool(one.get("quiet"))
         failures = list(one.get("failures") or ())
         aborted = list(one.get("aborted") or ())
@@ -526,11 +546,13 @@ def _restart(governor, report, at):
 
 
 def _anchor_state(governor, report, at):
-    """One event per tick saying whether the anchor is configured (doctor reads it).
+    """Whether the anchor is configured, written **when it changes**.
 
     A chain nobody anchors is not a clean governor: `views` renders this as
     NOT_CONFIGURED, and the word comes from the store, not from a config read
-    that a reader would have to repeat.
+    that a reader would have to repeat. The figure is a setting, not a tick's
+    news: a daily fact read at 1440 ticks a day is written once, and the doctor
+    reads the newest row.
     """
     issue = governor.config.get("anchor_issue")
     author = governor.config.get("anchor_author")
@@ -541,8 +563,24 @@ def _anchor_state(governor, report, at):
     elif not author:
         why = ("no anchor_author: a chain head posted as an account the "
                "governor cannot name is not its own")
-    return _event(governor, "anchor_state", at,
-                  {"state": state, "anchor_issue": issue, "why": why})
+    body = {"state": state, "anchor_issue": issue, "why": why}
+    conn = governor.store().connection()
+    last = None
+    try:
+        row = conn.execute("SELECT payload FROM events WHERE "
+                           "entity_type='anchor_state' ORDER BY seq DESC LIMIT 1"
+                           ).fetchone()
+        if row is not None:
+            import json
+            last = json.loads(row[0] or "{}")
+    except Exception:                      # noqa: BLE001 - no reading, write it
+        last = None
+    if isinstance(last, dict) and last.get("state") == state and             last.get("anchor_issue") == issue:
+        # one fact per change: a daily figure read at 1440 ticks a day is 1439
+        # records that say the same thing (the doctor reads the newest)
+        return {"state": "unchanged", "anchor_state": last}
+    return {"state": "written", "anchor_state": body,
+            "event": _event(governor, "anchor_state", at, body)}
 
 
 def _rate_limits(governor, report, at):

@@ -663,66 +663,20 @@ class Governor:
         return {"state": "refused", "code": answer.code}
 
     def _turns(self, report):
-        """WIRE-A: the lanes' finished turns, scanned for claims and language.
+        """WIRE-A/E: the turn end, one call (gov/turns.py): record, then wake.
 
-        AUT-6: an unbacked claim is **counted**, in the record (and in `status`);
-        no page per turn. GOV-2: a turn that ends on a question is a stall the
-        governor resumes in the same session through the queue, with the lane's
-        standing answer, once per turn; after GOV-3's limit the lane is held and
-        paged once.
+        The record is one `turn_check` event per (session, turn); the wake is
+        swept from those records, so nothing is woken twice and a kill between
+        the two loses nothing (GOV-2, GOV-3).
         """
         import dispatch
-        import reasons
-        import wiring
-        ok, answer = dispatch._guarded("turns", wiring.turn_end, self, report,
+        import turns
+        ok, answer = dispatch._guarded("turns", turns.turn_end, self, report,
                                        at=report.at)
         if not ok:
             report.named.append(answer.as_dict())
             return {"state": "named", "turns": [], "code": answer.code}
-        conn = self._store().connection()
-        for one in answer.get("turns") or ():
-            effect = one.get("effect") if isinstance(one, dict) else None
-            if not isinstance(effect, dict):
-                continue
-            lane = one.get("lane")
-            if effect.get("kind") != "resume":
-                continue
-            streak = self._question_streak(conn, lane)
-            if streak > wiring.GOV3_LIMIT:
-                # GOV-3's limit: the lane is held and paged once, and no
-                # further wake is recorded (a fresh governor reads this from the
-                # ledger, so a restart does not hand it a new count)
-                dispatch.page_condition(
-                    self, report, "turn_question_limit", [("lane", lane)],
-                    "The lane %r has ended %d turns in a row on a question; it "
-                    "is held for the owner (GOV-2, GOV-3)." % (lane, streak),
-                    report.at)
-                continue
-            reasons.record(self._store(), conn, lane, "turn_ended",
-                           effect["reason_id"], effect["text"], at=report.at,
-                           detail="the turn ended on a question")
         return answer
-
-    @staticmethod
-    def _question_streak(conn, lane):
-        """Consecutive turns of one lane that ended on a question, from the ledger."""
-        import json
-        streak = 0
-        for row in conn.execute(
-                "SELECT payload FROM events WHERE entity_type='turn_check' "
-                "ORDER BY seq DESC LIMIT 200"):
-            try:
-                payload = json.loads(row[0] or "{}")
-            except ValueError:
-                break
-            if not isinstance(payload, dict) or payload.get("lane") != lane:
-                continue
-            kind = (payload.get("effect") or {}).get("kind")
-            if kind == "resume":
-                streak += 1
-                continue
-            break
-        return streak
 
     def _asks(self, report):
         """The open Done asks, each made when it can be (W9); a fault is named."""

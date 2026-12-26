@@ -181,10 +181,10 @@ class Held(Base):
         sid = self.lane_with_a_queue(governor)
         register = grant_register.AuthorityRegister(
             governor.store(), clock=lambda: "2026-12-24T10:00:00")
-        register.place_hold("stop", "nothing runs", "github:comment:1",
-                            (ifc.HoldPredicate("ticket_status",
-                                               ticket_key="PROJ-1",
-                                               ticket_state="DONE"),))
+        hold = register.place_hold(
+            "stop", "nothing runs", "github:comment:1",
+            (ifc.HoldPredicate("ticket_status", ticket_key="PROJ-1",
+                               ticket_state="DONE"),))
         report = self.tick(governor)
         body = report.hold.get("stop")
         self.assertIsNotNone(body, "the tick has no stop step: %s"
@@ -202,16 +202,35 @@ class Held(Base):
         self.assertEqual(self.queued(governor, sid), [],
                          "the hold's lane kept its queue")
         import json
-        newest = json.loads(self.conn.execute(
-            "SELECT payload FROM events WHERE entity_type='stop' "
-            "ORDER BY seq DESC LIMIT 1").fetchone()[0])
-        self.assertEqual(newest.get("state"), "closed",
-                         "the closed stop was opened again: %s" % (newest,))
-        self.assertEqual(self.conn.execute(
-            "SELECT COUNT(*) AS n FROM events WHERE entity_type='stop' "
-            "AND json_extract(payload, '$.state')='open'").fetchone()["n"],
-            max(0, int(newest.get("passes") or 0) - 1),
-            "a closed stop took a pass after it was closed")
+        hold_events = [json.loads(row["payload"]) for row in self.conn.execute(
+            "SELECT payload FROM events WHERE entity_type='stop' ORDER BY seq")
+            if json.loads(row["payload"]).get("episode") ==
+            "hold:%s" % hold.hold_id]
+        self.assertTrue(hold_events, "the hold's stop left no record")
+        self.assertEqual(len(hold_events), int(hold_events[-1].get("passes") or 0),
+                         "one pass per tick and scope was not kept: %s"
+                         % ([one.get("stepped") for one in hold_events],))
+
+class StopPass(Base):
+    def test_one_pass_per_tick_and_scope_and_never_closer_than_the_wait(self):
+        import upkeep
+        governor = self.governor()
+        self.lane_with_a_queue(governor)
+        first = upkeep.stop_lane(governor, LANE, at="2030-01-01T00:00:10Z",
+                                 episode="hold:probe")
+        same = upkeep.stop_lane(governor, LANE, at="2030-01-01T00:00:10Z",
+                                episode="hold:probe")
+        self.assertEqual(same.get("skipped"), "advanced this tick", same)
+        self.assertEqual(same.get("passes"), first.get("passes"), same)
+        near = upkeep.stop_lane(governor, LANE, at="2030-01-01T00:00:11Z",
+                                episode="hold:probe")
+        self.assertEqual(near.get("skipped"), "closer than GOV-4's wait",
+                         near)
+        self.assertEqual(near.get("passes"), first.get("passes"), near)
+        later = upkeep.stop_lane(governor, LANE, at="2030-01-01T00:00:13Z",
+                                 episode="hold:probe")
+        self.assertNotEqual(later.get("passes"), first.get("passes"),
+                            "a pass past the wait did not run: %s" % (later,))
 
 
 class Anchor(Base):
@@ -404,7 +423,7 @@ class Figures(Base):
         self.assertEqual(len(self._rows("code_host_429")), 1,
                          "a provider's 429 was counted as the code host's")
 
-    def test_the_anchor_state_is_one_event_per_tick(self):
+    def test_the_anchor_state_is_written_when_it_changes(self):
         governor = self.governor()
         first = self.tick(governor)
         rows = self._rows("anchor_state")
@@ -413,6 +432,20 @@ class Figures(Base):
         self.assertEqual(json.loads(rows[0]["payload"]).get("state"),
                          "not_configured", rows[0]["payload"])
         self.assertIn("anchor", first.figures)
+        # a daily fact is not this tick's news: a second tick writes nothing
+        self.tick(governor)
+        self.tick(governor)
+        self.assertEqual(len(self._rows("anchor_state")), 1,
+                         "the setting was written on every tick")
+        # a changed configuration is a new fact (one governor at a time)
+        governor.close()
+        changed = self.governor(anchor_issue=gov_kit.adapter_doubles.TICKET,
+                                anchor_author="author")
+        self.tick(changed)
+        rows = self._rows("anchor_state")
+        self.assertEqual(len(rows), 2, "the change was not written")
+        self.assertEqual(json.loads(rows[-1]["payload"]).get("state"),
+                         "configured", rows[-1]["payload"])
 
 
 if __name__ == "__main__":
