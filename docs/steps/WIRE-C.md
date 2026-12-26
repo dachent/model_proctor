@@ -46,14 +46,39 @@ lead says so; the packages below land in this order, each with its own commit.
 - `packages/arguspilot/gov/tick.py` — one key, `fake_code_host`, in the optional list
   (P2; the lead's ruling of 2026-12-25, J4 in `test_gov_join.py`).
 - `packages/arguspilot/tests/durable_code_host.py` — taken unchanged from
-  `origin/step/E2E-A` (82e1a21), the mission lane's double (P2).
+  `origin/step/E2E-A` (0826596, the lead's correction), the mission lane's double (P2).
+- `packages/arguspilot/jira_adapter.py` — `comment_body`, the exported builder
+  `plan_body` already is for plans (P4, the lead's ruling on Q2).
+- `packages/arguspilot/gov/pages.py` — stores the adapter's bytes; a writer verdict
+  other than CONFIRMED/LANDED is a refused page (P4).
 - `packages/arguspilot/tests/kimi_fixtures.py` — the recordings and the invented
   project (P1).
 - `packages/arguspilot/tests/test_gov_adapters_kimi.py` — build, refusals, answers,
-  statuses, the `fake` family's file-backed host, and the frozen suite on the tracker
-  (P1/P2).
+  statuses, the `fake` family's file-backed host, the frozen suite on the tracker, and
+  the writer+adapter page proofs (P1/P2/P4).
 - `packages/arguspilot/tests/test_gov_adapters_kimi_tick.py` — a tick of its own, the
   lane start, one page over two ticks, and a kill inside the page write (P3).
+
+## P4 — the body a write is known by (audit, per kind)
+
+The writer hashes `body_with_key(body, key)` (a field write hashes the value), and the
+tracker reports the hash of the bytes that stand. Per kind, for `JiraTrackerAdapter`:
+
+| kind | caller's body | posted bytes | same? |
+|---|---|---|---|
+| `comment` (ask, withdraw, invalidate page, done-ask page) | `jira_adapter.comment_note(...)` | note + key line | yes — already |
+| `page` (`gov/pages.py`) | **was** the bare text; now the adapter's `comment_body` | note + key line | fixed here |
+| `plan_publish` | `plan_home.written_body` → `adapter.plan_body` | plan note + text + key | yes — already |
+| `status_write` (`transition_wrapper`) | `jira_adapter.transition_note(...)` | note + key | yes — already |
+| `field_write` (`assignment`, `closure_record`) | the value | the value; the key lives in its note | yes — the lookup hashes the value |
+| `anchor_post` | no producer in this tree | — | stated, nothing to repair |
+| `approval`/`check` (code host) | not this adapter | — | out of scope |
+
+Proof (`PageWrites` in `test_gov_adapters_kimi.py`), the real `RemoteWriter` and the
+real adapter over the recording: landed → `CONFIRMED`, one comment, key line once;
+reply lost after the post → settled by the lookup, `CONFIRMED`, one comment; another
+text under our key → refused, nothing written, the row not confirmed.
+
 
 ## Acceptance items → tests
 
@@ -75,7 +100,9 @@ lead says so; the packages below land in this order, each with its own commit.
 
 - The bar's `CodeHost` does not pass the frozen suite: no `contract_seed`, a tuple
   where the interface says a list, and argument checks after a platform read. That is
-  `bar/hosts.py` (S5), not this step's file; the family wires it as it stands.
-- A page written through `RemoteWriter` + `JiraTrackerAdapter` stands once but does not
-  confirm: the adapter prefixes and re-keys a body, so the writer's hash differs. Named
-  in the report as the page path's open point.
+  `bar/hosts.py` (S5), and WIRE-D repairs it (the lead's ruling of 2026-12-25); the leg
+  stays FAIL here until their branch is merged. The family wires the host as it stands.
+- The gate forwards the frozen methods only, so `gov/pages.py` reads the adapter's
+  `comment_body` from the adapter below the gate (`_inner`, the seam
+  `remote_writes._watch` uses). A forwarding method on the gated adapter would be the
+  cleaner place; `core/outbound_gate.py` is S-PLN-A's file.
