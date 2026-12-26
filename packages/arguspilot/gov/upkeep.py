@@ -89,37 +89,51 @@ def tree(conn, scope):
     return [one for one in rows if one["sid"] in chosen]
 
 
-def recorded(conn, sessions):
-    """The processes the store recorded on the tree's session leases.
+#: The roles a `lease_processes` row carries when the governor recorded itself:
+#: a start records its own process with no role, and a caller that names it says
+#: so. Nothing else is the governor, whatever its pid is today.
+GOVERNOR_ROLES = ("", "governor")
 
-    A lease states the processes its holder runs (`lease_processes`, pid and
-    creation time); the session lease a start takes names the **governor's own**
-    process (`dispatch._lease`), and that one is not the lane's tree and is
-    never killed here. What is left is the local tree a launcher recorded on the
-    lane's lease: the read-back watches it, and the stop ends it.
+
+def recorded(conn, sessions):
+    """The processes a launcher recorded on the tree's session leases, if any.
+
+    No shipped code writes a lane's processes to its session lease today:
+    `LeaseStore.add_process` is called only by `core/definitional.py` for a
+    measurement, and a start records the **governor's own** process on the
+    lane's lease. So this is "the tree a launcher recorded, if one did; today
+    none does" — the read-back watches such rows when a launcher records them,
+    and the stop ends them, and with none recorded the read-back is the host's
+    own answer (activity and queue), which is what GOV-4 was accepted on.
     """
     return started(conn, sessions)
 
 
 def started(conn, sessions):
-    """The tree's recorded processes, the governor's own identity left out."""
+    """The tree's recorded processes, with the governor's own rows left out.
+
+    The governor is left out by a **recorded fact**, never by pid: a row whose
+    role is empty or `governor` is the governor's own (the lease carries the
+    identity of the tick that started the lane, and that tick may still be
+    alive — an overlapping or hung tick, a console that called the start — so
+    killing by pid would end the governor). A row any other role names is a tree
+    a launcher recorded, and only such rows are handed to the killer.
+    """
     lease_ids = [one.get("lease_id") for one in (sessions or ())
                  if one.get("lease_id")]
     if not lease_ids:
         return []
     placeholders = ",".join("?" for _ in lease_ids)
     rows = conn.execute(
-        "SELECT pid, created_at FROM lease_processes WHERE lease_id IN (%s)"
-        % placeholders, tuple(lease_ids)).fetchall()
-    mine = ifc.ProcessIdentity.current()
+        "SELECT pid, created_at, role FROM lease_processes WHERE lease_id IN "
+        "(%s)" % placeholders, tuple(lease_ids)).fetchall()
     out, seen = [], set()
     for row in rows:
+        role = str(row["role"] or "").strip().casefold()
+        if role in GOVERNOR_ROLES:
+            continue
         pid = int(row["pid"])
         created = row["created_at"]
-        if pid == mine.pid:
-            # the start records the governor's own process on the session lease
-            # (`dispatch._lease`): that is us, never the lane's tree
-            continue
         if (pid, created) in seen:
             continue
         seen.add((pid, created))
@@ -160,9 +174,10 @@ def _proven(report):
 
 def _process_note(observed):
     if observed:
-        return "the recorded processes are read back by pid and creation time"
-    return ("the store records no turn process for these sessions: the "
-            "read-back is the host's own (activity and queue)")
+        return ("the processes a launcher recorded on the lane's lease are read "
+                "back by pid and creation time")
+    return ("no shipped code records a lane's tree on its session lease today: "
+            "the read-back is the host's own (activity and queue)")
 
 
 # -- the stop that goes on ------------------------------------------------

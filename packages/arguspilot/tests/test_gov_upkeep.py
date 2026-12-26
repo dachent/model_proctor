@@ -133,13 +133,16 @@ class Cancel(Base):
                          % (payload.get("aborted"),))
 
     def test_the_stop_ends_the_tree_the_launcher_recorded(self):
-        """GOV-4: the shipped caller kills the lane's recorded tree, not a test's.
+        """GOV-4: the shipped caller ends a tree only a launcher recorded.
 
-        A launcher that starts a local tree for a lane records it on the
-        session's lease (`lease_processes`: pid and creation time). The spool's
-        cancel then ends it through `upkeep.stop_lane`'s own `kill_started` —
-        the pid is killed only with its creation time, and the read-back proves
-        it gone — while a process of another lane survives.
+        No shipped code writes a lane's processes to its session lease today
+        (`add_process` is called only for a measurement, and a start records the
+        governor itself). What this shows is the shipped caller's behaviour when
+        a launcher **has** recorded one: the spool's cancel ends the role-named
+        tree through `upkeep.stop_lane`'s `kill_started` (pid with its creation
+        time, read back with `alive`), and a process recorded as the governor
+        survives — the exclusion is the row's role, never a pid, because the
+        tick that started the lane may still be alive.
         """
         import subprocess
         import sys
@@ -150,10 +153,23 @@ class Cancel(Base):
             "SELECT lease_id FROM sessions WHERE sid=?", (sid,)).fetchone()[0]
         tree = subprocess.Popen([sys.executable, "-c",
                                  "import time; time.sleep(120)"])
+        # a second live process recorded on the same lease **as the governor**:
+        # an overlapping or hung tick's own identity. It must survive.
+        governor_like = subprocess.Popen([sys.executable, "-c",
+                                          "import time; time.sleep(120)"])
         stranger = subprocess.Popen([sys.executable, "-c",
                                      "import time; time.sleep(120)"])
         self.addCleanup(lambda: (stranger.kill(), stranger.wait(10)))
+        self.addCleanup(lambda: (governor_like.kill(), governor_like.wait(10)))
         try:
+            governor_row = ifc.ProcessIdentity(
+                governor_like.pid,
+                ifc.process_creation_time(governor_like.pid))
+            self.conn.execute(
+                "INSERT INTO lease_processes(lease_id, pid, created_at, role) "
+                "VALUES(?, ?, ?, 'governor')",
+                (lease_id, governor_row.pid, governor_row.created_at))
+            self.conn.commit()
             tree_ident = ifc.ProcessIdentity(
                 tree.pid, ifc.process_creation_time(tree.pid))
             self.conn.execute(
@@ -175,6 +191,9 @@ class Cancel(Base):
             self.assertTrue(stop.alive(ifc.ProcessIdentity(
                 stranger.pid, ifc.process_creation_time(stranger.pid))),
                 "a process the governor did not start was killed")
+            self.assertTrue(stop.alive(governor_row),
+                            "a process recorded as the governor was killed: the "
+                            "exclusion must be the recorded role, not this pid")
             self.assertEqual(final.get("state"), "closed", final)
             self.assertTrue((final.get("proven") or {}).get("quiet"), final)
             self.assertIn(tree_ident.pid,
