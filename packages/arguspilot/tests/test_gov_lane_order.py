@@ -95,6 +95,8 @@ class Start(Ordered):
                           / ("%s.text" % TICKET)), text)
         # the project's own test command
         self.assertIn("make", text)
+        # the standing-rules block the tick read for this target's base
+        self.assertIn("LANGUAGE:", text, "the standing block, none: LANGUAGE only")
         # the order the prompt carried is the file on disk, byte for byte
         file_text = self.order_file(governor).read_text(encoding="utf-8")
         self.assertEqual(" ".join(file_text.split()), " ".join(text.split()),
@@ -266,14 +268,13 @@ class Spool(Ordered):
         # the order says: a new id for every request, and read the revision again
         self.assertIn("a NEW one for every request", text)
         self.assertIn("ops.py revision", text)
-        import os
         import subprocess
         command = text.split("read `register_revision` again before each "
                              "request, with this exact command", 1)[1]
         command = command.split("```text", 1)[1].split("```", 1)[0].strip()
         first = json.loads(body)
         second = dict(first, request_id="r-order-2", resume_hash=None)
-        for index, one in enumerate((first, second), start=1):
+        for one in (first, second):
             path = Path(governor.spool) / row["session_id"] / (
                 "req-%s.json" % (one["request_id"],))
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -289,6 +290,29 @@ class Spool(Ordered):
         self.assertEqual(printed.get("register_revision"),
                          second["register_revision"],
                          "the command the order names prints the revision")
+        self.assertEqual(printed.get("door"), "reader")
+
+    def test_the_revision_command_writes_nothing(self):
+        governor, row = self.started()
+        text = self.prompts(governor, row["session_id"])[0]
+        command = text.split("read `register_revision` again before each "
+                             "request, with this exact command", 1)[1]
+        command = command.split("```text", 1)[1].split("```", 1)[0].strip()
+        db = Path(governor.db)
+        names = (db.name, db.name + "-wal")
+
+        def digests():
+            return {name: (hashlib.sha256((db.parent / name).read_bytes())
+                           .hexdigest() if (db.parent / name).is_file() else None)
+                    for name in names}
+
+        before = digests()
+        import subprocess
+        done = subprocess.run(command.split(), capture_output=True, text=True,
+                              timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr[-400:])
+        self.assertEqual(digests(), before,
+                         "the reader's door moves no byte of the store or its wal")
 
     def example(self, governor, row):
         text = self.prompts(governor, row["session_id"])[0]

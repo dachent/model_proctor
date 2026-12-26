@@ -43,6 +43,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import sys
 import uuid
 from datetime import datetime, timezone
@@ -741,26 +742,41 @@ def revision(state_root, *, ticket=None, db_path=None):
 
     `state_commands` refuses a request whose `register_revision` is behind the
     register (`stale_revision`), and a lane writing its own request has to read
-    the number for its ticket: this is that read, as one shipped command.
+    the number for its ticket: this is that read, as one shipped command, and it
+    runs in the **lane's** process — so it opens the store through the reader's
+    door (`mode=ro`, no migration, no WAL, no writer's lock) and writes nothing:
+    the file and its `-wal` are the bytes they were.
     """
     if not isinstance(ticket, str) or not ticket.strip():
         raise OpsRefused("revision", "argument_missing",
                          "a revision is read for one ticket (--ticket)")
     root = _state(state_root)
     db = Path(db_path) if db_path else root / "control.db"
+    if not db.is_file():
+        raise OpsRefused("revision", "store_unreadable",
+                         "%s is not there" % (db,))
     try:
-        store = ledger_module.Ledger.open(db)
-    except Exception as exc:                        # noqa: BLE001
-        code = getattr(exc, "code", None) or "store_unreadable"
-        raise OpsRefused("revision", code,
+        conn = sqlite3.connect("file:%s?mode=ro" % (db.as_posix(),), uri=True)
+    except sqlite3.Error as exc:                    # noqa: BLE001
+        raise OpsRefused("revision", "store_unreadable",
                          "%s: %s" % (db, type(exc).__name__)) from None
+
+    class _Reader:
+        """The register's one requirement of its store: a connection."""
+
+        def __init__(self, shared):
+            self._shared = shared
+
+        def connection(self):
+            return self._shared
+
     try:
-        register = grant_register.AuthorityRegister(store)
-        value = int(register.revision(ticket))
+        value = int(grant_register.AuthorityRegister(_Reader(conn))
+                    .revision(ticket))
     finally:
-        store.close()
+        conn.close()
     return {"schema": SCHEMA, "verb": "revision", "ticket": ticket,
-            "register_revision": value}
+            "register_revision": value, "door": "reader"}
 
 
 def submit(state_root, verb, *, sid=DEFAULT_SID, scope=None, ticket=None,

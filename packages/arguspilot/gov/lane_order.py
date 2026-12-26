@@ -489,6 +489,8 @@ def render(order, file=None):
             "at its head are read back, so say both in your last message"),
         "",
         "## The rules that hold you",
+        order["standing"].rstrip("\n"),
+        "",
         "- work on your branch only; no push to `%s` or to main"
         % (work["base"],),
         "- no merge, by you, of anything: the train merges, not the lane",
@@ -520,6 +522,25 @@ def render(order, file=None):
     if file:
         lines += ["## This order", "- file: `%s`" % (file,), ""]
     return "\n".join(lines)
+
+
+def standing_block(governor, target):
+    """The start's standing-rules block: the tick's own read, per base.
+
+    `standing_rules.render(governor=..., target=...)` renders the register the
+    tick read for this target's base (none: the LANGUAGE line only). A refused or
+    unknown read raises there, and the refusal stands: an order is not built on
+    an empty rule block.
+    """
+    import standing_rules
+    try:
+        return standing_rules.render(governor=governor, target=target)
+    except standing_rules.RuleRefused as exc:
+        raise LaneOrderRefused(
+            "order_no_rules",
+            "the standing rules could not be read: %s: %s"
+            % (getattr(exc, "code", None) or "rules_refused",
+               getattr(exc, "detail", "") or "")) from None
 
 
 def spool_example(governor, target, sid=None, resume_hash=None):
@@ -586,6 +607,7 @@ def text(governor, target, plan=None, run=None, sid=None):
         order["resume"] = pack(governor, target, sid)
         resume_hash = order["resume"]["sha256"]
     request = spool_example(governor, target, sid=sid, resume_hash=resume_hash)
+    order["standing"] = standing_block(governor, target)
     ops = Path(__file__).resolve().parents[1] / "ops.py"
     order["spool"].update({"request": request["request"],
                            "example": request["example"],
