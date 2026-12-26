@@ -75,7 +75,7 @@ class Bed:
                        "chair": self.chair}, one)
         self.draft = os.path.join(self.folder, "draft.md")
         with open(self.draft, "w", encoding="utf-8", newline="\n") as one:
-            one.write(text)
+            one.write(self.body)
 
     def worker(self):
         return {"agent": "council-r1", "workspace": self.folder,
@@ -83,6 +83,7 @@ class Bed:
 
     def plan(self, text):
         body = "the plan\n\n" + text
+        self.body = body
         self.conn.execute(
             "INSERT OR IGNORE INTO tickets(key, title, state, opened_at, "
             "updated_at) VALUES(?,?,?,?,?)",
@@ -103,13 +104,14 @@ class Bed:
     def mode(self, **body):
         with open(os.path.join(self.run_dir, "mode.json"), "w",
                   encoding="utf-8", newline="\n") as one:
+            body.setdefault("model", self.reviewers[0]["model"])
             json.dump(body, one)
 
     def redraft(self, text):
         self.text = text
         self.plan_id = self.plan(text)
         with open(self.draft, "w", encoding="utf-8", newline="\n") as one:
-            one.write(text)
+            one.write(self.body)
 
     def run(self, round_no, *, extra=False):
         return council.run(self.draft, TICKET, self.plan_id, self.tier,
@@ -118,7 +120,7 @@ class Bed:
 
     def rows(self):
         return [dict(one) for one in self.conn.execute(
-            "SELECT round_no, artifact_sha256, verdict FROM plan_rounds "
+            "SELECT round_no, artifact_hash, verdict FROM plan_rounds "
             "ORDER BY round_no")]
 
 
@@ -131,7 +133,7 @@ class Live(unittest.TestCase):
         self.assertEqual(record["verdict"], "PASS", record)
         self.assertEqual(len(bed.rows()), 1, bed.rows())
         digest = plan_home.digest_of("the plan\n\n" + DRAFT)
-        self.assertEqual(bed.rows()[0]["artifact_sha256"], digest)
+        self.assertEqual(bed.rows()[0]["artifact_hash"], digest)
         self.assertEqual(bed.rows()[0]["round_no"], 1)
 
     def test_findings_then_a_pass_in_round_two(self):

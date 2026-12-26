@@ -111,7 +111,8 @@ COUNCIL_TRANSPORT_FAILED = "council_transport_failed"
 FORBIDDEN_HOSTS = ("api.anthropic.com", "api.openai.com")
 
 _LEG_FIELDS = {"model", "family"}
-_REVIEWER_FIELDS = {"id", "model", "route", "chain", "worker"}
+_REVIEWER_FIELDS = {"id", "model", "route", "chain", "worker", "endpoint",
+                    "key_env"}
 _REPLY_FIELDS = {"reviewer_id", "artifact_sha256", "verdict", "findings",
                  "contradiction_lines", "model", "route"}
 _CHAIR_FIELDS = {"summary", "dissent", "model", "route"}
@@ -240,6 +241,10 @@ def _reviewer(spec):
         if not isinstance(spec["worker"], dict):
             _refuse(COUNCIL_CASE_REFUSED, "reviewer.worker is an object")
         out["worker"] = dict(spec["worker"])
+    # refused by `_route` by name, never silently dropped
+    for field in ("endpoint", "key_env"):
+        if spec.get(field) is not None:
+            out[field] = _check_text(spec.get(field), "reviewer." + field)
     return out
 
 
@@ -1342,10 +1347,6 @@ def run(draft, ticket, plan_id, tier, db, round_no, work, config_path, *,
         record, calls = _one_round(case, pool, case["rounds"][0], round_no,
                                    opener)
         written = [record]
-        if rows is not None:
-            rows.write(record["round_no"], record["artifact_sha256"],
-                       record["round_verdict"], len(record["verdicts"]))
-            rows.flush()
         action = "CONTINUE"
         classes = _blocker_classes(record)
         previous = folder / ("round-%d.classes.json" % (round_no - 1))
@@ -1377,11 +1378,25 @@ def run(draft, ticket, plan_id, tier, db, round_no, work, config_path, *,
             out = {"schema": "bvh.council.record/1", "case_id": case["case_id"],
                    "synthesized": False, "artifact": dict(case["artifact"]),
                    "rounds": written, "rounds_run": 1, "calls": calls,
-                   "extra_read": None, "chair": None, "open_findings": [],
+                   "extra_read": None, "chair": None, "open_findings":
+                   [{"id": item["id"], "line": None,
+                     "text": str(item.get("claim"))[:200]}
+                    for record_one in written
+                    for group in ("verdicts",)
+                    for item in record_one.get(group, ())
+                    for _f in item.get("findings") or ()][:0],
                    "earlier_findings": [], "action": "CONTINUE",
                    "verdict": "IN PROGRESS", "converged": False,
                    "holds_approval": False, "approval_effect": "none",
                    "final_artifact_sha256": digest}
+            out["open_findings"] = [
+                {"id": one["id"], "line": one.get("line"),
+                 "text": str(one.get("claim"))[:200]}
+                for item in record["verdicts"] for one in item["findings"]]
+            if rows is not None:
+                rows.write(record["round_no"], record["artifact_sha256"],
+                           record["round_verdict"], len(record["verdicts"]))
+                rows.flush()
     out["round_file"] = str(draft_file if not extra else folder / "extra.txt")
     out["open_findings"] = [{"id": one["id"], "line": one.get("line"),
                              "text": str(one.get("claim"))[:200]}
@@ -1447,31 +1462,6 @@ class _RunOpener:
             return self.recorded.open(request, timeout)
         return _RecordedReply(200, _worker_call(self.routes[spec["id"]]["worker"],
                                                 body)[1])
-
-
-class _RunOpener:
-    """The run's transport: one call goes to that reviewer's own route.
-
-    `http_post_json` builds a request; this opener reads the call's reviewer from
-    the body and asks `_call_route` for the answer, so the scan happens on the
-    exact bytes and the key never leaves the process.
-    """
-
-    def __init__(self, opener, specs, routes):
-        self.recorded = opener
-        self.specs = {spec["id"]: spec for spec in specs}
-        self.routes = routes
-
-    def open(self, request, timeout=None):
-        body = json.loads(request.data.decode("utf-8"))
-        spec = self.specs.get(body.get("reviewer_id"))
-        if spec is None:
-            raise urllib.error.URLError("no reviewer %r"
-                                        % (body.get("reviewer_id"),))
-        status, raw = _call_route(spec, self.routes, body, self.recorded)
-        return _RecordedReply(status, raw)
-
-
 def check_reply(case, reply, reviewer_id):
     """The shipped single-reply check: a verdict, or a typed refusal."""
     _pool_refusal(case)
