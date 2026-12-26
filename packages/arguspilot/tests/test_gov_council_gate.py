@@ -40,7 +40,9 @@ class Generated(GovCase):
             store.create_ticket(conn, TICKET, "the fixture ticket", at="")
         tracker = governor._raw_tracker
         tracker.plans[TICKET] = ifc.PlanView("comment:1", digest, "v1", body)
-        tracker.comments[TICKET] = [
+        rows = [one for one in (tracker.comments.get(TICKET) or [])
+                if not (one.body or "").startswith("## Implementation Plan")]
+        tracker.comments[TICKET] = rows + [
             ifc.Comment(comment_id="1", author_id="acct-owner",
                         at="2026-12-23T00:00:00", body=body),
             ifc.Comment(comment_id="2", author_id="acct-owner",
@@ -72,25 +74,47 @@ class Generated(GovCase):
     def codes(self, report):
         return [(one["target"], one["code"]) for one in report.dispatch["refused"]]
 
-    def pages(self, digest):
-        return [row for row in gov_kit.events(self.conn, "council_gate")
-                if digest in (row["entity_id"] or "")]
+    def comments(self, governor):
+        """The pages the governor posted on the ticket, as the tracker holds them."""
+        tracker = governor._raw_tracker
+        rows = list(getattr(tracker, "comments", {}).get(TICKET) or [])
+        return [one for one in rows
+                if "the council gate refused" in (one.body or "")]
+
+    def conditions(self):
+        import pages
+        rows = self.conn.execute(
+            "SELECT entity_id, payload FROM events WHERE entity_type=? ORDER BY seq",
+            (pages.CONDITION_ENTITY,)).fetchall()
+        return [(row["entity_id"], json.loads(row["payload"] or "{}"))
+                for row in rows]
 
 
 class Missing(Generated):
     def test_a_generated_plan_with_no_round_is_not_dispatched(self):
-        governor = self.governor(project=kit.project())
+        governor = self.governor(project=kit.project(), page_ticket=TICKET)
         digest, _plan = self.harness_plan(governor)
         report = self.tick(governor)
         self.assertEqual(report.dispatch["started"], [], report.dispatch)
         self.assertEqual(self.codes(report), [("t-1", "council_missing")])
-        self.assertEqual(len(self.pages(digest)), 1, "one page for the digest")
+        posted = self.comments(governor)
+        self.assertEqual(len(posted), 1, "one tracker comment, delivered once")
+        self.assertIn(digest[:12], posted[0].body, "the page names the digest")
         second = self.tick(governor)
         self.assertEqual(self.codes(second), [("t-1", "council_missing")])
-        self.assertEqual(len(self.pages(digest)), 1, "the same page is not repeated")
+        self.assertEqual(len(self.comments(governor)), 1,
+                         "the same condition is not posted twice")
+        # a second bad plan of the same ticket, another digest: a second page
+        other = kit.PLAN + "\n3. Another step.\n"
+        self.harness_plan(governor, body=other)
+        third = self.tick(governor)
+
+        self.assertEqual(self.codes(third), [("t-1", "council_missing")])
+        self.assertEqual(len(self.comments(governor)), 2,
+                         "the digest is in the key, so another plan is told")
 
     def test_a_round_for_another_digest_leaves_it_unpublished(self):
-        governor = self.governor(project=kit.project())
+        governor = self.governor(project=kit.project(), page_ticket=TICKET)
         digest, plan = self.harness_plan(governor)
         self.round(governor, plan, OTHER_DIGEST)
         report = self.tick(governor)
@@ -98,7 +122,7 @@ class Missing(Generated):
         self.assertEqual(self.codes(report), [("t-1", "council_other_digest")])
 
     def test_a_round_edited_after_it_was_recorded_is_refused(self):
-        governor = self.governor(project=kit.project())
+        governor = self.governor(project=kit.project(), page_ticket=TICKET)
         digest, plan = self.harness_plan(governor)
         self.round(governor, plan, digest)
         self.conn.execute("UPDATE plan_rounds SET verdict='FAIL' WHERE "
@@ -108,8 +132,55 @@ class Missing(Generated):
         self.assertEqual(report.dispatch["started"], [], report.dispatch)
         self.assertEqual(self.codes(report), [("t-1", "council_edited")])
 
+    def edited(self, field, sql, args):
+        governor = self.governor(project=kit.project(), page_ticket=TICKET)
+        digest, plan = self.harness_plan(governor)
+        self.round(governor, plan, digest)
+        self.conn.execute(sql, args(plan))
+        self.conn.commit()
+        report = self.tick(governor)
+        self.assertEqual(report.dispatch["started"], [], field)
+        self.assertEqual(self.codes(report), [("t-1", "council_edited")], field)
+        detail = report.dispatch["refused"][0]["detail"]
+        self.assertIn(field, detail, (field, detail))
+
+    def test_a_row_whose_verdict_was_edited_is_refused(self):
+        self.edited("verdict", "UPDATE plan_rounds SET verdict='FAIL' WHERE "
+                    "plan_id=?", lambda plan: (plan,))
+
+    def test_a_row_whose_reviewer_count_was_edited_is_refused(self):
+        self.edited("reviewer_count", "UPDATE plan_rounds SET reviewer_count=0 "
+                    "WHERE plan_id=?", lambda plan: (plan,))
+
+    def test_a_row_whose_artifact_hash_was_edited_is_refused(self):
+        self.edited("artifact_hash", "UPDATE plan_rounds SET artifact_hash=? "
+                    "WHERE plan_id=?", lambda plan: (OTHER_DIGEST, plan))
+
+    def test_a_row_whose_round_number_was_edited_is_refused(self):
+        self.edited("round_no", "UPDATE plan_rounds SET round_no=7 WHERE "
+                    "plan_id=?", lambda plan: (plan,))
+
+    def test_the_event_written_with_the_round_cannot_be_edited(self):
+        """The store refuses the edit; the gate also checks the chain (belt)."""
+        governor = self.governor(project=kit.project(), page_ticket=TICKET)
+        digest, plan = self.harness_plan(governor)
+        self.round(governor, plan, digest)
+        row = self.conn.execute(
+            "SELECT id, payload FROM events WHERE entity_type='plan_round'"
+        ).fetchone()
+        body = json.loads(row["payload"])
+        body["reviewer_count"] = 9
+        with self.assertRaises(Exception) as caught:
+            self.conn.execute("UPDATE events SET payload=? WHERE id=?",
+                              (json.dumps(body, sort_keys=True), row["id"]))
+        self.assertIn("append_only", str(caught.exception))
+        self.conn.rollback()
+        report = self.tick(governor)
+        self.assertEqual([one["target"] for one in report.dispatch["started"]],
+                         ["t-1"], report.dispatch)
+
     def test_a_round_that_did_not_pass_keeps_it_unpublished(self):
-        governor = self.governor(project=kit.project())
+        governor = self.governor(project=kit.project(), page_ticket=TICKET)
         digest, plan = self.harness_plan(governor)
         self.round(governor, plan, digest, verdict="NOT CONVERGED")
         report = self.tick(governor)
@@ -119,17 +190,18 @@ class Missing(Generated):
 
 class Passed(Generated):
     def test_a_pass_bound_to_the_digest_lets_the_lane_start(self):
-        governor = self.governor(project=kit.project())
+        governor = self.governor(project=kit.project(), page_ticket=TICKET)
         digest, plan = self.harness_plan(governor)
         self.round(governor, plan, digest)
         report = self.tick(governor)
         self.assertEqual([one["target"] for one in report.dispatch["started"]],
                          ["t-1"], report.dispatch)
         self.assertEqual(report.dispatch["started"][0]["plan"], digest)
-        self.assertEqual(self.pages(digest), [])
+        self.assertEqual(self.comments(governor), [""][:0],
+                         "a PASS pages nothing")
 
     def test_an_owner_plan_needs_no_round(self):
-        governor = self.governor(project=kit.project())
+        governor = self.governor(project=kit.project(), page_ticket=TICKET)
         kit.seed_owner_plan(self, governor)
         report = self.tick(governor)
         self.assertEqual([one["target"] for one in report.dispatch["started"]],

@@ -353,6 +353,7 @@ def status(state_root, now=None, db_path=None, spool_root=None):
     try:
         rows = _status_rows(root, db, reference, spool_root=spool_root,
                             published=snapshot.payload)
+        rows.extend(probe_rows(root))
         snap = {"stale": bool(snapshot.stale), "reason": snapshot.reason,
                 "tick": snapshot.tick, "tick_at": snapshot.tick_at}
     except ViewRefused as exc:
@@ -364,6 +365,49 @@ def status(state_root, now=None, db_path=None, spool_root=None):
                 "read_at": reference.strftime("%Y-%m-%dT%H:%M:%S")}
     return {"schema": SCHEMA, "snapshot": snap, "rows": rows,
             "read_at": reference.strftime("%Y-%m-%dT%H:%M:%S")}
+
+
+def probe_rows(state_root, path=None):
+    """AT-ISO's channels as `probes` recorded them, each with its statements.
+
+    A record that is not there is `NOT_RECORDED` for every channel, naming
+    `gov/probes.py` — the module that writes it. A record that cannot be read is
+    one `UNREADABLE` row: a probe nobody can read is not a green channel.
+    """
+    target = Path(path) if path else Path(state_root) / "probes.json"
+    channels = ("state", "custody", "gov", "governor_stop", "push",
+                "tracker_transition", "spool_write", "mutating_verb",
+                "session_prompt")
+    if not target.is_file():
+        return [_row(name, "channel %s (3.1)" % (name,), NOT_RECORDED,
+                     why="no probe record; run `probes`", step="S7a",
+                     module="gov/probes.py") for name in channels]
+    try:
+        body = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [_row("probes", "the probe record", UNREADABLE,
+                     why="%s cannot be read" % (target,), step="S7a",
+                     module="gov/probes.py")]
+    rows = []
+    for one in body.get("channels") or ():
+        if not isinstance(one, dict) or not one.get("channel"):
+            continue
+        statements = one.get("statements") or {}
+        outcome = one.get("outcome")
+        state = OK if outcome in ("refused", "possible") else (
+            UNKNOWN if outcome == "unknown" else UNREADABLE)
+        rows.append(_row(one["channel"], "channel %s: %s"
+                         % (one["channel"], outcome), state,
+                         value=outcome, at=one.get("at"),
+                         why=(one.get("detail") or None), step="S7a",
+                         module="gov/probes.py"))
+        rows[-1]["statements"] = {name: statements.get(name)
+                                  for name in ("refused", "deviation_observable",
+                                               "attributable")}
+        rows[-1]["enforced"] = bool(one.get("enforced"))
+    for row in rows:
+        row["read_at"] = body.get("at")
+    return rows
 
 
 def render_status(answer):

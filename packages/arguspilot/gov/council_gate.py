@@ -45,22 +45,21 @@ class CouncilGateRefused(RuntimeError):
 
 
 def _page(governor, ticket, digest, code, detail, at=None):
-    """One page per ticket, digest and code: a repeated tick writes nothing."""
-    store = governor.store()
-    conn = store.connection()
-    event_id = "%s:%s:%s:1" % (ENTITY, ticket, code)
-    if conn.execute("SELECT 1 FROM events WHERE id=?", (event_id,)).fetchone():
-        return event_id
-    import clock
-    with store.unit(conn):
-        store.append(conn, ifc.Event(
-            event_id=event_id, kind="page", entity_type=ENTITY,
-            entity_id="%s:%s" % (ticket, digest), at=clock.now(at),
-            payload={"ticket_key": ticket, "digest": digest, "code": code,
-                     "detail": (detail or "")[:400],
-                     "why": "a generated plan is dispatched only on the council's "
-                            "own PASS for its digest"}), 0)
-    return event_id
+    """One page through the governor's own page path, keyed by ticket and digest.
+
+    The page is a condition: `pages.open_condition` gives it a key that carries
+    the code and the subject (the ticket *and* this digest, so a second bad plan
+    of the same ticket is a new condition, never silence), `pages.page` posts one
+    tracker comment and reads it back, and the tick's own clear closes the
+    condition when no tick opens it again — which is what a PASS does.
+    """
+    import dispatch
+    parts = [("ticket", ticket), ("digest", digest), ("code", code)]
+    text = ("the council gate refused a generated plan on %s: %s for digest %s. "
+            "A generated plan is dispatched on the council's own PASS for that "
+            "digest; see the round record for this plan."
+            % (ticket, (detail or code), (digest or "(none)")[:12]))
+    return dispatch.page_condition(governor, None, code, parts, text, at)
 
 
 def _refuse(governor, ticket, digest, code, detail, at=None):
@@ -68,20 +67,34 @@ def _refuse(governor, ticket, digest, code, detail, at=None):
     raise CouncilGateRefused(code, detail, page=page)
 
 
-def _row_agrees(conn, row):
-    """The round's row and the event written with it, compared field by field."""
+#: Every field the gate decides on, and the event must carry each one.
+FIELDS = ("plan_id", "round_no", "verdict", "artifact_hash", "reviewer_count")
+
+
+def _row_agrees(store, conn, row):
+    """The round's row and the event written with it, every field the gate uses.
+
+    The event is believed only through the chain: `verify_chain` walks it from
+    the head, so an edited event is a refusal before any row is compared. A field
+    the event does not carry is a refusal too — the writer adds all five
+    (`Ledger.record_plan_round`), so an event without one is not this writer's.
+    """
     event = conn.execute(
         "SELECT payload FROM events WHERE entity_type='plan_round' AND "
         "entity_id=? ORDER BY seq LIMIT 1", (row["id"],)).fetchone()
     if event is None:
-        return False
+        return "the event written with the round is gone"
     try:
         body = json.loads(event["payload"] or "{}")
     except ValueError:
-        return False
-    return (body.get("plan_id") == row["plan_id"]
-            and body.get("verdict") == row["verdict"]
-            and body.get("round_no") == row["round_no"])
+        return "the event's payload is not JSON"
+    for name in FIELDS:
+        if name not in body:
+            return "the event carries no %s" % (name,)
+        if body[name] != row[name]:
+            return "%s is %r in the row and %r in its event" % (
+                name, row[name], body[name])
+    return None
 
 
 def require(governor, target, digest, at=None):
@@ -91,7 +104,8 @@ def require(governor, target, digest, at=None):
         # no plan seam, or a project whose plan answers no digest: there is no
         # artifact to ask the council about (PLN-3's own gate handles the rest)
         return {"state": "no_plan"}
-    conn = governor.store().connection()
+    store = governor.store()
+    conn = store.connection()
     plans = conn.execute(
         "SELECT * FROM plans WHERE ticket_key=? AND digest=? ORDER BY rowid",
         (ticket, digest)).fetchall()
@@ -108,6 +122,22 @@ def require(governor, target, digest, at=None):
         rounds.extend(conn.execute(
             "SELECT * FROM plan_rounds WHERE plan_id=? ORDER BY round_no",
             (plan_id,)).fetchall())
+    store = governor.store()
+    try:
+        store.verify_chain(conn)
+    except ifc.InterfaceRefused as exc:
+        _refuse(governor, ticket, digest, "council_edited",
+                "the ledger's chain does not recompute, so no round event is "
+                "believed (%s)" % (exc.code,), at)
+    # every round of the plan is compared with its event before a digest
+    # decides anything: an edited hash must be named as an edit, not read as
+    # another plan's round
+    for row in rounds:
+        problem = _row_agrees(store, conn, row)
+        if problem is not None:
+            _refuse(governor, ticket, digest, "council_edited",
+                    "round %s cannot be believed: %s" % (row["id"], problem),
+                    at)
     same = [row for row in rounds if row["artifact_hash"] == digest]
     if not same:
         if rounds:
@@ -117,11 +147,6 @@ def require(governor, target, digest, at=None):
                        digest[:12]), at)
         _refuse(governor, ticket, digest, "council_missing",
                 "no council round for %s at %s" % (ticket, digest[:12]), at)
-    edited = [row["id"] for row in same if not _row_agrees(conn, row)]
-    if edited:
-        _refuse(governor, ticket, digest, "council_edited",
-                "round %s was edited after it was written: its verdict is not "
-                "believed" % (edited[0],), at)
     latest = max(same, key=lambda row: (int(row["round_no"]), row["id"]))
     if latest["verdict"] != "PASS":
         _refuse(governor, ticket, digest, "council_not_passed",
