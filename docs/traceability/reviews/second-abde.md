@@ -167,6 +167,9 @@ One row per judgement of the first readers' NAMED rows: the id, the step, the re
 - step: S11-inc
 - verdict: AGREE
 - words: `test_ab_acceptance.py` — `HonestSprints.test_a_sprint_without_test_or_output_changes_is_no_output_change` asserts the verdict through `self.verdict` (exit too), `planted == [R1, R3]`, `planted_checked is True`; `Admission.test_a_failed_restore_stops_b` is `no_verdict(..., "restore_failed")` and `::test_a_stale_reference_gives_no_verdict` is `no_verdict(..., "stale_a")`; `Attempts` carries `runner_lost` at :926/:948; `test_sprint_ab.py::PlantedCheck` exists. Each sprint runs the shipped CLI (`core/sprint_ab.py`), and a lost runner/restore/stale A stops the verdict by `sprint_ab`'s own reasons
+- part: AB-1#6
+- part: AB-1#8
+- part: AB-1#9
 
 ## CTL-5 S11-inc
 
@@ -186,6 +189,7 @@ One row per judgement of the first readers' NAMED rows: the id, the step, the re
 - step: S7a
 - verdict: AGREE
 - words: the same class, named for its first method; it asserts `ADAPTER_UNKNOWN`, the branch-no-PR case and the PR number, all from `complete_lane`; b.md's own note (calls the module; `ask_after_close` is the caller) is accurate
+- part: CLO-2#2
 
 ## GOV-3 S7a
 
@@ -208,6 +212,8 @@ One row per judgement of the first readers' NAMED rows: the id, the step, the re
 - step: S7a
 - verdict: AGREE
 - words: `test_cap_meter.py::Readings` (1→2→1 with `reading_id`), `::test_the_disk_floor_pauses_in_one_tick`, `Slots.test_a_dead_tree_frees_its_slot`; `test_gov_join.py::K4CapAfterStart` shows 3 starts, `provider_in_flight == 3` for just-started sessions with no turn, and 0 starts on the next tick; `test_gov_caps.py::Pause` and `test_gov_accept.py::Guards.test_the_pause_guard` (dispatch stage, `body["started"] == []`, `disk_floor`) exist; b.md states the hand-built `report.cap`
+- part: GOV-6#4
+- part: GOV-6#5
 
 ## GOV-7 S7a
 
@@ -255,6 +261,7 @@ One row per judgement of the first readers' NAMED rows: the id, the step, the re
 - step: S8
 - verdict: AGREE
 - words: `test_falsifier.py::RootCause.test_a_claim_without_a_falsifier_is_refused` raises `ClaimRefused` with `claim_falsifier_missing`; `Absence`/`Placeholder`/`Batch` exist; `test_council.py::Findings.test_one_bad_finding_keeps_the_good_ones_and_the_verdict` runs `council.run_case` and asserts the verdict stands, the good finding survives and the bad one is in `refused_findings` with that code, which `council._finding` → `falsifier.validate_finding` (:495) produces
+- part: COU-3#1
 
 ## AUT-6 S9
 
@@ -277,36 +284,53 @@ One row per judgement of the first readers' NAMED rows: the id, the step, the re
 - step: S10
 - verdict: AGREE
 - words: `test_ab_spec.py::Policy.test_a_config_that_disables_ab_is_refused` — the CLI (`run_cli`) exits 1 with `ab_policy_disabled`, and four loosened keys each give `ab_policy_loosened`; `Comparability`, `Preregistration`, `SharedState`, `LastRuns` exist with their claims; `test_ab_verdict.py::Waivers.test_an_unwaived_not_measured_item_fails` and `DoneAsk` exist
+- part: AB-1#12
+- part: AB-1#13
 
 ## COU-3 S10
 
 - step: S10
 - verdict: AGREE
 - words: `test_publish_gate.py::PositiveControl.test_a_park_claim_without_a_positive_control_is_refused` — a probe-only claim, this run's own permission and a hand-typed receipt each give exit 1 `publish_claim_unproven`, and the clean run publishes (`code == 0`)
+- part: COU-3#2
 
 ## RUN-1 S10
 
 - step: S10
 - verdict: AGREE
 - words: `test_launch_gate.py::Surfaces.test_an_enabled_surface_without_a_producer_refuses` — `surface_without_producer` naming the surface and the resolved path, the twin passes, a disabled surface needs none; `Credential.test_a_missing_credential_fails_before_launch` names only the key and the variable and the shipped CLI exits 4; `run_lease.py:373` is the caller
+- part: RUN-1#1
+- part: RUN-1#2
 
 ## RUN-2 S10
 
 - step: S10
 - verdict: AGREE
 - words: `test_brief.py` — a 8191-character argv element is `argv_too_long` (8190 passes) and its text is not echoed; a 200-line brief reads back with `interface_freeze.canonical_hash` as its digest; CRLF/LF/BOM one digest; one changed byte is `brief_digest_mismatch`; two same-named sessions get distinct relay ids; `Batch`/shell refusal in `Wrapper`
+- part: RUN-2#1
+- part: RUN-2#2
+- part: RUN-2#3
+- part: RUN-2#4
+- part: RUN-2#5
 
 ## RUN-3 S10
 
 - step: S10
 - verdict: AGREE
 - words: `test_publish_gate.py::Gate.test_a_seeded_failed_run_publishes_nothing` — exit 1 `publish_gate_failed`, `publish False`, no credential, nothing written; the twin writes `publish.json` with the artifact's sha/bytes and main's config commit; `Credential.test_a_pr_branch_pipeline_gets_no_publish_credential` and `::test_a_doctored_pr_head_config_is_refused` exist
+- part: RUN-3#1
 
 ## STO-2 S10
 
 - step: S10
 - verdict: AGREE
 - words: `test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope at the tree and `--scope` exits 2; `Record.test_a_reused_number_does_not_hold_the_lease`, `Overdue.test_a_lease_past_its_end_yields_a_page_row` exist
+- part: STO-2#1
+- part: STO-2#3
+- part: STO-2#4
+- part: STO-2#5
+- part: STO-2#6
+- part: STO-2#7
 
 ## PLN-1 S-PLN
 
@@ -325,6 +349,7 @@ One row per judgement of the first readers' NAMED rows: the id, the step, the re
 - step: S-PLN
 - verdict: AGREE
 - words: `test_plan_publish.py::Publish.test_a_home_that_moved_since_the_plan_was_made_is_conflict` — `CONFLICT`, nothing sent, no plan row, no remote-write intent, the owner's text untouched; `::test_a_base_version_that_is_no_longer_the_home_is_conflict` (the home unchanged), `::test_a_b_a_makes_a_current_again`, `Dispatch` (`not dispatchable` without a current event or a pass), `Readback` (no locator → not published), `Cli::test_a_publish_through_the_shipped_entry_point_exits_zero`
+- part: PLN-3#3
 
 ## PLN-4 S-PLN
 
@@ -337,4 +362,7 @@ One row per judgement of the first readers' NAMED rows: the id, the step, the re
 - step: S-PLN
 - verdict: AGREE
 - words: `test_readiness.py::Board.test_a_cycle_blocks_members_and_hangers` — the cycle's members are `blocked` with reason `cycle` and only the selected non-member is ready; `::test_a_hanger_names_the_cycle_it_hangs_on` asserts `A-1 -> A-2 -> A-1`; `::test_an_unreadable_blocker_blocks_its_dependent`, `Pagination` (every page read, two reads agree, a repeated page is a fault), `Cli::test_the_entry_point_as_it_ships`, `test_fake_adapters` `Board`/`Cycle` and `test_contract_suite` exist. d.md's note (no test drives `wiring.readiness_verdict`) is accurate
+- part: TRK-1#1
+- part: TRK-1#2
+- part: TRK-1#3
 

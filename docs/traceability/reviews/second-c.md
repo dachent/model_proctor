@@ -22,6 +22,8 @@ One row per judgement of the first readers' NAMED rows: the id, the step, the re
 - step: S11-inc, S10, S6
 - verdict: AGREE
 - words: `done_ask.py:468-472` `_closing_verdict` refuses an empty `record.verdict_id` with "names no verdict", so deleting it lets the hand-made no-verdict record close and write the tracker (`test_done_ask.py::Verdict::test_a_done_without_a_verdict_or_a_waiver_is_refused` red); `closure_record.py:475-486` uses `closure_verdict.assess`, so the issuer refuses the no-verdict/INCOMPLETE record before it exists (`test_closure_record.py::Verdict`), and a waived FAIL issues with its waiver ids. The no-verdict record is store-written precisely because the issuer refuses it: defense in depth, with the issue-side test as the primary evidence
+- part: AB-1#2
+- part: AB-1#11
 
 ## AUT-1 S2, S6
 
