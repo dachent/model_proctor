@@ -111,5 +111,34 @@ class Shipped(Base):
         self.assertEqual(answer["code"], "command_unparsed", answer)
 
 
+class Questions(Base):
+    """The filter's two other clauses, driven by the shipped CLI (`ask.py filter`)."""
+
+    def question(self, **body):
+        row = {"id": "q-1", "kind": "step", "subject": "TIKE-1",
+               "text": "The lane waits on a step you take.",
+               "options": ["yes", "no"],
+               "step": {"what": "sign the note", "tool": "sign"}}
+        row.update(body)
+        path = self.tmp / "question.json"
+        path.write_text(json.dumps({"kind": "question", "questions": [row]}),
+                        encoding="utf-8", newline="\n")
+        return path
+
+    def test_a_signature_on_a_step_that_is_not_the_owners_is_not_shown(self):
+        # the config names the owner's steps, and "sign the note" is not one
+        code, answer = self.run_cli(self.question())
+        self.assertEqual(code, 0, answer)
+        self.assertEqual([one["code"] for one in answer["refused"]],
+                         ["ask_signature_not_authority"], answer)
+        self.assertEqual(answer["rendered"], "", answer)
+
+    def test_a_cmd_syntax_command_for_a_powershell_owner_is_not_shown(self):
+        code, answer = self.run_cli(self.ask(
+            "git clone {origin} {folder} && if errorlevel 1 exit"))
+        self.assertEqual(code, 1, answer)
+        self.assertEqual(answer["code"], "command_cmd_syntax", answer)
+
+
 if __name__ == "__main__":
     unittest.main()

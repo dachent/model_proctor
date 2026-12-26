@@ -525,7 +525,7 @@ class Hook:
         return grant_register.AuthorityRegister(authority)
 
     def _reliance_grants(self, texts):
-        """The live typed grants for this head's ticket, or None (unread).
+        """The live typed grants for this head's ticket: `read` or `unread`.
 
         MRG-4's rule is about an approval that **relied** on a grant. The
         register's grants carry their scope, their source and their expiry (the
@@ -533,12 +533,12 @@ class Hook:
         of a ticket's PR can rely on is a live grant the owner typed for **that
         ticket** (`<key>` or `ticket:<key>`); a grant for another scope — a Done
         grant names the record — is not one. A ticket the head's texts do not
-        name has no grant, and an unreadable register answers None (nothing is
-        claimed about it).
+        name has no grant. A register that cannot be read is `unread` with its own
+        code: it is never "no grant" and never `grant_expired`.
         """
         ticket = self._ticket(texts)
         if ticket is None:
-            return []
+            return {"state": "read", "grants": []}
         try:
             register = self._register()
             out = []
@@ -546,34 +546,95 @@ class Hook:
                 for one in register.grants(scope) or ():
                     if one.grant_id not in out:
                         out.append(str(one.grant_id))
-            return out
-        except Exception:                          # noqa: BLE001 - unread, not empty
-            return None
+            return {"state": "read", "grants": out}
+        except Exception as exc:                   # noqa: BLE001 - unread, not empty
+            return {"state": "unread",
+                    "code": getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN,
+                    "detail": str(exc)[:300], "grants": []}
+
+    #: The states a withdraw is "done" in: the host showed it gone, or the
+    #: failure is queued (`pending_revokes`) and paged for the next call.
+    WITHHELD = ("revoked", "already", "revoke_failed")
+
+    @staticmethod
+    def _grant_ended(one, register):
+        """Is this grant past the register's own state or its own expiry?"""
+        if str(getattr(one, "state", "") or "") in ("expired", "revoked"):
+            return True
+        if getattr(one, "consumed_at", None):
+            return True
+        expires = getattr(one, "expires_at", None)
+        if not isinstance(expires, str) or not expires.strip():
+            return False
+        try:
+            return expires <= str(register.now())
+        except Exception:                          # noqa: BLE001 - no clock, no claim
+            return False
+
+    def _ended_grants(self, row, register):
+        """(ended ids, unread code): the register's state for this row's grants.
+
+        **The register's state decides, every tick** — not the ids this tick's
+        `expire_grants` call happened to end. A kill between that call's commit
+        and this one therefore loses nothing: the next tick reads the same ended
+        grants and withdraws the approval. A grant whose row is gone is not live
+        either, so it counts as ended; any other unreadable row is the unread
+        code, and no claim is made about it.
+        """
+        ended, unread = [], None
+        for grant_id in row.get("grants") or ():
+            try:
+                one = register.grant(grant_id)
+            except Exception as exc:               # noqa: BLE001 - named below
+                code = getattr(exc, "code", None) or type(exc).__name__
+                if code == ifc.GRANT_MISSING:
+                    ended.append(str(grant_id))
+                else:
+                    unread = code
+                continue
+            if self._grant_ended(one, register):
+                ended.append(str(grant_id))
+        return ended, unread
 
     def _expired_reliance(self, out):
-        """MRG-4: revoke the approvals of ours that an ended grant stood under.
+        """MRG-4: revoke every approval of ours that stands under an ended grant.
 
-        The register ended those grants at the top of this tick; the approval is
-        withdrawn now, after the PR loop, so a tick cannot write the approval it
-        is about to withdraw. The row is kept, marked ended: the next tick does
-        not re-approve that head until a new grant for the merge is live.
+        Every tick, from the register's state (`_ended_grants`), not from the ids
+        this tick ended: that is what makes a kill between the expiry and this
+        call lose nothing. A row is marked ended only when the withdraw was read
+        back or queued (`WITHHELD`); a register that cannot be read is its own
+        code in `reliance_unread` and withdraws nothing. The row is kept so the
+        next tick does not re-approve that head until a new grant is live.
         """
-        ended = set(str(one) for one in
-                    (out.get("expiry") or {}).get("ended") or ())
-        if not ended:
+        rows = [(number, head, row)
+                for (number, head), row in sorted(self.reliance.items())
+                if not row.get("ended")]
+        if not rows:
             return []
-        revoked = []
-        for (number, head), row in sorted(self.reliance.items()):
-            if row.get("ended") or not ended.intersection(row.get("grants") or ()):
+        try:
+            register = self._register()
+        except Exception as exc:                   # noqa: BLE001 - named, no claim
+            out["reliance_unread"] = [{"state": "unread",
+                                       "code": getattr(exc, "code", None)
+                                       or ifc.ADAPTER_UNKNOWN,
+                                       "detail": str(exc)[:300]}]
+            return []
+        revoked, unread = [], []
+        for number, head, row in rows:
+            ended, code = self._ended_grants(row, register)
+            if code:
+                unread.append({"number": int(number), "head": str(head),
+                               "code": code})
+            if not ended:
                 continue
             record = {"number": int(number), "code": "grant_expired",
-                      "stale_revoked": [],
-                      "grants": [one for one in row.get("grants") or ()
-                                 if one in ended]}
-            self._revoke(number, "grant_expired", record, head)
-            row["ended"] = True
+                      "stale_revoked": [], "grants": ended}
+            answer = self._revoke(number, "grant_expired", record, head)
+            if str(getattr(answer, "state", "")) in self.WITHHELD:
+                row["ended"] = True          # read back, or queued and paged
             revoked.append(record)
         out["revokes"].extend(revoked)
+        out["reliance_unread"] = unread
         return revoked
 
     def _ticket(self, texts):
@@ -733,29 +794,40 @@ class Hook:
         elif scope_reason is not None:
             entry["scope"] = scope_reason.as_dict()
         held = self.reliance.get((number, head)) if head else None
-        if approved and held and held.get("ended"):
+        relied = self._reliance_grants(bar.get("texts")) if head else {
+            "state": "read", "grants": []}
+        if relied["state"] == "unread":
+            # MRG-4 R24: a register that cannot be read is its **own** code. No
+            # approval is written and nothing is withdrawn — the standing
+            # approval is not touched on a read that failed, and the head is not
+            # told it stood under an ended grant
+            codes = list(codes) + [relied["code"]]
+            entry["approved"] = False
+            entry["codes"] = list(codes)
+            entry["register"] = {key: relied[key]
+                                 for key in ("state", "code", "detail")}
+            return entry
+        live = list(relied["grants"])
+        if approved and held and held.get("ended") and not live:
             # MRG-4: this head's approval came under a grant that has ended; the
             # bar gives no approval for this head until a new grant for the
             # merge of the ticket is live, so the withdrawal stands
-            live = self._reliance_grants(bar.get("texts"))
-            if not live:
-                codes = list(codes) + ["grant_expired"]
-                approved = False
-                entry["approved"] = False
-                entry["codes"] = list(codes)
-                entry["grant_expired"] = {
-                    "grants": list(held.get("grants") or ()), "live": live}
+            codes = list(codes) + ["grant_expired"]
+            approved = False
+            entry["approved"] = False
+            entry["codes"] = list(codes)
+            entry["grant_expired"] = {
+                "grants": list(held.get("grants") or ()), "live": live}
         if approved:
             attempt = approval.approve_one(
                 self._gated(), read_for, verdict, writer=self.writer,
                 outcome_path=self._outcome_path(), settle=self.settle,
                 account=self.account)
             entry["attempt"] = attempt.as_dict()
-            relied = self._reliance_grants(bar.get("texts"))
-            if relied:
-                self.reliance[(number, head)] = {"grants": list(relied),
+            if live:
+                self.reliance[(number, head)] = {"grants": list(live),
                                                  "ended": False}
-                entry["grants"] = list(relied)
+                entry["grants"] = list(live)
             elif held and held.get("grants"):
                 entry["grants"] = list(held["grants"])
         if not approved:

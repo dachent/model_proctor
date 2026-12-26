@@ -224,6 +224,41 @@ class PageRetried(Base):
         self.assertEqual(len(bodies), 1, self.comments(governor))
 
 
+class Removed(Base):
+    """READ8-A 1: a removed plan is a page that says so, then the real line."""
+
+    def remove_plan(self, governor):
+        governor._raw_tracker.plans.pop(TICKET, None)
+
+    def test_a_removed_plan_pages_no_line_and_the_published_one_does(self):
+        governor = self.governor_with_owner()
+        self.tick(governor)                     # starts the lane on the kit plan
+        self.remove_plan(governor)
+        report = self.tick(governor)
+        self.assertEqual(self.run_row(governor)["state"], "PAUSED")
+        self.assertEqual(report.plan_pause["paused"][0]["reasons"],
+                         ["plan_removed"], report.plan_pause)
+        bodies = self.comments(governor)
+        removed = [body for body in bodies if "has been removed" in body]
+        self.assertEqual(len(removed), 1, bodies)
+        # no line that cannot work: the removed pause has no digest to name
+        self.assertNotIn("PLAN %s" % TICKET, removed[0], removed[0])
+        self.assertIn("Publish a plan", removed[0], removed[0])
+        # the plan is published: the tick pages the line that ends the pause
+        text = EDITED
+        digest = plan_home.digest_of(text)
+        governor._raw_tracker.plans[TICKET] = ifc.PlanView(
+            "comment:2", digest, "v2", text)
+        report = self.tick(governor)
+        self.assertEqual(self.run_row(governor)["state"], "PAUSED")
+        line = plan_home.owner_line(TICKET, digest)
+        bodies = self.comments(governor)
+        self.assertEqual(len([body for body in bodies if line in body]), 1,
+                         bodies)
+        self.assertEqual(len([body for body in bodies if "has been removed" in body]),
+                         1, "the removed page was posted again")
+
+
 class HarnessPlan(Base):
     """PLN-5: the reference is the digest, so the harness's own move pauses too."""
 
