@@ -12,6 +12,10 @@
     "kind": "changed"
   },
   {
+    "test": "core/tests/test_seed_runner.py",
+    "kind": "changed"
+  },
+  {
     "test": "core/tests/test_t8c_calibrated_gate.py",
     "kind": "added"
   },
@@ -145,6 +149,14 @@
   },
   {
     "test": "core/tests/test_remote_writes.py::KillAfterTheWrite.test_the_trackers_status_kind_confirms_on_its_transition",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_seed_runner.py::SeedPaths.test_a_folder_outside_the_tree_is_refused",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_seed_runner.py::SeedPaths.test_a_named_root_points_into_the_seed_tree",
     "kind": "added"
   },
   {
