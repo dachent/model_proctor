@@ -501,6 +501,8 @@ class Governor:
         seen.extend(report.dispatch.pop("_conditions", []))
         import receipts as receipts_module
         report.receipts = receipts_module.stage(self, report, at=report.at)
+        import at_receipts as at_receipts_module
+        report.at_receipts = at_receipts_module.stage(self, report, at=report.at)
         report.bar = self._bar(report)
         report.sweep = self._sweep()
         report.sessions = self._sessions(report)

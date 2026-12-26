@@ -128,15 +128,21 @@ def at_green(conn, at_id):
     A store that cannot be read raises, and the caller keeps the hold and names
     it (`unreadable`), never releasing on a guess. No receipt of the AT is not
     green: the store was read and holds no pass.
+
+    **The newest receipt decides.** `receipts` keeps every observation of the AT
+    (one row per tree, `gov/at_receipts.py`), so a head that lands red after a
+    green one writes a failed row for its own tree, and the newest row is that
+    one — the AT is not green any more without a row being deleted. A green
+    rerun of the same tree is a later passed row and wins again.
     """
     at_id = str(at_id or "").strip()
     if not at_id:
         raise HoldRefused("at_green", ifc.ARGUMENT_MISSING,
                           "the predicate names no AT id")
     row = conn.execute(
-        "SELECT 1 FROM receipts WHERE acceptance_item=? AND "
-        "terminal_status='passed' LIMIT 1", (at_id,)).fetchone()
-    return row is not None
+        "SELECT terminal_status FROM receipts WHERE acceptance_item=? "
+        "ORDER BY issued_at DESC, rowid DESC LIMIT 1", (at_id,)).fetchone()
+    return row is not None and str(row[0]) == "passed"
 
 
 def evaluate(register, facts_map):
