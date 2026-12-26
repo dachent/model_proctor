@@ -2089,7 +2089,16 @@ def settle_asks(governor, at=None):
                             code=answer.get("code"),
                             detail=answer.get("detail"),
                             attempts=int(item.get("attempts") or 0) + 1))
-    return {"made": made, "waiting": waiting}
+    # AUT-5/AUT-7: the step, setting and ruling questions the governor itself
+    # can put to the owner (the Done question above is the close's own)
+    import owner_asks
+    try:
+        others = owner_asks.ask_now(governor, at=at)
+    except Exception as exc:                   # noqa: BLE001 - one named refusal
+        others = {"state": "refused", "asked": [], "refused": [
+            {"code": getattr(exc, "code", None) or type(exc).__name__,
+             "detail": str(exc)[:300]}], "nothing": [], "paged": []}
+    return {"made": made, "waiting": waiting, "owner": others}
 
 
 # -- the record helpers ----------------------------------------------------

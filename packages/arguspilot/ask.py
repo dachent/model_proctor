@@ -634,8 +634,9 @@ def _measurement_check(question, stores):
     if not isinstance(ruling, dict) or not isinstance(ruling.get("id"), str):
         return "ask_ruling_missing", "a ruling question names its ruling"
     try:
+        where = dict(stores.get("measurement") or {})
         measured = definitional.Definitional(
-            stores["register"]).measure(ruling["id"])
+            stores["register"], **where).measure(ruling["id"])
     except Exception as exc:                        # noqa: BLE001
         code = getattr(exc, "code", None) or "store_unreadable"
         return "ask_measurement_unreadable", (
