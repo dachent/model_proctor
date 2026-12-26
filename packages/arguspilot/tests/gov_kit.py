@@ -278,6 +278,33 @@ class Roots:
         self._checkout = (str(repo), sha)
         return self._checkout
 
+    def branch(self, name):
+        """One more branch in the fixture's clone and its remote, at a new commit.
+
+        A test whose bases are not the kit's one base names them here: the
+        branch is pushed to the clone's own remote, so a start can fetch it, and
+        its commit exists, so a worktree can be cut at it.
+        """
+        repo, _sha = self.checkout()
+        git = real_git()
+        env = _git_env(git)
+
+        def run(args, cwd=None):
+            done = subprocess.run([git] + list(args), cwd=str(cwd or repo),
+                                  capture_output=True, text=True, timeout=300,
+                                  env=env)
+            if done.returncode != 0:
+                raise RuntimeError("git %s failed: %s"
+                                   % (" ".join(args), done.stderr[-400:]))
+            return done
+        run(["checkout", "--quiet", "-B", name])
+        run(["commit", "--quiet", "--allow-empty", "-m",
+             "a fixture commit on %s" % name])
+        run(["push", "--quiet", "origin", name])
+        sha = run(["rev-parse", "HEAD"]).stdout.strip()
+        run(["checkout", "--quiet", adapter_doubles.BASE_REF])
+        return sha
+
     def write_release(self, revision, files):
         import hashlib
         for name in list(self.files):
