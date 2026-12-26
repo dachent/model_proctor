@@ -492,8 +492,10 @@ def confirm(host, sid, path, folder=None):
 def release(governor, lane, at=None):
     """The lease back; the folder only when its work is provably on the remote.
 
-    The lane is complete, so its lease goes back in every case (STO-2: no
-    leftover worktree lease blocks a close). The folder is removed only when it
+    The folder and its lease go together: both when the work is on the remote
+    (the folder is removed and the lease released), and never while the folder
+    still holds work the remote lacks (STO-2's `complete_lane` then refuses the
+    close `LEASE_HELD`, which is the point). The folder is removed only when it
     is clean **and** its HEAD is on the remote branch (equal, or an ancestor of
     it — a folder still at its base loses nothing); a dirty tree, a missing
     branch or a commit the branch lacks keeps the folder, and the record says
