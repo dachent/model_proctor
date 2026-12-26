@@ -275,10 +275,46 @@ def _find(governor, ticket):
     return None
 
 
+def tier_of(governor, ticket, request, planner):
+    """The ticket's tier at admission (COU-1), never a default.
+
+    The planner drafts at the tier the *admission* gave the ticket: the project
+    names the declaration (planner.declarations[ticket]: a declared tier and its
+    declaration), or the draft request carries one. A ticket with neither is
+    not drafted — one page says so, because a plan judged at the wrong tier is a
+    council nobody can trust.
+    """
+    import tier as tier_module
+    entry = (planner.get("declarations") or {}).get(ticket)
+    if isinstance(entry, dict) and entry.get("declared"):
+        declaration = entry.get("declaration") or {}
+        try:
+            answer = tier_module.admission(entry["declared"], declaration)
+        except tier_module.TierRefused as exc:
+            return None, getattr(exc, "code", "tier_invalid")
+        got = answer.get("tier") if isinstance(answer, dict) else None
+        return (got, None) if isinstance(got, str) and got else (
+            None, "tier_invalid")
+    carried = (request or {}).get("tier")
+    if isinstance(carried, str) and carried in TIER_CAP:
+        return carried, None
+    return None, "planner_tier_unknown"
+
+
 def _advance(governor, target, request, command, timeout_s, planner, at):
     ticket = target.tracker_ticket
     state = _read(marker(governor.config, ticket)) or {"phase": "draft",
                                                        "rounds": 0}
+    if not state.get("tier"):
+        got, why = tier_of(governor, ticket, request, planner)
+        if got is None:
+            _page(governor, ticket, "", why,
+                  "the ticket has no admission tier, so no planner drafts it", at)
+            _fact(governor, ticket, "paged", at, code=why)
+            _write(marker(governor.config, ticket),
+                   dict(state, phase="done", pid=None, created=None))
+            return {"ticket": ticket, "state": "paged", "code": why}
+        state["tier"] = got
     phase = state.get("phase") or "draft"
     if phase == "draft":
         return _draft(governor, target, request, command, timeout_s, planner,
@@ -437,7 +473,7 @@ def _outcome(governor, target, state, planner, at):
         return {"ticket": ticket, "state": "held",
                 "code": "planner_not_converged"}
     # objections: another draft with them, inside the tier's cap
-    tier = state.get("tier") or DEFAULT_TIER
+    tier = state.get("tier") or "T1"
     cap = int(TIER_CAP.get(tier, 1))
     rounds = int(state.get("rounds") or 0) + 1
     if rounds > cap:

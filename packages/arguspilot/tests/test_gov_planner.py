@@ -96,6 +96,10 @@ class Generated(GovCase):
             COUNCIL.format(core=str(gov_kit.CORE)), encoding="utf-8")
         case = council_answer or {"verdict": "PASS", "reviewers": 2}
         return {
+            "declarations": {TICKET: {"declared": "T1",
+                                       "declaration": {"blast_radius": "one file",
+                                                        "data": "synthetic fixture",
+                                                        "undo_hours": "1"}}},
             "command": [sys.executable, str(worker_path), "{brief}", "{output}",
                         str(payload)],
             "council_command": [sys.executable, str(council_path), "{case}",
@@ -172,7 +176,8 @@ class Others(Generated):
     def test_objections_make_one_more_draft_and_then_the_cap_holds(self):
         planner = self.scripts(council_answer={"verdict": "FAIL", "reviewers": 2})
         governor = self.governor(planner=planner)
-        report = self.run_until(governor, "held", limit=14)
+        report = self.run_until(governor, "held", limit=26)
+        print("PLAN>", report.planner)
         states = [one.get("state") for one in self.facts()]
         self.assertEqual(states[-1], "held", states)
         self.assertEqual(self.facts()[-1]["code"], "planner_round_cap")
