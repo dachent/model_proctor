@@ -59,7 +59,7 @@ PROJECT = {
                     "publish": {"surfaces": ["comment"]}},
 }
 TICKET = "PROJ-7"
-TOKEN = "tok-invented-0123456789"
+TOKEN = "an-invented-bearer"
 
 
 def project_file(folder, **over):

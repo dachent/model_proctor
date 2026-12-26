@@ -268,7 +268,7 @@ class Refusals(World):
     def test_a_named_profile_is_run_at_start_and_again_at_each_call(self):
         ledger = self.tmp / "runs.txt"
         argv = [sys.executable, "-c",
-                "open(%r, 'a').write('run\\n'); print('tok-invented-0123456789')"
+                "open(%r, 'a').write('run\\n'); print('an-invented-bearer')"
                 % str(ledger)]
         family = self.build(code_credential=None, credential_profile="issue-editor",
                             credential_profiles={"issue-editor": argv})
