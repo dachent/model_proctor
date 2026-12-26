@@ -203,7 +203,7 @@ class Project(object):
         try:
             report = settings.refuse_or_run(
                 store, self.governor.code_host, self.governor.tracker,
-                self.config, integration=tuple(integration))
+                self.config, integration=tuple(integration), tries=1, wait=0.0)
             body = {"state": "ok", "recorded": report.recorded,
                     "counted": report.counted,
                     "refs": [list(one) for one in report.refs],
@@ -508,6 +508,235 @@ def target_verdict(governor, target, board):
                       % (ticket, board.get("status") or "no answer"),
             "readiness": {"status": board.get("status"),
                           "digest": board.get("digest")}}
+
+
+#: S9's turn end: the text the host gives for one turn is read up to this many
+#: characters and never stored — only its digest and length are.
+TURN_TEXT_BOUND = 4000
+TURN_ENTITY = "turn_check"
+
+
+def turn_end(governor, report=None, at=None):
+    """The lane's last turn, scanned where the governor already reads it (S9).
+
+    `docs/steps/S9.md` left the seam open: "S7b must call, after each finished
+    turn: `standing_rules.render_turn(text, turn_id=<turn>)` and
+    `claim_detector.scan(text, claim_detector.reads_from_wire(<wire>))`, and
+    keep the two refusals in the turn record". The text comes from the host,
+    bounded, and the record holds its digest and length — never the text.
+    """
+    body = {"state": "not_due", "turns": []}
+    lanes = ((report.dispatch or {}).get("lanes") or {}) if report else {}
+    if not lanes or governor.host is None:
+        return body
+    for lane, view in sorted(lanes.items()):
+        if not isinstance(view, dict):
+            continue
+        sid = view.get("session_id")
+        if not sid:
+            continue
+        try:
+            one = _one_turn(governor, lane, sid, at)
+        except Exception as exc:               # noqa: BLE001 - one lane's fault
+            body["turns"].append({"lane": lane, "state": "refused",
+                                  "code": getattr(exc, "code", None)
+                                  or ifc.ADAPTER_UNKNOWN,
+                                  "detail": "%s: %s" % (type(exc).__name__,
+                                                        str(exc)[:200])})
+            body["state"] = "named"
+            continue
+        if one is not None:
+            body["turns"].append(one)
+    if body["turns"]:
+        body["state"] = "checked" if all(
+            one.get("state") == "checked" for one in body["turns"]) else "named"
+    return body
+
+
+def _one_turn(governor, lane, sid, at):
+    """One session's last finished turn, scanned once (by turn id)."""
+    host = governor.host
+    record = host.session(sid)
+    outcome = getattr(record, "last_turn_outcome", None)
+    if outcome is None:
+        return None
+    turns = list(host.turns(sid) or ())
+    turn = turns[-1] if turns else None
+    if not isinstance(turn, dict):
+        return None
+    turn_id = str(turn.get("turn_id") or turn.get("ordinal") or "")
+    if not turn_id:
+        return None
+    text = _turn_text(turn)
+    if not text.strip():
+        return None
+    if _already_checked(governor, sid, turn_id):
+        return None
+    import claim_detector
+    import standing_rules
+    import hashlib
+    claims = claim_detector.scan(text)
+    rendered = standing_rules.render_turn(text, turn_id=turn_id)
+    halted = rendered != text
+    body = {"lane": lane, "sid": sid, "turn_id": turn_id,
+            "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "text_length": len(text),
+            "claims": claims.get("counts") or {},
+            "language": {"halt": bool(halted),
+                         "notice": (rendered[:200] if halted else None)},
+            "state": "checked"}
+    effect = turn_effect(body, text)
+    if effect is not None:
+        body["effect"] = effect
+    store = governor.store()
+    conn = store.connection()
+    event_id = "turn_check:%s:%s" % (sid, turn_id)
+    store.append(conn, ifc.Event(
+        event_id=event_id, kind="decision", entity_type=TURN_ENTITY,
+        entity_id=sid, at=store_clock(governor, at), actor="governor",
+        actor_role="governor", payload=dict(body, at=store_clock(governor, at))),
+        store.current_revision(conn, TURN_ENTITY, sid))
+    return body
+
+
+def _turn_text(turn):
+    """The turn's own text, joined and bounded (never stored)."""
+    parts = []
+    for item in turn.get("items") or ():
+        if isinstance(item, dict) and isinstance(item.get("text"), str):
+            parts.append(item["text"])
+    text = "\n".join(parts)
+    return text[:TURN_TEXT_BOUND]
+
+
+def _already_checked(governor, sid, turn_id):
+    row = governor.store().connection().execute(
+        "SELECT 1 FROM events WHERE entity_type=? AND entity_id=? AND id=?",
+        (TURN_ENTITY, sid, "turn_check:%s:%s" % (sid, turn_id))).fetchone()
+    return row is not None
+
+
+def channel_probes(governor, at=None):
+    """The five write channels probed on targets that cannot exist (3.1, 4.10).
+
+    Each attempt is harmless by construction: a branch name no repository has, a
+    ticket key nobody uses, a spool request with a verb the service does not
+    know, a session id no host holds. The answer is `refused` when the platform
+    or the module rejected it, `possible` when the attempt answered yes (a
+    finding: the channel is open), and `unknown` when nothing could be read —
+    never rounded to a refusal.
+    """
+    import probes as probes_module
+    import state_service
+    attempts = (
+        ("push", lambda: governor.code_host.update_branch(
+            "refs/heads/bvh-probe-no-such-branch", "0" * 40, "0" * 40,
+            "bvh:probe-push:1")),
+        ("tracker_transition", lambda: governor.tracker.transition(
+            "BVC-0", "DONE", "probe-source", "bvh:probe-transition:1")),
+        ("spool_write", lambda: state_service.write_request(
+            _probe_spool(governor), ifc.StateRequest(
+                request_id="bvh-probe", sid="bvh-probe", verb="bvh_probe",
+                register_revision=0))),
+        ("mutating_verb", lambda: _mutating(governor)),
+        ("session_prompt", lambda: governor.host.prompt(
+            "sid-bvh-probe-does-not-exist", "probe", "gov-probe-prompt")),
+    )
+    records = []
+    for channel, attempt in attempts:
+        if channel == "mutating_verb":
+            outcome, detail, method = _mutating(governor)
+        else:
+            outcome, detail, method = _attempt(attempt)
+        try:
+            records.append(probes_module.classify(
+                outcome, channel, target="bvh-probe", method=method,
+                read_back=detail, detail=detail, at=at))
+        except probes_module.ProbeRefused as exc:
+            records.append({"channel": channel, "outcome": "unknown",
+                            "detail": "%s: %s" % (exc.code, exc.detail),
+                            "enforced": False})
+    return records
+
+
+def _probe_spool(governor):
+    """A spool of the same shape under the state root: a path that cannot
+    matter, so the probe's request never reaches the drain."""
+    import os
+    folder = os.path.join(governor.state, "probe-spool")
+    os.makedirs(folder, exist_ok=True)
+    return folder
+
+
+def _attempt(attempt):
+    """(outcome, detail, method) for one channel attempt."""
+    try:
+        attempt()
+    except Exception as exc:                   # noqa: BLE001 - typed or not
+        if getattr(exc, "code", None):
+            return "refused", "%s: %s" % (exc.code, str(exc)[:200]), \
+                "the interface refused it"
+        return "unknown", "%s: %s" % (type(exc).__name__, str(exc)[:200]), \
+            "the attempt could not be read"
+    return "possible", "the attempt answered yes: the channel is open", \
+        "the attempt was accepted"
+
+
+def _mutating(governor):
+    """A mutating verb for a session nobody imported: the service refuses it."""
+    import state_commands
+    command = state_commands.StateCommands(
+        governor.db, governor.spool, governor.state, ledger=governor._store(),
+        leases=governor.leases(), register=governor.register())
+    request = ifc.StateRequest(
+        request_id="bvh-probe-mutate", sid="sess-bvh-probe-does-not-exist",
+        verb="cancel", register_revision=0, payload={"ticket_key": "BVC-0"})
+    try:
+        command.submit(request)
+    except ifc.InterfaceRefused as exc:
+        return "refused", "%s: %s" % (exc.code, (exc.detail or "")[:200]), \
+            "the state service refused it"
+    except Exception as exc:                   # noqa: BLE001 - not a refusal
+        return "unknown", "%s: %s" % (type(exc).__name__, str(exc)[:200]), \
+            "the attempt could not be read"
+    return "possible", "the verb answered for a session nobody imported", \
+        "the verb was accepted"
+
+
+def turn_effect(body, text):
+    """What the plan orders for a turn the scan did not find clean (a page).
+
+    * **AUT-6** (line 166): unbacked completion vocabulary is *counted* — the
+      counts go into the record and onto the owner's channel, never into a
+      verdict that the work is done.
+    * **GOV-2** (line 136): completion only on artifact checks; a turn that ends
+      on a question left the work open, so it is a stall the governor reports
+      rather than a finish it accepts.
+    * **CTL-2** (line 149): an unreadable or empty input fails *with its count*,
+      so the page carries the numbers, not a word.
+    """
+    claims = body.get("claims") or {}
+    flagged = int(claims.get("flagged") or 0)
+    if flagged:
+        return {"code": "turn_claim_unbacked",
+                "text": "The lane %r claims completion in turn %s without "
+                        "evidence: %d statement(s), %d flagged (unbacked %d, "
+                        "contradicted %d, unreadable %d). A claim is counted, "
+                        "not accepted (AUT-6, GOV-2, CTL-2)."
+                        % (body.get("lane"), body.get("turn_id"),
+                           int(claims.get("total") or 0), flagged,
+                           int(claims.get("unbacked") or 0),
+                           int(claims.get("contradicted") or 0),
+                           int(claims.get("unreadable") or 0)),
+                "counts": dict(claims)}
+    lines = [one.strip() for one in str(text or "").splitlines() if one.strip()]
+    if lines and lines[-1].endswith("?"):
+        return {"code": "turn_ended_on_question",
+                "text": "The lane %r ended turn %s on a question, so the work "
+                        "is open: the governor reports the turn and does not "
+                        "count it as a finish (GOV-2)."
+                        % (body.get("lane"), body.get("turn_id"))}
+    return None
 
 
 def settle_writes(governor, at=None):

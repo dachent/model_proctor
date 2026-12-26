@@ -633,7 +633,11 @@ class FakeHost:
         self._seq += 1
         item["status"] = "running"
         one["active"] = item
-        one["turn"] = self._turn(one, item["prompt_id"], "prompt")
+        # WIRE-A: the turn carries the prompt's own text, as the real host's
+        # turn carries the message it was given (it was the literal "prompt")
+        text = " ".join(part.get("text") or "" for part in
+                        (item.get("content") or () ) if isinstance(part, dict)).strip()
+        one["turn"] = self._turn(one, item["prompt_id"], text or "prompt")
         one["activity"] = "turn"
         one["updated_at"] = self._now_ms()
 
