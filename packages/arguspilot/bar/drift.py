@@ -237,7 +237,23 @@ class Reader:
         return reader
 
     # -- one call -----------------------------------------------------------
-    def tick(self, now=None, webhook=None, refs=(), revokes=(), expiring=()):
+    def tags(self, names, recorded):
+        """A tag no harness record made is one reason, paged once like a drift.
+
+        The harness makes the tags it needs (a release, an anchor); a tag it did
+        not record is someone's, and the bar names it rather than passing.
+        """
+        recorded = set(str(one) for one in (recorded or ()))
+        out = []
+        for name in names or ():
+            text = str(name).strip()
+            if text and text not in recorded:
+                out.append(refusal.make("tag_unrecorded", text,
+                                        "no harness record made this tag"))
+        return tuple(out)
+
+    def tick(self, now=None, webhook=None, refs=(), revokes=(), expiring=(),
+             tags=(), recorded_tags=()):
         """One call: the handed-in revokes, then a read when one is due."""
         now = self._clock() if now is None else float(now)
         refs = tuple(refs or ())
@@ -246,6 +262,9 @@ class Reader:
         reasons, pages, order, optional = [], [], [], []
         reads, limited = 0, 0
         forced = webhook is not None
+        tag_reasons = self.tags(tags, recorded_tags)
+        reasons.extend(tag_reasons)
+        order.extend(tag_reasons)
         if forced or self.due(now):
             for ref in refs:
                 settings, why, attempts, limited_here = self._read_ref(ref, now)

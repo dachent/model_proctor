@@ -91,6 +91,7 @@ Stdlib only, Python 3.10.
 """
 import dataclasses
 import inspect
+import json
 import math
 import os
 import sqlite3
@@ -108,6 +109,14 @@ import incidents  # noqa: E402  (S1b's refusal types, so a caller catches one)
 import incidents_store as store  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import outbound_scan  # noqa: E402
+
+# The controls this module ships; core/control_registry.py scans this tuple.
+CONTROLS = (
+    "ctl-outbound-gate-plumbing",
+    "ctl-sto-6-outbound-gate",
+    "ctl-plan-1-3-tracker-content-filter",
+    "ctl-outbound-gate-lock-held",
+)
 
 WRITE = "write"
 
@@ -836,3 +845,81 @@ class GatedCodeHost:
 
     def validate_delivery(self, repo, number, expected):
         return self._inner.validate_delivery(repo, number, expected)
+
+
+# -- one scene, for a control seed ------------------------------------------
+#
+# The registry enters a module through its own `__main__`, so this is the one
+# scene runner the bar's `gate` verb calls: one write, one answer.
+
+SCENE_OK = 0
+SCENE_REFUSED = 1
+
+
+def scene(argv=None):
+    """One write through the gate, from a scene file: `--scene <file>`.
+
+    `busy` holds the store from another connection and `no_incidents` drops the
+    incidents table, so the store's own answers are what a seed sees. A refusal
+    prints its code and exits 1.
+    """
+    import argparse
+    import receipt_store
+    parser = argparse.ArgumentParser(description="one write through OutboundGate")
+    parser.add_argument("--scene", required=True)
+    args = parser.parse_args(argv)
+    with open(args.scene, encoding="utf-8") as handle:
+        body = json.load(handle)
+    if not isinstance(body, dict):
+        receipt_store.scene_emit({"ok": False, "code": "request_invalid"})
+        return SCENE_REFUSED
+    interface = str(body.get("interface") or "TrackerAdapter")
+    method = str(body.get("method") or "comment")
+    call_args = tuple(body.get("args") or ())
+    folder, conn = receipt_store.scene_store()
+    holder = None
+    try:
+        if body.get("no_incidents"):
+            conn.execute("DROP TABLE incidents")
+            conn.commit()
+        if body.get("busy"):
+            conn.execute("PRAGMA journal_mode=DELETE")
+            holder = sqlite3.connect(os.path.join(folder, "control.db"),
+                                     timeout=0.1, isolation_level=None)
+            holder.execute("BEGIN EXCLUSIVE")
+            holder.execute(
+                "INSERT INTO events(id, seq, at, kind, entity_type, entity_id, "
+                "actor, actor_role, revision_before, revision_after, payload, "
+                "prev_hash, chain_hash) VALUES('hold',0,'2026-12-21T00:00:00Z',"
+                "'hold','x','x','s5','governor',0,0,'{}','','')")
+        gate = OutboundGate(conn=conn, lane=str(body.get("lane") or "s5/bar"),
+                            policy=body.get("policy") or {})
+        try:
+            gate.check_write(interface, method, call_args)
+        except OutboundGateRefused as exc:
+            receipt_store.scene_emit({"ok": False, "code": exc.code,
+                                      "detail": "%s: %s" % (exc.code,
+                                                            exc.reason)})
+            return SCENE_REFUSED
+        except Exception as exc:                    # noqa: BLE001 - one refusal
+            receipt_store.scene_emit(
+                {"ok": False, "code": getattr(exc, "code", "adapter_unknown"),
+                 "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])})
+            return SCENE_REFUSED
+        receipt_store.scene_emit({"ok": True,
+                                  "call": "%s.%s" % (interface, method)})
+        return SCENE_OK
+    finally:
+        if holder is not None:
+            try:
+                holder.execute("ROLLBACK")
+            except Exception:                       # noqa: BLE001
+                pass
+            holder.close()
+        conn.close()
+        import shutil
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(scene())

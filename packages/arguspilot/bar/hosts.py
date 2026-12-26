@@ -61,6 +61,9 @@ MAX_PAGES = 50
 SHORT_SHA = re.compile(r"^[0-9a-f]{12,39}$")
 #: Our intent keys end with the head they were minted for.
 KEY_HEAD = re.compile(r"([0-9a-f]{40})$")
+#: The bar's two keys: an approval, and the findings comment it posts.
+APPROVAL_KEY = re.compile(r"^bvh:bar-approve:(\d+):([0-9a-f]{40})$")
+FINDINGS_KEY = re.compile(r"^bvh:bar-approve:findings:(\d+):([0-9a-f]{40})$")
 
 
 class Reply(NamedTuple):
@@ -147,7 +150,20 @@ def _text(value, call, name, required=True):
     return value.strip()
 
 
+def _keyed(body, intent_key):
+    """The body with the intent key's own line: the key goes **into** the object.
+
+    A lookup is evidence from the platform, not from this process's memory, so
+    the key an `open_pr` was given is written into the pull request's text
+    (`remote_writes.body_with_key`'s form: one line, last) and found there later
+    by any host, in any process.
+    """
+    import remote_writes
+    return remote_writes.body_with_key(body or "", intent_key)
+
+
 def _branch(ref):
+
     """One path segment for a branch: `integration/s1` is one ref, not two."""
     return quote(str(ref), safe="")
 
@@ -200,6 +216,10 @@ class RestHost:
         self.base_url = (base_url or self.API).rstrip("/")
         self._approved_head = {}
         self._accounts = {}
+        self._me = ""
+        # what this host wrote under an intent key, in this process: the
+        # platform's search can lag a write, and an object written with a key
+        # the platform did not index is still the host's own
 
     # -- one call ---------------------------------------------------------
     def _auth(self):
@@ -374,6 +394,20 @@ class GitHubHost(RestHost):
     #: What a classic protection answer maps to.
     SCALARS = {"no_direct_push": "enforce_admins"}
 
+    # -- the suite's fixture seed ------------------------------------------
+    def contract_seed(self):
+        """What the recorded platform behind this host answers, as the suite asks.
+
+        The seed belongs to the fixture, not the host: it is carried on the
+        transport (a callable or a dict) and passed through unchanged, so a
+        conformance run declares exactly what its transport states and nothing
+        the host pretends to know.
+        """
+        seed = getattr(self.transport, "contract_seed", None)
+        if callable(seed):
+            return dict(seed() or {})
+        return dict(seed or {})
+
     def _path(self, tail):
         return "/repos/%s%s" % (self.repo, tail)
 
@@ -460,6 +494,13 @@ class GitHubHost(RestHost):
         rev = _text(rev, "create_branch", "rev")
         if not intent_key:
             _refuse("create_branch", ifc.INTENT_KEY_REQUIRED)
+        try:
+            self.read_head(name)
+        except NotThere:
+            pass
+        else:
+            _refuse("create_branch", ifc.BRANCH_EXISTS,
+                    "%r is already a branch" % (name,))
         body = self.json("POST", self._path("/git/refs"),
                          {"ref": "refs/heads/%s" % name, "sha": rev},
                          call="create_branch")
@@ -471,7 +512,11 @@ class GitHubHost(RestHost):
         rev = _text(rev, "update_branch", "rev")
         if not intent_key:
             _refuse("update_branch", ifc.INTENT_KEY_REQUIRED)
-        now = self.read_head(name)
+        try:
+            now = self.read_head(name)
+        except NotThere:
+            _refuse("update_branch", ifc.BRANCH_MISSING,
+                    "%r is not a branch" % (name,))
         if expected_sha and now != expected_sha:
             _refuse("update_branch", ifc.HEAD_MOVED,
                     "%s is at %s, not %s" % (name, now[:12], expected_sha[:12]))
@@ -483,6 +528,7 @@ class GitHubHost(RestHost):
     def open_pr(self, head_ref, base_ref, title, body, intent_key):
         if not intent_key:
             _refuse("open_pr", ifc.INTENT_KEY_REQUIRED)
+        body = _keyed(body, intent_key)
         answer = self.json("POST", self._path("/pulls"),
                            {"head": _text(head_ref, "open_pr", "head_ref"),
                             "base": _text(base_ref, "open_pr", "base_ref"),
@@ -572,8 +618,13 @@ class GitHubHost(RestHost):
             checks=())
 
     def merge(self, number, expected_head, expected_base, message, intent_key):
+        """Every argument is checked before the platform is asked anything."""
         if not intent_key:
             _refuse("merge", ifc.INTENT_KEY_REQUIRED)
+        _text(expected_head, "merge", "expected_head")
+        _text(expected_base, "merge", "expected_base")
+        if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+            _refuse("merge", ifc.ARGUMENT_MISSING, "number")
         body = self.json("GET", self._path("/pulls/%d" % int(number)),
                          call="merge")
         base_sha = ((body.get("base") or {}).get("sha")) or ""
@@ -593,8 +644,11 @@ class GitHubHost(RestHost):
         return str(answer.get("sha") or expected_head)
 
     def post_check(self, sha, name, state, summary, intent_key):
+        if not intent_key:
+            _refuse("post_check", ifc.INTENT_KEY_REQUIRED)
+        _text(sha, "post_check", "sha")
         if state not in CHECK_STATES:
-            _refuse("post_check", ifc.REQUEST_INVALID, "state %r" % (state,))
+            _refuse("post_check", ifc.CHECK_REFUSED, "state %r" % (state,))
         answer = self.json("POST", self._path("/check-runs"),
                            {"name": name, "head_sha": _text(sha, "post_check", "sha"),
                             "status": "completed", "conclusion": state,
@@ -607,7 +661,13 @@ class GitHubHost(RestHost):
         """The verdict is the App's check, at the head it was evaluated on."""
         if not intent_key:
             _refuse("approve", ifc.INTENT_KEY_REQUIRED)
+        if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+            _refuse("approve", ifc.ARGUMENT_MISSING, "number")
         head = _text(expected_head, "approve", "expected_head")
+        state = self.pr_state(int(number))
+        if not (state.head_sha == head or _short_matches(state.head_sha, head)):
+            _refuse("approve", ifc.HEAD_MOVED,
+                    "the head is %s, not %s" % (state.head_sha[:12], head[:12]))
         delivery = self.post_check(head, CHECK_NAME, "success",
                                    "the bar approved %s" % intent_key,
                                    intent_key)
@@ -616,6 +676,10 @@ class GitHubHost(RestHost):
 
     def revoke_approval(self, number, intent_key):
         """A blocking conclusion, on the sha that was approved (`H3`)."""
+        if not intent_key:
+            _refuse("revoke_approval", ifc.INTENT_KEY_REQUIRED)
+        if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+            _refuse("revoke_approval", ifc.ARGUMENT_MISSING, "number")
         head = self._approved(number, intent_key, "revoke_approval")
         return self.post_check(head, CHECK_NAME, BLOCKING,
                                "the bar withdrew its verdict %s"
@@ -623,6 +687,13 @@ class GitHubHost(RestHost):
 
     def lookup_by_key(self, intent_key):
         key = _text(intent_key, "lookup_by_key", "intent_key")
+        approval = APPROVAL_KEY.match(key)
+        if approval:
+            return self._approval_found(key, int(approval.group(1)),
+                                        approval.group(2))
+        findings = FINDINGS_KEY.match(key)
+        if findings:
+            return self._findings_found(key, int(findings.group(1)))
         body = self.json("GET", "/search/issues?q=repo:%s+%s"
                          % (self.repo, quote('"%s"' % key)),
                          call="lookup_by_key")
@@ -631,10 +702,63 @@ class GitHubHost(RestHost):
             text = "%s\n%s" % (one.get("title") or "", one.get("body") or "")
             if key in text:
                 return ifc.Found(key=key, remote_id=str(one.get("number")),
-                                 kind="pull" if one.get("pull_request")
-                                 else "issue")
+                                 kind=("pr" if one.get("pull_request")
+                                       else "issue"))
         _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
                 "%r: no hit carries the key" % key)
+
+    def _approval_found(self, key, number, head):
+        """Our verdict at this head, as the check run the bar posts there.
+
+        GitHub's approval is the App's check, not a review: `approve` posts
+        `governor-bar` as `success` at the head and a revoke posts the same name
+        as `failure`. Who approved must be **proven**: the host states the App it
+        writes as (`principal`), and only a run whose `app.slug` is that name is
+        ours. No principal is `ADAPTER_UNKNOWN` (a green check of any App is not
+        evidence), and a run that states no slug is not ours at all.
+        """
+        mine = str(self.principal or "").strip()
+        if not mine:
+            _refuse("lookup_by_key", ifc.ADAPTER_UNKNOWN,
+                    "%r: the host states no App identity, so who approved "
+                    "cannot be told" % key)
+        runs = self.pages(self._path("/commits/%s/check-runs?check_name=%s"
+                                     "&per_page=100"
+                                     % (quote(head), quote(CHECK_NAME))),
+                          call="lookup_by_key", key="check_runs")
+        latest = None
+        for one in runs:
+            if not isinstance(one, dict) or str(one.get("name") or "") != CHECK_NAME:
+                continue
+            summary = ((one.get("output") or {}).get("summary")) or ""
+            if key not in str(summary):
+                continue
+            slug = str(((one.get("app") or {}).get("slug")) or "")
+            if slug != mine:
+                continue
+            when = str(one.get("started_at") or one.get("completed_at") or "")
+            rank = (when, int(one.get("id") or 0))
+            if latest is None or rank > latest[0]:
+                latest = (rank, one)
+        if latest is None:
+            _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                    "%r: no verdict of ours stands at that head" % key)
+        conclusion = str(latest[1].get("conclusion") or "")
+        if conclusion not in GREEN:
+            _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                    "%r: the verdict at this head is %r, not an approval"
+                    % (key, conclusion))
+        return ifc.Found(key=key, remote_id=str(latest[1].get("id")),
+                         kind="approval")
+
+    def _findings_found(self, key, number):
+        """The findings comment carrying this key on this pull request."""
+        for one in self.read_pr_comments(number):
+            if key in str(one.body or ""):
+                return ifc.Found(key=key, remote_id=str(one.comment_id),
+                                 kind="comment")
+        _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                "%r: no comment on PR %d carries the key" % (key, number))
 
     def list_prs(self, base_ref):
         base_ref = _text(base_ref, "list_prs", "base_ref")
@@ -644,6 +768,8 @@ class GitHubHost(RestHost):
                 if isinstance(one, dict) and one.get("number")]
 
     def read_pr_comments(self, number):
+        if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+            _refuse("read_pr_comments", ifc.ARGUMENT_MISSING, "number")
         listed = self.pages(self._path("/issues/%d/comments?per_page=100"
                                        % int(number)), call="read_pr_comments")
         return [ifc.Comment(comment_id=str(one.get("id")),
@@ -670,7 +796,7 @@ class GitHubHost(RestHost):
                     context = one.get("context") if isinstance(one, dict) else one
                     if context and str(context) not in out:
                         out.append(str(context))
-        return tuple(out)
+        return list(out)
 
     def _rules(self, ref):
         """The rules that apply to this ref: a list, `None` for none, or a refusal.
@@ -698,8 +824,22 @@ class GitHubHost(RestHost):
         return body
 
     def read_settings(self, ref):
-        """Classic protection and the repository's rulesets, as one answer."""
+        """Classic protection and the repository's rulesets, as one answer.
+
+        A **pattern** (`release/*`) is read as the rules state it, so it is not
+        asked to be a branch; a plain ref that does not exist is
+        `ADAPTER_UNKNOWN` (`no protection at all` and `no such branch` are two
+        answers), and a ref that will not answer at all is not called absent.
+        """
         ref = _text(ref, "read_settings", "ref")
+        if "*" not in ref:
+            try:
+                self.read_head(ref)
+            except NotThere:
+                _refuse("read_settings", ifc.ADAPTER_UNKNOWN,
+                        "%r is not a branch: no settings are read" % (ref,))
+            except Exception:                      # noqa: BLE001 - unreadable
+                pass                   # a ref that will not answer is not absent
         body, unreadable = {}, False
         try:
             body = self.json("GET", self._path("/branches/%s/protection"
@@ -865,7 +1005,15 @@ class BitbucketHost(RestHost):
 
     def tree_of(self, rev):
         """Bitbucket's REST surface states no tree: a refusal, not a guess."""
+        _text(rev, "tree_of", "rev")
         raise NotImplementedRefusal("tree_of")
+
+    def contract_seed(self):
+        """What the recorded platform behind this host answers (see GitHub's)."""
+        seed = getattr(self.transport, "contract_seed", None)
+        if callable(seed):
+            return dict(seed() or {})
+        return dict(seed or {})
 
     def same_tree(self, left, right):
         """`/diffstat/{a}..{b}` is empty exactly when the two trees are equal.
@@ -949,8 +1097,16 @@ class BitbucketHost(RestHost):
     def create_branch(self, name, rev, intent_key):
         if not intent_key:
             _refuse("create_branch", ifc.INTENT_KEY_REQUIRED)
+        name = _text(name, "create_branch", "name")
+        try:
+            self.read_head(name)
+        except ifc.InterfaceRefused:
+            pass
+        else:
+            _refuse("create_branch", ifc.BRANCH_EXISTS,
+                    "%r is already a branch" % (name,))
         body = self.json("POST", "%s/refs/branches" % self.api,
-                         {"name": _text(name, "create_branch", "name"),
+                         {"name": name,
                           "target": {"hash": _text(rev, "create_branch", "rev")}},
                          call="create_branch")
         return ifc.RefWrite(name, ((body.get("target") or {}).get("hash")) or rev,
@@ -959,7 +1115,13 @@ class BitbucketHost(RestHost):
     def update_branch(self, name, rev, expected_sha, intent_key):
         if not intent_key:
             _refuse("update_branch", ifc.INTENT_KEY_REQUIRED)
-        now = self.read_head(name)
+        try:
+            now = self.read_head(name)
+        except ifc.InterfaceRefused as exc:
+            if exc.code == ifc.ADAPTER_UNKNOWN:
+                _refuse("update_branch", ifc.BRANCH_MISSING,
+                        "%r is not a branch" % (name,))
+            raise
         if expected_sha and now != expected_sha:
             _refuse("update_branch", ifc.HEAD_MOVED,
                     "%s is at %s, not %s" % (name, now[:12], expected_sha[:12]))
@@ -974,7 +1136,7 @@ class BitbucketHost(RestHost):
             _refuse("open_pr", ifc.INTENT_KEY_REQUIRED)
         answer = self.json("POST", "%s/pullrequests" % self.api,
                            {"title": title or "",
-                            "description": body or "",
+                            "description": _keyed(body, intent_key),
                             "source": {"branch": {"name": _text(head_ref, "open_pr", "head_ref")}},
                             "destination": {"branch": {"name": _text(base_ref, "open_pr", "base_ref")}},
                             "close_source_branch": False},
@@ -1051,6 +1213,10 @@ class BitbucketHost(RestHost):
     def merge(self, number, expected_head, expected_base, message, intent_key):
         if not intent_key:
             _refuse("merge", ifc.INTENT_KEY_REQUIRED)
+        _text(expected_head, "merge", "expected_head")
+        _text(expected_base, "merge", "expected_base")
+        if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+            _refuse("merge", ifc.ARGUMENT_MISSING, "number")
         state = self.pr_state(int(number))
         if expected_base and state.base_sha != expected_base:
             _refuse("merge", ifc.BASE_MOVED,
@@ -1070,8 +1236,11 @@ class BitbucketHost(RestHost):
         return (((answer.get("merge_commit") or {}).get("hash")) or expected_head)
 
     def post_check(self, sha, name, state, summary, intent_key):
+        if not intent_key:
+            _refuse("post_check", ifc.INTENT_KEY_REQUIRED)
+        _text(sha, "post_check", "sha")
         if state not in CHECK_STATES:
-            _refuse("post_check", ifc.REQUEST_INVALID, "state %r" % (state,))
+            _refuse("post_check", ifc.CHECK_REFUSED, "state %r" % (state,))
         kept = {"success": "SUCCESSFUL", "failure": "FAILED",
                 "pending": "INPROGRESS", "neutral": "STOPPED"}[state]
         self.json("POST", "%s/commit/%s/statuses" % (self.api, quote(sha)),
@@ -1083,6 +1252,8 @@ class BitbucketHost(RestHost):
     def approve(self, number, expected_head, intent_key):
         if not intent_key:
             _refuse("approve", ifc.INTENT_KEY_REQUIRED)
+        if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+            _refuse("approve", ifc.ARGUMENT_MISSING, "number")
         head = _text(expected_head, "approve", "expected_head")
         state = self.pr_state(int(number))
         if not (state.head_sha == head or _short_matches(state.head_sha, head)):
@@ -1100,6 +1271,10 @@ class BitbucketHost(RestHost):
                               again.head_sha)
 
     def revoke_approval(self, number, intent_key):
+        if not intent_key:
+            _refuse("revoke_approval", ifc.INTENT_KEY_REQUIRED)
+        if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+            _refuse("revoke_approval", ifc.ARGUMENT_MISSING, "number")
         head = self._approved(number, intent_key, "revoke_approval")
         self.post_check(head, CHECK_NAME, BLOCKING,
                         "the bar withdrew its verdict %s" % (intent_key or ""),
@@ -1110,6 +1285,13 @@ class BitbucketHost(RestHost):
 
     def lookup_by_key(self, intent_key):
         key = _text(intent_key, "lookup_by_key", "intent_key")
+        approval = APPROVAL_KEY.match(key)
+        if approval:
+            return self._approval_found(key, int(approval.group(1)),
+                                        approval.group(2))
+        findings = FINDINGS_KEY.match(key)
+        if findings:
+            return self._findings_found(key, int(findings.group(1)))
         body = self.json("GET", "%s/pullrequests?q=%s&pagelen=10"
                          % (self.api, quote('description ~ "%s"' % key)),
                          call="lookup_by_key")
@@ -1118,9 +1300,43 @@ class BitbucketHost(RestHost):
                                one.get("description") or "")
             if key in text:
                 return ifc.Found(key=key, remote_id=str(one.get("id")),
-                                 kind="pull")
+                                 kind=("merge" if str(one.get("state") or "").upper() == "MERGED" else "pr"))
         _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
                 "%r: no hit carries the key" % key)
+
+    def identity(self, call="lookup_by_key"):
+        """The account this host writes as: the stated one, else the platform's own."""
+        if self.principal:
+            return self.principal
+        if self._me:
+            return self._me
+        body = self.json("GET", "/user", call=call)
+        account = self._account(body)
+        if not account.id:
+            _refuse(call, ifc.ADAPTER_UNKNOWN,
+                    "the platform states no identity for this host, so who "
+                    "approved cannot be told")
+        self._me = account.id
+        return self._me
+
+    def _approval_found(self, key, number, head):
+        """An approval of this head by our identity, or nothing at all."""
+        mine = self.identity()
+        for account, at in self.approvals_at(number, head):
+            if account.id == mine and (at or head) == head:
+                return ifc.Found(key=key, remote_id="pr:%d@%s" % (number, head),
+                                 kind="approval")
+        _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                "%r: no approval of ours stands at that head" % key)
+
+    def _findings_found(self, key, number):
+        """The findings comment carrying this key on this pull request."""
+        for one in self.read_pr_comments(number):
+            if key in str(one.body or ""):
+                return ifc.Found(key=key, remote_id=str(one.comment_id),
+                                 kind="comment")
+        _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                "%r: no comment on PR %d carries the key" % (key, number))
 
     def list_prs(self, base_ref):
         base_ref = _text(base_ref, "list_prs", "base_ref")
@@ -1135,6 +1351,8 @@ class BitbucketHost(RestHost):
         return out
 
     def read_pr_comments(self, number):
+        if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+            _refuse("read_pr_comments", ifc.ARGUMENT_MISSING, "number")
         listed = self.pages("%s/pullrequests/%d/comments?pagelen=100"
                             % (self.api, int(number)), call="read_pr_comments")
         return [ifc.Comment(comment_id=str(one.get("id")),
@@ -1186,11 +1404,20 @@ class BitbucketHost(RestHost):
 
     def required_checks(self, ref):
         _text(ref, "required_checks", "ref")
-        return tuple(one.name for one in self._restrictions(ref)
-                     if one.name == "required_checks")
+        return [one.name for one in self._restrictions(ref)
+                if one.name == "required_checks"]
 
     def read_settings(self, ref):
+        """Bitbucket's restrictions for a ref, and for a pattern (`release/*`)."""
         ref = _text(ref, "read_settings", "ref")
+        if "*" not in ref:
+            try:
+                self.read_head(ref)
+            except NotThere:
+                _refuse("read_settings", ifc.ADAPTER_UNKNOWN,
+                        "%r is not a branch: no settings are read" % (ref,))
+            except Exception:                      # noqa: BLE001 - unreadable
+                pass                   # a ref that will not answer is not absent
         try:
             out = self._restrictions(ref)
         except ifc.InterfaceRefused as exc:

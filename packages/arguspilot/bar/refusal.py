@@ -62,11 +62,30 @@ MEANINGS = {
     "revoke_failed": ("write", "the revoke was refused or did not answer: an "
                                "approval stands on a moved head until it does"),
     "ref_unknown": ("rule", "the ref is spelled in a way this bar cannot read"),
+    "train_main_refused": ("rule", "the train's branch is main; the train merges "
+                                   "into an integration branch only"),
+    "train_identity_unknown": ("rule", "the train writes as the governor App and "
+                                       "the config names none"),
+    "train_unwired": ("rule", "the train's block names no branch, remote, work "
+                              "directory or run command"),
+    "train_timeout": ("rule", "the train's run outlived its limit, so nothing it "
+                              "composed is read as landed"),
+    "train_failed": ("rule", "the train's script ended non-zero, so its report is "
+                             "not read as done"),
     "setting_changed": ("rule", "a setting's value differs from the one the "
                                 "project was onboarded with"),
     "setting_unonboarded": ("rule", "a ref the project relies on has no "
                                     "onboarded settings"),
     "step_failed": ("rule", "a pre-push step failed"),
+    "commit_denied": ("rule", "the commit adds a path on the machine-local "
+                              "denylist, which only the owner edits"),
+    "denylist_unread": ("read", "the machine-local denylist is there and cannot "
+                                "be read, so nothing is denied on a guess"),
+    "paths_unread": ("read", "the commit's added paths were not read: not from "
+                             "git, not from the file the caller named"),
+    "tag_unrecorded": ("rule", "a tag exists that no harness record made"),
+    "duplicate_title": ("rule", "a proposed ticket's title equals an open "
+                                "ticket's, after normalising"),
     "job_missing": ("rule", "the run does not name a job the required-job "
                             "inventory demands"),
     "job_not_success": ("rule", "a job the inventory demands is skipped, "
