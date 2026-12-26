@@ -12,6 +12,7 @@ rows: 194 (OPS-1), 563 and 4.10, 3.4; the modules of `briefs/unused_modules.txt`
 | P3 | one name to type: `arguspilot <verb>`, `runproctor doctor/status` | `packages/arguspilot/console.py`, `gov/install_release.py`, `tests/test_console.py` |
 | P4 | the wires: `run_lease --sandbox` (STO-1), `sprint_ab` → `quarantine` (CTL-5) | `run_lease.py`, `core/sprint_ab.py` |
 | P5 | the guard: every shipped module is reached, named, or owed | `core/tests/test_shipped_callers.py` |
+| P6 | PLN-4's mint at dispatch, and COU-2's round record at the plan gate (WIRE-A's two, given to this lane) | `packages/arguspilot/gov/mint.py`, `gov/council_gate.py`, one call line each in `gov/dispatch.py` |
 
 ## The reachability rule (the lead's ruling of 2026-12-25)
 
@@ -38,40 +39,19 @@ Two more ways a module may stand, both checked by
 - **owed**: another lane's module, with the place that lane calls it from. This
   list must be empty at the merge; it is printed by the test.
 
-## Owed by WIRE-A (the governor's side, with the place)
+## Owed by WIRE-A (what is left after the merge of step/WIRE-A)
 
-| module | plan row | the place the governor calls it from |
+| module | plan row | the place the governor calls it |
 |---|---|---|
-| core/plan_home.py | PLN-1, PLN-2 | core/plan_publish.py's plan path |
-| core/plan_publish.py | PLN-3 | gov/dispatch.py, before coding starts |
-| core/plan_watch.py | PLN-5 | gov/tick.py, the material-change pause |
-| core/readiness.py | TRK-1 | gov/dispatch.py, the board read before a start |
-| core/settings_preflight.py | CFG-2 | gov/dispatch.py, the settings read before a start |
-| core/usage_log.py | GOV-5 | gov/tick.py, the usage the host reported |
-| core/incidents_migrate.py | STO-3 | reached through plan_publish and plan_watch |
+| core/usage_log.py | GOV-5 | gov/tick.py: the usage the host reported, stored UNKNOWN never 0 |
+| packages/arguspilot/bar/train.py | MRG-3 | gov/tick.py, the merge train's turn |
 | packages/arguspilot/closure_drift.py | CLO-4 | gov/tick.py, the board publish |
 | packages/arguspilot/closure_scope.py | CLO-1, CLO-2 | gov/tick.py, the complete/closure decision |
-| packages/arguspilot/council.py | COU-2 | core/plan_publish.py, the plan challenge |
-| packages/arguspilot/bar/train.py | MRG-3 | gov/tick.py, the merge train's turn |
-| packages/arguspilot/claim_detector.py | AUT-6 | gov/tick.py, the status reading |
-| packages/arguspilot/standing_rules.py | GOV-5 | gov/tick.py, the per-turn language check |
+| packages/arguspilot/council.py | COU-2 | the councils runner: its rounds are read by gov/council_gate.py, and the runner itself has no live caller (its model calls need a provider) |
 | packages/arguspilot/gov/alarm.py | GOV-1 | gov/tick.py, the alarm on fixture time |
 | packages/arguspilot/gov/probes.py | 3.1 | gov/tick.py, the local channels probed |
 | packages/arguspilot/gov/stop.py | GOV-4 | gov/tick.py, the stop path |
 | packages/arguspilot/gov/worker.py | RUN-2 | gov/dispatch.py, the script worker |
-
-`packages/arguspilot/stubs/phi_scan.py` is **reached**: `jira_plan.py` starts it by
-path (`PHI_SCANNER = ROOT / "stubs" / "phi_scan.py"`) and a missing scanner refuses
-every publish. It is in the reviewed path list, not owed.
-
-Two modules left this list in the lead's second round:
-
-- `core/assignment.py` is **reached**: the runner's managed mode verifies the
-  assignment from its text (PLN-4's RunProctor half). The governor's **mint** is
-  still WIRE-A's act, in `gov/dispatch.py`, over the plan binding.
-- `core/conformance.py` is **named**: the skill and `docs/ONBOARDING.md` say to
-  run it once before a project's first dispatch, on the test project — not a call
-  in every dispatch.
 
 ## Parked (the ported step, with no data source in this build)
 

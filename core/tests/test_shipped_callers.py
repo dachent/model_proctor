@@ -94,19 +94,11 @@ NAMED = {
 
 #: module -> (lane, the place that lane calls it from); it must be in STEP_DOC
 OWED = {
-    "core/plan_home.py": ("WIRE-A", "core/plan_publish.py"),
-    "core/plan_publish.py": ("WIRE-A", "gov/dispatch.py"),
-    "core/plan_watch.py": ("WIRE-A", "gov/tick.py"),
-    "core/readiness.py": ("WIRE-A", "gov/dispatch.py"),
-    "core/settings_preflight.py": ("WIRE-A", "gov/dispatch.py"),
     "core/usage_log.py": ("WIRE-A", "gov/tick.py"),
-    "core/incidents_migrate.py": ("WIRE-A", "plan_publish and plan_watch"),
     "packages/arguspilot/closure_drift.py": ("WIRE-A", "gov/tick.py"),
     "packages/arguspilot/closure_scope.py": ("WIRE-A", "gov/tick.py"),
-    "packages/arguspilot/council.py": ("WIRE-A", "core/plan_publish.py"),
+    "packages/arguspilot/council.py": ("WIRE-A", "the councils runner"),
     "packages/arguspilot/bar/train.py": ("WIRE-A", "gov/tick.py"),
-    "packages/arguspilot/claim_detector.py": ("WIRE-A", "gov/tick.py"),
-    "packages/arguspilot/standing_rules.py": ("WIRE-A", "gov/tick.py"),
     "packages/arguspilot/gov/alarm.py": ("WIRE-A", "gov/tick.py"),
     "packages/arguspilot/gov/probes.py": ("WIRE-A", "gov/tick.py"),
     "packages/arguspilot/gov/stop.py": ("WIRE-A", "gov/tick.py"),
