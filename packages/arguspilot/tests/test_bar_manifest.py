@@ -212,6 +212,36 @@ class Hooks(unittest.TestCase):
             twin = manifest.run(self.asked(), runner=Runner(), cwd=str(tree))
             self.assertTrue(twin.ok, twin.as_dict())
 
+    def test_a_hook_nobody_has_shown_refusing_stops_the_push(self):
+        """The pair to the twin: a named hook with no passing record is stopped.
+
+        Red once with the record check turned around: with `record_problem`
+        answering a body for any hook, this push would go through.
+        """
+        import tempfile
+        from pathlib import Path as P
+        with tempfile.TemporaryDirectory(prefix="prepush-unproven-") as tmp:
+            import hooks_check
+            state = P(tmp) / "state"
+            state.mkdir()
+            os.environ["BVH_PATH_STATE"] = str(state)
+            self.addCleanup(os.environ.pop, "BVH_PATH_STATE", None)
+            tree = self.repo(P(tmp) / "tree", hooks_path=".git/hooks",
+                             hook=True, commit=True,
+                             text="#!/bin/sh\n# there, and lets everything pass\n"
+                                  "exit 0\n")
+            answer = manifest.run(self.asked(), runner=Runner(), cwd=str(tree))
+            self.assertFalse(answer.ok, answer.as_dict())
+            self.assertEqual(answer.codes, ["hooks_refused"])
+            self.assertIn("was never shown refusing", answer.problems[0].detail)
+            self.assertIn("--record", answer.problems[0].detail)
+            # a record made on it says what the probe saw, and it is still stopped
+            body = hooks_check.record(str(tree))
+            self.assertEqual(body["code"], "hook_did_not_refuse", body)
+            again = manifest.run(self.asked(), runner=Runner(), cwd=str(tree))
+            self.assertFalse(again.ok, again.as_dict())
+            self.assertIn("hook_did_not_refuse", again.problems[0].detail)
+
     def test_a_file_that_does_not_ask_checks_no_hook(self):
         body = json.loads(prepush())
         body.pop("hooks", None)

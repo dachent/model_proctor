@@ -441,6 +441,12 @@ def _probe_env(area, config):
     env["XDG_CONFIG_HOME"] = os.path.join(area, "xdg")
     env["GIT_CONFIG_GLOBAL"] = config
     env["GIT_CONFIG_NOSYSTEM"] = "1"
+    # The hook's `python` is the interpreter running this check, first on PATH:
+    # a runner's `python` is the interpreter itself, while a workstation's may
+    # be a version-manager shim costing seconds per start. The hook still runs
+    # a real `python`, by name, in a real push.
+    here = os.path.dirname(os.path.abspath(sys.executable))
+    env["PATH"] = here + os.pathsep + env.get("PATH", "")
     for key in ("LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME"):
         os.makedirs(env[key], exist_ok=True)
     return env
@@ -575,22 +581,40 @@ def probe(repo, hook=PROBE_HOOK, seeded=None, clean=None, timeout=None):
         return code == 0
 
     worktrees = []
+    state = {"work": None, "base": None}
 
     def prepare(name):
-        """One throwaway tree: a checkout of the project's HEAD, or a fresh repo.
+        """The one throwaway tree, reset to the project's HEAD.
 
-        An empty repository has no HEAD to check out; the hook is what is under
-        test, and it runs in a fresh tree all the same.
+        A checkout of the project's HEAD (a worktree), or a fresh repository when
+        it has no commit. Each leg resets the same tree: one worktree per probe
+        instead of one per leg.
         """
-        tree = os.path.join(area, name)
-        head = _git(["rev-parse", "--verify", "-q", "HEAD"], cwd=repo, env=env)
-        if head.returncode == 0:
+        if state["work"] is None:
+            tree = os.path.join(area, "work")
             done = _git(["worktree", "add", "--detach", tree, "HEAD"],
                         cwd=repo, env=env)
-            if done.returncode != 0:
-                return None, (done.stdout + done.stderr).strip()[-300:]
-            worktrees.append(tree)
+            if done.returncode == 0:
+                worktrees.append(tree)
+                state["work"] = tree
+                state["base"] = _git(["rev-parse", "HEAD"], cwd=tree,
+                                      env=env).stdout.strip() or None
+            else:
+                os.makedirs(tree, exist_ok=True)
+                done = _git(["init", "--quiet", tree], cwd=area, env=env)
+                if done.returncode != 0:
+                    return None, (done.stdout + done.stderr).strip()[-300:]
+                state["work"] = tree
+                state["base"] = None
+        tree = state["work"]
+        if state["base"] is not None:
+            # reset is enough: every leg's files are committed before its push
+            _git(["reset", "--hard", "--quiet", state["base"]], cwd=tree,
+                 env=env)
             return tree, None
+        # no commit to reset to: each leg gets a fresh repository, or one leg's
+        # bad commit would ride into the next leg's push
+        shutil.rmtree(tree, ignore_errors=True)
         os.makedirs(tree, exist_ok=True)
         done = _git(["init", "--quiet", tree], cwd=area, env=env)
         if done.returncode != 0:
@@ -623,28 +647,57 @@ def probe(repo, hook=PROBE_HOOK, seeded=None, clean=None, timeout=None):
                               "the bare folder cannot be given the project's "
                               "history (%s)"
                               % ((seeded[1] + seeded[2]).strip()[-300:],))
-        for index, (rule, text) in enumerate(bad):
-            leg = "bad-%d" % (index + 1,)
-            leg_work, failure = prepare(leg)
-            if failure is not None:
-                return answer("probe_area_failed", failure)
-            # the file's name is assembled too: a hook cannot look for it
-            name = "probe-%s.txt" % synthetic_secret()
-            forged = os.path.join(leg_work, name)
-            with open(forged, "w", encoding="utf-8", newline="") as handle:
-                handle.write(text)
-            _git(ident + ["add", name], cwd=leg_work, env=env)
-            _git(ident + ["commit", "-qm", "bvh probe: %s" % (rule,)],
-                 cwd=leg_work, env=env)
-            code, out, err, problem = push(leg, leg_work)
-            if problem == "timeout":
-                return answer("probe_timeout",
-                              "the hook ran longer than %ss on the %s push and "
-                              "was killed with its tree" % (limit, rule))
-            if code == 0 or landed(leg):
-                return answer("hook_did_not_refuse",
-                              "the %s commit was accepted by the hook; the "
-                              "project's gate refuses that text" % (rule,))
+        # three real pushes, each one meaning: (1) a bad commit under a CLEAN tip
+        # (a hook reading only the tip passes it, and a hook that knows only the
+        # second family passes it too), (2) the second family alone, (3) clean
+        rule, text = bad[0]
+        first_work, failure = prepare("bad-1")
+        if failure is not None:
+            return answer("probe_area_failed", failure)
+        name = "probe-%s.txt" % synthetic_secret()
+        with open(os.path.join(first_work, name), "w", encoding="utf-8",
+                  newline="") as handle:
+            handle.write(text)
+        _git(ident + ["add", name], cwd=first_work, env=env)
+        _git(ident + ["commit", "-qm", "bvh probe: %s" % (rule,)],
+             cwd=first_work, env=env)
+        clean_name = "probe-%s.txt" % synthetic_secret()
+        with open(os.path.join(first_work, clean_name), "w", encoding="utf-8",
+                  newline="") as handle:
+            handle.write(clean_body)
+        _git(ident + ["add", clean_name], cwd=first_work, env=env)
+        _git(ident + ["commit", "-qm", "bvh probe: clean tip"],
+             cwd=first_work, env=env)
+        code, out, err, problem = push("bad-1", first_work)
+        if problem == "timeout":
+            return answer("probe_timeout",
+                          "the hook ran longer than %ss on the first bad push "
+                          "and was killed with its tree" % limit)
+        if code == 0 or landed("bad-1"):
+            return answer("hook_did_not_refuse",
+                          "a bad commit buried under a clean tip was accepted "
+                          "(%s): the hook read the tip only" % (rule,))
+        # the second family, alone: a hook that special-cases one shape is caught
+        second_rule, second_text = bad[1] if len(bad) > 1 else bad[0]
+        second_work, failure = prepare("bad-2")
+        if failure is not None:
+            return answer("probe_area_failed", failure)
+        name = "probe-%s.txt" % synthetic_secret()
+        with open(os.path.join(second_work, name), "w", encoding="utf-8",
+                  newline="") as handle:
+            handle.write(second_text)
+        _git(ident + ["add", name], cwd=second_work, env=env)
+        _git(ident + ["commit", "-qm", "bvh probe: %s" % (second_rule,)],
+             cwd=second_work, env=env)
+        code, out, err, problem = push("bad-2", second_work)
+        if problem == "timeout":
+            return answer("probe_timeout",
+                          "the hook ran longer than %ss on the second bad push "
+                          "and was killed with its tree" % limit)
+        if code == 0 or landed("bad-2"):
+            return answer("hook_did_not_refuse",
+                          "the %s commit was accepted by the hook; the "
+                          "project's gate refuses that text" % (second_rule,))
         # a bad commit with a clean one on top: a hook that reads only the tip's
         # own diff sees the clean file and nothing else, so it passes this push
         rule, text = bad[0]

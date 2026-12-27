@@ -70,6 +70,19 @@ def honest_scan():
     return HOOK_REFUSES.split("#!/bin/sh\n", 1)[1].replace("set -eu\n", "")
 
 
+def push_env(**over):
+    """The push's environment, with the running interpreter first on PATH.
+
+    A runner's  is the interpreter itself; a workstation's may be a
+    version-manager shim costing seconds per hook start. The hook is still
+    started by name, in a real push.
+    """
+    env = dict(os.environ, **over)
+    here = os.path.dirname(os.path.abspath(sys.executable))
+    env["PATH"] = here + os.pathsep + env.get("PATH", "")
+    return env
+
+
 def git(args, cwd, stdin=None):
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True,
                           input=stdin, timeout=300)
@@ -553,7 +566,8 @@ class Push(Base):
 
     def push(self, repo, ref="HEAD:refs/heads/main"):
         return subprocess.run(["git", "push", "origin", ref], cwd=str(repo),
-                              capture_output=True, text=True, timeout=300)
+                              capture_output=True, text=True, timeout=300,
+                              env=push_env())
 
     def refused(self, name, build, ref="HEAD:refs/heads/main"):
         repo = self.project(name)
@@ -651,11 +665,12 @@ class Push(Base):
         # the history already sits on the private remote (no hook: a setup push)
         done = subprocess.run(["git", "push", "--no-verify", "private",
                                "HEAD:refs/heads/main"], cwd=str(repo),
-                              capture_output=True, text=True, timeout=300)
+                              capture_output=True, text=True, timeout=300,
+                              env=push_env())
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         out = subprocess.run(["git", "push", "public", "HEAD:refs/heads/main"],
                              cwd=str(repo), capture_output=True, text=True,
-                             timeout=300)
+                             timeout=300, env=push_env())
         self.assertNotEqual(out.returncode, 0,
                             "the first push to the public remote landed:\n%s%s"
                             % (out.stdout, out.stderr))
@@ -876,7 +891,8 @@ class Shapes(unittest.TestCase):
     def push(self, repo, *argv):
         argv = argv or ("origin", "HEAD:refs/heads/main")
         return subprocess.run(["git", "push", *argv], cwd=str(repo),
-                              capture_output=True, text=True, timeout=300)
+                              capture_output=True, text=True, timeout=300,
+                              env=push_env())
 
     def refused(self, name, build, *argv):
         repo = self.project(name)
@@ -1003,7 +1019,7 @@ class Shapes(unittest.TestCase):
         git(["commit", "-qm", "the secret"], clone)
         done = subprocess.run(["git", "push", "origin", "HEAD:refs/heads/main"],
                               cwd=str(clone), capture_output=True, text=True,
-                              timeout=300)
+                              timeout=300, env=push_env())
         self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_12_an_lfs_pointer_shaped_file(self):
@@ -1088,30 +1104,68 @@ class Use(unittest.TestCase):
         self.assertNotIn(token, json.dumps(report),
                          "the made-up token is in the answer")
 
+    def test_a_push_without_python_on_the_path_is_refused(self):
+        """The shipped hook starts `python` by name: no python, no pass.
+
+        The probe puts the running interpreter first; a user's push does not.
+        A PATH without python (git's own folder only) makes the hook refuse —
+        never silently pass. Red: the push would land if the hook ignored the
+        failure to start its verb.
+        """
+        repo = self.project("no-python")
+        (repo / ".githooks").mkdir()
+        shutil.copy2(ROOT / ".githooks" / "pre-push",
+                     repo / ".githooks" / "pre-push")
+        git(["config", "core.hooksPath", ".githooks"], repo)
+        git(["config", "bvh.harness", str(ROOT)], repo)
+        (repo / "one.txt").write_text("an ordinary line\n", encoding="utf-8")
+        git(["add", "-A"], repo)
+        git(["commit", "-qm", "clean"], repo)
+        git_dir = Path(git(["rev-parse", "--exec-path"], repo).stdout.strip())
+        cmds = git(["exec-path"], repo).stdout
+        bare = self.bare("no-python")
+        git(["remote", "add", "origin", str(bare)], repo)
+        # PATH holds git and its helpers, and no interpreter at all
+        only_git = {key: value for key, value in os.environ.items()
+                    if key.upper() != "PATH"}
+        done = subprocess.run(["git", "push", "origin", "HEAD:refs/heads/main"],
+                              cwd=str(repo), capture_output=True, text=True,
+                              timeout=300,
+                              env=dict(only_git, PATH=str(git_dir)))
+        self.assertNotEqual(done.returncode, 0,
+                            "a push with no python on PATH landed:\n%s%s"
+                            % (done.stdout, done.stderr))
+        out = done.stdout + done.stderr
+        self.assertTrue("pre-push" in out or "python" in out.lower(), out)
+
     def test_1500_refs_do_not_overflow_the_command_line(self):
         """Red: the remote's shas went on argv; ~750 refs pass 32767 characters."""
         import time
         repo = self.project("many-refs")
         bare = self.bare("many-refs")
-        # 1500 distinct objects here (one call) and one ref to each in the bare
-        files = self.tmp / "blobs"
-        files.mkdir()
-        paths = []
+        # 1500 distinct blobs in ONE fast-import each side (no files to write),
+        # and one tag ref to each in the bare
+        stream = []
         for index in range(1500):
-            one = files / ("b%04d.txt" % index)
-            one.write_text("ref %d" % index, encoding="utf-8", newline="")
-            paths.append(str(one))
-        hashed = git(["hash-object", "-w", "--stdin-paths"], repo,
-                     stdin=chr(10).join(paths) + chr(10))
-        self.assertEqual(hashed.returncode, 0, hashed.stderr)
-        shas = hashed.stdout.split()
+            body = "ref %d" % index
+            stream += ["blob", "mark :%d" % (index + 1),
+                       "data %d" % len(body), body]
+        feed = chr(10).join(stream) + chr(10)
+        marks = self.tmp / "marks.txt"
+        # bytes, never text: a text-mode stdin writes CRLF and fast-import
+        # reads it as part of the command
+        imported = subprocess.run(
+            ["git", "fast-import", "--quiet", "--export-marks=%s" % marks],
+            cwd=str(repo), input=feed.encode("utf-8"), capture_output=True,
+            timeout=600)
+        self.assertEqual(imported.returncode, 0, imported.stderr[-400:])
+        shas = [line.split()[1] for line in marks.read_text().splitlines()
+                if len(line.split()) == 2]
         self.assertEqual(len(shas), 1500)
-        # the same objects in the bare, so its refs can name them
-        theirs = subprocess.run(["git", "--git-dir", str(bare),
-                                 "hash-object", "-w", "--stdin-paths"],
-                                input=(chr(10).join(paths) + chr(10)).encode(),
+        theirs = subprocess.run(["git", "--git-dir", str(bare), "fast-import",
+                                 "--quiet"], input=feed.encode("utf-8"),
                                 capture_output=True, timeout=600)
-        self.assertEqual(theirs.returncode, 0, theirs.stderr)
+        self.assertEqual(theirs.returncode, 0, theirs.stderr[-400:])
         feed = chr(10).join("create refs/tags/t%04d %s" % (index, sha)
                            for index, sha in enumerate(shas)) + chr(10)
         made = subprocess.run(["git", "--git-dir", str(bare), "update-ref",
@@ -1151,8 +1205,8 @@ class Use(unittest.TestCase):
                    GIT_CONFIG_VALUE_0=reached)
         done = subprocess.run(["git", "push", reached,
                                "HEAD:refs/heads/main"], cwd=str(repo),
-                              capture_output=True, text=True, env=env,
-                              timeout=300)
+                              capture_output=True, text=True,
+                              env=push_env(**env), timeout=300)
         self.assertEqual(done.returncode, 0,
                          "a push that logs in through -c was refused:\n%s%s"
                          % (done.stdout, done.stderr))
@@ -1191,7 +1245,7 @@ class Cli(Base):
         self.assertEqual(json.loads(run.stdout)["code"], "probe_flag_missing")
 
     def test_the_cli_refuses_a_tree_with_no_record(self):
-        """A hook installed and never shown refusing is refused by name."""
+        # A hook installed and never shown refusing is refused by name.
         self.set_hooks_path(".git/hooks")
         self.write_hook("pre-push", HOOK_REFUSES)
         target = Path(self.repo) / "hooks-probe.json"
