@@ -622,11 +622,11 @@
             "row": "row 18",
             "words": "`test_definitional.py::Measurement` — a caller-supplied row is stored and `decide_definitional` refuses \"caller supplied\"; a constant script and a name-keyed script are `MEASUREMENT_NOT_DISCRIMINATING` with \"all gave\"/\"cannot be told apart\" and store no row (the count is asserted 0); `Condition.test",
             "test_hash": [
-              "952e999fee693620f6bd4fea6cca67b089ae62d2e93afce5f1f97b10501d5b52",
-              "952e999fee693620f6bd4fea6cca67b089ae62d2e93afce5f1f97b10501d5b52"
+              "0645f71e96a2a814faee6169dbf4e903bfd21a1aa62566434485a6973d769c11",
+              "0645f71e96a2a814faee6169dbf4e903bfd21a1aa62566434485a6973d769c11"
             ]
           },
-          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at S3-train10: core/hooks_check.py (the push's own answer: no URL, the shas on stdin, the login kept) and core/scan_engine.py (a body with NULs is scanned a second time without them) changed; the named method is unchanged"
         },
         {
           "text": "self-comparing measurement refused",
@@ -653,10 +653,10 @@
             "row": "row 18",
             "words": "`test_definitional.py::Measurement` — a caller-supplied row is stored and `decide_definitional` refuses \"caller supplied\"; a constant script and a name-keyed script are `MEASUREMENT_NOT_DISCRIMINATING` with \"all gave\"/\"cannot be told apart\" and store no row (the count is asserted 0); `Condition.test",
             "test_hash": [
-              "952e999fee693620f6bd4fea6cca67b089ae62d2e93afce5f1f97b10501d5b52"
+              "0645f71e96a2a814faee6169dbf4e903bfd21a1aa62566434485a6973d769c11"
             ]
           },
-          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at S3-train10: core/hooks_check.py (the push's own answer: no URL, the shas on stdin, the login kept) and core/scan_engine.py (a body with NULs is scanned a second time without them) changed; the named method is unchanged"
         },
         {
           "text": "owner rule offered as an option refused",
@@ -765,13 +765,13 @@
           "test": [
             "core/tests/test_project_config.py::Tracker.test_two_providers_are_refused"
           ],
-          "note": "train 8 wrote the test for the branch; for a second reader; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
+          "note": "train 8 wrote the test for the branch; for a second reader; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at S3-train10: core/hooks_check.py (the push's own answer: no URL, the shas on stdin, the login kept) and core/scan_engine.py (a body with NULs is scanned a second time without them) changed; the named method is unchanged",
           "checked_by": {
             "review": "second-t8.md",
             "row": "row 6",
             "words": "`core/tests/test_project_config.py:462::Tracker::test_two_providers_are_refused` puts a list and then a tuple into `tracker.kind` and asserts the refusal's own words (\"exactly one provider\"), with the single-provider twin at `:475`. The rule is `core/project_config.py:434-435` in the shipped validator; delete the `isinstance(..., (list, tuple))` branch and the list falls through to `_text()` with a different message — the `assertIn` red.",
             "test_hash": [
-              "7711c67295b1325b9782329c1e62da590a61c2f85f1e1a7e86ac71e4e5d650b7"
+              "41529a0edad5b04abcc274d21bf9c814bb00674486425cd1f697b06e6f09c0dd"
             ]
           }
         },
@@ -1516,16 +1516,16 @@
             "row": "reading CTL-4",
             "words": "The row, word for word, from the plan (5 #31): \"hooksPath and seeded bad commit checked at start and pre-push; CI repeats\". Its four parts, each against the named code:\n\n1. **hooksPath checked at the start — AGREE.** `packages/arguspilot/launch_gate.py:225-240` (`_hooks`): `hooks_check.check` and a code outside `NO_REPOSITORY` is `LaunchRefused(\"hooks_refused\")`; an unset path, a missing/empty hook or an unreadable config refuses by name; a tree that is not a repository is recorded and the launch goes on. Shown by `core/tests/test_hooks_check.py::Config` and `packages/arguspilot/tests/test_launch_gate.py`.\n2. **the seeded bad commit checked at the start — AGREE.** The launch makes the record when none stands (`launch_gate.py:240-250`), and `hooks_check.record` → `probe` (`core/hooks_check.py:467-700`) is now a **real push**: a throwaway worktree of the project's HEAD, a bare folder, the project's own hooks forced, the engine's own bad shapes with random values and random file names, a bad commit buried under a clean tip, and a clean twin that must land. The engine and the probe must agree (`probe_gate_disagrees`), so the E2E-B marker attack has nothing to special-case. Red first: the `S3-O11` commits' own tests (`test_history_on_another_remote_is_read_for_this_one`, `test_a_branch_the_remote_already_has_is_not_read_again`, `test_a_branch_only_local_is_read_whole`).\n3. **checked at the pre-push — AGREE with a limit.** The shipped `.githooks/pre-push` calls `core/hooks_check.py --pre-push --remote \"$remote\"` (else the harness `git config bvh.harness` names, else `harness_unset`), and `prepush_command` reads every commit the push brings as blobs (the C cases below). **The limit:** the shipped hook does **not** read the record. The record is read at a push only by the *bar's* prepush verb (`packages/arguspilot/bar/manifest.py:147`, and only when the project's prepush manifest names its hook); a plain `git push` through the shipped hook is scanned and nothing else. So a hook replaced after the launch (an `exit 0` body) pushes unscanned: the scan is the hook that runs, and no record stands between the two. The clause's \"checked at ... pre-push\" is shown for the *scan*, not for \"the hook is still the one the launch probed\".\n4. **CI repeats — AGREE.** `.github/workflows/ci.yml:154` runs `scripts/ci_hooks_check.py`, which builds a scratch repository with an honest pre-push hook (a real `rev-list`/`diff-tree` gate) and then an empty one, and requires the shipped `hooks_check.py` to accept the first and refuse the second. A note: the scratch hook is that file's own regex gate, not the shipped `.githooks/pre-push`, so the repeat proves the checker, not the shipped hook's engine lookup (the engine cases are the O11 unit tests').\n\nTraceability note: the registry's `CTL-4` entry at `18703f05` carries only \"unset hooksPath refused\" and a mis-filed \"restriction drift pages\" (an MRG-4 clause); parts 2–4 above have no registry part, and `S11f-A.md` itself records that the CI-repeat part was never entered (\"the plan needs a sentence\").",
             "test_hash": [
-              "d2a3e3f6bb0ea761ff7d3e3152a525ada7efb49a0c0dcbfc1079c5f33ae59e82",
-              "512b888edbf6c7704752206b66fc74e8ef4ddd89e5ed2509d45274cc09272d66",
-              "d2a3e3f6bb0ea761ff7d3e3152a525ada7efb49a0c0dcbfc1079c5f33ae59e82",
-              "d2a3e3f6bb0ea761ff7d3e3152a525ada7efb49a0c0dcbfc1079c5f33ae59e82",
-              "d2a3e3f6bb0ea761ff7d3e3152a525ada7efb49a0c0dcbfc1079c5f33ae59e82",
-              "d2a3e3f6bb0ea761ff7d3e3152a525ada7efb49a0c0dcbfc1079c5f33ae59e82",
+              "28c31f1d19c082a6396d01a41b750c8e90212c875f94c4671eae7d72c4f4a3f7",
+              "83d3b24539f120ee6b85d088f7b3587875fa67f4ab059b158b51ef4a5fe0d293",
+              "28c31f1d19c082a6396d01a41b750c8e90212c875f94c4671eae7d72c4f4a3f7",
+              "28c31f1d19c082a6396d01a41b750c8e90212c875f94c4671eae7d72c4f4a3f7",
+              "28c31f1d19c082a6396d01a41b750c8e90212c875f94c4671eae7d72c4f4a3f7",
+              "28c31f1d19c082a6396d01a41b750c8e90212c875f94c4671eae7d72c4f4a3f7",
               "c76c062ee76f8e6da77ab01f281a425f56ade3600254d005ebc1c1591ee13e05"
             ]
           },
-          "note": "the four parts of the 4.1 row's sentence, on the one 5.1 clause the registry can quote: (1) hooksPath checked at the start — Config and the launch's Hooks; (2) the seeded bad commit checked at the start — Probe, a real push of the project's own bad shapes with a clean twin; (3) checked at the pre-push — the shipped .githooks/pre-push runs Push's scan; (4) CI repeats — test_ci_hooks_check's Repeat. The reader's limit on (3): the shipped hook does not read the record, so a hook replaced after the launch pushes unscanned (the bar's prepush verb reads it; a plain git push is scanned and nothing else). The parts 2-4 have no sentence in the plan's 5 or 5.1 (the 4.1 row states them), so they are carried here and in the reader's words, not as separate registry parts"
+          "note": "the four parts of the 4.1 row's sentence, on the one 5.1 clause the registry can quote: (1) hooksPath checked at the start — Config and the launch's Hooks; (2) the seeded bad commit checked at the start — Probe, a real push of the project's own bad shapes with a clean twin; (3) checked at the pre-push — the shipped .githooks/pre-push runs Push's scan; (4) CI repeats — test_ci_hooks_check's Repeat. The reader's limit on (3), as docs/steps/S3-O11.md states it: the shipped hook does not read its own record (a replaced hook never runs our code; the bar and the launch read it), so a hook replaced after the launch pushes unscanned, and the record carries no signature. The parts 2-4 have no sentence in the plan's 5 or 5.1 (the 4.1 row states them), so they are carried here and in the reader's words, not as separate registry parts; re-read at S3-train10: core/hooks_check.py (the push's own answer: no URL, the shas on stdin, the login kept) and core/scan_engine.py (a body with NULs is scanned a second time without them) changed; the named method is unchanged"
         }
       ]
     },
@@ -2717,13 +2717,13 @@
           "test": [
             "packages/arguspilot/tests/test_bar_manifest.py::Steps.test_the_cheapest_step_runs_first_and_all_of_them_pass"
           ],
-          "note": "the runner's order is scope, freeze, registry; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
+          "note": "the runner's order is scope, freeze, registry; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at S3-train10: core/hooks_check.py (the push's own answer: no URL, the shas on stdin, the login kept) and core/scan_engine.py (a body with NULs is scanned a second time without them) changed; the named method is unchanged",
           "checked_by": {
             "review": "second-s3b.md",
             "row": "reading MRG-2#2",
             "words": "`packages/arguspilot/tests/test_bar_manifest.py:72::Steps::test_the_cheapest_step_runs_first_and_all_of_them_pass` runs the shipped pre-push manifest (`bar/manifest.py:112`, the function `bar/cli.py prepush` calls) over this repository's own step file, whose entries are registry (8 s), scope (2 s), freeze (3 s), and asserts the runner was asked in the order scope, freeze, registry with every step passing. The order is `one.cheap()` (`bar/manifest.py:144`); run the file's own order instead and the assertion is red.",
             "test_hash": [
-              "4fed7b7ca219abf1bd950bd80ef5dcf84b05233e307f51ebdbdd4b23821d2c11"
+              "3dc24d1a526a7821e56b09193f643693230a438b80b95c7cf889967cdf3a40de"
             ]
           }
         }
@@ -2784,13 +2784,13 @@
           "test": [
             "packages/arguspilot/tests/test_bar_manifest.py::Steps.test_a_push_during_a_full_run_goes_through_and_takes_no_lease"
           ],
-          "note": "the push goes through while the suite lease is held and takes none; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
+          "note": "the push goes through while the suite lease is held and takes none; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at S3-train10: core/hooks_check.py (the push's own answer: no URL, the shas on stdin, the login kept) and core/scan_engine.py (a body with NULs is scanned a second time without them) changed; the named method is unchanged",
           "checked_by": {
             "review": "second-s3b.md",
             "row": "reading MRG-3#2",
             "words": "`packages/arguspilot/tests/test_bar_manifest.py:94::Steps::test_a_push_during_a_full_run_goes_through_and_takes_no_lease` passes the manifest a lease whose `held()` is true and whose `acquire()` raises: the run is ok, reports `lease_held` true, and nothing was acquired. The rule is `bar/manifest.py:142` (the held reading) plus the absence of any acquire on this path. Add an acquire and the test raises at once — red.",
             "test_hash": [
-              "4fed7b7ca219abf1bd950bd80ef5dcf84b05233e307f51ebdbdd4b23821d2c11"
+              "3dc24d1a526a7821e56b09193f643693230a438b80b95c7cf889967cdf3a40de"
             ]
           }
         },
@@ -2799,13 +2799,13 @@
           "test": [
             "packages/arguspilot/tests/test_bar_manifest.py::Environment.test_another_python_is_an_environment_failure_and_no_code_finding"
           ],
-          "note": "another Python is environment_failure with no step run; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
+          "note": "another Python is environment_failure with no step run; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at S3-train10: core/hooks_check.py (the push's own answer: no URL, the shas on stdin, the login kept) and core/scan_engine.py (a body with NULs is scanned a second time without them) changed; the named method is unchanged",
           "checked_by": {
             "review": "second-s3b.md",
             "row": "reading MRG-3#3",
             "words": "`packages/arguspilot/tests/test_bar_manifest.py:112::Environment::test_another_python_is_an_environment_failure_and_no_code_finding` runs the manifest at the real interpreter (ok), then with the manifest's Python set to 3.99: not ok, codes exactly `[\"environment_failure\"]`, the environment text names python, and **no step ran** (`ran == ()`). The rule is `bar/manifest.py:81-97` (`python_ok`), asked before any step (`:123`). Delete that ask and the steps run and the failure becomes a step's — red on all three assertions.",
             "test_hash": [
-              "4fed7b7ca219abf1bd950bd80ef5dcf84b05233e307f51ebdbdd4b23821d2c11"
+              "3dc24d1a526a7821e56b09193f643693230a438b80b95c7cf889967cdf3a40de"
             ]
           }
         },
@@ -2870,10 +2870,10 @@
             "row": "row 6",
             "words": "the mechanism is drift: `gov/bar_hook.py:177-179` (`drift()` → `Reader.tick`) is called inside `Hook.tick` (`:237`), and `gov/tick.py:781` builds that hook — so a governor tick reads settings on the interval, pages and revokes. `test_bar_drift.py:81 Schedule`, `:107 Retry`, `:152 Page`, `:195 Revoke",
             "test_hash": [
-              "512b888edbf6c7704752206b66fc74e8ef4ddd89e5ed2509d45274cc09272d66"
+              "83d3b24539f120ee6b85d088f7b3587875fa67f4ab059b158b51ef4a5fe0d293"
             ]
           },
-          "note": "re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at S3-train10: core/hooks_check.py (the push's own answer: no URL, the shas on stdin, the login kept) and core/scan_engine.py (a body with NULs is scanned a second time without them) changed; the named method is unchanged"
         },
         {
           "text": "restriction drift pages",
@@ -3275,14 +3275,14 @@
             "packages/arguspilot/tests/test_run_lease.py::Perf.test_the_run_reads_its_measurement_with_perf_claim",
             "packages/arguspilot/tests/test_run_lease.py::PerfPairing"
           ],
-          "note": "train 8 feeds the claim from the run's own measurement row, not a test helper's store; for a second reader; second reading (row 23, DISAGREE): the pairing rules on the launcher's path and the reader's CLI; named; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
+          "note": "train 8 feeds the claim from the run's own measurement row, not a test helper's store; for a second reader; second reading (row 23, DISAGREE): the pairing rules on the launcher's path and the reader's CLI; named; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at S3-train10: core/hooks_check.py (the push's own answer: no URL, the shas on stdin, the login kept) and core/scan_engine.py (a body with NULs is scanned a second time without them) changed; the named method is unchanged",
           "checked_by": {
             "review": "second-t8b.md",
             "row": "reading PUB-1d#0",
             "words": "**AGREE.** `test_run_lease.py::Perf::test_the_run_reads_its_measurement_with_perf_claim` drives the launcher's own CLI (`run_lease.py start --perf-claim … --perf-statement …`) and reads the `perf_claim` from its JSON, over a store row the runner writes. `::PerfPairing` drives the shipped reader's CLI for the pairing refusals — one attempt, equal results, a single candidate — over a real committed script whose digest is a blob, so the script check cannot answer first. Red without the pairing rules (`packages/arguspilot/perf_claim.py`): the unpaired claim stands and the test's refusal code is absent.",
             "test_hash": [
-              "3b9c7ce01650e55ca96935e2cb20f7122af1954092e67df1a43392f077999d8b",
-              "3b9c7ce01650e55ca96935e2cb20f7122af1954092e67df1a43392f077999d8b"
+              "e6eb10c2c1a670ccf5ae72b5089f5ad8e4793432219dbd288d776719967bc5b4",
+              "e6eb10c2c1a670ccf5ae72b5089f5ad8e4793432219dbd288d776719967bc5b4"
             ]
           }
         }
@@ -3308,10 +3308,10 @@
             "row": "row 40",
             "words": "`test_launch_gate.py::Surfaces.test_an_enabled_surface_without_a_producer_refuses` — `surface_without_producer` naming the surface and the resolved path, the twin passes, a disabled surface needs none; `Credential.test_a_missing_credential_fails_before_launch` names only the key and the variable and",
             "test_hash": [
-              "512b888edbf6c7704752206b66fc74e8ef4ddd89e5ed2509d45274cc09272d66"
+              "83d3b24539f120ee6b85d088f7b3587875fa67f4ab059b158b51ef4a5fe0d293"
             ]
           },
-          "note": "re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at S3-train10: core/hooks_check.py (the push's own answer: no URL, the shas on stdin, the login kept) and core/scan_engine.py (a body with NULs is scanned a second time without them) changed; the named method is unchanged"
         },
         {
           "text": "enabled surface without producer (RQ1-46 shape) fails",
@@ -3323,10 +3323,10 @@
             "row": "row 40",
             "words": "`test_launch_gate.py::Surfaces.test_an_enabled_surface_without_a_producer_refuses` — `surface_without_producer` naming the surface and the resolved path, the twin passes, a disabled surface needs none; `Credential.test_a_missing_credential_fails_before_launch` names only the key and the variable and",
             "test_hash": [
-              "512b888edbf6c7704752206b66fc74e8ef4ddd89e5ed2509d45274cc09272d66"
+              "83d3b24539f120ee6b85d088f7b3587875fa67f4ab059b158b51ef4a5fe0d293"
             ]
           },
-          "note": "re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at S3-train10: core/hooks_check.py (the push's own answer: no URL, the shas on stdin, the login kept) and core/scan_engine.py (a body with NULs is scanned a second time without them) changed; the named method is unchanged"
         },
         {
           "text": "lock mismatch refuses launch",
@@ -3339,11 +3339,11 @@
             "row": "row 25",
             "words": "`test_launch_gate.py` runs the shipped `launch_gate.py` as a subprocess (`cli()` at `:48`, `subprocess.run` of the module) and asserts `preflight_refused` for a missing \"superpowers\" lock entry, for a second mismatch, and for a lock that cannot be read, with the clean twin exiting 0; `launch_gate.py",
             "test_hash": [
-              "512b888edbf6c7704752206b66fc74e8ef4ddd89e5ed2509d45274cc09272d66",
-              "512b888edbf6c7704752206b66fc74e8ef4ddd89e5ed2509d45274cc09272d66"
+              "83d3b24539f120ee6b85d088f7b3587875fa67f4ab059b158b51ef4a5fe0d293",
+              "83d3b24539f120ee6b85d088f7b3587875fa67f4ab059b158b51ef4a5fe0d293"
             ]
           },
-          "note": "the module runs as a subprocess, the same way the launcher calls it; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
+          "note": "the module runs as a subprocess, the same way the launcher calls it; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at S3-train10: core/hooks_check.py (the push's own answer: no URL, the shas on stdin, the login kept) and core/scan_engine.py (a body with NULs is scanned a second time without them) changed; the named method is unchanged"
         }
       ]
     },
@@ -3466,14 +3466,14 @@
             "core/tests/test_skill_pins.py::SeedTest",
             "packages/arguspilot/tests/test_run_lease.py::Pins.test_the_launcher_seeds_the_child_home_and_the_report_says_so"
           ],
-          "note": "train 8 passes the pins from the launcher's own path; for a second reader; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
+          "note": "train 8 passes the pins from the launcher's own path; for a second reader; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at S3-train10: core/hooks_check.py (the push's own answer: no URL, the shas on stdin, the login kept) and core/scan_engine.py (a body with NULs is scanned a second time without them) changed; the named method is unchanged",
           "checked_by": {
             "review": "second-t8.md",
             "row": "row 24",
             "words": "the pair of nodes carries it: `core/tests/test_skill_pins.py:90::SeedTest` seeds a worker home and a verifier home and asserts each gets exactly its role's pins, the record names the source hashes, and what landed is the same bytes (`:91-115`); `test_run_lease.py:293::Pins::test_the_launcher_seeds_the_child_home_and_the_report_says_so` runs the launcher's CLI and asserts the child's home is `seeded`, the report names `skills_pinned`, `skills.pins.json` in the home names role `worker` with the same list, and the child ran with its own home in the environment. Delete the seed call on the launcher's path and `home.state == \"seeded\"` fails — red. (The per-role quantifier is the module node's; the shipped path shows one role end to end.)",
             "test_hash": [
               "7c6f459fd67c59ceae4da8a0b536e9df002d9ef3ea4f0fde0c6070c29eedebc2",
-              "3b9c7ce01650e55ca96935e2cb20f7122af1954092e67df1a43392f077999d8b"
+              "e6eb10c2c1a670ccf5ae72b5089f5ad8e4793432219dbd288d776719967bc5b4"
             ]
           }
         },
@@ -3498,14 +3498,14 @@
             "core/tests/test_preflight.py::CheckTest",
             "packages/arguspilot/tests/test_launch_gate.py::Refusal"
           ],
-          "note": "the gate's own subprocess is the refusal; CheckTest is the preflight's list; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
+          "note": "the gate's own subprocess is the refusal; CheckTest is the preflight's list; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at S3-train10: core/hooks_check.py (the push's own answer: no URL, the shas on stdin, the login kept) and core/scan_engine.py (a body with NULs is scanned a second time without them) changed; the named method is unchanged",
           "checked_by": {
             "review": "second-t8.md",
             "row": "row 25",
             "words": "the cited `core/tests/test_preflight.py:52::CheckTest` asserts the preflight's `check` problem list: a version mismatch naming both versions, a hash mismatch naming `sha256`, a missing component, an unreadable one, and the major.minor comparison. `check` is the function `launch_gate.py:271` calls, but the clause's word is **launch**: the launch is refused in `test_launch_gate.py:130-160::Refusal`, which runs the shipped `launch_gate.py` as a subprocess and gets exit 1 with `preflight_refused` (a missing \"superpowers\", a second mismatch, an unreadable lock) and exit 0 on the clean twin. Cite both; a `check` that returned no problems would redden CheckTest, and a `require_launch` that ignored it would redden only the gate's node.",
             "test_hash": [
               "def16a4f99433d12736d7c1eb786d01504a43710634c56053e29e0d46bff3e1d",
-              "512b888edbf6c7704752206b66fc74e8ef4ddd89e5ed2509d45274cc09272d66"
+              "83d3b24539f120ee6b85d088f7b3587875fa67f4ab059b158b51ef4a5fe0d293"
             ]
           }
         },
@@ -3765,10 +3765,10 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "3b9c7ce01650e55ca96935e2cb20f7122af1954092e67df1a43392f077999d8b"
+              "e6eb10c2c1a670ccf5ae72b5089f5ad8e4793432219dbd288d776719967bc5b4"
             ]
           },
-          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at S3-train10: core/hooks_check.py (the push's own answer: no URL, the shas on stdin, the login kept) and core/scan_engine.py (a body with NULs is scanned a second time without them) changed; the named method is unchanged"
         },
         {
           "text": "an expired lease with a living or unreadable child is held and with none is reclaimed",
@@ -3796,11 +3796,11 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "3b9c7ce01650e55ca96935e2cb20f7122af1954092e67df1a43392f077999d8b",
-              "3b9c7ce01650e55ca96935e2cb20f7122af1954092e67df1a43392f077999d8b"
+              "e6eb10c2c1a670ccf5ae72b5089f5ad8e4793432219dbd288d776719967bc5b4",
+              "e6eb10c2c1a670ccf5ae72b5089f5ad8e4793432219dbd288d776719967bc5b4"
             ]
           },
-          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at S3-train10: core/hooks_check.py (the push's own answer: no URL, the shas on stdin, the login kept) and core/scan_engine.py (a body with NULs is scanned a second time without them) changed; the named method is unchanged"
         },
         {
           "text": "R24: a process that got the number of a dead one does not hold the lease",
@@ -3812,10 +3812,10 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "3b9c7ce01650e55ca96935e2cb20f7122af1954092e67df1a43392f077999d8b"
+              "e6eb10c2c1a670ccf5ae72b5089f5ad8e4793432219dbd288d776719967bc5b4"
             ]
           },
-          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at S3-train10: core/hooks_check.py (the push's own answer: no URL, the shas on stdin, the login kept) and core/scan_engine.py (a body with NULs is scanned a second time without them) changed; the named method is unchanged"
         },
         {
           "text": "a lease past its end time pages",
@@ -3827,10 +3827,10 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "3b9c7ce01650e55ca96935e2cb20f7122af1954092e67df1a43392f077999d8b"
+              "e6eb10c2c1a670ccf5ae72b5089f5ad8e4793432219dbd288d776719967bc5b4"
             ]
           },
-          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at S3-train10: core/hooks_check.py (the push's own answer: no URL, the shas on stdin, the login kept) and core/scan_engine.py (a body with NULs is scanned a second time without them) changed; the named method is unchanged"
         },
         {
           "text": "second remote-write lease refused",
@@ -3842,10 +3842,10 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "3b9c7ce01650e55ca96935e2cb20f7122af1954092e67df1a43392f077999d8b"
+              "e6eb10c2c1a670ccf5ae72b5089f5ad8e4793432219dbd288d776719967bc5b4"
             ]
           },
-          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at S3-train10: core/hooks_check.py (the push's own answer: no URL, the shas on stdin, the login kept) and core/scan_engine.py (a body with NULs is scanned a second time without them) changed; the named method is unchanged"
         },
         {
           "text": "second lease refused",
@@ -3857,10 +3857,10 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "3b9c7ce01650e55ca96935e2cb20f7122af1954092e67df1a43392f077999d8b"
+              "e6eb10c2c1a670ccf5ae72b5089f5ad8e4793432219dbd288d776719967bc5b4"
             ]
           },
-          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at S3-train10: core/hooks_check.py (the push's own answer: no URL, the shas on stdin, the login kept) and core/scan_engine.py (a body with NULs is scanned a second time without them) changed; the named method is unchanged"
         },
         {
           "text": "leftover worktree fails close",
@@ -4062,13 +4062,13 @@
           "test": [
             "core/tests/test_project_config.py::Policy.test_an_unwired_scan_is_refused"
           ],
-          "note": "a config naming an unwired scan is POLICY_REFUSED; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
+          "note": "a config naming an unwired scan is POLICY_REFUSED; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at S3-train10: core/hooks_check.py (the push's own answer: no URL, the shas on stdin, the login kept) and core/scan_engine.py (a body with NULs is scanned a second time without them) changed; the named method is unchanged",
           "checked_by": {
             "review": "second-s3b.md",
             "row": "reading STO-6#2",
             "words": "`core/tests/test_project_config.py:590::Policy::test_an_unwired_scan_is_refused` loads a config whose `data_policy.scan` names `secret-engine/v9`, and the shipped loader refuses it `policy_refused` with \"unwired\" in the words; `:577` and `:583` are the neighbouring shape and unknown-key refusals. The rule is `core/project_config.py:793-797` calling `interfaces.validate_data_policy`, whose scanner check is `scanner_unwired` (`core/outbound_scan.py:35`). Delete the wired check and the config loads — red.",
             "test_hash": [
-              "7711c67295b1325b9782329c1e62da590a61c2f85f1e1a7e86ac71e4e5d650b7"
+              "41529a0edad5b04abcc274d21bf9c814bb00674486425cd1f697b06e6f09c0dd"
             ]
           }
         },
