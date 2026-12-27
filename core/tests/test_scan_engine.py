@@ -171,12 +171,15 @@ class AllowlistTest(unittest.TestCase):
     def test_a_uuid_is_not_a_hit(self):
         self.assertEqual(self.mod.scan_text(str(uuid.uuid4())).findings, [])
 
-    def test_a_marked_placeholder_is_not_a_hit(self):
-        """A fixture marker inside a key-shaped value is the reviewed escape."""
-        sample = "api_key = REDACTED" + uuid.uuid4().hex
-        self.assertEqual(self.mod.scan_text(sample).findings, [])
-        # The same shape without the marker is a hit: the escape is narrow.
-        self.assertTrue(self.mod.scan_text("api_key = " + uuid.uuid4().hex * 2).findings)
+    def test_only_a_whole_token_marker_frees_a_value(self):
+        # 20a: the rule changed on purpose — a marker frees a value only when
+        # the WHOLE value is a known fixture, never as a substring.
+        self.assertEqual(self.mod.scan_text("api_key = \"REDACTED\"").findings, [])
+        self.assertEqual(self.mod.scan_text("api_key = example").findings, [])
+        self.assertTrue(self.mod.scan_text(
+            "api_key = REDACTED" + uuid.uuid4().hex).findings)
+        self.assertTrue(self.mod.scan_text(
+            "api_key = " + "EXAMPLEKEYQWERTY" + "123456").findings)
 
     def test_a_digest_inside_a_provider_key_is_still_a_hit(self):
         """The allowlist covers a whole token, not a part of one."""

@@ -309,6 +309,88 @@
       },
       "acceptance_test": "core/tests/test_hooks_check.py::Config::test_an_included_hooks_path_is_read",
       "note": "git's own answer, includes included"
+    },
+    {
+      "id": "ctl-4-probe-gate-disagrees",
+      "requirement": "CTL-4",
+      "owner_step": "S4",
+      "module": "core/hooks_check.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/hooks_check.py",
+        "--repo",
+        "{tree}"
+      ],
+      "seed": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
+          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then status=1; fi\n  done\ndone\nexit $status\n",
+          "seeded.txt": "PROBE SEEDED token\n",
+          "clean.txt": "nothing to see\n"
+        },
+        "expect_exit": 1,
+        "expect_code": "probe_gate_disagrees",
+        "args": [
+          "--probe-seeded",
+          "{tree}/seeded.txt",
+          "--probe-clean",
+          "{tree}/clean.txt"
+        ]
+      },
+      "twin": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
+          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then status=1; fi\n  done\ndone\nexit $status\n"
+        },
+        "args": [
+          "--probe"
+        ],
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_hooks_check.py::Probe::test_a_caller_text_the_gate_allows_is_a_disagreement",
+      "note": "a caller's text the project's own gate allows is refused as a disagreement, never probed; the twin probes with the shapes the gate itself refuses and passes"
+    },
+    {
+      "id": "ctl-4-record-unwritable",
+      "requirement": "CTL-4",
+      "owner_step": "S4",
+      "module": "core/hooks_check.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/hooks_check.py",
+        "--repo",
+        "{tree}",
+        "--record-path",
+        "{tree}/blocked",
+        "--record"
+      ],
+      "seed": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
+          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then status=1; fi\n  done\ndone\nexit $status\n"
+        },
+        "dirs": [
+          "blocked"
+        ],
+        "expect_exit": 1,
+        "expect_code": "record_unwritable"
+      },
+      "twin": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
+          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then status=1; fi\n  done\ndone\nexit $status\n",
+          "twin.txt": "a free path: the record is written\n"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_hooks_check.py::Record::test_a_record_that_cannot_be_written_is_named",
+      "note": "a record that cannot be placed (its path is a folder) is refused by name after the probe passed; with a free path the same record is written and the command answers 0"
     }
   ]
 }

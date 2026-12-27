@@ -118,7 +118,8 @@ class Base(unittest.TestCase):
     def probe_files(self):
         """The two texts the probe commits: the shapes an honest scanner refuses."""
         bad = self.tmp / "seeded.txt"
-        bad.write_text("api_key = bvh%s\nBearer bvh%s\n"
+        # a digit in each value: an all-letters value is a name, not a secret
+        bad.write_text("api_key = bvh%s1\nBearer bvh%s2\n"
                        % ("a" * 36, "b" * 36), encoding="utf-8", newline="")
         good = self.tmp / "clean.txt"
         good.write_text("nothing to see\n", encoding="utf-8", newline="")
@@ -288,7 +289,7 @@ class Probe(Base):
         self.assertTrue(report.ok, report.as_dict())
 
     def test_a_caller_text_the_gate_allows_is_a_disagreement(self):
-        """Red: a marker file the gate has nothing to say about was a probe input."""
+        # Red: a marker file the gate has nothing to say about was a probe input.
         self.set_hooks_path(".git/hooks")
         self.write_hook("pre-push", "#!/bin/sh\nexit 0\n")
         marker = self.tmp / "marker.txt"
@@ -816,6 +817,17 @@ class Record(Base):
         found, code, why = self.mod.record_problem(str(tree))
         self.assertIsNotNone(found, "%s: %s" % (code, why))
 
+    def test_a_record_that_cannot_be_written_is_named(self):
+        # A record whose path is a folder refuses by name, after a passing probe.
+        self.state()
+        repo = self.build("want-record")
+        blocked = self.tmp / "blocked"
+        blocked.mkdir()
+        with self.assertRaises(self.mod.HookRefused) as caught:
+            self.mod.record(str(repo), path=str(blocked))
+        self.assertEqual(caught.exception.code, "record_unwritable")
+        self.assertFalse(blocked.is_file(), "the folder was replaced by a record")
+
     def test_a_changed_engine_makes_the_record_stale(self):
         self.state()
         repo = self.build("engine")
@@ -855,8 +867,9 @@ class Shapes(unittest.TestCase):
     order mark) are the r30 reds and are refused too.
     """
 
-    SECRET = "api_key = " + "a" * 22
-    OTHER = "Bearer " + "b" * 26
+    # a digit in the value: an all-letters value is a name, not a secret
+    SECRET = "api_key = " + "a" * 21 + "1"
+    OTHER = "Bearer " + "b" * 25 + "2"
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="shapes-"))

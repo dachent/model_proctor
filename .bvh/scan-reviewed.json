@@ -1,0 +1,96 @@
+{
+  "entries": [
+    {
+      "digest": "8bcac7908eb950419537b91e19adc83ce2c9cbfdacf4f81157fdadfec11f7017",
+      "path": "core/hooks_check.py",
+      "rule": "private-key-block"
+    },
+    {
+      "digest": "c58221824b0eae4926163858134c24a3bcfc460c1721449a06dc09fc0b4f49ef",
+      "path": "core/tests/test_r37_hardening.py",
+      "rule": "bearer-token"
+    },
+    {
+      "digest": "41b4496c1583fd26a8f2b3f46ad3a02182ac8048464dddb5455df4930e193345",
+      "path": "core/tests/test_r37_hardening.py",
+      "rule": "provider-key-assignment"
+    },
+    {
+      "digest": "6a02f8abac74b06fe52e700bec716a8559c816e2da38c8fe22271ea5d4f5d46b",
+      "path": "core/tests/test_r37_hardening.py",
+      "rule": "provider-key-assignment"
+    },
+    {
+      "digest": "fb5117266a4b875a9d660a1a9bcbb70f5146687094ab8643868c9f144d4b7986",
+      "path": "core/tests/test_scan_engine.py",
+      "rule": "provider-key-assignment"
+    },
+    {
+      "digest": "09e2763f9d50caba033b1d5c6df758544a23504f33d92dd1e7ebd6dc16cfa2f3",
+      "path": "docs/controls/calibration-corpus/cases/secret-assignment.txt",
+      "rule": "provider-key-assignment"
+    },
+    {
+      "digest": "d355c394f3e2430ac30e47b2b16f73674ecb7eda8740729247ce5d766ec3c723",
+      "path": "docs/controls/calibration-corpus/cases/secret-assignment.txt",
+      "rule": "provider-key-assignment"
+    },
+    {
+      "digest": "9c4ee608b5b4518b77bd7f32bd3e1d84b9c36c418cc48da2a91787765c944b3b",
+      "path": "docs/controls/calibration-corpus/cases/secret-aws.txt",
+      "rule": "aws-access-key-id"
+    },
+    {
+      "digest": "f56bae0723ef93a6432a65b5ac659bcf291e5db235c0afb2efc1c0008f7daef9",
+      "path": "docs/controls/calibration-corpus/cases/secret-bearer.txt",
+      "rule": "bearer-token"
+    },
+    {
+      "digest": "4b82f7466cc183e24dffcc235b8622f6795176c22f72aedf45584003e440f78f",
+      "path": "docs/controls/registry/core__outbound_gate.json",
+      "rule": "aws-access-key-id"
+    },
+    {
+      "digest": "ba94fef946060f5e556722d1f1f4e5e6de65a57de8a3f830c8f130b58031e523",
+      "path": "docs/controls/registry/core__outbound_gate.json",
+      "rule": "github-token"
+    },
+    {
+      "digest": "f50dbd582bbbbef4c1262e878e84c1e64e1af42751687f580785dcf44f873506",
+      "path": "packages/arguspilot/jira_plan.py",
+      "rule": "bearer-token"
+    },
+    {
+      "digest": "f92cce53406bd062535005275adeaa08c573ac4e26fde8b7b94a13c1fe192c94",
+      "path": "packages/arguspilot/jira_plan.py",
+      "rule": "private-key-block"
+    },
+    {
+      "digest": "6bdce441ad2eb89f2e7b0ccd5cf1b4d64cc4717176b3fb15d83b440a53cd7c96",
+      "path": "packages/arguspilot/jira_plan.py",
+      "rule": "provider-key-assignment"
+    },
+    {
+      "digest": "9aa1bd54a2c13a763709aca9f31a4a0c20b3d95c436b5dd22d895701260ed51d",
+      "path": "packages/arguspilot/jira_plan.py",
+      "rule": "provider-key-assignment"
+    },
+    {
+      "digest": "a49addd97a64a5346654d52a1512ffc5b74597530e629f853f128a5365c235fb",
+      "path": "packages/arguspilot/jira_plan.py",
+      "rule": "provider-key-assignment"
+    },
+    {
+      "digest": "a51b121308c395abde89dab482037b4449cc3cdf130b586c587ff6d7e639879b",
+      "path": "packages/arguspilot/jira_plan.py",
+      "rule": "provider-key-assignment"
+    },
+    {
+      "digest": "c10636d8429a029b34a49afcbbdd44c5583365702095222aebd739ed40473368",
+      "path": "packages/arguspilot/jira_plan.py",
+      "rule": "provider-key-assignment"
+    }
+  ],
+  "note": "known fixtures across this repository's history, reviewed by hand; a hit matches on path, rule and digest",
+  "schema": "bvh.scan-reviewed/1"
+}
