@@ -144,8 +144,8 @@ class World:
     def rows(self, kind="approval"):
         return [dict(one) for one in self.conn.execute(
             "SELECT i.intent_id, i.key, i.kind, i.state, i.body_hash, "
-            "r.outcome FROM remote_write_intents i LEFT JOIN "
-            "remote_write_results r ON r.intent_id = i.intent_id "
+            "r.outcome, r.remote_id, r.read_back FROM remote_write_intents i "
+            "LEFT JOIN remote_write_results r ON r.intent_id = i.intent_id "
             "WHERE i.kind=? ORDER BY i.rowid", (kind,))]
 
     def confirmed(self):
@@ -188,6 +188,44 @@ class DropField:
             body.pop(self.field, None)
             return double.Answer(200, body)
         return answer
+
+
+class Absence(unittest.TestCase):
+    """r17 (1): the state may settle a withdrawal; the row claims no object.
+
+    Bitbucket shows no object for a withdrawal -- what it shows is the *absence*
+    of our approval -- so the state may end the row, but the ledger must not
+    claim an act or an object: `remote_id` stays empty and the read-back says in
+    words what was read. GitHub's withdrawal is its own check and stays as it is.
+    """
+
+    def test_a_bitbucket_withdrawal_claims_no_object_and_says_what_it_read(self):
+        world = World(self, "bitbucket")
+        world.approve()
+        world.withdraw()
+        rows = world.rows()
+        self.assertEqual([one["state"] for one in rows],
+                         ["CONFIRMED", "CONFIRMED"], rows)
+        out = rows[-1]
+        self.assertFalse(out["remote_id"],
+                         "the row claims an object that was never posted: %s"
+                         % (out,))
+        self.assertEqual(out["body_hash"], approval.fact_hash(
+            world.number, HEAD, approval.WITHDRAWN), out)
+        self.assertNotEqual(str(out["read_back"]), str(out["body_hash"]),
+                            "the read-back claims a content read")
+        self.assertIn("state", str(out["read_back"]).lower(), out)
+        self.assertIn("no object", str(out["read_back"]).lower(), out)
+        self.assertTrue(rows[0]["remote_id"],
+                        "the approval's own object was dropped: %s" % (rows[0],))
+
+    def test_a_github_withdrawal_still_carries_its_own_object(self):
+        world = World(self, "github")
+        world.approve()
+        world.withdraw()
+        out = world.rows()[-1]
+        self.assertTrue(out["remote_id"], out)
+        self.assertEqual(str(out["read_back"]), str(out["body_hash"]), out)
 
 
 class TheOneText(unittest.TestCase):

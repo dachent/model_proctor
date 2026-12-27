@@ -1827,8 +1827,13 @@ class BitbucketHost(RestHost):
             _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
                     "%r: the platform states %s at this head, not %s"
                     % (key, seen, bar.state))
+        # The approval is an object of its own on the pull request (our
+        # participant entry); a withdrawal is the **state alone** -- the absence
+        # of our approval, which no object of ours carries. So its answer names
+        # no remote object, and the writer's read-back says what was read (r17).
         return ifc.Found(
-            key=key, remote_id="pr:%d@%s" % (bar.number, bar.head),
+            key=key,
+            remote_id="pr:%d@%s" % (bar.number, bar.head) if ours else "",
             kind="approval",
             body_hash=remote_writes.body_hash(
                 approval.fact(bar.number, bar.head, seen)))

@@ -75,6 +75,11 @@ SETTLE_MINIMUM = 30
 SETTLE_GAP_SECONDS = 10
 RELEASE_ATTEMPTS = 5
 NOT_COMPARED = "content not compared"
+#: What a row's read-back says when the answer carried no object: the state was
+#: read, no object of the key was, and the row does not claim the write was sent
+#: (Bitbucket's withdrawal is the absence of our approval, r17).
+STATE_READ_BACK = ("the state was read: no object of this key was read (this "
+                   "row does not say the write was sent)")
 
 # The one table: per write kind of the frozen vocabulary, the `Found.kind` the
 # remote reports and whether the comment listing decides (duplicates). A page, a
@@ -1048,7 +1053,17 @@ class RemoteWriter:
 
     def _land(self, stored, found, current, note):
         """LANDED then CONFIRMED, in one transaction; a row is created when
-        the attempt never wrote one, and no CONFIRMED exists without it."""
+        the attempt never wrote one, and no CONFIRMED exists without it.
+
+        An answer with no remote object is an answer from the **state** (a
+        withdrawal on a host that shows no object for one, r17): the row claims
+        no object, and its read-back says in words what was read -- the state,
+        no object, and nothing about whether the write was sent.
+        """
+        remote = getattr(found, "remote_id", None) or None
+        read_back = note or getattr(found, "body_hash", None)
+        if remote is None:
+            read_back = STATE_READ_BACK
         with self._writing("settle") as conn:
             row = conn.execute("SELECT state FROM remote_write_intents WHERE "
                                "intent_id=?", (stored.intent_id,)).fetchone()
@@ -1069,8 +1084,7 @@ class RemoteWriter:
                         "remote_id, read_back, body_hash, written_at, "
                         "confirmed_at, reconcile_seq) VALUES(?, 'LANDED', ?, ?, "
                         "?, ?, ?, 0)",
-                        (stored.intent_id, getattr(found, "remote_id", None),
-                         note or getattr(found, "body_hash", None),
+                        (stored.intent_id, remote, read_back,
                          stored.body_hash, self._now(), self._now()))
                 except sqlite3.IntegrityError:
                     raise RemoteWriteRefused(
@@ -1082,8 +1096,7 @@ class RemoteWriter:
                     "remote_id=?, read_back=?, body_hash=?, "
                     "written_at=COALESCE(written_at, ?), confirmed_at=? WHERE "
                     "intent_id=?",
-                    (getattr(found, "remote_id", None),
-                     note or getattr(found, "body_hash", None),
+                    (remote, read_back,
                      stored.body_hash, self._now(), self._now(),
                      stored.intent_id))
                 if changed.rowcount != 1:
