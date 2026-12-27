@@ -1,0 +1,32 @@
+#!/bin/sh
+# The project's pre-push gate (CTL-4). One verb does the work: hooks_check.py
+# --pre-push reads git's own ref lines and scans every commit the push brings --
+# what that remote does not have, a merge's own resolution, a tag peeled -- with
+# the project's own engine, answering rules and counts, never the text.
+#
+# The verb is the project's own core/hooks_check.py, else the installed harness
+# the project names with `git config bvh.harness`. The bar's steps (registry,
+# rules, freeze, placement, scope, baseline) are not here: they compare a tree
+# against its base and run at the launch and in the bar.
+#
+# It takes effect in a checkout whose git says so:
+#   git -C <repo-root> config core.hooksPath .githooks
+set -eu
+remote="${1:-}"
+SCAN="core/hooks_check.py"
+if [ ! -f "$SCAN" ]; then
+  HARNESS=$(git config --get bvh.harness 2>/dev/null || true)
+  if [ -n "$HARNESS" ] && [ -f "$HARNESS/core/hooks_check.py" ]; then
+    SCAN="$HARNESS/core/hooks_check.py"
+  else
+    echo "pre-push: harness_unset: this project has no core/hooks_check.py and" \
+      "names no installed harness; set one with:" \
+      "git config bvh.harness <folder holding core/hooks_check.py>" >&2
+    exit 1
+  fi
+fi
+if ! python "$SCAN" --pre-push --remote "$remote" --repo . >&2; then
+  echo "pre-push: the project's scan refused; the push is refused" >&2
+  exit 1
+fi
+exit 0

@@ -25,6 +25,7 @@ from _support import PKG, REPO_ROOT, import_package
 import_package()
 sys.path.insert(0, str(REPO_ROOT / "core"))
 import brief as brief_mod  # noqa: E402
+import hooks_check  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import launch_gate  # noqa: E402
 import lease_store  # noqa: E402
@@ -35,6 +36,10 @@ LAUNCH_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "launch"
 LOCK_FILE = REPO_ROOT / "versions.lock.json"
 CLI = PKG / "run_lease.py"
 TEXT = "\n".join(f"step {n}: read the tree and write the report" for n in range(1, 30))
+
+#: A pre-push hook over every commit a push brings (the module's own fixture
+#: text): the probe's shapes are refused by it and the clean twin lands.
+HONEST_HOOK = hooks_check.GATE_HOOK_SH
 
 
 def readings():
@@ -398,9 +403,8 @@ class Pins(unittest.TestCase):
                              sorted(home.get("skills_pinned") or ()))
             # the child ran with its own home in the environment
             marker = work.marker()
-            # resolved: a runner's TEMP may be a short 8.3 name
-            self.assertEqual(marker.get("kimi_code_home"),
-                             str((work.root / "out" / "home").resolve()), marker)
+            self.assertTrue(same_path(marker.get("kimi_code_home"),
+                                      work.root / "out" / "home"), marker)
 
     def test_a_source_that_is_not_there_refuses_the_run(self):
         """RUN-4 has no exception: no pinned source, no child.
@@ -523,16 +527,23 @@ class PerfPairing(unittest.TestCase):
             return done.stdout.strip()
 
         git("init", "-q")
-        # CTL-4 at a start: a repository's pre-push hook must be in force, or
-        # the launcher refuses before the child — this tree is a fixture, and
-        # the hook is the empty one the rule asks for
+        # CTL-4 at a start: a repository's pre-push hook must be in force and
+        # a probe must have shown it refusing — this tree's hook really scans,
+        # and the record is made on it below
         git("config", "core.hooksPath", ".git/hooks")
         hook = Path(tree) / ".git" / "hooks" / "pre-push"
         hook.parent.mkdir(parents=True, exist_ok=True)
-        hook.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8", newline="")
+        hook.write_text(HONEST_HOOK, encoding="utf-8", newline="")
         git("add", "-A")
         git("-c", "user.email=seed@example.invalid", "-c", "user.name=seed",
             "commit", "-q", "-m", "the registered script")
+        import hooks_check
+        state = Path(tree).parent / "state"
+        state.mkdir(exist_ok=True)
+        os.environ["BVH_PATH_STATE"] = str(state)
+        self.addCleanup(os.environ.pop, "BVH_PATH_STATE", None)
+        body = hooks_check.record(str(tree))
+        self.assertIsNone(body["code"], body)
         return (git("rev-parse", "HEAD"),
                 hashlib.sha256(self.SCRIPT.encode("utf-8")).hexdigest())
 
@@ -630,12 +641,12 @@ class PinsWithoutOut(unittest.TestCase):
             self.assertEqual(home.get("state"), "seeded", home)
             self.assertEqual(home.get("where"), "state", home)
             path = Path(home.get("path") or "")
-            self.assertEqual(path.parent.parent, work.db.parent.resolve(),
-                             "the home sat under the run's store folder")
+            self.assertTrue(same_path(path.parent.parent, work.db.parent),
+                            "the home sat under the run's store folder")
             self.assertTrue(home.get("skills_pinned"), home)
             # the child ran with its own home, and the run removed it after
             marker = work.marker()
-            self.assertEqual(marker.get("kimi_code_home"), str(path), marker)
+            self.assertTrue(same_path(marker.get("kimi_code_home"), path), marker)
             self.assertTrue(home.get("removed"), home)
             self.assertFalse(path.exists(), "the folder this run made is gone")
             self.assertIsNone(home.get("remove_refused"), home)
@@ -693,9 +704,23 @@ class PinsWithoutOut(unittest.TestCase):
 class Hooks(unittest.TestCase):
     """CTL-4 at a run's start: the tree's hook is checked before the lease."""
 
+    #: A hook that scans the pushed objects; the probe's record is made on it.
+    HONEST = HONEST_HOOK
+
     def git(self, args, cwd):
         return subprocess.run(["git", *args], cwd=str(cwd), check=True,
                               capture_output=True, text=True, timeout=120)
+
+    def record(self, tmp, work):
+        """The machine-local probe record this run's tree needs, in its own state."""
+        import hooks_check
+        state = Path(tmp) / "state"
+        state.mkdir(exist_ok=True)
+        os.environ["BVH_PATH_STATE"] = str(state)
+        self.addCleanup(os.environ.pop, "BVH_PATH_STATE", None)
+        body = hooks_check.record(str(work.tree))
+        self.assertIsNone(body["code"], body)
+        return body
 
     def test_a_tree_whose_hook_is_unset_is_refused_before_the_child(self):
         with _temp(prefix="lease-hooks-") as tmp:
@@ -714,7 +739,13 @@ class Hooks(unittest.TestCase):
             self.git(["config", "core.hooksPath", ".git/hooks"], work.tree)
             hook = work.tree / ".git" / "hooks" / "pre-push"
             hook.parent.mkdir(parents=True, exist_ok=True)
-            hook.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8", newline="")
+            hook.write_text(self.HONEST, encoding="utf-8", newline="")
+            (work.tree / "README.md").write_text("a fixture\n", encoding="utf-8")
+            self.git(["-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                      "add", "README.md"], work.tree)
+            self.git(["-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                      "commit", "-qm", "the base"], work.tree)
+            self.record(tmp, work)
             report = run_lease.start(**work.settings())
             self.assertTrue(report["ok"], report)
             self.assertTrue(report["gate"]["hooks"]["ok"], report["gate"]["hooks"])

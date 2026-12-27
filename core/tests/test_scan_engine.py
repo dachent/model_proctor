@@ -206,6 +206,24 @@ class FileScanTest(unittest.TestCase):
         import shutil
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def test_a_utf16_file_is_read_by_its_byte_order_mark(self):
+        """Red: PowerShell's old default decoded as UTF-8 matched nothing."""
+        key = synthetic("openai")
+        for name, bom, codec in (("le.txt", b"\xff\xfe", "utf-16-le"),
+                                 ("be.txt", b"\xfe\xff", "utf-16-be")):
+            target = self.tmp / name
+            target.write_bytes(bom + ("provider %s now\n" % key).encode(codec))
+            result = self.mod.scan_file(target)
+            self.assertIn("openai-style-key", result.rules, (name, result))
+        # the bytes path answers the same, and plain UTF-8 is unchanged
+        self.assertIn("openai-style-key",
+                      self.mod.scan_text((b"\xff\xfe" + (
+                          "provider %s now\n" % key).encode("utf-16-le"))).rules)
+        self.assertIn("openai-style-key",
+                      self.mod.scan_text(("provider %s" % key).encode("utf-8")).rules)
+        self.assertTrue(self.mod.scan_text(
+            "an ordinary line".encode("utf-8")).clean)
+
     def test_a_file_on_disk_is_scanned_with_its_path(self):
         target = self.tmp / "wire.jsonl"
         target.write_text('{"role":"user","text":"key ' + synthetic("openai")

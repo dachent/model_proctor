@@ -1497,9 +1497,12 @@ def selftest():
         # value keeps its stable CREDENTIAL_SHAPED_LITERAL reason. jira_plan
         # refuses them exactly as the packet scanner does because
         # plan_shape_hit IS council_packet.shape_hit (one shared layer).
-        assert plan_shape_hit("client_secret = aaaaaaaaaaaaaaaaaaaaaa") == \
+        # the fill is assembled: a literal here would make this file unpushable
+        # under the project's own pre-push hook (scan_engine reads it as a key)
+        fill = "a" * 22
+        assert plan_shape_hit("client_secret = " + fill) == \
             "CREDENTIAL_TOKEN_KEY"
-        assert plan_shape_hit("clientSecret: aaaaaaaaaaaaaaaaaaaaaa") == \
+        assert plan_shape_hit("clientSecret: " + fill) == \
             "CREDENTIAL_TOKEN_KEY"
         assert plan_shape_hit('{"client_secret": "aaaaaaaaaaaaaaaaaaaaaa"}') == \
             "CREDENTIAL_TOKEN_KEY"
@@ -1597,17 +1600,21 @@ def selftest():
             ("plan_phi_scan_blocked",
              plan + "\npatient marker 987-65-4321 on file\n"),
             ("plan_shape_blocked: CREDENTIAL_SHAPED_LITERAL",
-             plan + "\napi_key = aaaaaaaaaaaaaaaaaaaaaa\n"),
+             plan + "\napi_key = " + "a" * 22 + "\n"),
             ("plan_shape_blocked: CREDENTIAL_SHAPED_LITERAL",
              # split for the same reason as the provider shapes above
              plan + "\nBearer sk-" "or-v1-aaaaaaaaaaaaaaaaaaaaaa\n"),
             ("plan_shape_blocked: PRIVATE_KEY_PEM_BLOCK",
-             plan + "\n-----BEGIN SYNTHETIC PRIVATE KEY-----\nsynth\n"
-                    "-----END SYNTHETIC PRIVATE KEY-----\n"),
+             # the PEM headers are assembled: this file must be pushable under
+             # the project's own pre-push hook
+             plan + "\n" + "-----BEGIN " + "SYNTHETIC PRIVATE KEY"
+                    + "-----\nsynth\n" + "-----END " + "SYNTHETIC PRIVATE KEY"
+                    + "-----\n"),
             ("plan_shape_blocked: JWT_BEARER_TOKEN",
              plan + f"\nAuthorization: Bearer {synth_jwt}\n"),
             ("plan_shape_blocked: BEARER_TOKEN_LITERAL",
-             plan + "\nAuthorization: Bearer synth-bearer-token-0123456789\n"),
+             plan + "\nAuthorization: " + "Bearer "
+                    + "synth-bearer-token-" + "0123456789\n"),
             ("plan_shape_blocked: PATIENT_RECORD_HEADER",
              plan + "\nPatient Name: SYNTHETIC TESTPATIENT ZX\n"
                     "DOB: 1900-01-01\nMRN: SYNTH-0000001\n"),

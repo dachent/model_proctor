@@ -26,15 +26,34 @@ HOOKS_CHECK = _REPO / "core" / "hooks_check.py"
 #: The control this module carries (docs/controls/registry names it).
 CONTROLS = ("ctl-4-ci-repeat-of-the-hooks-check",)
 
-#: The hook a scratch repository gets: refuse a file carrying the seeded token.
+#: The hook a scratch repository gets: an honest pre-push hook over the commit
+#: git is pushing — the probe makes a real push, so the hook sees the repository.
 GOOD_HOOK = """#!/bin/sh
-# the CI repeat's own hook: git feeds the file on stdin, and the seeded one is
-# refused while the clean one passes (the check's own two answers)
-data=$(cat)
-case "$data" in
-  *SEEDED*) echo "seeded content"; exit 1 ;;
+set -eu
+remote="${1:-}"
+case "$remote" in
+  ""|*/*|*:*|*\\\\*) only=--remotes ;;
+  *) only="--remotes=$remote" ;;
 esac
-exit 0
+status=0
+while read local_ref local_sha remote_ref remote_sha; do
+  case "$local_sha" in
+    0000000000000000000000000000000000000000) continue ;;
+  esac
+  case "$remote_sha" in
+    0000000000000000000000000000000000000000|"")
+      set -- $(git rev-list "$local_sha" --not "$only") || exit 1 ;;
+    *)
+      set -- $(git rev-list "$local_sha" --not "$remote_sha" "$only") || exit 1 ;;
+  esac
+  for commit in "$@"; do
+    if git diff-tree -r --root --no-commit-id -p --cc "$commit" 2>/dev/null \\
+        | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}'; then
+      status=1
+    fi
+  done
+done
+exit $status
 """
 
 #: An empty hook: more than whitespace, no rule at all.
@@ -60,6 +79,11 @@ def _scratch(folder, hook_text):
     repo = folder / "repo"
     repo.mkdir()
     _git(["init", "-q", str(repo)], folder)
+    # the probe works on a worktree of HEAD, so the scratch tree has one commit
+    (repo / "README").write_text("a fixture\n", encoding="utf-8")
+    _git(["add", "-A"], str(repo))
+    _git(["-c", "user.name=ci", "-c", "user.email=ci@example.invalid",
+          "commit", "-qm", "the base"], str(repo))
     hooks = repo / ".githooks"
     hooks.mkdir()
     (hooks / "pre-push").write_text(hook_text, encoding="utf-8", newline="")
@@ -71,14 +95,15 @@ def run(folder=None, good_hook=None):
     """The two answers one CI run needs: a good hook passes, an empty one is refused.
 
     `good_hook` is the hook the scratch repository gets first (the built-in one
-    by default): a seed hands one that accepts the seeded file, and the answer is
+    by default): a seed hands one that accepts the seeded commit, and the answer is
     `hook_did_not_refuse` — the repeat refuses when its own check does.
     """
     module = _module()
     here = Path(tempfile.mkdtemp(prefix="ctl4-ci-", dir=folder))
     try:
         seeded = here / "seeded.txt"
-        seeded.write_text("SEEDED token here\n", encoding="utf-8", newline="")
+        seeded.write_text("api_key = bvh%s\n" % ("a" * 36), encoding="utf-8",
+                          newline="")
         clean = here / "clean.txt"
         clean.write_text("nothing to see\n", encoding="utf-8", newline="")
         good_repo = _scratch(here / "good", good_hook or GOOD_HOOK)

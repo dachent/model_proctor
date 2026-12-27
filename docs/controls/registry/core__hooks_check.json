@@ -139,19 +139,13 @@
         "{repo}/core/hooks_check.py",
         "--repo",
         "{tree}",
-        "--hook",
-        "pre-commit",
-        "--probe-seeded",
-        "{tree}/seeded.txt",
-        "--probe-clean",
-        "{tree}/clean.txt"
+        "--probe"
       ],
       "seed": {
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-commit": "#!/bin/sh\nexit 0\n",
-          "seeded.txt": "SEEDED token here\n",
+          ".git/hooks/pre-push": "#!/bin/sh\nexit 0\n",
           "clean.txt": "nothing to see\n"
         },
         "expect_exit": 1,
@@ -161,9 +155,7 @@
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-commit": "#!/bin/sh\nin=$(cat)\ncase \"$in\" in *SEEDED*) exit 1;; esac\nexit 0\n",
-          "seeded.txt": "SEEDED token here\n",
-          "clean.txt": "nothing to see\n"
+          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nremote=\"${1:-}\"\ncase \"$remote\" in\n  \"\"|*/*|*:*|*\\\\*) only=--remotes ;;\n  *) only=\"--remotes=$remote\" ;;\nesac\nstatus=0\nwhile read local_ref local_sha remote_ref remote_sha; do\n  case \"$local_sha\" in\n    0000000000000000000000000000000000000000) continue ;;\n  esac\n  case \"$remote_sha\" in\n    0000000000000000000000000000000000000000|\"\")\n      set -- $(git rev-list \"$local_sha\" --not \"$only\") || exit 1 ;;\n    *)\n      set -- $(git rev-list \"$local_sha\" --not \"$remote_sha\" \"$only\") || exit 1 ;;\n  esac\n  for commit in \"$@\"; do\n    if git diff-tree -r --root --no-commit-id -p --cc \"$commit\" 2>/dev/null \\\n        | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then\n      status=1\n    fi\n  done\ndone\nexit $status\n"
         },
         "expect_exit": 0
       },
@@ -181,19 +173,13 @@
         "{repo}/core/hooks_check.py",
         "--repo",
         "{tree}",
-        "--hook",
-        "pre-commit",
-        "--probe-seeded",
-        "{tree}/seeded.txt",
-        "--probe-clean",
-        "{tree}/clean.txt"
+        "--probe"
       ],
       "seed": {
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-commit": "#!/bin/sh\nexit 1\n",
-          "seeded.txt": "SEEDED token here\n",
+          ".git/hooks/pre-push": "#!/bin/sh\nexit 1\n",
           "clean.txt": "nothing to see\n"
         },
         "expect_exit": 1,
@@ -203,9 +189,7 @@
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-commit": "#!/bin/sh\nin=$(cat)\ncase \"$in\" in *SEEDED*) exit 1;; esac\nexit 0\n",
-          "seeded.txt": "SEEDED token here\n",
-          "clean.txt": "nothing to see\n"
+          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nremote=\"${1:-}\"\ncase \"$remote\" in\n  \"\"|*/*|*:*|*\\\\*) only=--remotes ;;\n  *) only=\"--remotes=$remote\" ;;\nesac\nstatus=0\nwhile read local_ref local_sha remote_ref remote_sha; do\n  case \"$local_sha\" in\n    0000000000000000000000000000000000000000) continue ;;\n  esac\n  case \"$remote_sha\" in\n    0000000000000000000000000000000000000000|\"\")\n      set -- $(git rev-list \"$local_sha\" --not \"$only\") || exit 1 ;;\n    *)\n      set -- $(git rev-list \"$local_sha\" --not \"$remote_sha\" \"$only\") || exit 1 ;;\n  esac\n  for commit in \"$@\"; do\n    if git diff-tree -r --root --no-commit-id -p --cc \"$commit\" 2>/dev/null \\\n        | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then\n      status=1\n    fi\n  done\ndone\nexit $status\n"
         },
         "expect_exit": 0
       },
@@ -222,40 +206,76 @@
         "python",
         "{repo}/core/hooks_check.py",
         "--repo",
-        "{tree}",
-        "--probe-seeded",
-        "{tree}/seeded.txt"
+        "{tree}"
       ],
       "seed": {
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-commit": "#!/bin/sh\nin=$(cat)\ncase \"$in\" in *SEEDED*) exit 1;; esac\nexit 0\n",
-          "seeded.txt": "SEEDED token here\n"
+          ".git/hooks/pre-push": "#!/bin/sh\nstatus=0\nwhile read local_ref local_sha remote_ref remote_sha; do\n  case \"$local_sha\" in 0000000000000000000000000000000000000000) continue ;; esac\n  if git show --format= \"$local_sha\" 2>/dev/null | grep -q 'PROBE SEEDED'; then status=1; fi\ndone\nexit $status\n",
+          "seeded.txt": "PROBE SEEDED token\n"
         },
         "expect_exit": 1,
-        "expect_code": "probe_flag_missing"
+        "expect_code": "probe_flag_missing",
+        "args": [
+          "--probe-seeded",
+          "{tree}/seeded.txt"
+        ]
       },
       "twin": {
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-commit": "#!/bin/sh\nin=$(cat)\ncase \"$in\" in *SEEDED*) exit 1;; esac\nexit 0\n",
-          "seeded.txt": "SEEDED token here\n",
-          "clean.txt": "nothing to see\n"
+          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nremote=\"${1:-}\"\ncase \"$remote\" in\n  \"\"|*/*|*:*|*\\\\*) only=--remotes ;;\n  *) only=\"--remotes=$remote\" ;;\nesac\nstatus=0\nwhile read local_ref local_sha remote_ref remote_sha; do\n  case \"$local_sha\" in\n    0000000000000000000000000000000000000000) continue ;;\n  esac\n  case \"$remote_sha\" in\n    0000000000000000000000000000000000000000|\"\")\n      set -- $(git rev-list \"$local_sha\" --not \"$only\") || exit 1 ;;\n    *)\n      set -- $(git rev-list \"$local_sha\" --not \"$remote_sha\" \"$only\") || exit 1 ;;\n  esac\n  for commit in \"$@\"; do\n    if git diff-tree -r --root --no-commit-id -p --cc \"$commit\" 2>/dev/null \\\n        | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then\n      status=1\n    fi\n  done\ndone\nexit $status\n",
+          "seeded.txt": "PROBE SEEDED token\n"
         },
         "args": [
-          "--hook",
-          "pre-commit",
-          "--probe-seeded",
-          "{tree}/seeded.txt",
-          "--probe-clean",
-          "{tree}/clean.txt"
+          "--probe"
         ],
         "expect_exit": 0
       },
       "acceptance_test": "core/tests/test_hooks_check.py::Probe::test_one_probe_flag_alone_is_refused",
       "note": "a probe needs both files: one flag alone proves nothing"
+    },
+    {
+      "id": "ctl-4-probe-record-missing",
+      "requirement": "CTL-4",
+      "owner_step": "S4",
+      "module": "core/hooks_check.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/hooks_check.py",
+        "--repo",
+        "{tree}",
+        "--record-path",
+        "{tree}/hooks-probe.json"
+      ],
+      "seed": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
+          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nremote=\"${1:-}\"\ncase \"$remote\" in\n  \"\"|*/*|*:*|*\\\\*) only=--remotes ;;\n  *) only=\"--remotes=$remote\" ;;\nesac\nstatus=0\nwhile read local_ref local_sha remote_ref remote_sha; do\n  case \"$local_sha\" in\n    0000000000000000000000000000000000000000) continue ;;\n  esac\n  case \"$remote_sha\" in\n    0000000000000000000000000000000000000000|\"\")\n      set -- $(git rev-list \"$local_sha\" --not \"$only\") || exit 1 ;;\n    *)\n      set -- $(git rev-list \"$local_sha\" --not \"$remote_sha\" \"$only\") || exit 1 ;;\n  esac\n  for commit in \"$@\"; do\n    if git diff-tree -r --root --no-commit-id -p --cc \"$commit\" 2>/dev/null \\\n        | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then\n      status=1\n    fi\n  done\ndone\nexit $status\n"
+        },
+        "args": [
+          "--certify"
+        ],
+        "expect_exit": 1,
+        "expect_code": "probe_record_missing"
+      },
+      "twin": {
+        "git_init": true,
+        "files": {
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
+          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nremote=\"${1:-}\"\ncase \"$remote\" in\n  \"\"|*/*|*:*|*\\\\*) only=--remotes ;;\n  *) only=\"--remotes=$remote\" ;;\nesac\nstatus=0\nwhile read local_ref local_sha remote_ref remote_sha; do\n  case \"$local_sha\" in\n    0000000000000000000000000000000000000000) continue ;;\n  esac\n  case \"$remote_sha\" in\n    0000000000000000000000000000000000000000|\"\")\n      set -- $(git rev-list \"$local_sha\" --not \"$only\") || exit 1 ;;\n    *)\n      set -- $(git rev-list \"$local_sha\" --not \"$remote_sha\" \"$only\") || exit 1 ;;\n  esac\n  for commit in \"$@\"; do\n    if git diff-tree -r --root --no-commit-id -p --cc \"$commit\" 2>/dev/null \\\n        | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then\n      status=1\n    fi\n  done\ndone\nexit $status\n"
+        },
+        "args": [
+          "--record"
+        ],
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_hooks_check.py::Cli::test_the_cli_refuses_a_tree_with_no_record",
+      "note": "a hook that is installed but never shown refusing this tree's gate is refused by name, with the command that makes the record; the same command run with --record probes once and answers 0"
     },
     {
       "id": "ctl-4-include-not-read",
