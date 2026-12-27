@@ -597,6 +597,109 @@ class NeverLocked(Installed):
             self.assertTrue((self.gov_root / "releases" / revision).is_dir())
 
 
+class LockRecord(Installed):
+    """S3-N5 r12: a boolean is not a proof; every authorizer reads the three attempts.
+
+    `readiness` (and the seam's `previous`, and the install itself) must demand
+    `write`, `delete` and `rename`, each `refused`; a record that is JSON but not
+    an object is refused by name (`schema_refused`), never an AttributeError. An
+    install whose record carries no attempts is told the way out: run the
+    installer again for that revision, which repeats at the lock step.
+    """
+
+    def ready(self):
+        return install.readiness(str(self.gov_root), self.rev1)
+
+    def store(self, record, revision=None):
+        install.store_lock_state(str(self.gov_root), revision or self.rev1,
+                                 record)
+        return record
+
+    def test_a_locked_flag_without_the_attempts_is_not_proven(self):
+        """Red when `locked: true` alone is trusted: the record proves nothing."""
+        self.install()
+        self.store({"locked": True, "acl_applied": True, "attempts": None})
+        state = self.ready()
+        self.assertFalse(state["ready"], state)
+        refused = [why for why in state["why"] if why.startswith("lock:")]
+        self.assertTrue(refused, state["why"])
+        self.assertIn("not proven", refused[0])
+        self.assertIn("installer", refused[0],
+                      "the way out is not named: %r" % (refused[0],))
+
+    def test_a_record_with_no_attempts_key_is_not_proven(self):
+        self.install()
+        self.store({"locked": True, "acl_applied": True})
+        state = self.ready()
+        self.assertFalse(state["ready"], state)
+        self.assertTrue([why for why in state["why"]
+                         if why.startswith("lock: not proven")], state["why"])
+
+    def test_an_attempt_that_was_not_refused_is_not_proven(self):
+        self.install()
+        self.store({"locked": True, "acl_applied": True,
+                    "attempts": {"write": "refused", "delete": "refused",
+                                 "rename": "possible"}})
+        state = self.ready()
+        self.assertFalse(state["ready"], state)
+        self.assertTrue([why for why in state["why"]
+                         if why.startswith("lock: not proven")], state["why"])
+
+    def test_an_attempt_that_is_missing_by_name_is_not_proven(self):
+        self.install()
+        self.store({"locked": True, "acl_applied": True,
+                    "attempts": {"write": "refused", "delete": "refused"}})
+        self.assertFalse(self.ready()["ready"])
+
+    def test_a_record_that_is_not_an_object_is_refused_by_name(self):
+        """Red when a JSON list reaches `.get`: an AttributeError, not a refusal."""
+        self.install()
+        path = install.store_lock_state(str(self.gov_root), self.rev1, [1, 2])
+        with self.assertRaises(install.InstallRefused) as caught:
+            install.readiness(str(self.gov_root), self.rev1)
+        self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED,
+                         caught.exception)
+        self.assertIn("not an object", str(caught.exception))
+        self.assertIn(str(path), str(caught.exception))
+
+    def test_an_unproven_previous_is_not_a_confirmed_previous(self):
+        self.install()
+        self.store({"locked": True, "acl_applied": True, "attempts": None})
+        self.assertIsNone(install._confirmed_previous(str(self.gov_root),
+                                                      self.rev1))
+
+    def test_an_in_memory_record_that_is_not_proven_authorizes_nothing(self):
+        """Red when the install authorizes on `locked` before it proves it."""
+        stub = install.lock_release
+
+        def half(root, folder, revision, principal=None, at=None):
+            record = {"folder": str(folder), "revision": revision,
+                      "acl_applied": True, "locked": True, "targets": 3,
+                      "previous": {},
+                      "attempts": {"write": "refused", "delete": "refused",
+                                   "rename": "possible"}}
+            install.store_lock_state(root, revision, record)
+            return record
+
+        install.lock_release = half
+        self.addCleanup(setattr, install, "lock_release", stub)
+        record = self.install()
+        self.assertEqual(record["state"], "installed_unlocked", record)
+        self.assertIsNone(install.authorized(str(self.gov_root)))
+
+    def test_the_way_out_is_the_installer_again(self):
+        """An existing install whose record carries no attempts: re-run it."""
+        self.install()
+        self.store({"locked": True, "acl_applied": True, "attempts": None})
+        self.assertFalse(self.ready()["ready"])
+        record = self.install()
+        self.assertEqual(record.get("resumed_at"), "lock", record)
+        self.assertEqual(sorted(record["lock"]["attempts"]),
+                         ["delete", "rename", "write"], record["lock"])
+        self.assertEqual(set(record["lock"]["attempts"].values()), {"refused"})
+        self.assertEqual(install.authorized(str(self.gov_root)), self.rev1)
+
+
 class FirstTick(Installed):
     """P4: the first install runs its first tick, and a failed one authorizes nothing."""
 
