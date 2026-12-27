@@ -139,6 +139,17 @@ def run(one, *, runner=None, held=None, cwd=None, timeout_s=STEP_TIMEOUT_S,
                 % (code, detail or code)),),
                 environment="hooks (%s)" % code)
         if code not in hooks_check.NO_REPOSITORY:
+            # 43: the hook the push runs must be the harness's own, by digest —
+            # the same rule and the same code as the launch. A delegating hook
+            # with a standing record is a hook nobody can prove.
+            if not hooks_check.hook_is_shipped(
+                    cwd or os.getcwd(), hook=wanted.get("hook") or "pre-push"):
+                return Prepush(False, problems=(refusal.make(
+                    "hooks_refused", "hook_not_shipped",
+                    "hook_not_shipped: the pre-push hook in force is not the "
+                    "harness's own: set core.hooksPath to its .githooks, or copy "
+                    "its pre-push; a project's own checks belong in its CI"),),
+                    environment="hooks (hook_not_shipped)")
             # the probe is made at a start, once, and recorded against the
             # hooks and the gate it ran (`hooks_check.record`); this path reads
             # that record and never probes: its own push would run the hook it

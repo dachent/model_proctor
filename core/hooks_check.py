@@ -1479,7 +1479,19 @@ def main(argv=None):
         if not args.repo:
             parser.error("--repo is required for this answer")
         if args.certify:
-            body, code, detail = record_problem(args.repo, hook=args.hook,                                                path=args.record_path)
+            # 43: the same rule as the launch and the bar's push — a record only
+            # certifies the harness's own hook, never a delegating one
+            if not hook_is_shipped(args.repo, hook=args.hook):
+                print(json.dumps({"ok": False, "code": "hook_not_shipped",
+                                  "detail": "the hook in force is not the "
+                                            "harness's own (set core.hooksPath "
+                                            "to its .githooks, or copy its "
+                                            "pre-push)",
+                                  "record": str(record_path(args.record_path))},
+                                 indent=2))
+                return 1
+            body, code, detail = record_problem(args.repo, hook=args.hook,
+                                                path=args.record_path)
             print(json.dumps({"ok": body is not None, "code": code,
                               "detail": detail,
                               "record": str(record_path(args.record_path))},
