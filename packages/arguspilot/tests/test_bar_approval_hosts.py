@@ -435,10 +435,22 @@ class LongList(unittest.TestCase):
             one for one in world.state.statuses.get(HEAD, ())
             if one.get("key") != approval.FINDINGS_CHECK]
         row = world.rows("status_write")[-1]
+        # one part missing means the object is not there: not found, never
+        # "confirmed by the comment alone" -- the pointer would be lost for good
+        with self.assertRaises(ifc.InterfaceRefused):
+            world.host.lookup_by_key(row["key"])
+        whole, where = self.sent(world)
+        self.assertEqual(where, "comment")
+        tail = "\n" + row["key"]
+        self.assertTrue(whole.endswith(tail), whole[-60:])
+        world.host.post_check(HEAD, approval.FINDINGS_CHECK, "neutral",
+                              whole[:-len(tail)], row["key"])
         found = world.host.lookup_by_key(row["key"])
         self.assertEqual(found.body_hash, row["body_hash"], found)
         self.assertEqual(len(world.state.commit_comments.get(HEAD, [])), 1,
-                         "the look-up wrote a second comment")
+                         "the rewrite wrote a second comment")
+        self.assertEqual(len(world.state.statuses[HEAD]), 1,
+                         "the missing status was not written exactly once")
 
     def test_a_list_longer_than_the_platform_takes_ends_with_a_line(self):
         for dialect in ("github", "bitbucket"):
