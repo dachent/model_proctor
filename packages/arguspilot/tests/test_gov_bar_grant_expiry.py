@@ -263,6 +263,74 @@ class Refused(Bed):
                          "the refused withdrawal was never retried")
         self.assertEqual(hook.pending_revokes, [])
 
+    def refused_then(self, host, hook):
+        """Tick 1's withdrawal fails; leave the queue holding it."""
+        host.check["revoke"] = True
+        report = hook.tick()
+        self.assertEqual([one["state"] for one in
+                          report["reliance_revoked"][0]["stale_revoked"]],
+                         ["revoke_failed"], report["reliance_revoked"])
+        self.assertTrue(hook.pending_revokes, hook.pending_revokes)
+        host.check.pop("revoke")
+
+    def test_a_drift_that_raises_keeps_the_queue(self):
+        """r23 (4): the queue is taken before drift, so a raise in drift does not
+        wipe the withdrawal it was going to retry."""
+        self.bed.receipt("tree-head")
+        self.grant(expires=_stamp(6))
+        host = self.host()
+        hook = self.hook_for(host)
+        self.assertTrue(self.answer(hook.tick())["approved"])
+        time.sleep(7)
+        self.refused_then(host, hook)
+        real = hook.drift
+
+        def broken(*args, **kwargs):
+            raise RuntimeError("the drift cannot be read")
+
+        hook.drift = broken
+        report = hook.tick()
+        self.assertIsNotNone(report.get("refused"), report)
+        self.assertTrue(hook.pending_revokes,
+                        "a raise in drift wiped the queue: %s"
+                        % (hook.pending_revokes,))
+        hook.drift = real
+        hook.tick()
+        self.assertEqual(host.approved, {},
+                         "the queued withdrawal never landed")
+        self.assertEqual(hook.pending_revokes, [])
+
+    def test_a_drift_that_names_nothing_does_not_drop_the_queue(self):
+        """r23 (4): the queue's own retry runs even when drift names nothing (the
+        PR left the reliance, the reason is gone) -- a withdrawal is never lost."""
+        self.bed.receipt("tree-head")
+        self.grant(expires=_stamp(6))
+        host = self.host()
+        hook = self.hook_for(host)
+        self.assertTrue(self.answer(hook.tick())["approved"])
+        time.sleep(7)
+        self.refused_then(host, hook)
+        real = hook.drift
+
+        class Quiet:
+            """A drift that names nothing: the reason has left it."""
+
+            revokes = ()
+            reasons = ()
+
+            def as_dict(self):
+                return {"reasons": [], "revokes": [], "pages": []}
+
+        def quiet(*args, **kwargs):
+            return Quiet()
+
+        hook.drift = quiet
+        hook.tick()
+        self.assertEqual(host.approved, {},
+                         "a withdrawal whose reason left drift was dropped")
+        self.assertEqual(hook.pending_revokes, [])
+        hook.drift = real
+
 
 if __name__ == "__main__":
     unittest.main()

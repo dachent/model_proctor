@@ -1175,6 +1175,11 @@ class RemoteWriter:
         no object, and its read-back says in words what was read -- the state,
         no object, and nothing about whether the write was sent.
         """
+        # r23 (3): the act's own lease, lapsed before the landing, is not used to
+        # write a CONFIRMED row -- the doubt stands and the next sweep looks
+        # again. A settle outside any act (a close that holds none) is untouched.
+        if getattr(self, "_held_owner", None):
+            self._require_lease("settle")
         remote = getattr(found, "remote_id", None) or None
         # the answer the platform gave the write stands in the row already (r22);
         # the absence's words are for a row that carries no answer
@@ -1553,6 +1558,9 @@ class RemoteWriter:
         with self.holding(ttl_seconds) as lease:
             outer, self._held_owner = self._held_owner, lease.owner_id
             try:
+                # r23 (3): the lease this act was opened under is checked before
+                # anything is begun -- a lease lost in the middle stops the act
+                self._require_lease("send")
                 intent, mode, result = self.begin(
                     adapter, kind, target, body=body, key=key,
                     ticket_key=ticket_key, run_id=run_id,
@@ -1575,6 +1583,14 @@ class RemoteWriter:
                     if looked is not None:
                         return looked
                 intent = self.claim(intent, lease)
+                try:
+                    # r23 (3): and once more before the host is asked; nothing
+                    # has gone out yet, so the claim is withdrawn and nothing is
+                    # claimed about the platform
+                    self._require_lease("send")
+                except RemoteWriteRefused:
+                    self._withdraw(intent)
+                    raise
                 watched, entered = self._watch(adapter, "send")
                 answered = None
                 try:

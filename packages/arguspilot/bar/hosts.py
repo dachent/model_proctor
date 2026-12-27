@@ -404,9 +404,33 @@ def _latest(objects, *, call, what):
     return max(ranked, key=lambda pair: pair[0])[1]
 
 
+def _both_paths(files):
+    """Every path one diff entry names: the new name, and a rename's old one.
+
+    GitHub states a rename as **one** entry (`status: renamed`, `filename` the new
+    path, `previous_filename` the old); the plan's T3 rule is about *any* path the
+    diff touches, so both are the diff (r23 (1)). The old path goes first: it is
+    the one a rename can take away.
+    """
+    out = []
+    for one in files or ():
+        if not isinstance(one, dict):
+            continue
+        old = str(one.get("previous_filename") or "")
+        new = str(one.get("filename") or "")
+        for path in (old, new):
+            if path and path not in out:
+                out.append(path)
+    return tuple(out)
+
+
 def _list_digest(text):
-    """The content digest a findings key carries for one list (r20 (7d))."""
-    return hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()[:16]
+    """The content digest a findings key carries for one list (r20 (7d)).
+
+    One function both sides (`approval.findings_digest`): over the list's lines,
+    **sorted**, so the same findings in another order are the same object (r23).
+    """
+    return approval.findings_digest(text)
 
 
 def _key_digest(key):
@@ -775,24 +799,37 @@ class GitHubHost(RestHost):
                                   "count: it is not the whole diff -- a caller "
                                   "that knows the request's number reads its file "
                                   "list instead" % self.COMPARE_FILE_CAP)
-            return self.pr_files(int(number))
-        return tuple(str(one.get("filename")) for one in files
-                     if isinstance(one, dict) and one.get("filename"))
+            return self.pr_files(int(number), head=head, base=base)
+        return _both_paths(files)
 
-    def pr_files(self, number):
-        """Every file the pull request changes, paged to GitHub's 3,000 cap."""
+    def pr_files(self, number, head=None, base=None):
+        """Every file the pull request changes, paged to GitHub's 3,000 cap.
+
+        The request's list is the head it stands on **now**: the head and base
+        asked for are read again after it, and a request that has moved is
+        refused by name (r23 (2)) -- another commit's diff under this one's name
+        is the fault that named it.
+        """
         if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
             _refuse("changed_paths", ifc.ARGUMENT_MISSING, "number")
         listed = self.pages(self._path("/pulls/%d/files?per_page=100"
                                        % int(number)),
                             call="changed_paths")
+        state = self.pr_state(int(number))
+        if head and not _same_head(state.head_sha, head):
+            _refuse("changed_paths", ifc.HEAD_MOVED,
+                    "the request stands on %s now, not on %s: its file list is "
+                    "another commit's diff" % (state.head_sha[:12], head[:12]))
+        if base and state.base_sha and not _same_head(state.base_sha, base):
+            _refuse("changed_paths", ifc.BASE_MOVED,
+                    "the request's base is %s now, not %s: its file list is "
+                    "another diff" % (state.base_sha[:12], base[:12]))
         if len(listed) >= self.FILES_FILE_CAP:
             raise NotAllShown(
                 "changed_paths",
                 "the request's file list stops at %d files: which files are "
                 "beyond it cannot be read here" % self.FILES_FILE_CAP)
-        return tuple(str(one.get("filename")) for one in listed
-                     if isinstance(one, dict) and one.get("filename"))
+        return _both_paths(listed)
 
     def commit_message(self, sha):
         sha = _text(sha, "commit_message", "sha")

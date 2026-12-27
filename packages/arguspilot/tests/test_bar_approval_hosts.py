@@ -471,6 +471,53 @@ class LongList(unittest.TestCase):
         self.assertEqual(len(world.state.statuses[HEAD]), 1,
                          "the missing status was not written exactly once")
 
+    def test_the_same_findings_in_another_order_are_one_object(self):
+        """r23 (6): the digest is over the sorted lines; the text keeps the order."""
+        world = World(self, "github")
+        pr = world.host.pr_state(world.number)
+        first = approval.post_findings(world.gated(), pr,
+                                       ["B: second finding", "A: first finding"],
+                                       writer=world.writer, settle=30)
+        self.assertEqual(first.state, "approved", first.as_dict())
+        again = approval.post_findings(world.gated(), pr,
+                                       ["A: first finding", "B: second finding"],
+                                       writer=world.writer, settle=30)
+        self.assertEqual(again.state, "already",
+                         "the same set in another order is a second object: %s"
+                         % (again.as_dict(),))
+        self.assertEqual(len([one for one in world.state.checks.get(HEAD, ())
+                              if one.get("name") == approval.FINDINGS_CHECK]), 1,
+                         "two lists stand for one set")
+
+    def test_a_list_that_becomes_empty_is_posted_once(self):
+        """r23 (5): an empty list is "no open findings" for that head, once, and
+        only when a list stood there before."""
+        world = World(self, "github")
+        pr = world.host.pr_state(world.number)
+        nothing = approval.post_findings(world.gated(), pr, [],
+                                         writer=world.writer, settle=30)
+        self.assertEqual(nothing.state, "already",
+                         "an empty list with nothing to retract wrote: %s"
+                         % (nothing.as_dict(),))
+        first = approval.post_findings(world.gated(), pr, ["F1: one finding"],
+                                       writer=world.writer, settle=30)
+        self.assertEqual(first.state, "approved", first.as_dict())
+        empty = approval.post_findings(world.gated(), pr, [],
+                                       writer=world.writer, settle=30)
+        self.assertEqual(empty.state, "approved",
+                         "the retracted list was not posted: %s"
+                         % (empty.as_dict(),))
+        texts = [str((one.get("output") or {}).get("summary") or "")
+                 for one in world.state.checks.get(HEAD, ())
+                 if one.get("name") == approval.FINDINGS_CHECK]
+        self.assertTrue(any(approval.NO_FINDINGS in one for one in texts),
+                        texts)
+        twice = approval.post_findings(world.gated(), pr, [],
+                                       writer=world.writer, settle=30)
+        self.assertEqual(twice.state, "already",
+                         "the empty list was posted twice: %s" % (twice.as_dict(),))
+
+
     def test_a_list_longer_than_the_platform_takes_ends_with_a_line(self):
         for dialect in ("github", "bitbucket"):
             with self.subTest(dialect=dialect):
@@ -1079,6 +1126,136 @@ class Slow(unittest.TestCase):
         self.assertEqual(writer.held, 0, "the lease was not released")
         self.assertEqual(len(writer.asked), 1,
                          "the act took a second lease: %s" % (writer.asked,))
+
+
+class Renamed(unittest.TestCase):
+    """r23 (1): a rename names **two** paths, and the old one is in the diff."""
+
+    class OneRename:
+        """GitHub's documented shape: one entry, `previous_filename` the old path."""
+
+        def __init__(self, inner, old=".github/workflows/ci.yml",
+                     new="pipelines/old.yml", many=0):
+            self.inner = inner
+            self.old, self.new, self.many = old, new, many
+
+        def __call__(self, method, url, headers, payload):
+            if "/compare/" in url:
+                files = [{"filename": "src/f%04d.py" % number}
+                         for number in range(self.many)]
+                files.append({"status": "renamed", "filename": self.new,
+                              "previous_filename": self.old})
+                return double.Answer(200, {"files": files})
+            if "/pulls/" in url and "/files" in url:
+                hit = re.search(r"[?&]page=(\d+)", url)
+                page = int(hit.group(1)) if hit else 1
+                rows = [{"filename": "src/f%04d.py" % number}
+                        for number in range((page - 1) * 100, min(
+                            page * 100, self.many))]
+                if page == 1:
+                    rows.append({"status": "renamed", "filename": self.new,
+                                 "previous_filename": self.old})
+                links = (("Link", '<https://api.github.com/repos/example/repo/'
+                          'pulls/1/files?per_page=100&page=%d>; rel="next"'
+                          % (page + 1)),) if page * 100 < self.many else ()
+                return double.Answer(200, rows, links)
+            return self.inner(method, url, headers, payload)
+
+    def test_a_rename_states_both_paths(self):
+        world = World(self, "github")
+        host = world.make_host(transport=self.OneRename(
+            double.github(world.state)))
+        got = host.changed_paths(BASE, HEAD)
+        self.assertEqual(got, (".github/workflows/ci.yml", "pipelines/old.yml"),
+                         "the old path of a rename is not in the diff")
+
+    def test_a_rename_at_the_cap_states_both_paths_too(self):
+        world = World(self, "github")
+        host = world.make_host(transport=self.OneRename(
+            double.github(world.state), many=300))
+        got = host.changed_paths(BASE, HEAD, number=world.number)
+        self.assertIn(".github/workflows/ci.yml", got,
+                      "the old path of a rename is lost by the files list")
+        self.assertIn("pipelines/old.yml", got)
+        self.assertEqual(len(got), 302, len(got))
+
+    def test_the_governor_s_own_diff_names_the_old_t3_path(self):
+        """`decision.from_host`'s diff -> the evaluator's T3 rule: a renamed
+        pipeline file needs the owner's ruling, and is named."""
+        import decision
+        import bar_evaluator as evaluator
+        world = World(self, "github")
+        host = world.make_host(transport=self.OneRename(
+            double.github(world.state)))
+        pr = host.pr_state(world.number)
+        diff = decision.from_host(host, pr)["diff"](BASE, HEAD)
+        self.assertIn(".github/workflows/ci.yml", diff, diff)
+        unruled = evaluator._ruled(list(diff), ())
+        self.assertIn(".github/workflows/ci.yml", unruled,
+                      "the renamed pipeline file needs no owner's ruling: %s"
+                      % (unruled,))
+        self.assertIn("T3", str(evaluator.tier_of(
+            list(diff), "T1", {"T3": [".github/workflows/"]})).upper(),
+                      "the renamed pipeline file is not a T3 path")
+
+
+class MovedAfterTheList(unittest.TestCase):
+    """r23 (2): the head is read again after the request's own files list."""
+
+    def test_a_head_that_moves_under_the_files_list_is_refused(self):
+        world = World(self, "github")
+        names = ["src/f%04d.py" % number for number in range(301)]
+        host = world.make_host(transport=Narrow(double.github(world.state),
+                                                names))
+        moved = "c" * 40
+        original = host.pr_state
+
+        def pr_state(number):
+            import dataclasses
+            view = original(number)
+            return dataclasses.replace(view, head_sha=moved)
+
+        host.pr_state = pr_state
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            host.changed_paths(BASE, HEAD, number=world.number)
+        self.assertEqual(caught.exception.code, ifc.HEAD_MOVED,
+                         caught.exception)
+
+
+class Losing(unittest.TestCase):
+    """r23 (3): a lease lost in the middle stops the act."""
+
+    def test_a_write_with_no_live_lease_is_not_made(self):
+        world = World(self, "github")
+        original = world.host.pr_state
+
+        def expire_on_the_read(number):
+            # the act's clock moves past the lease's end while it is in flight,
+            # before the write
+            world.writer._clock = lambda: time.time() + 10 ** 6
+            return original(number)
+
+        world.host.pr_state = expire_on_the_read
+        one = world.approve()
+        self.assertNotEqual(one.state, "approved", one.as_dict())
+        self.assertEqual(world.runs(), [],
+                         "a write with no live lease reached the host")
+        self.assertEqual(world.rows(), [],
+                         "an act with no live lease wrote a row: %s"
+                         % (world.rows(),))
+
+
+class Names(unittest.TestCase):
+    """r23 (9): only a lease failure is called a lease failure."""
+
+    def test_a_failure_that_is_not_a_lease_is_named_as_itself(self):
+        import remote_writes
+        lease = approval._act_refusal(
+            remote_writes.RemoteWriteRefused("send", ifc.LEASE_NOT_HELD, "x"))
+        self.assertIn("lease", lease.detail.lower(), lease)
+        other = approval._act_refusal(ValueError("boom"))
+        self.assertNotIn("lease was not taken", other.detail.lower(), other)
+        self.assertIn("boom", other.detail, other)
 
 
 class TheOneText(unittest.TestCase):

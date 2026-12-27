@@ -217,14 +217,10 @@ def approve_one(host, read, verdict, *, writer=None, outcome_path=None,
             return _approve(host, read, verdict, writer=writer,
                             outcome_path=outcome_path, settle=settle,
                             account=account)
-    except Exception as exc:                       # noqa: BLE001 - the act's lease
-        code = getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN
-        return record(outcome_path, Attempt(
-            "unknown", "", pr.head_sha,
-            (refusal.make("adapter_unknown", pr.number,
-                          "the act's remote-write lease was not taken (%s): "
-                          "nothing is sent and nothing is claimed" % code),),
-            host_says(read)))
+    except Exception as exc:                       # noqa: BLE001 - the act's own
+        return record(outcome_path, Attempt("unknown", "", pr.head_sha,
+                                            (_act_refusal(exc),),
+                                            host_says(read)))
 
 
 def _approve(host, read, verdict, *, writer=None, outcome_path=None,
@@ -521,13 +517,9 @@ def revoke(host, number, head, *, reason, writer=None, settle=None):
         with _act(writer, settle):
             return _withdraw(host, number, head, reason=reason, writer=writer,
                              settle=settle)
-    except Exception as exc:                       # noqa: BLE001 - the act's lease
-        code = getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN
+    except Exception as exc:                       # noqa: BLE001 - the act's own
         return Attempt("revoke_failed", revoke_key_for(number, head), head,
-                       (reason, refusal.make("revoke_failed", number,
-                                             "the act's remote-write lease was "
-                                             "not taken (%s): it is retried"
-                                             % code)))
+                       (reason, _act_refusal(exc)))
 
 
 def _withdraw(host, number, head, *, reason, writer=None, settle=None):
@@ -628,6 +620,51 @@ def _text_limit(host):
         return 0
 
 
+#: The list's own first line: one finding a line below it, in the judge's order.
+FINDINGS_HEADER = "Findings, listed for the merge decision (COU-4):"
+#: What a head says once its list has become empty (r23 (5)).
+NO_FINDINGS = "no open findings"
+
+
+def findings_text(lines):
+    """The list as it is posted: the header, then one finding a line, in order."""
+    return FINDINGS_HEADER + "".join("\n- %s" % line for line in lines)
+
+
+def findings_lines(text):
+    """The findings a posted list states, in the order it states them."""
+    rows = str(text or "").splitlines()[1:]
+    return [one[2:] if one.startswith("- ") else one for one in rows]
+
+
+def findings_digest(text):
+    """The content digest of one list: over its lines **sorted** (r23 (6)).
+
+    The same findings in another order are the same list -- one key, one object --
+    and the text keeps the judge's order. One function, both sides: the hosts
+    digest what they read with it, and `findings_key` with it.
+    """
+    return hashlib.sha256("\n".join(sorted(findings_lines(text))).encode(
+        "utf-8")).hexdigest()[:16]
+
+
+def _act_refusal(exc):
+    """The reason for a failure that escaped an act: named for what it was.
+
+    Only a lease failure is called a lease failure (r23 (9)); anything else is its
+    own name, and nothing is claimed either way.
+    """
+    code = getattr(exc, "code", None)
+    if code in (ifc.LEASE_HELD, ifc.LEASE_NOT_HELD, ifc.LEASE_INVALID,
+                ifc.LOCK_HELD):
+        return refusal.make("approval_refused", "", 
+                            "the act's remote-write lease was not taken (%s): "
+                            "nothing is sent" % code)
+    return refusal.make("adapter_unknown", "",
+                        "the act failed (%s: %s): nothing is claimed"
+                        % (code or type(exc).__name__, str(exc)[:200]))
+
+
 def post_findings(host, pr, findings, *, writer, settle=None):
     """COU-4: a finding with no failing test is listed on the PR, and holds nothing.
 
@@ -635,31 +672,52 @@ def post_findings(host, pr, findings, *, writer, settle=None):
     check's summary, so the list goes there: one check per head, posted before
     the approval and read by you beside it. Nothing here feeds `evaluate` — a
     finding never withholds an approval and a council PASS never gives one.
+
+    A list that becomes **empty** is posted too (r23 (5)): "no open findings" for
+    that head, once, and only when a list stood there before -- the ledger says,
+    its own rows for this request and head. An empty answer with nothing to
+    retract is `already`, as it always was.
     """
     lines = [one if isinstance(one, str) else json.dumps(one, sort_keys=True)
              for one in (findings or ())]
-    if not lines:
-        return Attempt("already", "", pr.head_sha, ())
+    blank = not lines
+    if blank:
+        lines = [NO_FINDINGS]
     # One function makes the text, for the write and the hash (r18): what a
     # platform cannot take in one object ends with a line that counts what is
     # missing, and that fitted text is the intent's body -- so the row confirms
     # against exactly what was sent, never against a cut the host made.
-    summary = fit("Findings, listed for the merge decision (COU-4): "
-                  + "; ".join("- %s" % line for line in lines),
-                  _text_limit(host))
+    summary = fit(findings_text(lines), _text_limit(host))
     key = findings_key(pr.number, pr.head_sha, summary)
     if writer is None:
         return Attempt("refused", key, pr.head_sha, (refusal.make(
             "approval_refused", pr.number,
             "no remote writer was given"),))
+    if blank and not _list_stood(writer, pr):
+        return Attempt("already", key, pr.head_sha, ())
     try:
         with _act(writer, settle):
             return _list(host, pr, summary, key, writer, settle)
-    except Exception as exc:                      # noqa: BLE001 - the act's lease
-        return Attempt("unknown", key, pr.head_sha, (refusal.make(
-            "adapter_unknown", pr.number,
-            "the act's remote-write lease was not taken (%s): nothing is sent"
-            % (getattr(exc, "code", None) or type(exc).__name__)),))
+    except Exception as exc:                      # noqa: BLE001 - the act's own
+        return Attempt("unknown", key, pr.head_sha, (_act_refusal(exc),))
+
+
+def _list_stood(writer, pr):
+    """Did a findings list of ours stand at this request and head? (the ledger)"""
+    listing = getattr(writer, "intents", None)
+    if not callable(listing):
+        return False
+    head = head_of(pr.head_sha)
+    try:
+        rows = list(listing("CONFIRMED"))
+    except Exception:                              # noqa: BLE001 - a read, refused
+        return False
+    for one in rows:
+        hit = re.match(r"^bvh:bar-approve:findings:(\d+):([0-9a-f]{40})",
+                       str(getattr(one, "key", "")))
+        if hit and int(hit.group(1)) == int(pr.number) and hit.group(2) == head:
+            return True
+    return False
 
 
 def findings_key(number, head, text):
@@ -670,9 +728,8 @@ def findings_key(number, head, text):
     The digest is 16 hex; the host's grammar takes it as optional, so a key
     written before it is still read.
     """
-    digest = hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()[:16]
     return "%s:findings:%s:%s:%s" % (KEY_PREFIX, int(number), head_of(head),
-                                     digest)
+                                     findings_digest(text))
 
 
 def _list(host, pr, summary, key, writer, settle):
