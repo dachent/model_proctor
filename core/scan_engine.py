@@ -233,27 +233,15 @@ def _whole_token_marker(value, markers):
     return (value or "").strip("\"'").lower() in markers
 
 
-_DEFINES = (
-    r"(?m)^[ \t]*%s[ \t]*=(?!=)",            # an assignment at a line's start
-    r"(?m)^[ \t]*%s[ \t]*:(?!:)",            # a mapping key or an annotation there
-    r"\b(?:def|class)[ \t]+%s\b",
-    r"\bimport[ \t]+[\w., \t]*\b%s\b",
-    r"\bas[ \t]+%s\b",
-    r"\bfor[ \t]+%s\b",
-    r"\bdef[ \t]+\w+[ \t]*\([^)]*\b%s\b",    # a parameter of a def line
-)
-
-
 def _identifier_value(match, text, rule):
     """True for an unquoted letters-only value that reads as a name here.
 
-    Narrower than before (r38/21b): free only when the value has an underscore
-    (`config_provider_default_key_name`) or, elsewhere in the same text, it is
-    **defined** as a name — assigned at a line's start, a mapping key or
-    annotation there, a def/class/import/as/for name, or a def's parameter.
-    Merely appearing a second time is not a definition (r39): a made-up secret
-    written twice, as a value and in a comment, is a hit. After `Bearer` nothing
-    is free for being letters only.
+    Only one arm (r40): the value has an underscore
+    (`config_provider_default_key_name`). A letters-only value without one is a
+    hit wherever it appears — repeated in a comment, defined once, after
+    `Bearer` — because no rule can tell such a secret from a name, and the
+    narrower test that tried (r39's definitions) still freed a real one written
+    twice in two shapes.
     """
     if rule not in IDENTIFIER_RULES:
         return False
@@ -265,11 +253,7 @@ def _identifier_value(match, text, rule):
         return False
     if not value.replace("_", "").isalpha():
         return False
-    if "_" in value:
-        return True
-    elsewhere = text[:match.start()] + " " + text[match.end():]
-    name = re.escape(value)
-    return any(re.search(pattern % name, elsewhere) for pattern in _DEFINES)
+    return "_" in value
 
 
 def _scan_one(text, allow, allow_markers, path, reviewed=None):

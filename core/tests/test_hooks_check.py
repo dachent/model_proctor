@@ -88,6 +88,18 @@ def git(args, cwd, stdin=None):
                           input=stdin, timeout=300)
 
 
+def bare_remote(path, cwd):
+    """A bare remote whose HEAD names `main`, as a real remote's HEAD does.
+
+    The reviewed list is read from the commit the remote's DEFAULT branch holds
+    (r40); a fresh bare's HEAD names an unborn `master`, which is a remote with
+    no default commit at all, and every fixture would be that case.
+    """
+    git(["init", "--bare", "--quiet", str(path)], cwd)
+    git(["--git-dir", str(path), "symbolic-ref", "HEAD", "refs/heads/main"], cwd)
+    return path
+
+
 @unittest.skipUnless(shutil.which("git"), "git is required")
 class Base(unittest.TestCase):
     def setUp(self):
@@ -548,7 +560,7 @@ class Push(Base):
         (repo / "README").write_text("a fixture\n", encoding="utf-8")
         self.commit(repo, "the base")
         bare = self.tmp / ("%s.git" % name)
-        git(["init", "--bare", "--quiet", str(bare)], self.tmp)
+        bare_remote(bare, self.tmp)
         git(["remote", "add", "origin", str(bare)], repo)
         # 21a: the base on the remote first (hooks off), so the tests that push
         # thereafter are judged with the base's reviewed list, as a real project's
@@ -568,7 +580,7 @@ class Push(Base):
 
     def empty_bare(self, name):
         bare = self.tmp / ("%s-empty.git" % name)
-        git(["init", "--bare", "--quiet", str(bare)], self.tmp)
+        bare_remote(bare, self.tmp)
         return str(bare)
 
     def push(self, repo, ref="HEAD:refs/heads/main"):
@@ -901,7 +913,7 @@ class Shapes(unittest.TestCase):
         (repo / "README").write_text("a fixture\n", encoding="utf-8")
         self.commit(repo, "the base")
         bare = self.tmp / ("%s.git" % name)
-        git(["init", "--bare", "--quiet", str(bare)], self.tmp)
+        bare_remote(bare, self.tmp)
         git(["remote", "add", "origin", str(bare)], repo)
         # 21a: the base on the remote first (hooks off), so the tests that push
         # thereafter are judged with the base's reviewed list, as a real project's
@@ -1006,7 +1018,7 @@ class Shapes(unittest.TestCase):
     def test_9_a_remote_named_with_a_slash(self):
         repo = self.project("slash-remote")
         bare = self.tmp / "slash.git"
-        git(["init", "--bare", "--quiet", str(bare)], self.tmp)
+        bare_remote(bare, self.tmp)
         git(["remote", "add", "a/b", str(bare)], repo)
         (repo / "one.txt").write_text(self.SECRET, encoding="utf-8")
         self.commit(repo, "the secret")
@@ -1102,7 +1114,7 @@ class Use(unittest.TestCase):
 
     def bare(self, name):
         bare = self.tmp / ("%s.git" % name)
-        git(["init", "--bare", "--quiet", str(bare)], self.tmp)
+        bare_remote(bare, self.tmp)
         return bare
 
     def line(self, repo, remote_sha="0" * 40):

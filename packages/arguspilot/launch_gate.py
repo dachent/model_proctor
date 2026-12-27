@@ -244,10 +244,11 @@ def _hooks(repo, report):
         raise LaunchRefused("hooks_refused", str(repo),
                             ["%s: %s" % (hook.code, hook.detail or hook.code)],
                             report)
-    # 22c: a record counts only when the hook in force IS the harness's own
-    # shipped hook, byte for byte; any other hook (a delegating script, a
-    # project's own copy) is probed at every launch.
-    shipped = hooks_check.harness_hook()
+    # 22c/40: a record counts only when the hook in force is the harness's own
+    # shipped hook, known by its digest in hooks_check (a project's copy of the
+    # module must not compare its hook with itself); any other hook (a
+    # delegating script, a project's own) is probed at every launch.
+    shipped = hooks_check.HARNESS_HOOK_SHA256
     body, code, detail = hooks_check.record_problem(str(repo), shipped=shipped)
     made = None
     if body is None:
