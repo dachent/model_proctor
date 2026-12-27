@@ -39,11 +39,11 @@
             "row": "row 3",
             "words": "`done_ask.py:468-472` `_closing_verdict` refuses an empty `record.verdict_id` with \"names no verdict\", so deleting it lets the hand-made no-verdict record close and write the tracker (`test_done_ask.py::Verdict::test_a_done_without_a_verdict_or_a_waiver_is_refused` red); `closure_record.py:475-486` ",
             "test_hash": [
-              "8642e00212413d594c63dca75a0479c5f1a756e04bc93f19cefefe932a48496a",
-              "dfd40d2acae203113ff975933dee28d25e2b7afaf7488e799fd03a0e25ca25ca"
+              "b4ce18f59b5051b286506592e1c9cc9525b9bb71007fe8fe394cb3468bd497d9",
+              "89f67f38cea145fdd03a7771d1880a598069b9e46bfabebdaf6571af6697b781"
             ]
           },
-          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "R14 (sprint A/B): a stale A, a changed test file with no declaration, and a re-run after a FAIL give no PASS",
@@ -175,11 +175,11 @@
             "row": "row 3",
             "words": "`done_ask.py:468-472` `_closing_verdict` refuses an empty `record.verdict_id` with \"names no verdict\", so deleting it lets the hand-made no-verdict record close and write the tracker (`test_done_ask.py::Verdict::test_a_done_without_a_verdict_or_a_waiver_is_refused` red); `closure_record.py:475-486` ",
             "test_hash": [
-              "8642e00212413d594c63dca75a0479c5f1a756e04bc93f19cefefe932a48496a",
-              "dfd40d2acae203113ff975933dee28d25e2b7afaf7488e799fd03a0e25ca25ca"
+              "b4ce18f59b5051b286506592e1c9cc9525b9bb71007fe8fe394cb3468bd497d9",
+              "89f67f38cea145fdd03a7771d1880a598069b9e46bfabebdaf6571af6697b781"
             ]
           },
-          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "dirty run non-comparable",
@@ -271,11 +271,11 @@
             "row": "row 4",
             "words": "`done_ask`'s close requires a grant whose scope is `grant_scope(ticket, record_hash)`: `world(grant=False)` gives `GRANT_MISSING`, no tracker write and state INTEGRATE, so removing the grant check closes; one grant lets TICKET close and the SECOND close is `GRANT_MISSING` without consuming it; `gran",
             "test_hash": [
-              "8642e00212413d594c63dca75a0479c5f1a756e04bc93f19cefefe932a48496a",
+              "b4ce18f59b5051b286506592e1c9cc9525b9bb71007fe8fe394cb3468bd497d9",
               "378fbd46ccb19692291bc676750e6e4f1b694bf713fe47b656bba5acb418a996"
             ]
           },
-          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "R9 (was existence-only): a scoped, unexpired exception grant lets exactly the named merge through the hard hook, and the same grant does not pass a second merge",
@@ -288,11 +288,11 @@
             "row": "row 4",
             "words": "`done_ask`'s close requires a grant whose scope is `grant_scope(ticket, record_hash)`: `world(grant=False)` gives `GRANT_MISSING`, no tracker write and state INTEGRATE, so removing the grant check closes; one grant lets TICKET close and the SECOND close is `GRANT_MISSING` without consuming it; `gran",
             "test_hash": [
-              "8642e00212413d594c63dca75a0479c5f1a756e04bc93f19cefefe932a48496a",
+              "b4ce18f59b5051b286506592e1c9cc9525b9bb71007fe8fe394cb3468bd497d9",
               "378fbd46ccb19692291bc676750e6e4f1b694bf713fe47b656bba5acb418a996"
             ]
           },
-          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "hold without release predicate refused",
@@ -333,13 +333,13 @@
           "test": [
             "core/tests/test_resume.py::Hold.test_lead_owned_work_is_dispatched_during_a_hold"
           ],
-          "note": "the held lane gets no action, the lead-owned lane's action is dispatched; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged",
+          "note": "the held lane gets no action, the lead-owned lane's action is dispatched; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-s3a.md",
             "row": "reading AUT-1#4",
             "words": "**AGREE.** `test_resume.py::Hold::test_lead_owned_work_is_dispatched_during_a_hold` places a hold on `s1/a` for one ticket with an `at_green` predicate and writes two `next` requests through `state_commands.take()` — the tick's own spool reader: the held ticket's action is None with `gated_by_hold` in its named reason, the other ticket's action is dispensed with `gated` false, and the hold is still held. Red without the rule: drop the hold read in `take` and the held ticket's action is dispensed; drop the `gated` marking and the second assertion fails.",
             "test_hash": [
-              "6ec6d0081ab12fce43b9fec8ef0ffc42a872ce5bb8204186748f44204592b455"
+              "3183b94068da211c892612484f30b443f655d390a6a2a4aa8848033d43bd2961"
             ]
           }
         }
@@ -622,11 +622,11 @@
             "row": "row 18",
             "words": "`test_definitional.py::Measurement` — a caller-supplied row is stored and `decide_definitional` refuses \"caller supplied\"; a constant script and a name-keyed script are `MEASUREMENT_NOT_DISCRIMINATING` with \"all gave\"/\"cannot be told apart\" and store no row (the count is asserted 0); `Condition.test",
             "test_hash": [
-              "6ae3ba2c1f719a38e5ad746645c0274065add981d4e00d6acbb2251096f7f0e2",
-              "6ae3ba2c1f719a38e5ad746645c0274065add981d4e00d6acbb2251096f7f0e2"
+              "952e999fee693620f6bd4fea6cca67b089ae62d2e93afce5f1f97b10501d5b52",
+              "952e999fee693620f6bd4fea6cca67b089ae62d2e93afce5f1f97b10501d5b52"
             ]
           },
-          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "self-comparing measurement refused",
@@ -653,10 +653,10 @@
             "row": "row 18",
             "words": "`test_definitional.py::Measurement` — a caller-supplied row is stored and `decide_definitional` refuses \"caller supplied\"; a constant script and a name-keyed script are `MEASUREMENT_NOT_DISCRIMINATING` with \"all gave\"/\"cannot be told apart\" and store no row (the count is asserted 0); `Condition.test",
             "test_hash": [
-              "6ae3ba2c1f719a38e5ad746645c0274065add981d4e00d6acbb2251096f7f0e2"
+              "952e999fee693620f6bd4fea6cca67b089ae62d2e93afce5f1f97b10501d5b52"
             ]
           },
-          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "owner rule offered as an option refused",
@@ -683,10 +683,10 @@
             "row": "row 18",
             "words": "`test_definitional.py::Measurement` — a caller-supplied row is stored and `decide_definitional` refuses \"caller supplied\"; a constant script and a name-keyed script are `MEASUREMENT_NOT_DISCRIMINATING` with \"all gave\"/\"cannot be told apart\" and store no row (the count is asserted 0); `Condition.test",
             "test_hash": [
-              "dfd40d2acae203113ff975933dee28d25e2b7afaf7488e799fd03a0e25ca25ca"
+              "89f67f38cea145fdd03a7771d1880a598069b9e46bfabebdaf6571af6697b781"
             ]
           },
-          "note": "the verbatim rule carried as the acceptance text; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged"
+          "note": "the verbatim rule carried as the acceptance text; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "proxy close against the verbatim rule refused",
@@ -699,11 +699,11 @@
             "row": "row 5",
             "words": "`closure_record.issue` calls `verbatim_rule` (owner/verbatim check) and `acceptance_text(body, rule)`, binds a receipt to `VERBATIM_ITEM`, and hashes the notice's words appended (`\"- \" + GREEN + \"\\n\" + RULE`): the proxy-receipt case is `ITEM_UNBOUND` naming the owner's rule with nothing written, and",
             "test_hash": [
-              "dfd40d2acae203113ff975933dee28d25e2b7afaf7488e799fd03a0e25ca25ca",
-              "dfd40d2acae203113ff975933dee28d25e2b7afaf7488e799fd03a0e25ca25ca"
+              "89f67f38cea145fdd03a7771d1880a598069b9e46bfabebdaf6571af6697b781",
+              "89f67f38cea145fdd03a7771d1880a598069b9e46bfabebdaf6571af6697b781"
             ]
           },
-          "note": "the proxy receipt and the hash, through the record's scene; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged"
+          "note": "the proxy receipt and the hash, through the record's scene; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         }
       ]
     },
@@ -765,13 +765,13 @@
           "test": [
             "core/tests/test_project_config.py::Tracker.test_two_providers_are_refused"
           ],
-          "note": "train 8 wrote the test for the branch; for a second reader",
+          "note": "train 8 wrote the test for the branch; for a second reader; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-t8.md",
             "row": "row 6",
             "words": "`core/tests/test_project_config.py:462::Tracker::test_two_providers_are_refused` puts a list and then a tuple into `tracker.kind` and asserts the refusal's own words (\"exactly one provider\"), with the single-provider twin at `:475`. The rule is `core/project_config.py:434-435` in the shipped validator; delete the `isinstance(..., (list, tuple))` branch and the list falls through to `_text()` with a different message — the `assertIn` red.",
             "test_hash": [
-              "1e04b11366dbe17664bac8dc60ac0fed3fabf948c73aa6a17437517c16e85889"
+              "7711c67295b1325b9782329c1e62da590a61c2f85f1e1a7e86ac71e4e5d650b7"
             ]
           }
         },
@@ -935,13 +935,13 @@
           "test": [
             "packages/arguspilot/tests/test_done_ask.py::Record.test_a_done_without_a_record_is_flagged"
           ],
-          "note": "a Done with no record is flagged done_without_record; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged",
+          "note": "a Done with no record is flagged done_without_record; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-s3a.md",
             "row": "reading CLO-1#1",
             "words": "**AGREE.** `test_done_ask.py::Record::test_a_done_without_a_record_is_flagged` observes a tracker DONE with no closure record: `flagged == \"done_without_record\"` and `attribution == \"unattributed\"`, the Done gate's own observation (`done_ask.observe`), whose tick-side report is CLO-4's node. Red without the rule: the flag is empty and the attribution unset.",
             "test_hash": [
-              "8642e00212413d594c63dca75a0479c5f1a756e04bc93f19cefefe932a48496a"
+              "b4ce18f59b5051b286506592e1c9cc9525b9bb71007fe8fe394cb3468bd497d9"
             ]
           }
         },
@@ -956,11 +956,11 @@
             "row": "row 6",
             "words": "`closure_invalidate.check` compares the record's acceptance hash, landed commit and verdict through `is_current` and, on a change, answers legs `(\"withdrawn\",\"paged\",\"cleared\")` and clears `store.current`; `done_ask` then refuses `RECORD_UNISSUED`, while the unreadable adapter is `DOUBT` (record kep",
             "test_hash": [
-              "685e4226704f7d9d80b014650fae0ba843e73d5acfbfbd7540a7da9e0a4337a2",
-              "685e4226704f7d9d80b014650fae0ba843e73d5acfbfbd7540a7da9e0a4337a2"
+              "f1069a798f3b29f19697088516064dfb2932b86fc3eeec7b408e71f24fbb64c4",
+              "f1069a798f3b29f19697088516064dfb2932b86fc3eeec7b408e71f24fbb64c4"
             ]
           },
-          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "an acceptance text changed while the governor is down withdraws the ask at the next start",
@@ -973,11 +973,11 @@
             "row": "row 6",
             "words": "`closure_invalidate.check` compares the record's acceptance hash, landed commit and verdict through `is_current` and, on a change, answers legs `(\"withdrawn\",\"paged\",\"cleared\")` and clears `store.current`; `done_ask` then refuses `RECORD_UNISSUED`, while the unreadable adapter is `DOUBT` (record kep",
             "test_hash": [
-              "685e4226704f7d9d80b014650fae0ba843e73d5acfbfbd7540a7da9e0a4337a2",
-              "8642e00212413d594c63dca75a0479c5f1a756e04bc93f19cefefe932a48496a"
+              "f1069a798f3b29f19697088516064dfb2932b86fc3eeec7b408e71f24fbb64c4",
+              "b4ce18f59b5051b286506592e1c9cc9525b9bb71007fe8fe394cb3468bd497d9"
             ]
           },
-          "note": "the withdrawal is the start check's own CLI; the gate refuses the stale record (the reader's hole 12); re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged"
+          "note": "the withdrawal is the start check's own CLI; the gate refuses the stale record (the reader's hole 12); re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         }
       ]
     },
@@ -1053,10 +1053,10 @@
             "row": "row 7",
             "words": "`closure_residual.check`'s `owned` rule over findings (and remote writes, incidents, leases, restores) is the only producer of `residual_unowned`, so removing it makes `Unowned::test_an_unowned_residual_refuses_close` usable; `closure_invalidate.refuse` compares the store's open findings with the cl",
             "test_hash": [
-              "685e4226704f7d9d80b014650fae0ba843e73d5acfbfbd7540a7da9e0a4337a2"
+              "f1069a798f3b29f19697088516064dfb2932b86fc3eeec7b408e71f24fbb64c4"
             ]
           },
-          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         }
       ]
     },
@@ -1225,14 +1225,14 @@
             "packages/arguspilot/tests/test_bar_approval.py::Findings.test_a_finding_is_listed_and_holds_nothing",
             "packages/arguspilot/tests/test_bar_approval.py::Findings.test_a_council_pass_on_a_red_pr_gives_nothing"
           ],
-          "note": "two of the three bar cases; the third is the import scan (COU-4#2) and \"in the S5 row\" is a placement, not a testable word; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged",
+          "note": "two of the three bar cases; the third is the import scan (COU-4#2) and \"in the S5 row\" is a placement, not a testable word; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-s3a.md",
             "row": "reading COU-4#0",
             "words": "**AGREE.** `test_bar_approval.py::Findings::test_a_finding_is_listed_and_holds_nothing` posts a finding, asserts the finding check is listed and the approval still succeeds; `::test_a_council_pass_on_a_red_pr_gives_nothing` shows a red read refuses with no approval, because there is no input a council verdict could arrive through. The approval writer is the shipped path the bar's hook uses. Red without the rule: a finding read as a gate would refuse the first, and a council pass would approve the second.",
             "test_hash": [
-              "d3d8d84162bf26f14addd8057ebf9b7f4568a5195a952cd37160d7006ea21148",
-              "d3d8d84162bf26f14addd8057ebf9b7f4568a5195a952cd37160d7006ea21148"
+              "ff7058cda8803663e97bed3fa26d70ea5ee40c1efac3e75e84ff6ba0c37f3702",
+              "ff7058cda8803663e97bed3fa26d70ea5ee40c1efac3e75e84ff6ba0c37f3702"
             ]
           }
         },
@@ -1505,13 +1505,13 @@
           "test": [
             "core/tests/test_hooks_check.py::Config.test_an_unset_hooks_path_is_refused"
           ],
-          "note": "hooks_path_unset at the start and pre-push check",
+          "note": "hooks_path_unset at the start and pre-push check; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-s3a.md",
             "row": "reading CTL-4#0",
             "words": "**AGREE.** `test_hooks_check.py::Config::test_an_unset_hooks_path_is_refused` asks `hooks_check.check` for a repository with no `core.hooksPath` and gets `hooks_path_unset`; the siblings show a configured path read, a corrupt config as `config_unreadable` (not unset), and a non-repository refused. The check is the module the clause names and now the launcher's first gate and the pre-push verb both call it. Red without the rule: the unset config would be read as the default hooks directory and the check would pass.",
             "test_hash": [
-              "4d28d056f6df338e303328caf3912ca8272cef39223e5744712e42196b290f83"
+              "d2a3e3f6bb0ea761ff7d3e3152a525ada7efb49a0c0dcbfc1079c5f33ae59e82"
             ]
           }
         },
@@ -1529,6 +1529,19 @@
               "6acc474a579b171b408b88dc841568f5c2e6097126846b227c3581b20b81b06b"
             ]
           }
+        },
+        {
+          "text": "unset hooksPath refused",
+          "test": [
+            "core/tests/test_hooks_check.py::Probe.test_the_shipped_hook_passes_the_probe",
+            "core/tests/test_hooks_check.py::Probe.test_a_hook_that_reads_only_the_tip_is_refused",
+            "core/tests/test_hooks_check.py::Probe.test_a_hook_that_greps_for_a_marker_is_refused",
+            "core/tests/test_hooks_check.py::Probe.test_a_hook_that_knows_one_family_only_is_refused",
+            "core/tests/test_hooks_check.py::Push.test_a_secret_in_an_earlier_commit_is_read",
+            "core/tests/test_hooks_check.py::Push.test_history_on_another_remote_is_read_for_this_one",
+            "core/tests/test_hooks_check.py::Push.test_a_branch_the_remote_already_has_is_not_read_again"
+          ],
+          "note": "r18: the hook is probed as a gate (a hook that refuses nothing, greps a marker, or knows one family only is refused; the shipped hook passes) and the pre-push scan reads every commit the push brings — an earlier commit, a merge, another remote's history is read for this one, a branch this remote already has is not; named, J-c reads it"
         }
       ]
     },
@@ -1644,15 +1657,15 @@
             "core/tests/test_t8c_calibrated_gate.py::GuardIntact",
             "core/tests/test_t8c_calibrated_gate.py::GateRefused.test_the_registry_carries_the_control_that_refuses_them"
           ],
-          "note": "train 8 built the wiring; for a second reader; the shipped red is the seed through the registry's own control; require_blocking alone is called by no product code",
+          "note": "train 8 built the wiring; for a second reader; the shipped red is the seed through the registry's own control; require_blocking alone is called by no product code; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-t8.md",
             "row": "row 10",
             "words": "`core/tests/test_t8c_calibrated_gate.py:84::GateRefused` refuses an empty record (`gate_uncalibrated`, `:91`) and a stale digest (`gate_changed_since_calibration`, `:100`), and `:110` asserts the registry's own `ctl-6-uncalibrated-gate` seed (exit 1, `gate_uncalibrated`); `::GuardIntact` (`:56`) shows the runtime scanner still refuses a planted secret whatever the record says, and that `require_allowed` takes no calibration argument (`:77`). Correction: the first two assertions call `gate_calibration.require_blocking`, which no product code calls; the refusal that ships is `evaluate`/`evaluate_all` — the module CLI (`core/gate_calibration.py:235-252`, the control's own entry point) and the registry's barrier (`core/control_registry.py:526-532`). The seed test is the shipped red; deleting the calibration branch in `evaluate` reddens the CLI and the control, while deleting `require_blocking` alone changes nothing in the product.",
             "test_hash": [
-              "e3a153a3630da6f5daa502bc6583dbb01efbb33f65221ff3dd01f4472ef5ca4f",
-              "e3a153a3630da6f5daa502bc6583dbb01efbb33f65221ff3dd01f4472ef5ca4f",
-              "e3a153a3630da6f5daa502bc6583dbb01efbb33f65221ff3dd01f4472ef5ca4f"
+              "9a5d3ff0f8b799badd372323dfa5b773fbeeac85ad670600c5296877880d6be3",
+              "9a5d3ff0f8b799badd372323dfa5b773fbeeac85ad670600c5296877880d6be3",
+              "9a5d3ff0f8b799badd372323dfa5b773fbeeac85ad670600c5296877880d6be3"
             ]
           }
         },
@@ -1825,13 +1838,13 @@
           "test": [
             "packages/arguspilot/tests/test_gov_smoke_legs.py::Legs"
           ],
-          "note": "the smoke legs at CI size; train 8 built them; for a second reader; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged",
+          "note": "the smoke legs at CI size; train 8 built them; for a second reader; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-t8.md",
             "row": "row 14",
             "words": "`test_gov_smoke_legs.py:39::Legs` runs the CI-sized twin of the long smoke: each case starts real governor processes through the kit's machine environment and asserts no faults, `integrity ok`, `chain ok`, no inconsistent and no duplicate revision (`_case`, `:53-62`), plus the `remote` kill, the `db` kill's store, a suspended tick that still holds its lease while a second governor refuses (`:75-80`), the pages case and the dead-man case. Delete the lease-taking or the chain verification and a case's own assertion falls. (The long soak stays a command, which the registry's note accepts.)",
             "test_hash": [
-              "e892f8c977ee945db17ff183be89318720d0b988768246435fb4254c5076c081"
+              "b590fc5076022bed11be76a6bd17c875562e51a93c26afa8c8d074c1df39f8e8"
             ]
           }
         },
@@ -1840,13 +1853,13 @@
           "test": [
             "packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_the_floor_case_meets_the_floor_each_tick"
           ],
-          "note": "second reading (row 15, DISAGREE): the cited pages case never runs the floor; this node does, at CI size; named; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged",
+          "note": "second reading (row 15, DISAGREE): the cited pages case never runs the floor; this node does, at CI size; named; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-t8b.md",
             "row": "reading GOV-1#2",
             "words": "**AGREE with a limit.** `test_gov_smoke_legs.py::Legs::test_the_floor_case_meets_the_floor_each_tick` runs the s7b2 smoke's own floor case (`smoke_s7b2.CASES[\"floor\"]`) with real governor processes, six injected items and five ticks, and asserts cap 3, five per-tick rows, at least three lanes started and `longest_idle_run <= 2` — the plan's own acceptance line (\"no idle > 2 ticks\") with fewer items. Red without the rule: the cap meter's floor/recompute is what makes `cap == 3` and bounds the idle run. **The limit:** the plan's S7b row says \"12 injected items\"; the CI twin uses 6 (the long command keeps 12). The part's clause is cut at \"floor met each tick\", so the 12 is outside it, but a reader should not take the twin as the 12-item run.",
             "test_hash": [
-              "e892f8c977ee945db17ff183be89318720d0b988768246435fb4254c5076c081"
+              "b590fc5076022bed11be76a6bd17c875562e51a93c26afa8c8d074c1df39f8e8"
             ]
           }
         }
@@ -2244,13 +2257,13 @@
             "core/tests/test_remote_writes.py::Crash.test_one_remote_object_and_one_completed_row",
             "core/tests/test_sprint_ab.py::Survivors.test_a_merge_no_pull_request_names_is_unattributed"
           ],
-          "note": "real children killed at each point leave one object and one row; a merge no PR names is unattributed; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged",
+          "note": "real children killed at each point leave one object and one row; a merge no PR names is unattributed; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-s3b.md",
             "row": "reading LED-2#0",
             "words": "two nodes. `core/tests/test_remote_writes.py:1045::Crash::test_one_remote_object_and_one_completed_row` forks a child for each of five kill points (before the intent, after `begin`, after `claim`, after the gated call, after `_returned`), kills it (`os._exit(9)`, child returncode 9), then reconciles in the parent and asserts one intent, state `CONFIRMED`, result `LANDED`, and exactly one object on the remote — a real kill, the shipped writer. `core/tests/test_sprint_ab.py:259::Survivors::test_a_merge_no_pull_request_names_is_unattributed` shows the attribution rule from its refusal side: a home-made merge no pull request names is `unattributed_commit` and `NOT_MEASURED`. Limit: the five points are the **stages** of one kind (a comment), not each kind; the kinds are `test_remote_writes.py::KillAfterTheWrite` (\"each kind killed after its write\", cited by `LED-4#4`), and the attribution half is shown only as the refusal of an unattributable commit.",
             "test_hash": [
-              "9cc3ace2569b4e0e7596ecbd8f472cb22571b32c608bf6edb08971c7556e5e72",
+              "e0419adca50c933af47045354ec133db217a1f8500bd5c2ac4299a2d8a280768",
               "546668cdf147ceed192e599d2ce92062cc3b0e1c519ccb4d8025378445c73c2d"
             ]
           }
@@ -2280,10 +2293,10 @@
             "row": "row 30",
             "words": "`test_state_commands.py::Revisions.test_a_change_on_ticket_a_leaves_b_valid` — a P-A advance leaves a P-B request at the carried revision `ok` with its own action; `test_backup_recipe.py::SchemaChange.test_the_old_file_stays_after_a_failed_migration` — byte-identical old file, no `upgrade` copy left",
             "test_hash": [
-              "f20c824add97be15efda2e058138713e751f673d628e07af19eb2d54dcd329b0"
+              "b3f051ffc055f9069c3412ea12245b4d9fcfd4e2df8b58f25089e7f776302631"
             ]
           },
-          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "a copied prompt id with other text is unattributed",
@@ -2302,7 +2315,7 @@
         },
         {
           "text": "the governor is killed after each kind of remote write",
-          "note": "S3-O6: the writer's own table, every kind killed as a process or named with its owner; the tick kinds measured; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged",
+          "note": "S3-O6: the writer's own table, every kind killed as a process or named with its owner; the tick kinds measured; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
           "test": [
             "packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_every_writer_kind_is_killed_as_a_process_or_named",
             "core/tests/test_remote_writes.py::KillAfterTheWrite.test_each_kind_killed_after_its_write_leaves_one_object_and_one_row"
@@ -2312,8 +2325,8 @@
             "row": "reading LED-2#4",
             "words": "**AGREE with a limit.** Two nodes. `packages/arguspilot/tests/test_gov_smoke_legs.py::Legs::test_every_writer_kind_is_killed_as_a_process_or_named` partitions `remote_writes.KIND_TABLE` into measured (`page`, killed as a real governor process), named as a world fact this smoke lacks (`comment`, `field_write`, `approval`, `status_write`), and no-tick kinds, with the three sets disjoint, their union the table, and each named kind answering its own reason — so a kind added to the table is red. `core/tests/test_remote_writes.py::KillAfterTheWrite::test_each_kind_killed_after_its_write_leaves_one_object_and_one_row` kills every kind at the writer and asserts one object, `OUTCOME_UNKNOWN`, then one confirmed row. **The limit:** the *process* kill is one kind; the other four tick kinds are named as unreached. **What it would not catch:** a process killed inside a `comment`, `field_write`, `approval` or `status_write`, and a restart that duplicates one of those writes.",
             "test_hash": [
-              "e892f8c977ee945db17ff183be89318720d0b988768246435fb4254c5076c081",
-              "9cc3ace2569b4e0e7596ecbd8f472cb22571b32c608bf6edb08971c7556e5e72"
+              "b590fc5076022bed11be76a6bd17c875562e51a93c26afa8c8d074c1df39f8e8",
+              "e0419adca50c933af47045354ec133db217a1f8500bd5c2ac4299a2d8a280768"
             ]
           }
         },
@@ -2410,13 +2423,13 @@
           "test": [
             "core/tests/test_remote_writes.py::Drift.test_an_unattributed_write_is_flagged"
           ],
-          "note": "a raw-tool write is flagged, the writer's own is not (the M07 stub); re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged",
+          "note": "a raw-tool write is flagged, the writer's own is not (the M07 stub); re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-s3b.md",
             "row": "reading LED-4#0",
             "words": "`core/tests/test_remote_writes.py:894::Drift::test_an_unattributed_write_is_flagged` sends one honest write through the writer, then places a keyed comment on the remote by hand (the stub outside the writer), and asserts `writer.drift(...)` names the hand-made key and **not** the honest intent's. `RemoteWriter.drift` (`core/remote_writes.py:1533-1570`) is called by the state service (`core/state_commands.py:908`, `:1448`), so the rule is on a shipped path. Delete the \"remote object with no intent row\" comparison and nothing is flagged — red.",
             "test_hash": [
-              "9cc3ace2569b4e0e7596ecbd8f472cb22571b32c608bf6edb08971c7556e5e72"
+              "e0419adca50c933af47045354ec133db217a1f8500bd5c2ac4299a2d8a280768"
             ]
           }
         },
@@ -2430,10 +2443,10 @@
             "row": "row 19",
             "words": "`test_remote_writes.py::Crash.test_one_remote_object_and_one_completed_row` — five real children killed with `os._exit(9)` at points 0-4, then reconcile: one intent, `CONFIRMED`, one `LANDED` result, one remote object per case; `::Drift.test_an_unattributed_write_is_flagged` and `::KindTableTest.tes",
             "test_hash": [
-              "9cc3ace2569b4e0e7596ecbd8f472cb22571b32c608bf6edb08971c7556e5e72"
+              "e0419adca50c933af47045354ec133db217a1f8500bd5c2ac4299a2d8a280768"
             ]
           },
-          "note": "re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "the governor is killed after each kind of remote write and before its result row: after the restart one remote object and one completed row exist, and a landed batch is attributed",
@@ -2445,10 +2458,10 @@
             "row": "row 19",
             "words": "`test_remote_writes.py::Crash.test_one_remote_object_and_one_completed_row` — five real children killed with `os._exit(9)` at points 0-4, then reconcile: one intent, `CONFIRMED`, one `LANDED` result, one remote object per case; `::Drift.test_an_unattributed_write_is_flagged` and `::KindTableTest.tes",
             "test_hash": [
-              "9cc3ace2569b4e0e7596ecbd8f472cb22571b32c608bf6edb08971c7556e5e72"
+              "e0419adca50c933af47045354ec133db217a1f8500bd5c2ac4299a2d8a280768"
             ]
           },
-          "note": "re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "the governor is killed after each kind of remote write and before its result row",
@@ -2456,20 +2469,20 @@
             "core/tests/test_remote_writes.py::KillAfterTheWrite.test_each_kind_killed_after_its_write_leaves_one_object_and_one_row",
             "core/tests/test_remote_writes.py::KillAfterTheWrite.test_the_trackers_status_kind_confirms_on_its_transition"
           ],
-          "note": "row 18: twelve kinds walked from the writer's own table; a kind without a case is red; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged",
+          "note": "row 18: twelve kinds walked from the writer's own table; a kind without a case is red; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-t8b.md",
             "row": "reading LED-4#3",
             "words": "**AGREE with a limit.** `core/tests/test_remote_writes.py::KillAfterTheWrite::test_each_kind_killed_after_its_write_leaves_one_object_and_one_row` walks every kind of the writer's closed table: begin, claim, the write through the gate, then no return mark — the row is `OUTCOME_UNKNOWN`, exactly one object exists, the restart's reconcile confirms one row, one object, and sends nothing; `::test_the_trackers_status_kind_confirms_on_its_transition` carries the status kind's own method. Red without the rule: the \"no mark is OUTCOME_UNKNOWN, never LANDED\" and the reconcile's lookup are the writer's (`core/remote_writes.py`); removing either turns the row or the object count wrong. **The limit:** the kill is in-process, at the writer (`test_remote_writes.py:540-551` says so and argues that a separate process adds only the dead-lease rule, which has its own nodes); the *governor process* killed during a remote write is shown at CI size for one kind by `test_gov_smoke_legs.py::Legs::test_the_remote_kill_leaves_one_comment_and_the_lookup_settles_it` and for every kind only by the long smoke command. The clause says \"the governor is killed\"; the cited node kills the writer it runs.",
             "test_hash": [
-              "9cc3ace2569b4e0e7596ecbd8f472cb22571b32c608bf6edb08971c7556e5e72",
-              "9cc3ace2569b4e0e7596ecbd8f472cb22571b32c608bf6edb08971c7556e5e72"
+              "e0419adca50c933af47045354ec133db217a1f8500bd5c2ac4299a2d8a280768",
+              "e0419adca50c933af47045354ec133db217a1f8500bd5c2ac4299a2d8a280768"
             ]
           }
         },
         {
           "text": "after the restart one remote object and one completed row exist",
-          "note": "the killed write leaves exactly one object and one confirmed row; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; the lease reclaim as an attack: a pid reused is held by construction (creation time compared); a missing process row refuses (LEASE_CHILD_UNREADABLE) but no test names that branch; a living descendant holds; a lease taken between the read and the reclaim is refused by the re-read. One limit: the record carries no machine (leases name owner, scope, pid, creation time and role only) and the death test asks the local process table, so a store restored on a second machine can clear a lease whose owner is alive on the first — said as a limit, not a finding; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged",
+          "note": "the killed write leaves exactly one object and one confirmed row; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; the lease reclaim as an attack: a pid reused is held by construction (creation time compared); a missing process row refuses (LEASE_CHILD_UNREADABLE) but no test names that branch; a living descendant holds; a lease taken between the read and the reclaim is refused by the re-read. One limit: the record carries no machine (leases name owner, scope, pid, creation time and role only) and the death test asks the local process table, so a store restored on a second machine can clear a lease whose owner is alive on the first — said as a limit, not a finding; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
           "test": [
             "core/tests/test_remote_writes.py::Crash.test_one_remote_object_and_one_completed_row"
           ],
@@ -2478,7 +2491,7 @@
             "row": "reading LED-4#4",
             "words": "the same `Crash` node as row 5, and this part is exactly its assertion: after the killed child and the parent's reconcile, one intent row `CONFIRMED` with result `LANDED`, and one object on the remote (the parent's reconcile loop in that node). Delete the settle-by-lookup (a second object or an unfinished row) and either `len(intents) == 1`, `state == \"CONFIRMED\"` or `len(objects) == 1` fails.",
             "test_hash": [
-              "9cc3ace2569b4e0e7596ecbd8f472cb22571b32c608bf6edb08971c7556e5e72"
+              "e0419adca50c933af47045354ec133db217a1f8500bd5c2ac4299a2d8a280768"
             ]
           }
         },
@@ -2487,19 +2500,19 @@
           "test": [
             "core/tests/test_remote_writes.py::KillAfterTheWrite.test_each_kind_killed_after_its_write_leaves_one_object_and_one_row"
           ],
-          "note": "the merge's row and its remote object both name the batch's PR; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged",
+          "note": "the merge's row and its remote object both name the batch's PR; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-t8b.md",
             "row": "reading LED-4#5",
             "words": "**AGREE with a limit.** The cited node's `pr_merge` branch (`test_remote_writes.py`, the `if kind == \"pr_merge\"` block) asserts that the completed row and its remote object name the PR the batch merges — the intent's target, the result's remote id, and the platform's own merged state — so the write is attributed to the batch's entry. Red without the rule: the merge kind's target/remote-id pairing is what the block reads. **The limit:** the plan's own parenthetical (`design/HARNESS_V3_PLAN.md` line 133) states the consequence — \"a landed batch is not reported as merged outside the train\" — and that consequence is the `MergedSide` node's (read below), not this one's. The clause fragment itself is the attribution, which this node shows.",
             "test_hash": [
-              "9cc3ace2569b4e0e7596ecbd8f472cb22571b32c608bf6edb08971c7556e5e72"
+              "e0419adca50c933af47045354ec133db217a1f8500bd5c2ac4299a2d8a280768"
             ]
           }
         },
         {
           "text": "the governor is killed after each kind of remote write",
-          "note": "S3-O6: the same node; the three sets partition remote_writes.KIND_TABLE; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged",
+          "note": "S3-O6: the same node; the three sets partition remote_writes.KIND_TABLE; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
           "test": [
             "packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_every_writer_kind_is_killed_as_a_process_or_named",
             "core/tests/test_remote_writes.py::KillAfterTheWrite.test_each_kind_killed_after_its_write_leaves_one_object_and_one_row"
@@ -2509,8 +2522,8 @@
             "row": "reading LED-4#6",
             "words": "**AGREE with a limit**, the same two nodes as LED-2#4 (the two ATs quote one clause of the same plan row). The grounds and the limit are the same: every kind at the writer, one kind as a real process. **What it would not catch:** the same four kinds at process level, and the settle window on a kind other than the page.",
             "test_hash": [
-              "e892f8c977ee945db17ff183be89318720d0b988768246435fb4254c5076c081",
-              "9cc3ace2569b4e0e7596ecbd8f472cb22571b32c608bf6edb08971c7556e5e72"
+              "b590fc5076022bed11be76a6bd17c875562e51a93c26afa8c8d074c1df39f8e8",
+              "e0419adca50c933af47045354ec133db217a1f8500bd5c2ac4299a2d8a280768"
             ]
           }
         },
@@ -2521,8 +2534,12 @@
         },
         {
           "text": "and before its result row",
-          "note": "second-s3f, DISAGREE: no node leaves a WITHDRAWAL's intent open by a kill and settles that row — Confirmed and ThreeActs confirm by their own send (and on Bitbucket by our approval's absence), Killed kills the approval only, and test_e2eb_writer_kills reads kind='approval' alone; on Bitbucket the withdrawal's fact is an absence, so it settles from the state and never from an object it did not write (its findings 1 and 4). The nearest nodes: test_bar_approval_hosts::Confirmed, ::ThreeActs, ::Killed, test_e2eb_writer_kills::BarKill. RECEIPT repairs it (r17) on a branch that merges this one",
-          "remaining": "S2"
+          "note": "r18: the withdrawal killed after its write and before its row — GitHub completes the withdrawal's own row from its object, Bitbucket from the state (our approval's absence), and the findings write completes at the code host; named (second-s3f had left it not shown), J-c reads it",
+          "test": [
+            "packages/arguspilot/tests/test_s3f_ledger_kills.py::TheWithdrawalKill.test_github_completes_the_withdrawal_s_own_row",
+            "packages/arguspilot/tests/test_s3f_ledger_kills.py::TheWithdrawalKill.test_bitbucket_completes_the_withdrawal_s_row_from_the_state",
+            "packages/arguspilot/tests/test_s3f_ledger_kills.py::TheFindingsKill.test_the_findings_row_is_completed_at_the_code_host"
+          ]
         },
         {
           "text": "after the restart one remote object and one completed row exist",
@@ -2706,13 +2723,13 @@
           "test": [
             "packages/arguspilot/tests/test_bar_manifest.py::Steps.test_the_cheapest_step_runs_first_and_all_of_them_pass"
           ],
-          "note": "the runner's order is scope, freeze, registry",
+          "note": "the runner's order is scope, freeze, registry; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-s3b.md",
             "row": "reading MRG-2#2",
             "words": "`packages/arguspilot/tests/test_bar_manifest.py:72::Steps::test_the_cheapest_step_runs_first_and_all_of_them_pass` runs the shipped pre-push manifest (`bar/manifest.py:112`, the function `bar/cli.py prepush` calls) over this repository's own step file, whose entries are registry (8 s), scope (2 s), freeze (3 s), and asserts the runner was asked in the order scope, freeze, registry with every step passing. The order is `one.cheap()` (`bar/manifest.py:144`); run the file's own order instead and the assertion is red.",
             "test_hash": [
-              "9f5a2788f96a26b81bc2b67943e69c592c071ddf745f068fee4333f6d355f547"
+              "4fed7b7ca219abf1bd950bd80ef5dcf84b05233e307f51ebdbdd4b23821d2c11"
             ]
           }
         }
@@ -2773,13 +2790,13 @@
           "test": [
             "packages/arguspilot/tests/test_bar_manifest.py::Steps.test_a_push_during_a_full_run_goes_through_and_takes_no_lease"
           ],
-          "note": "the push goes through while the suite lease is held and takes none",
+          "note": "the push goes through while the suite lease is held and takes none; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-s3b.md",
             "row": "reading MRG-3#2",
             "words": "`packages/arguspilot/tests/test_bar_manifest.py:94::Steps::test_a_push_during_a_full_run_goes_through_and_takes_no_lease` passes the manifest a lease whose `held()` is true and whose `acquire()` raises: the run is ok, reports `lease_held` true, and nothing was acquired. The rule is `bar/manifest.py:142` (the held reading) plus the absence of any acquire on this path. Add an acquire and the test raises at once — red.",
             "test_hash": [
-              "9f5a2788f96a26b81bc2b67943e69c592c071ddf745f068fee4333f6d355f547"
+              "4fed7b7ca219abf1bd950bd80ef5dcf84b05233e307f51ebdbdd4b23821d2c11"
             ]
           }
         },
@@ -2788,13 +2805,13 @@
           "test": [
             "packages/arguspilot/tests/test_bar_manifest.py::Environment.test_another_python_is_an_environment_failure_and_no_code_finding"
           ],
-          "note": "another Python is environment_failure with no step run",
+          "note": "another Python is environment_failure with no step run; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-s3b.md",
             "row": "reading MRG-3#3",
             "words": "`packages/arguspilot/tests/test_bar_manifest.py:112::Environment::test_another_python_is_an_environment_failure_and_no_code_finding` runs the manifest at the real interpreter (ok), then with the manifest's Python set to 3.99: not ok, codes exactly `[\"environment_failure\"]`, the environment text names python, and **no step ran** (`ran == ()`). The rule is `bar/manifest.py:81-97` (`python_ok`), asked before any step (`:123`). Delete that ask and the steps run and the failure becomes a step's — red on all three assertions.",
             "test_hash": [
-              "9f5a2788f96a26b81bc2b67943e69c592c071ddf745f068fee4333f6d355f547"
+              "4fed7b7ca219abf1bd950bd80ef5dcf84b05233e307f51ebdbdd4b23821d2c11"
             ]
           }
         },
@@ -2859,9 +2876,10 @@
             "row": "row 6",
             "words": "the mechanism is drift: `gov/bar_hook.py:177-179` (`drift()` → `Reader.tick`) is called inside `Hook.tick` (`:237`), and `gov/tick.py:781` builds that hook — so a governor tick reads settings on the interval, pages and revokes. `test_bar_drift.py:81 Schedule`, `:107 Retry`, `:152 Page`, `:195 Revoke",
             "test_hash": [
-              "55bf28675dcc82dea722e22703a8b91748356e4eac1de5f3aea77fc100b59539"
+              "512b888edbf6c7704752206b66fc74e8ef4ddd89e5ed2509d45274cc09272d66"
             ]
-          }
+          },
+          "note": "re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "restriction drift pages",
@@ -3151,7 +3169,7 @@
       "parts": [
         {
           "text": "covered boundaries: governor kill during a write, hang, kills at fixed fixture states (R16",
-          "note": "S3-O6: killed after the page comment lands with the completed row, and a suspended tick holding its lease while a second governor is refused; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged",
+          "note": "S3-O6: killed after the page comment lands with the completed row, and a suspended tick holding its lease while a second governor is refused; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
           "test": [
             "packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_the_remote_kill_leaves_one_comment_and_the_lookup_settles_it",
             "packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_the_hang_holds_its_lease_and_a_second_governor_refuses"
@@ -3161,8 +3179,8 @@
             "row": "reading PLN-3#0",
             "words": "**AGREE with a limit.** `test_gov_smoke_legs.py::Legs::test_the_remote_kill_leaves_one_comment_and_the_lookup_settles_it` runs the kill-after-the-comment leg as real governor processes and asserts one comment, one key, and the restart's lookup settling the write (no second comment); `::test_the_hang_holds_its_lease_and_a_second_governor_refuses` suspends a tick, shows a second governor refused, and the lease expired at the second when the first resumes once. **The limit:** the third boundary — \"kills at fixed fixture states\" — is the long smoke's own (60 kills, the clock), a command rather than these nodes. **What it would not catch:** a kill at each named fixture state, and a hang on a runner without the kit's machine.",
             "test_hash": [
-              "e892f8c977ee945db17ff183be89318720d0b988768246435fb4254c5076c081",
-              "e892f8c977ee945db17ff183be89318720d0b988768246435fb4254c5076c081"
+              "b590fc5076022bed11be76a6bd17c875562e51a93c26afa8c8d074c1df39f8e8",
+              "b590fc5076022bed11be76a6bd17c875562e51a93c26afa8c8d074c1df39f8e8"
             ]
           }
         },
@@ -3191,11 +3209,11 @@
             "row": "row 46",
             "words": "`test_plan_publish.py::Publish.test_a_home_that_moved_since_the_plan_was_made_is_conflict` — `CONFLICT`, nothing sent, no plan row, no remote-write intent, the owner's text untouched; `::test_a_base_version_that_is_no_longer_the_home_is_conflict` (the home unchanged), `::test_a_b_a_makes_a_current_a",
             "test_hash": [
-              "15b9da5575743e9eccd011c7f2cab089459a6cea9b8aa71f6202bf6a49eb61da",
-              "15b9da5575743e9eccd011c7f2cab089459a6cea9b8aa71f6202bf6a49eb61da"
+              "b8209de5c9ca69b38d5ce76d3b357491d2b03c82f1fbb8f7162740a4a5ab8575",
+              "b8209de5c9ca69b38d5ce76d3b357491d2b03c82f1fbb8f7162740a4a5ab8575"
             ]
           },
-          "note": "the publish side of the plan edit race; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged"
+          "note": "the publish side of the plan edit race; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "not every state boundary: the remainder is listed as deferred in the per-id table (R20: except R096's cost-limit case, which is superseded 2026-12-04, not deferred, 3.8)",
@@ -3263,14 +3281,14 @@
             "packages/arguspilot/tests/test_run_lease.py::Perf.test_the_run_reads_its_measurement_with_perf_claim",
             "packages/arguspilot/tests/test_run_lease.py::PerfPairing"
           ],
-          "note": "train 8 feeds the claim from the run's own measurement row, not a test helper's store; for a second reader; second reading (row 23, DISAGREE): the pairing rules on the launcher's path and the reader's CLI; named; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged",
+          "note": "train 8 feeds the claim from the run's own measurement row, not a test helper's store; for a second reader; second reading (row 23, DISAGREE): the pairing rules on the launcher's path and the reader's CLI; named; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-t8b.md",
             "row": "reading PUB-1d#0",
             "words": "**AGREE.** `test_run_lease.py::Perf::test_the_run_reads_its_measurement_with_perf_claim` drives the launcher's own CLI (`run_lease.py start --perf-claim … --perf-statement …`) and reads the `perf_claim` from its JSON, over a store row the runner writes. `::PerfPairing` drives the shipped reader's CLI for the pairing refusals — one attempt, equal results, a single candidate — over a real committed script whose digest is a blob, so the script check cannot answer first. Red without the pairing rules (`packages/arguspilot/perf_claim.py`): the unpaired claim stands and the test's refusal code is absent.",
             "test_hash": [
-              "cba911da2e13a45d1992ffaf487fbb030d989d857412ac9fe334e0fcc892944d",
-              "cba911da2e13a45d1992ffaf487fbb030d989d857412ac9fe334e0fcc892944d"
+              "3b9c7ce01650e55ca96935e2cb20f7122af1954092e67df1a43392f077999d8b",
+              "3b9c7ce01650e55ca96935e2cb20f7122af1954092e67df1a43392f077999d8b"
             ]
           }
         }
@@ -3296,9 +3314,10 @@
             "row": "row 40",
             "words": "`test_launch_gate.py::Surfaces.test_an_enabled_surface_without_a_producer_refuses` — `surface_without_producer` naming the surface and the resolved path, the twin passes, a disabled surface needs none; `Credential.test_a_missing_credential_fails_before_launch` names only the key and the variable and",
             "test_hash": [
-              "55bf28675dcc82dea722e22703a8b91748356e4eac1de5f3aea77fc100b59539"
+              "512b888edbf6c7704752206b66fc74e8ef4ddd89e5ed2509d45274cc09272d66"
             ]
-          }
+          },
+          "note": "re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "enabled surface without producer (RQ1-46 shape) fails",
@@ -3310,9 +3329,10 @@
             "row": "row 40",
             "words": "`test_launch_gate.py::Surfaces.test_an_enabled_surface_without_a_producer_refuses` — `surface_without_producer` naming the surface and the resolved path, the twin passes, a disabled surface needs none; `Credential.test_a_missing_credential_fails_before_launch` names only the key and the variable and",
             "test_hash": [
-              "55bf28675dcc82dea722e22703a8b91748356e4eac1de5f3aea77fc100b59539"
+              "512b888edbf6c7704752206b66fc74e8ef4ddd89e5ed2509d45274cc09272d66"
             ]
-          }
+          },
+          "note": "re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "lock mismatch refuses launch",
@@ -3325,11 +3345,11 @@
             "row": "row 25",
             "words": "`test_launch_gate.py` runs the shipped `launch_gate.py` as a subprocess (`cli()` at `:48`, `subprocess.run` of the module) and asserts `preflight_refused` for a missing \"superpowers\" lock entry, for a second mismatch, and for a lock that cannot be read, with the clean twin exiting 0; `launch_gate.py",
             "test_hash": [
-              "55bf28675dcc82dea722e22703a8b91748356e4eac1de5f3aea77fc100b59539",
-              "55bf28675dcc82dea722e22703a8b91748356e4eac1de5f3aea77fc100b59539"
+              "512b888edbf6c7704752206b66fc74e8ef4ddd89e5ed2509d45274cc09272d66",
+              "512b888edbf6c7704752206b66fc74e8ef4ddd89e5ed2509d45274cc09272d66"
             ]
           },
-          "note": "the module runs as a subprocess, the same way the launcher calls it"
+          "note": "the module runs as a subprocess, the same way the launcher calls it; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         }
       ]
     },
@@ -3452,14 +3472,14 @@
             "core/tests/test_skill_pins.py::SeedTest",
             "packages/arguspilot/tests/test_run_lease.py::Pins.test_the_launcher_seeds_the_child_home_and_the_report_says_so"
           ],
-          "note": "train 8 passes the pins from the launcher's own path; for a second reader; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged",
+          "note": "train 8 passes the pins from the launcher's own path; for a second reader; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-t8.md",
             "row": "row 24",
             "words": "the pair of nodes carries it: `core/tests/test_skill_pins.py:90::SeedTest` seeds a worker home and a verifier home and asserts each gets exactly its role's pins, the record names the source hashes, and what landed is the same bytes (`:91-115`); `test_run_lease.py:293::Pins::test_the_launcher_seeds_the_child_home_and_the_report_says_so` runs the launcher's CLI and asserts the child's home is `seeded`, the report names `skills_pinned`, `skills.pins.json` in the home names role `worker` with the same list, and the child ran with its own home in the environment. Delete the seed call on the launcher's path and `home.state == \"seeded\"` fails — red. (The per-role quantifier is the module node's; the shipped path shows one role end to end.)",
             "test_hash": [
               "7c6f459fd67c59ceae4da8a0b536e9df002d9ef3ea4f0fde0c6070c29eedebc2",
-              "cba911da2e13a45d1992ffaf487fbb030d989d857412ac9fe334e0fcc892944d"
+              "3b9c7ce01650e55ca96935e2cb20f7122af1954092e67df1a43392f077999d8b"
             ]
           }
         },
@@ -3484,14 +3504,14 @@
             "core/tests/test_preflight.py::CheckTest",
             "packages/arguspilot/tests/test_launch_gate.py::Refusal"
           ],
-          "note": "the gate's own subprocess is the refusal; CheckTest is the preflight's list",
+          "note": "the gate's own subprocess is the refusal; CheckTest is the preflight's list; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-t8.md",
             "row": "row 25",
             "words": "the cited `core/tests/test_preflight.py:52::CheckTest` asserts the preflight's `check` problem list: a version mismatch naming both versions, a hash mismatch naming `sha256`, a missing component, an unreadable one, and the major.minor comparison. `check` is the function `launch_gate.py:271` calls, but the clause's word is **launch**: the launch is refused in `test_launch_gate.py:130-160::Refusal`, which runs the shipped `launch_gate.py` as a subprocess and gets exit 1 with `preflight_refused` (a missing \"superpowers\", a second mismatch, an unreadable lock) and exit 0 on the clean twin. Cite both; a `check` that returned no problems would redden CheckTest, and a `require_launch` that ignored it would redden only the gate's node.",
             "test_hash": [
               "def16a4f99433d12736d7c1eb786d01504a43710634c56053e29e0d46bff3e1d",
-              "55bf28675dcc82dea722e22703a8b91748356e4eac1de5f3aea77fc100b59539"
+              "512b888edbf6c7704752206b66fc74e8ef4ddd89e5ed2509d45274cc09272d66"
             ]
           }
         },
@@ -3751,10 +3771,10 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "cba911da2e13a45d1992ffaf487fbb030d989d857412ac9fe334e0fcc892944d"
+              "3b9c7ce01650e55ca96935e2cb20f7122af1954092e67df1a43392f077999d8b"
             ]
           },
-          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "an expired lease with a living or unreadable child is held and with none is reclaimed",
@@ -3782,11 +3802,11 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "cba911da2e13a45d1992ffaf487fbb030d989d857412ac9fe334e0fcc892944d",
-              "cba911da2e13a45d1992ffaf487fbb030d989d857412ac9fe334e0fcc892944d"
+              "3b9c7ce01650e55ca96935e2cb20f7122af1954092e67df1a43392f077999d8b",
+              "3b9c7ce01650e55ca96935e2cb20f7122af1954092e67df1a43392f077999d8b"
             ]
           },
-          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "R24: a process that got the number of a dead one does not hold the lease",
@@ -3798,10 +3818,10 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "cba911da2e13a45d1992ffaf487fbb030d989d857412ac9fe334e0fcc892944d"
+              "3b9c7ce01650e55ca96935e2cb20f7122af1954092e67df1a43392f077999d8b"
             ]
           },
-          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "a lease past its end time pages",
@@ -3813,10 +3833,10 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "cba911da2e13a45d1992ffaf487fbb030d989d857412ac9fe334e0fcc892944d"
+              "3b9c7ce01650e55ca96935e2cb20f7122af1954092e67df1a43392f077999d8b"
             ]
           },
-          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "second remote-write lease refused",
@@ -3828,10 +3848,10 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "cba911da2e13a45d1992ffaf487fbb030d989d857412ac9fe334e0fcc892944d"
+              "3b9c7ce01650e55ca96935e2cb20f7122af1954092e67df1a43392f077999d8b"
             ]
           },
-          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "second lease refused",
@@ -3843,10 +3863,10 @@
             "row": "row 43",
             "words": "`test_run_lease.py::Launcher.test_two_runs_at_once_through_the_launcher` — two real launcher processes, the second `EXIT_REFUSED`/`LEASE_HELD`/`started:false`, no marker, and the store's own `acquire` also `LEASE_HELD`; `test_a_targeted_run_is_refused_while_a_full_run_holds_the_tree` keeps the scope",
             "test_hash": [
-              "cba911da2e13a45d1992ffaf487fbb030d989d857412ac9fe334e0fcc892944d"
+              "3b9c7ce01650e55ca96935e2cb20f7122af1954092e67df1a43392f077999d8b"
             ]
           },
-          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "leftover worktree fails close",
@@ -3945,10 +3965,11 @@
             "row": "row 13",
             "words": "`test_incidents.py::FalsePatternTest.test_a_ticket_key_opens_no_incident` (a ticket key, a sha256 and a uuid open none) and `::IncidentLifecycleTest.test_a_sibling_lane_is_not_blocked` (the tainted lane is blocked, `s1/scanner` is not); the pattern set and the lane filter are the only gates in `scan",
             "test_hash": [
-              "084f2d71c1b81f712739404073cb0da8a8476ebf66a6f296a5b6e798812dfa01",
-              "084f2d71c1b81f712739404073cb0da8a8476ebf66a6f296a5b6e798812dfa01"
+              "3d641be368cbd9781c71b23c71c73e1b004418f61b83de50095d7df1646a3578",
+              "3d641be368cbd9781c71b23c71c73e1b004418f61b83de50095d7df1646a3578"
             ]
-          }
+          },
+          "note": "re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "synthetic key in host transcript -> incident, custody blocked",
@@ -3961,11 +3982,11 @@
             "row": "row 29",
             "words": "`test_gov_incident_scan.py:77 Scan` writes a synthetic key into a session's log, ticks, and asserts the tick's close reports `scan.state == \"incident\"`, the scanned file is the custody copy, exactly one incident row for the lane, the lane blocked by `outbound_gate.lane_refusal` with the incident id,",
             "test_hash": [
-              "cc2c2c1e92633a8ad9cc8bb83f767916ec3483f4af9af70db95a5e20a336fda0",
-              "cc2c2c1e92633a8ad9cc8bb83f767916ec3483f4af9af70db95a5e20a336fda0"
+              "0e96a50c0c6408f13139665cfa5f50a11b03445944d8c4b7663fc2b7770b83cc",
+              "0e96a50c0c6408f13139665cfa5f50a11b03445944d8c4b7663fc2b7770b83cc"
             ]
           },
-          "note": "the same clause through the tick: the close scans the custody copy it took over"
+          "note": "the same clause through the tick: the close scans the custody copy it took over; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "R11: incident and lane block stay until you close the incident with a record",
@@ -3977,9 +3998,10 @@
             "row": "row 9",
             "words": "`test_incidents.py::IncidentLifecycleTest.test_still_blocked_until_the_owner_record` — `incidents.close` raises `OwnerOnly` for agent and governor and `RecordRequired` for an owner close with no record, and `lane_blocked` is still true after each; `close` (`incidents.py:728-739`) is the only place t",
             "test_hash": [
-              "084f2d71c1b81f712739404073cb0da8a8476ebf66a6f296a5b6e798812dfa01"
+              "3d641be368cbd9781c71b23c71c73e1b004418f61b83de50095d7df1646a3578"
             ]
-          }
+          },
+          "note": "re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "a ticket key in a log opens no incident, a seeded key blocks its lane and no other",
@@ -3992,10 +4014,11 @@
             "row": "row 13",
             "words": "`test_incidents.py::FalsePatternTest.test_a_ticket_key_opens_no_incident` (a ticket key, a sha256 and a uuid open none) and `::IncidentLifecycleTest.test_a_sibling_lane_is_not_blocked` (the tainted lane is blocked, `s1/scanner` is not); the pattern set and the lane filter are the only gates in `scan",
             "test_hash": [
-              "084f2d71c1b81f712739404073cb0da8a8476ebf66a6f296a5b6e798812dfa01",
-              "084f2d71c1b81f712739404073cb0da8a8476ebf66a6f296a5b6e798812dfa01"
+              "3d641be368cbd9781c71b23c71c73e1b004418f61b83de50095d7df1646a3578",
+              "3d641be368cbd9781c71b23c71c73e1b004418f61b83de50095d7df1646a3578"
             ]
-          }
+          },
+          "note": "re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         }
       ]
     },
@@ -4045,13 +4068,13 @@
           "test": [
             "core/tests/test_project_config.py::Policy.test_an_unwired_scan_is_refused"
           ],
-          "note": "a config naming an unwired scan is POLICY_REFUSED",
+          "note": "a config naming an unwired scan is POLICY_REFUSED; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-s3b.md",
             "row": "reading STO-6#2",
             "words": "`core/tests/test_project_config.py:590::Policy::test_an_unwired_scan_is_refused` loads a config whose `data_policy.scan` names `secret-engine/v9`, and the shipped loader refuses it `policy_refused` with \"unwired\" in the words; `:577` and `:583` are the neighbouring shape and unknown-key refusals. The rule is `core/project_config.py:793-797` calling `interfaces.validate_data_policy`, whose scanner check is `scanner_unwired` (`core/outbound_scan.py:35`). Delete the wired check and the config loads — red.",
             "test_hash": [
-              "1e04b11366dbe17664bac8dc60ac0fed3fabf948c73aa6a17437517c16e85889"
+              "7711c67295b1325b9782329c1e62da590a61c2f85f1e1a7e86ac71e4e5d650b7"
             ]
           }
         },
@@ -4060,13 +4083,13 @@
           "test": [
             "core/tests/test_scan_engine.py::FixtureOutputTest"
           ],
-          "note": "a walk with a closed header list: no fixture carries a tool output block, and a planted one is named",
+          "note": "a walk with a closed header list: no fixture carries a tool output block, and a planted one is named; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-s3c.md",
             "row": "reading STO-6#3",
             "words": "**AGREE.** `core/tests/test_scan_engine.py::FixtureOutputTest` walks the fixture roots with the scan engine's own `fixture_scan` (more than 20 files seen, no hits), plants one block under each of the closed headers and gets the one named while a binary file is not counted as a fixture body, and refuses a header list emptied to go green or widened to sweep in this repository's own `tool.result` events. CI runs `core/tests`, so the walk is the red. Red without the rule: a pasted tool transcript in a fixture is not named.",
             "test_hash": [
-              "ec001d65763b1e379f6752cb7f209ee0599f23fdc0e8f68a8714baec4828d3a8"
+              "51a9419e6642c7faa5317066f298956942a0a7023cfa5c8d9b8e4ba092f15093"
             ]
           }
         }

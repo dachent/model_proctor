@@ -1027,10 +1027,11 @@ def prepush_command(repo, stream, remote=None):
     The answer is the project's own scan of what those refs carry — the commits'
     content, not the working tree, not the tip, not a file name. Only the pushed
     remote's own refs are excluded, so history that is merely already on another
-    remote is read. A push to a bare URL has no name: nothing is excluded, and
-    the whole history is read (the one slow, named case). A submodule entry has
-    no blob: it is counted, not read. Anything that cannot be read refuses by
-    name.
+    remote is read. A push to a bare URL has no name to read: every configured
+    remote's refs are excluded (`--not --remotes`), so a commit any of them
+    already carries is not read again — the one named case where the scan is
+    narrower, never wider. A submodule entry has no blob: it is counted, not
+    read. Anything that cannot be read refuses by name.
     """
     engine = _scan()
     scanned, commits, rules, hits, gitlinks = set(), 0, set(), 0, 0

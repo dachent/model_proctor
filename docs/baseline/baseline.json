@@ -1,6 +1,6 @@
 {
   "core/tests": {
-    "ran": 3915,
+    "ran": 3918,
     "skipped": 0,
     "failed": 0
   },
@@ -10,7 +10,7 @@
     "failed": 0
   },
   "harnesses/kimi-code/delegate/tests": {
-    "ran": 287,
+    "ran": 288,
     "skipped": 0,
     "failed": 0
   },
@@ -35,7 +35,7 @@
     "failed": 0
   },
   "packages/arguspilot/tests": {
-    "ran": 2057,
+    "ran": 2166,
     "skipped": 0,
     "failed": 0
   },
