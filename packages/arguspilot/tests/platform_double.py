@@ -17,7 +17,10 @@ The file is reusable: `platform()` gives the state, `github(state)` and
 adapter wraps the same state.
 """
 import json
+import base64
+import os
 import re
+import time
 from urllib.parse import unquote, urlparse
 
 BASE_BRANCH = "integration/s1"
@@ -559,7 +562,9 @@ class Bitbucket:
         path = unquote(parsed.path)
         s = self.state
         api = "/2.0/repositories/%s" % s.repo
-        if path == "/user":
+        if path == "/2.0/user":
+            # the account endpoint is the API's own root (documented path), not
+            # the repository's: `hosts.BitbucketHost.identity` reads it there
             return Answer(200, {"uuid": "{me}", "account_id": "acc-gov",
                                 "nickname": "gov"})
         if not path.startswith(api):
@@ -900,3 +905,133 @@ def bitbucket_treeful(state, *, principal="", owner=""):
 
     return Treeful(bitbucket(state), state.repo, principal=principal,
                    owner=owner)
+
+
+# ---------------------------------------------------------------------------
+# the state in a file: a governor process of its own reads and writes it
+#
+# S3-O10's first missing fact: the fake family built its code host in the
+# process, so a killed governor left no object behind. The state is written
+# *before* the answer is returned and held for the delay a test arms, so a
+# governor killed inside a write leaves the object the platform holds while its
+# reply was never read -- the case the settle exists for.
+# ---------------------------------------------------------------------------
+_DELAY_SUFFIX = ".delay.json"
+
+
+def delay_path(path):
+    """The file a test arms with `{"seconds": n}`: the host holds each answer."""
+    return str(path) + _DELAY_SUFFIX
+
+
+def _delay_seconds(path):
+    try:
+        with open(delay_path(path), encoding="utf-8") as handle:
+            body = json.load(handle) or {}
+        return float(body.get("seconds") or 0.0)
+    except (OSError, ValueError, TypeError):
+        return 0.0
+
+
+def to_dict(state):
+    """The state as JSON: blobs base64, sets as sorted lists, PR keys as text."""
+    return {
+        "repo": state.repo,
+        "branches": dict(state.branches),
+        "commits": dict(state.commits),
+        "trees": dict(state.trees),
+        "blobs": {key: base64.b64encode(value).decode("ascii")
+                  for key, value in state.blobs.items()},
+        "prs": {str(key): value for key, value in state.prs.items()},
+        "reviews": {str(key): value for key, value in state.reviews.items()},
+        "comments": {str(key): value for key, value in state.comments.items()},
+        "checks": dict(state.checks),
+        "statuses": dict(state.statuses),
+        "present": {ref: sorted(names) for ref, names in state.present.items()},
+        "runs": dict(state.runs),
+        "next_pr": state.next_pr, "next_check": state.next_check,
+        "next_comment": state.next_comment, "next_ruleset": state.next_ruleset,
+        "rulesets": dict(state.rulesets), "required_app": state.required_app,
+        "posting_app": state.posting_app, "app_ids": dict(state.app_ids),
+        "bypass_visible": state.bypass_visible, "owner": state.owner,
+        "default_reviewers": list(state.default_reviewers),
+        "calls": [list(one) for one in state.calls],
+    }
+
+
+def from_dict(data):
+    """A state from `to_dict`'s text; absent keys keep the fixture's defaults."""
+    state = Platform(present={})
+    state.repo = str(data.get("repo") or state.repo)
+    state.branches = dict(data.get("branches") or {})
+    state.commits = dict(data.get("commits") or {})
+    state.trees = dict(data.get("trees") or {})
+    state.blobs = {key: base64.b64decode(value)
+                   for key, value in (data.get("blobs") or {}).items()}
+    state.prs = {int(key): value for key, value in (data.get("prs") or {}).items()}
+    state.reviews = {int(key): value
+                     for key, value in (data.get("reviews") or {}).items()}
+    state.comments = {int(key): value
+                      for key, value in (data.get("comments") or {}).items()}
+    state.checks = dict(data.get("checks") or {})
+    state.statuses = dict(data.get("statuses") or {})
+    state.present = {ref: set(names)
+                     for ref, names in (data.get("present") or {}).items()}
+    state.runs = dict(data.get("runs") or {})
+    state.next_pr = int(data.get("next_pr") or 1)
+    state.next_check = int(data.get("next_check") or 900)
+    state.next_comment = int(data.get("next_comment") or 90)
+    state.next_ruleset = int(data.get("next_ruleset") or 100)
+    state.rulesets = {int(key): value
+                      for key, value in (data.get("rulesets") or {}).items()}
+    state.required_app = data.get("required_app")
+    state.posting_app = str(data.get("posting_app") or APP)
+    state.app_ids = {str(key): value
+                     for key, value in (data.get("app_ids") or {}).items()}
+    state.bypass_visible = bool(data.get("bypass_visible", True))
+    state.owner = str(data.get("owner") or "owner")
+    state.default_reviewers = list(data.get("default_reviewers") or [])
+    state.calls = [tuple(one) for one in (data.get("calls") or [])]
+    return state
+
+
+def save(state, path):
+    """Write the state atomically: a process killed mid-write leaves a whole file."""
+    text = json.dumps(to_dict(state), indent=1, sort_keys=True) + "\n"
+    temporary = str(path) + ".tmp"
+    with open(temporary, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+    os.replace(temporary, path)
+
+
+def load(path):
+    with open(path, encoding="utf-8") as handle:
+        return from_dict(json.load(handle))
+
+
+class FileGitHub(GitHub):
+    """GitHub's dialect over one file: the write is saved, then the answer held.
+
+    The save lands before the answer, so a governor killed while it waits leaves
+    the object the platform holds and its intent `OUTCOME_UNKNOWN` -- the state
+    the restart's lookup settles. The delay is read from `delay_path` on every
+    write, so a test arms it from outside the process.
+    """
+
+    def __init__(self, path):
+        self.path = str(path)
+        super().__init__(load(self.path))
+
+    def __call__(self, method, url, headers, payload):
+        answer = super().__call__(method, url, headers, payload)
+        if method != "GET":
+            save(self.state, self.path)
+            seconds = _delay_seconds(self.path)
+            if seconds:
+                time.sleep(seconds)
+        return answer
+
+
+def github_in_file(path):
+    """The GitHub dialect whose state is the file at `path` (read, saved, held)."""
+    return FileGitHub(path)

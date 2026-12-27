@@ -47,6 +47,7 @@ for _path in (_CORE, _PKG):
         sys.path.insert(0, _path)
 
 import interfaces as ifc
+import approval  # noqa: E402
 import pr_words  # noqa: E402
 
 INTERFACE = "CodeHost"
@@ -61,10 +62,8 @@ GREEN = ("success", "green")
 #: A page count past this is "not all shown", never a silent truncation.
 MAX_PAGES = 50
 SHORT_SHA = re.compile(r"^[0-9a-f]{12,39}$")
-#: Our intent keys end with the head they were minted for.
-KEY_HEAD = re.compile(r"([0-9a-f]{40})$")
-#: The bar's two keys: an approval, and the findings comment it posts.
-APPROVAL_KEY = re.compile(r"^bvh:bar-approve:(\d+):([0-9a-f]{40})$")
+#: The bar's findings key: an approval's key and its grammar live in
+#: `approval.KEY_SHAPE` (one shape, minted there and parsed here).
 FINDINGS_KEY = re.compile(r"^bvh:bar-approve:findings:(\d+):([0-9a-f]{40})$")
 
 
@@ -334,6 +333,27 @@ def _short_matches(full, short):
     return len(short) >= 12
 
 
+def _same_head(stated, head):
+    """Do the platform's stated sha and the head asked name one commit?
+
+    Equal text, or the platform's shortened form of it (a prefix of 12 or more
+    hex digits), in either direction.
+    """
+    if not stated or not head:
+        return False
+    return (stated == head or _short_matches(head, stated)
+            or _short_matches(stated, head))
+
+
+def _carries(text, key):
+    """Does this text carry the key as a whole token, never as a prefix?
+
+    `...:1` is a prefix of `...:10`, so a substring test would let the tenth
+    act's object answer for the first.
+    """
+    return re.search(re.escape(str(key)) + r"(?![0-9])", str(text or "")) is not None
+
+
 class RestHost:
     """What both hosts share: one call path, one reading of its answers."""
 
@@ -504,9 +524,9 @@ class RestHost:
         held = self._approved_head.get(int(number))
         if held:
             return held
-        hit = KEY_HEAD.search(str(key or ""))
-        if hit:
-            return hit.group(1)
+        bar = approval.parse_key(key)
+        if bar is not None:
+            return bar.head
         try:
             found = self.lookup_by_key(key)
         except ifc.InterfaceRefused:
@@ -889,13 +909,12 @@ class GitHubHost(RestHost):
 
     def lookup_by_key(self, intent_key):
         key = _text(intent_key, "lookup_by_key", "intent_key")
-        approval = APPROVAL_KEY.match(key)
-        if approval:
-            return self._approval_found(key, int(approval.group(1)),
-                                        approval.group(2))
         findings = FINDINGS_KEY.match(key)
         if findings:
             return self._findings_found(key, int(findings.group(1)))
+        bar = approval.parse_key(key)
+        if bar is not None:
+            return self._approval_found(key, bar)
         body = self.json("GET", "/search/issues?q=repo:%s+%s"
                          % (self.repo, quote('"%s"' % key)),
                          call="lookup_by_key")
@@ -909,16 +928,24 @@ class GitHubHost(RestHost):
         _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
                 "%r: no hit carries the key" % key)
 
-    def _approval_found(self, key, number, head):
-        """Our verdict at this head, as the check run the bar posts there.
+    def _approval_found(self, key, bar):
+        """Our verdict at this head, as the platform itself states it (r16).
 
         GitHub's approval is the App's check, not a review: `approve` posts
-        `governor-bar` as `success` at the head and a revoke posts the same name
-        as `failure`. Who approved must be **proven**: the host states the App it
-        writes as (`principal`), and only a run whose `app.slug` is that name is
-        ours. No principal is `ADAPTER_UNKNOWN` (a green check of any App is not
-        evidence), and a run that states no slug is not ours at all.
+        `governor-bar` as `success` at the head and a withdrawal posts the same
+        name as `failure`. Who approved must be **proven**: the host states the
+        App it writes as (`principal`), and only a run whose `app.slug` is that
+        name is ours. No principal is `ADAPTER_UNKNOWN` (a green check of any
+        App is not evidence), and a run that states no slug is not ours at all.
+
+        The run must stand on this head (`head_sha`) and carry this key in its
+        summary; its conclusion states the fact -- a green run is the approval,
+        the blocking one is the withdrawal -- and the content hash is the hash of
+        `approval.fact(number, head, state)` rebuilt from **this** read. Nothing
+        is copied from the intent, and a conclusion that is neither green nor
+        blocking is not a verdict to read.
         """
+        import remote_writes
         mine = str(self.principal or "").strip()
         if not mine:
             _refuse("lookup_by_key", ifc.ADAPTER_UNKNOWN,
@@ -926,14 +953,16 @@ class GitHubHost(RestHost):
                     "cannot be told" % key)
         runs = self.pages(self._path("/commits/%s/check-runs?check_name=%s"
                                      "&per_page=100"
-                                     % (quote(head), quote(CHECK_NAME))),
+                                     % (quote(bar.head), quote(CHECK_NAME))),
                           call="lookup_by_key", key="check_runs")
         latest = None
         for one in runs:
             if not isinstance(one, dict) or str(one.get("name") or "") != CHECK_NAME:
                 continue
+            if not _same_head(str(one.get("head_sha") or ""), bar.head):
+                continue                    # a run that stands on another commit
             summary = ((one.get("output") or {}).get("summary")) or ""
-            if key not in str(summary):
+            if not _carries(summary, key):
                 continue
             slug = str(((one.get("app") or {}).get("slug")) or "")
             if slug != mine:
@@ -942,20 +971,31 @@ class GitHubHost(RestHost):
             if not when:
                 _refuse("lookup_by_key", ifc.ADAPTER_UNKNOWN,
                         "a %s run at %s states no time, so which is latest "
-                        "cannot be told" % (CHECK_NAME, head[:12]))
+                        "cannot be told" % (CHECK_NAME, bar.head[:12]))
             rank = (when, int(one.get("id") or 0))
             if latest is None or rank > latest[0]:
                 latest = (rank, one)
         if latest is None:
             _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
-                    "%r: no verdict of ours stands at that head" % key)
+                    "%r: no verdict of ours under that key stands at that head"
+                    % key)
         conclusion = str(latest[1].get("conclusion") or "")
-        if conclusion not in GREEN:
+        if conclusion in GREEN:
+            stated = approval.APPROVED
+        elif conclusion == BLOCKING:
+            stated = approval.WITHDRAWN
+        else:
             _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
-                    "%r: the verdict at this head is %r, not an approval"
-                    % (key, conclusion))
-        return ifc.Found(key=key, remote_id=str(latest[1].get("id")),
-                         kind="approval")
+                    "%r: the verdict at this head is %r, neither an approval "
+                    "nor its withdrawal" % (key, conclusion))
+        if stated != bar.state:
+            _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                    "%r: the platform states %s at this head, not %s"
+                    % (key, stated, bar.state))
+        return ifc.Found(
+            key=key, remote_id=str(latest[1].get("id")), kind="approval",
+            body_hash=remote_writes.body_hash(
+                approval.fact(bar.number, bar.head, stated)))
 
     def _findings_found(self, key, number):
         """The findings comment carrying this key on this pull request."""
@@ -1717,13 +1757,12 @@ class BitbucketHost(RestHost):
 
     def lookup_by_key(self, intent_key):
         key = _text(intent_key, "lookup_by_key", "intent_key")
-        approval = APPROVAL_KEY.match(key)
-        if approval:
-            return self._approval_found(key, int(approval.group(1)),
-                                        approval.group(2))
         findings = FINDINGS_KEY.match(key)
         if findings:
             return self._findings_found(key, int(findings.group(1)))
+        bar = approval.parse_key(key)
+        if bar is not None:
+            return self._approval_found(key, bar)
         body = self.json("GET", "%s/pullrequests?q=%s&pagelen=10"
                          % (self.api, quote('description ~ "%s"' % key)),
                          call="lookup_by_key")
@@ -1742,7 +1781,8 @@ class BitbucketHost(RestHost):
             return self.principal
         if self._me:
             return self._me
-        body = self.json("GET", "/user", call=call)
+        # the account endpoint is the API's own root, not the repository's
+        body = self.json("GET", self.API + "/2.0/user", call=call)
         account = self._account(body)
         if not account.id:
             _refuse(call, ifc.ADAPTER_UNKNOWN,
@@ -1751,15 +1791,47 @@ class BitbucketHost(RestHost):
         self._me = account.id
         return self._me
 
-    def _approval_found(self, key, number, head):
-        """An approval of this head by our identity, or nothing at all."""
-        mine = self.identity()
-        for account, at in self.approvals_at(number, head):
-            if account.id == mine and (at or head) == head:
-                return ifc.Found(key=key, remote_id="pr:%d@%s" % (number, head),
-                                 kind="approval")
-        _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
-                "%r: no approval of ours stands at that head" % key)
+    def _approval_found(self, key, bar):
+        """Our own approval at this head, or its **proven** absence (r16).
+
+        Bitbucket states no summary to carry the key and states an approval only
+        as a participant of the pull request, so our own identity at that head is
+        the evidence: an approval of ours there is the `approved` fact, and the
+        absence of our approval in a **complete** read (the pull request object,
+        its source standing on this head) is the `withdrawn` one. A read that
+        states no participant list is incomplete, and an incomplete read proves
+        nothing. The content hash is `approval.fact(number, head, state)` -- the
+        same text the intent carries -- rebuilt here from what this read states.
+        """
+        import remote_writes
+        mine = self.identity("lookup_by_key")
+        body = self.json("GET", "%s/pullrequests/%d" % (self.api, bar.number),
+                         call="lookup_by_key")
+        participants = body.get("participants")
+        if not isinstance(participants, list):
+            _refuse("lookup_by_key", ifc.ADAPTER_UNKNOWN,
+                    "%r: this read states no participants, so the absence of "
+                    "our approval proves nothing" % key)
+        stated = str((((body.get("source") or {}).get("commit") or {})
+                      .get("hash")) or "")
+        if not _same_head(stated, bar.head):
+            _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                    "%r: the pull request stands on %s, not on %s"
+                    % (key, stated[:12] or "no stated commit",
+                       bar.head[:12]))
+        ours = any(isinstance(one, dict) and one.get("approved")
+                   and self._account(one.get("user")).id == mine
+                   for one in participants)
+        seen = approval.APPROVED if ours else approval.WITHDRAWN
+        if seen != bar.state:
+            _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                    "%r: the platform states %s at this head, not %s"
+                    % (key, seen, bar.state))
+        return ifc.Found(
+            key=key, remote_id="pr:%d@%s" % (bar.number, bar.head),
+            kind="approval",
+            body_hash=remote_writes.body_hash(
+                approval.fact(bar.number, bar.head, seen)))
 
     def _findings_found(self, key, number):
         """The findings comment carrying this key on this pull request."""

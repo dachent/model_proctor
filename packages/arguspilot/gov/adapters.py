@@ -203,9 +203,13 @@ def _fake(*, conn=None, leases=None, config=None, wait=None):
     * `fake_tracker`: a path to the file tracker (`tests/durable_tracker.py`),
       so comments and intent keys survive a governor's exit and a page is looked
       up before it is written twice.
+    * `fake_code_host`: a path to the platform double's state
+      (`tests/platform_double.py`), behind the bar's own GitHub class. Every
+      write is saved before its answer, so a governor killed inside a write
+      leaves the object and the restart's lookup settles it; `delay_path` beside
+      the file arms the hold a test kills in.
 
-    The code host is the strict fake in this process; a mission that needs a host
-    across exits runs on the platform double the E2E lane owns.
+    The code host is otherwise the strict fake in this process.
 
     `host_ttl_seconds` (optional) is the session lease a start takes; a smoke
     that suspends a governor for longer than its lease sets it short. With the
@@ -261,6 +265,20 @@ def _fake(*, conn=None, leases=None, config=None, wait=None):
         tracker = adapter_doubles.StrictTracker()
     host = adapter_doubles.StrictCodeHost()
     _point_fake_host(host, config.get("repo_checkout"))
+    code_path = config.get("fake_code_host")
+    if code_path:
+        # the platform double's state in one file, behind the bar's own GitHub
+        # class: a write is saved before its answer, so a governor killed inside
+        # it leaves the object behind and the restart's lookup can settle it
+        import platform_double
+        bar_dir = os.path.join(_PKG, "bar")
+        if bar_dir not in sys.path:
+            sys.path.insert(0, bar_dir)
+        import hosts as hosts_module
+        transport = platform_double.github_in_file(
+            os.path.abspath(str(code_path)))
+        host = hosts_module.GitHubHost(transport, platform_double.REPO,
+                                       principal=platform_double.APP)
     return Adapters("fake", tracker, host, adapter)
 
 

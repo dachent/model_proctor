@@ -185,9 +185,11 @@ class InventoryRead(unittest.TestCase):
         self.assertEqual([reason.code for reason in one.problems],
                          ["inventory_unreadable"])
 
-    def test_the_repository_s_own_files_name_two_jobs(self):
+    def test_the_repository_s_own_files_name_the_workflows_jobs(self):
         # The real files at this tree: docs/ab/manifest.json's workflow names,
-        # the workflow files' own `name:` and their job ids.
+        # the workflow files' own `name:` and their job ids. The repository's CI
+        # carries two jobs (`suites` and the end-to-end `smoke`), the pinned
+        # check one: three names, and the inventory is what the files state.
         root = REPO_ROOT
         one = inventory.parse(
             (root / inventory.PATH).read_text(encoding="utf-8"),
@@ -198,7 +200,7 @@ class InventoryRead(unittest.TestCase):
                 for path in (".github/workflows/ci.yml",
                              ".github/workflows/pinned-check.yml")})
         self.assertEqual(one.problems, (), [r.detail for r in one.problems])
-        self.assertEqual(one.names(), ("suites", "pinned"))
+        self.assertEqual(one.names(), ("suites", "smoke", "pinned"))
         self.assertEqual(one.workflow("Pinned check").jobs, ("pinned",))
 
 
@@ -223,16 +225,16 @@ class RealFiles(unittest.TestCase):
             "present", "required: 1")
         return host, number
 
-    def test_the_inventory_is_the_two_jobs_the_workflows_state(self):
-        host, _number = self.bed(("suites", "pinned"))
+    def test_the_inventory_is_the_three_jobs_the_workflows_state(self):
+        host, _number = self.bed(("suites", "smoke", "pinned"))
         one = inventory.read(host, fake_code_host.BASE_REF)
-        self.assertEqual(one.names(), ("suites", "pinned"))
+        self.assertEqual(one.names(), ("suites", "smoke", "pinned"))
         self.assertEqual(one.problems, ())
         self.assertEqual([step.name for step in one.cheap()][:2],
                          ["scope", "placement"])
 
     def test_a_green_head_meets_the_inventory_and_a_short_one_is_refused(self):
-        host, number = self.bed(("suites", "pinned"))
+        host, number = self.bed(("suites", "smoke", "pinned"))
         good = evaluator.evaluate(
             evidence.read(host, number),
             {"inventory": inventory.read(host, fake_code_host.BASE_REF),
@@ -241,7 +243,7 @@ class RealFiles(unittest.TestCase):
              "contains": True, "diff_paths": (), "receipts": (),
              "check_authors": {}, "rulings": (), "texts": ()})
         self.assertTrue(good.approved, good.text())
-        short, number2 = self.bed(("suites",))
+        short, number2 = self.bed(("suites", "smoke"))
         bad = evaluator.evaluate(
             evidence.read(short, number2),
             {"inventory": inventory.read(short, fake_code_host.BASE_REF),

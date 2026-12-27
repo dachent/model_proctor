@@ -16,8 +16,10 @@ The bar's reason is recorded beside the host's answer, never inside it: a row of
 `host` (what the host says the PR is), and the suite asserts on the two apart, so
 a bar that refuses everything cannot pass by making the host agree.
 """
+import hashlib
 import json
 import os
+import re
 import sys
 from typing import NamedTuple
 
@@ -37,6 +39,66 @@ KEY_PREFIX = "bvh:bar-approve"
 OUTCOME_NAME = "outcome.jsonl"
 STATES = ("approved", "already", "revoked", "refused", "unknown",
           "head_moved", "revoke_failed")
+#: The two states one approval has, as the fact's own word for each.
+APPROVED = "approved"
+WITHDRAWN = "withdrawn"
+#: The one key grammar: what this module mints and what the hosts parse
+#: (`hosts.parse_key` is this shape, never a second regex of its own).
+KEY_SHAPE = re.compile(
+    r"^bvh:bar-approve(?P<withdrawn>-revoke)?:(?P<number>\d+)"
+    r":(?P<head>[0-9a-f]{40})(?::(?P<occasion>\d+))?$")
+
+
+class Key(NamedTuple):
+    """What a bar key names: the PR, the head, the state, the act's occasion."""
+
+    number: int
+    head: str
+    state: str
+    occasion: int = 1
+
+
+def parse_key(key):
+    """The act a bar key names, or `None` when it is not one of ours.
+
+    One grammar for the mint (`key_for`, `revoke_key_for`, `_occasion_key`) and
+    the read (`hosts.py`): a key the hosts cannot parse is an object they cannot
+    find, whatever the platform holds.
+    """
+    hit = KEY_SHAPE.match(str(key or ""))
+    if hit is None:
+        return None
+    return Key(int(hit.group("number")), hit.group("head"),
+               WITHDRAWN if hit.group("withdrawn") else APPROVED,
+               int(hit.group("occasion") or 1))
+
+
+def head_of(head):
+    """The head a key and a fact carry: a full sha, at most 40 characters."""
+    text = str(head or "").strip()
+    if not text:
+        raise refusal.BarRefused("head_of", ifc.ARGUMENT_MISSING,
+                                 "an approval needs the head it is given at")
+    return text[:40]
+
+
+def fact(number, head, state):
+    """The one text an approval or its withdrawal states (r16).
+
+    The write's body is this text and its content hash is the intent's hash; the
+    host rebuilds the **same** text from what the platform shows in its own read
+    -- the number asked, the sha the object stands on, the state it reads there
+    -- and hashes that. Neither side copies the other's text or its hash, and a
+    state nobody read is never stated.
+    """
+    if state not in (APPROVED, WITHDRAWN):
+        raise refusal.BarRefused("fact", ifc.ARGUMENT_MISSING, str(state))
+    return "pull request %d at head %s: %s" % (int(number), head_of(head), state)
+
+
+def fact_hash(number, head, state):
+    """The content hash of that one text (`remote_writes.body_hash`, same digest)."""
+    return hashlib.sha256(fact(number, head, state).encode("utf-8")).hexdigest()
 
 
 class Attempt(NamedTuple):
@@ -63,11 +125,7 @@ class Attempt(NamedTuple):
 
 def key_for(number, head):
     """One intent key per PR and head: two approvals of one head are one write."""
-    head = str(head or "")
-    if not head:
-        raise refusal.BarRefused("key_for", ifc.ARGUMENT_MISSING,
-                                 "an approval needs the head it is given at")
-    return "%s:%s:%s" % (KEY_PREFIX, int(number), head[:40])
+    return "%s:%s:%s" % (KEY_PREFIX, int(number), head_of(head))
 
 
 def host_says(read):
@@ -135,7 +193,13 @@ def approve_one(host, read, verdict, *, writer=None, outcome_path=None,
                                              "no read to approve from"),)))
     pr = read.pr
     head = pr.head_sha
-    key = key_for(pr.number, head)
+    base = key_for(pr.number, head)
+    try:
+        key = _occasion_key(writer, base, revoke_key_for(pr.number, head))
+    except refusal.BarRefused as exc:
+        return record(outcome_path, Attempt(
+            "refused", base, head,
+            (refusal.make(exc.code, pr.number, exc.detail),), host_says(read)))
     if verdict is None or not getattr(verdict, "approved", False):
         reasons = tuple(getattr(verdict, "reasons", ()) or ()) or (
             refusal.make("approval_refused", "PR %s" % pr.number,
@@ -201,7 +265,8 @@ def approve_one(host, read, verdict, *, writer=None, outcome_path=None,
 
     try:
         delivery = writer.send(host, call, kind="approval",
-                               target=str(pr.number), body="", key=key,
+                               target=str(pr.number),
+                               body=fact(pr.number, head, APPROVED), key=key,
                                ttl_seconds=settle or 60)
     except Exception as exc:                       # noqa: BLE001 - one refusal
         code = getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN
@@ -272,16 +337,45 @@ def revoke_key_for(number, head):
     approval it removes. The host posts its withdrawal under this key, so the
     key's own look-up is what settles a lost reply.
     """
-    head = str(head or "")
-    if not head:
-        raise refusal.BarRefused("revoke_key_for", ifc.ARGUMENT_MISSING,
-                                 "a revoke needs the head it withdraws at")
-    return "%s-revoke:%s:%s" % (KEY_PREFIX, int(number), head[:40])
+    return "%s-revoke:%s:%s" % (KEY_PREFIX, int(number), head_of(head))
 
 
-#: The text a withdrawal posts; the hosts' own `revoke_approval` posts a check,
-#: and the writer's look-up settles the intent by the object under its key.
+#: What the hosts post as the withdrawal's own text (GitHub's check summary,
+#: Bitbucket's status description): it carries the intent key, which is what a
+#: look-up on GitHub matches. The intent's **content** is `fact(..., WITHDRAWN)`.
 REVOKE_BODY = "the bar withdrew its verdict %s"
+
+
+def _occasion_key(writer, base, opposite):
+    """The key of **this act** at one PR and head: `base:<occasion>`.
+
+    One key is one act, and the two acts at a head are the approval and its
+    withdrawal. The approval's occasion is 1 + the withdrawals the store has
+    confirmed at that head, the withdrawal's is 1 + the approvals; so a repeat of
+    the same act (the same occasion) reuses its key -- the writer answers a
+    CONFIRMED key with the stored result and sends nothing, and an unsettled one
+    is settled by the key's look-up -- while an act after the opposite one is a
+    new key, sent exactly once. Nothing frozen: the row's own key carries it.
+
+    A scene with no store (`writer=None` or a stand-in without a connection)
+    keeps the bare base; it has no rows to count and no store to lie to.
+    """
+    listing = getattr(writer, "intents", None) if writer is not None else None
+    if not callable(listing):
+        return base
+    try:
+        confirmed = [one for one in listing("CONFIRMED")
+                     if str(getattr(one, "key", "")) == opposite
+                     or str(getattr(one, "key", "")).startswith(opposite + ":")]
+    except Exception as exc:                       # noqa: BLE001 - a read, refused
+        # A store that cannot say which act this is refuses the act by name:
+        # guessing the base key would send the act as an earlier one's repeat.
+        raise refusal.BarRefused(
+            "occasion", "intent_unread",
+            "the intent store could not be read (%s: %s)"
+            % (getattr(exc, "code", None) or type(exc).__name__,
+               str(exc)[:200])) from None
+    return "%s:%d" % (base, len(confirmed) + 1)
 
 
 def revoke(host, number, head, *, reason, writer=None, settle=None):
@@ -293,7 +387,12 @@ def revoke(host, number, head, *, reason, writer=None, settle=None):
     (`RemoteWriter.settle`), never guessed. Without a writer (a scene with no
     store) the call is the host's own and no row is claimed.
     """
-    key = revoke_key_for(number, head)
+    base = revoke_key_for(number, head)
+    try:
+        key = _occasion_key(writer, base, key_for(number, head))
+    except refusal.BarRefused as exc:
+        return Attempt("revoke_failed", base, head,
+                       (reason, refusal.make(exc.code, number, exc.detail)))
     if writer is None:
         delivery, why = _revoke(host, number, key)
         if delivery is None:
@@ -307,8 +406,14 @@ def revoke(host, number, head, *, reason, writer=None, settle=None):
         return gated.revoke_approval(int(number), intent_key)
 
     try:
-        outcome = writer.send(host, call, kind="status_write",
-                              target=str(number), body=REVOKE_BODY % key, key=key,
+        # An `approval` kind, not a status write: the withdrawal is the approval's
+        # other state, so its content is the same fact text (r16) and the object
+        # the look-up answers carries that fact's hash -- on a code host a
+        # `status_write` would read back as a `check`, and a fact read as a check
+        # is another object.
+        outcome = writer.send(host, call, kind="approval",
+                              target=str(number),
+                              body=fact(number, head, WITHDRAWN), key=key,
                               ttl_seconds=settle or 60)
     except Exception as exc:                       # noqa: BLE001 - one refusal
         code = getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN

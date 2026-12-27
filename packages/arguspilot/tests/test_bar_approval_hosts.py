@@ -1,0 +1,398 @@
+#!/usr/bin/env python3
+"""RECEIPT r16: an approval and its withdrawal end CONFIRMED on both hosts.
+
+The bar's verdict is a remote write, and `remote_writes` confirms one only on a
+content hash **it read from the object**. The hosts therefore have to answer the
+hash of the fact the write states, rebuilt from what the platform shows in that
+read -- never copied from the intent. This file drives the **real** host classes
+(`hosts.GitHubHost`, `hosts.BitbucketHost`) over the platform double, through the
+shipped `approval.approve_one` / `approval.revoke` and the one `RemoteWriter`:
+
+  * an approval, and its withdrawal, end CONFIRMED on both dialects;
+  * approve, withdraw, approve again on one head are three acts, three sends,
+    three CONFIRMED rows, and a repeat of each sends nothing (the latest state
+    decides: the key carries the act's occasion);
+  * a run of another App, a run on another commit, or a conclusion that is
+    neither green nor blocking does not confirm, and neither does a Bitbucket
+    read that states no participants (an incomplete read proves nothing);
+  * killed inside the write, the next run settles CONFIRMED with one send, one
+    object on the platform and one result row.
+
+The double is the platform (`platform_double`); nothing here plays the
+governor's own writers.
+
+Run: python -m unittest discover -s packages/arguspilot/tests
+     -p "test_bar_approval_hosts.py" -v
+"""
+import json
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+from collections import namedtuple
+from pathlib import Path
+
+from _support import PKG, REPO_ROOT
+
+sys.path.insert(0, str(REPO_ROOT / "core"))
+sys.path.insert(0, str(PKG))
+sys.path.insert(0, str(PKG / "bar"))
+
+import interfaces as ifc  # noqa: E402
+import lease_store as leases_module  # noqa: E402
+import outbound_gate  # noqa: E402
+import remote_writes  # noqa: E402
+import state_schema as schema  # noqa: E402
+import approval  # noqa: E402
+import hosts  # noqa: E402
+import platform_double as double  # noqa: E402
+import refusal  # noqa: E402
+
+POLICY = {"scan": "secret-engine/v1", "fail_closed": True}
+LANE = "s3/r16"
+HEAD = double.HEAD_SHA
+BASE = double.BASE_SHA
+#: The account each dialect states for the governor (`gh-app:<slug>` on GitHub,
+#: the account id on Bitbucket), which is what `approve_one` looks for.
+ACCOUNT = {"github": "gh-app:%s" % double.APP, "bitbucket": "acc-gov"}
+Read = namedtuple("Read", "pr")
+Verdict = namedtuple("Verdict", "approved reasons")
+
+
+def _template():
+    """One migrated store per process; a world copies it."""
+    if not getattr(_template, "root", None):
+        root = Path(tempfile.mkdtemp(prefix="bvh-r16-store-"))
+        (root / "incidents.json").write_text(
+            json.dumps({"schema": "bvh.incidents/v1", "incidents": []}),
+            encoding="utf-8")
+        conn = schema.open_control(root / "control.db", create=True)
+        import incidents_migrate
+        incidents_migrate.import_json(conn)
+        conn.close()
+        _template.root = root
+    return _template.root
+
+
+class World:
+    """One platform, one real host, one store, one writer -- per dialect."""
+
+    def __init__(self, test, dialect, state=None, db=None):
+        self.dialect = dialect
+        self.root = Path(tempfile.mkdtemp(prefix="bvh-r16-"))
+        test.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        origin = _template()
+        for name in ("control.db", "control.db-wal", "control.db-shm",
+                     "incidents.json"):
+            if (origin / name).exists():
+                shutil.copyfile(str(origin / name), str(self.root / name))
+        self.state = state or double.platform()
+        if not self.state.prs:
+            self.state.branches["topic"] = HEAD
+            self.state.add_pr("topic", double.BASE_BRANCH, "a change", "")
+        self.number = sorted(self.state.prs)[0]
+        self.db = db or (self.root / "control.db")
+        self.host = self.make_host()
+        self.conn = schema.open_control(self.db, create=False)
+        self.gate = outbound_gate.OutboundGate(conn=self.conn, lane=LANE,
+                                               policy=POLICY)
+        self.leases = leases_module.LeaseStore(self.db)
+        self.writer = remote_writes.RemoteWriter(
+            self.db, lane=LANE, policy=POLICY, repo=double.REPO,
+            settle_seconds=30, clock=time.time, sleep=lambda seconds: None,
+            lease_store=self.leases)
+        test.addCleanup(self.close)
+
+    def make_host(self, transport=None):
+        if transport is None:
+            transport = (double.github(self.state)
+                         if self.dialect == "github"
+                         else double.bitbucket(self.state))
+        if self.dialect == "github":
+            return hosts.GitHubHost(transport, double.REPO,
+                                    principal=double.APP)
+        return hosts.BitbucketHost(transport, double.REPO)
+
+    def gated(self):
+        return self.gate.gated_code_host(self.host)
+
+    def close(self):
+        for handle in (self.writer, self.leases, self.conn):
+            try:
+                handle.close()
+            except Exception:                      # noqa: BLE001 - cleanup
+                pass
+
+    def head(self):
+        return self.host.pr_state(self.number).head_sha
+
+    def read(self):
+        return Read(self.host.pr_state(self.number))
+
+    def approve(self):
+        return approval.approve_one(
+            self.gated(), self.read(), Verdict(True, ()),
+            writer=self.writer, settle=30, account=ACCOUNT[self.dialect])
+
+    def withdraw(self, why="a base move"):
+        return approval.revoke(
+            self.gated(), self.number, self.head(),
+            reason=refusal.make("base_moved", self.number, why),
+            writer=self.writer, settle=30)
+
+    def rows(self, kind="approval"):
+        return [dict(one) for one in self.conn.execute(
+            "SELECT i.intent_id, i.key, i.kind, i.state, i.body_hash, "
+            "r.outcome FROM remote_write_intents i LEFT JOIN "
+            "remote_write_results r ON r.intent_id = i.intent_id "
+            "WHERE i.kind=? ORDER BY i.rowid", (kind,))]
+
+    def confirmed(self):
+        return [one for one in self.rows() if one["state"] == "CONFIRMED"]
+
+    def runs(self):
+        return list(self.state.checks.get(self.head(), []))
+
+    def approvals(self):
+        out = []
+        for entry in self.state.reviews.get(self.number, ()):
+            if entry.get("state") == "APPROVED":
+                out.append(entry)
+        return out
+
+
+def post_run(state, sha, summary, app=double.APP, conclusion="success"):
+    """One governor-bar check, in the platform's own shape."""
+    state.next_check += 1
+    state.checks.setdefault(sha, []).append({
+        "id": state.next_check, "name": double.GOVERNOR_CHECK,
+        "head_sha": sha, "status": "completed", "conclusion": conclusion,
+        "output": {"title": double.GOVERNOR_CHECK, "summary": summary},
+        "app": {"slug": app, "id": state.app_ids.get(app, 0)},
+        "started_at": "2026-12-24T10:00:00Z"})
+
+
+class DropField:
+    """A transport that answers one pull request without one field."""
+
+    def __init__(self, inner, suffix, field):
+        self.inner = inner
+        self.suffix = suffix
+        self.field = field
+
+    def __call__(self, method, url, headers, payload):
+        answer = self.inner(method, url, headers, payload)
+        if method == "GET" and url.split("?")[0].endswith(self.suffix):
+            body = json.loads(answer.body or b"{}")
+            body.pop(self.field, None)
+            return double.Answer(200, body)
+        return answer
+
+
+class TheOneText(unittest.TestCase):
+    """`approval.fact`: one text, one hash, minted here and rebuilt there."""
+
+    def test_the_intent_hash_is_the_fact_hash(self):
+        world = World(self, "github")
+        one = world.approve()
+        self.assertEqual(one.state, "approved", one.as_dict())
+        stored = world.rows()[0]
+        self.assertEqual(stored["body_hash"],
+                         approval.fact_hash(world.number, HEAD,
+                                            approval.APPROVED))
+        self.assertEqual(remote_writes.body_hash(
+                             approval.fact(world.number, HEAD,
+                                           approval.APPROVED)),
+                         approval.fact_hash(world.number, HEAD,
+                                            approval.APPROVED))
+
+    def test_the_key_grammar_parses_every_act_the_bar_mints(self):
+        base = approval.key_for(7, HEAD)
+        withdraw = approval.revoke_key_for(7, HEAD)
+        self.assertEqual(approval.parse_key(base),
+                         approval.Key(7, HEAD, approval.APPROVED, 1))
+        self.assertEqual(approval.parse_key(base + ":3"),
+                         approval.Key(7, HEAD, approval.APPROVED, 3))
+        self.assertEqual(approval.parse_key(withdraw + ":2"),
+                         approval.Key(7, HEAD, approval.WITHDRAWN, 2))
+        self.assertIsNone(approval.parse_key(base[:-1]))
+        self.assertIsNone(approval.parse_key("bvh:bar-approve:findings:7:%s"
+                                             % HEAD))
+        self.assertEqual(approval.fact(7, HEAD, approval.WITHDRAWN),
+                         "pull request 7 at head %s: withdrawn" % HEAD)
+
+
+class Confirmed(unittest.TestCase):
+    """(a) and (b): the approval and its withdrawal end CONFIRMED, both hosts."""
+
+    def test_an_approval_ends_confirmed_on_every_host(self):
+        for dialect in ("github", "bitbucket"):
+            with self.subTest(dialect=dialect):
+                world = World(self, dialect)
+                one = world.approve()
+                self.assertEqual(one.state, "approved", one.as_dict())
+                rows = world.rows()
+                self.assertEqual(len(rows), 1, rows)
+                self.assertEqual(rows[0]["state"], "CONFIRMED", rows)
+                self.assertEqual(rows[0]["outcome"], "LANDED", rows)
+                if dialect == "bitbucket":
+                    self.assertEqual(len(world.approvals()), 1,
+                                     world.state.reviews)
+                else:
+                    self.assertEqual([one["name"] for one in world.runs()],
+                                     [double.GOVERNOR_CHECK], world.runs())
+
+    def test_a_withdrawal_ends_confirmed_on_every_host(self):
+        for dialect in ("github", "bitbucket"):
+            with self.subTest(dialect=dialect):
+                world = World(self, dialect)
+                world.approve()
+                two = world.withdraw()
+                self.assertEqual(two.state, "revoked", two.as_dict())
+                rows = world.rows()
+                self.assertEqual(len(rows), 2, rows)
+                self.assertEqual([one["state"] for one in rows],
+                                 ["CONFIRMED", "CONFIRMED"], rows)
+                self.assertEqual(approval.parse_key(rows[1]["key"]).state,
+                                 approval.WITHDRAWN, rows)
+                if dialect == "bitbucket":
+                    self.assertEqual(world.approvals(), [],
+                                     "the platform still shows our approval")
+                else:
+                    last = world.runs()[-1]
+                    self.assertEqual(last["conclusion"], "failure", last)
+
+
+class ThreeActs(unittest.TestCase):
+    """(c) rule 4: the latest state decides; a repeat of each sends nothing."""
+
+    def test_approve_withdraw_approve_are_three_writes_on_every_host(self):
+        for dialect in ("github", "bitbucket"):
+            with self.subTest(dialect=dialect):
+                world = World(self, dialect)
+                first = world.approve()
+                again = world.approve()
+                withdrawn = world.withdraw()
+                withdrawn_again = world.withdraw()
+                second = world.approve()
+                twice = world.approve()
+                self.assertEqual([one.state for one in (first, again, withdrawn,
+                                                        withdrawn_again, second,
+                                                        twice)],
+                                 ["approved", "already", "revoked", "revoked",
+                                  "approved", "already"],
+                                 [one.as_dict() for one in
+                                  (first, again, withdrawn, withdrawn_again,
+                                   second, twice)])
+                rows = world.rows()
+                self.assertEqual(len(rows), 3, rows)
+                self.assertEqual(len({one["key"] for one in rows}), 3, rows)
+                self.assertEqual([one["state"] for one in rows],
+                                 ["CONFIRMED"] * 3, rows)
+                if dialect == "bitbucket":
+                    self.assertEqual(len(world.approvals()), 1,
+                                     world.state.reviews)
+                else:
+                    self.assertEqual(len(world.runs()), 3, world.runs())
+
+
+class NotOurs(unittest.TestCase):
+    """(d) another App, another commit, another conclusion: no confirm."""
+
+    def test_another_apps_run_at_the_head_does_not_confirm(self):
+        world = World(self, "github")
+        world.state.posting_app = double.OTHER_APP
+        one = world.approve()
+        self.assertNotEqual(one.state, "approved", one.as_dict())
+        rows = world.rows()
+        self.assertEqual(len(rows), 1, rows)
+        self.assertNotEqual(rows[0]["state"], "CONFIRMED",
+                            "another App's run confirmed our write")
+
+    def test_a_run_on_another_commit_does_not_answer_for_this_head(self):
+        world = World(self, "github")
+        key = approval.key_for(world.number, HEAD) + ":1"
+        post_run(world.state, BASE, "the bar approved %s" % key)
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            world.host.lookup_by_key(key)
+        self.assertEqual(caught.exception.code, ifc.KEY_LOOKUP_MISSING,
+                         caught.exception)
+
+    def test_a_conclusion_that_is_neither_is_no_verdict(self):
+        world = World(self, "github")
+        key = approval.key_for(world.number, HEAD) + ":1"
+        post_run(world.state, HEAD, "the bar approved %s" % key,
+                 conclusion="neutral")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            world.host.lookup_by_key(key)
+        self.assertEqual(caught.exception.code, ifc.KEY_LOOKUP_MISSING)
+
+    def test_a_run_that_carries_only_the_earlier_occasion_is_not_this_act(self):
+        world = World(self, "github")
+        key = approval.key_for(world.number, HEAD)
+        post_run(world.state, HEAD, "the bar approved %s:10" % key)
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            world.host.lookup_by_key(key + ":1")
+        self.assertEqual(caught.exception.code, ifc.KEY_LOOKUP_MISSING,
+                         "the tenth act's run answered for the first")
+
+    def test_an_incomplete_bitbucket_read_is_not_a_withdrawal(self):
+        world = World(self, "bitbucket")
+        world.approve()
+        inner = double.bitbucket(world.state)
+        blind = world.make_host(transport=DropField(
+            inner, "/pullrequests/%d" % world.number, "participants"))
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            blind.lookup_by_key(approval.revoke_key_for(world.number, HEAD)
+                                + ":1")
+        self.assertEqual(caught.exception.code, ifc.ADAPTER_UNKNOWN,
+                         caught.exception)
+
+    def test_an_approval_that_still_stands_is_not_a_withdrawal(self):
+        world = World(self, "bitbucket")
+        world.approve()
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            world.host.lookup_by_key(approval.revoke_key_for(world.number, HEAD)
+                                     + ":1")
+        self.assertEqual(caught.exception.code, ifc.KEY_LOOKUP_MISSING)
+        self.assertEqual(len(world.approvals()), 1)
+
+
+class Killed(unittest.TestCase):
+    """(e) killed inside the write: the next run confirms it, and sends once."""
+
+    def test_the_next_run_settles_the_approval_confirmed_with_one_send(self):
+        world = World(self, "github")
+        original = world.host.approve
+        entered = []
+
+        def killed(number, head, key):
+            entered.append(head)
+            original(number, head, key)          # the object lands ...
+            raise KeyboardInterrupt("killed before the answer")  # ... nobody reads it
+
+        world.host.approve = killed
+        with self.assertRaises(KeyboardInterrupt):
+            world.approve()
+        world.host.approve = original
+        self.assertEqual(len(entered), 1, "the write was not entered")
+        self.assertEqual(len(world.runs()), 1, world.runs())
+        rows = world.rows()
+        self.assertEqual(len(rows), 1, rows)
+        self.assertEqual(rows[0]["state"], "OUTCOME_UNKNOWN", rows)
+
+        # the next run: a fresh writer and host over the same store and platform
+        later = World(self, "github", state=world.state, db=world.db)
+        outcomes = later.writer.reconcile(later.gated())
+        self.assertEqual(len(outcomes), 1, outcomes)
+        rows = later.rows()
+        self.assertEqual(rows[0]["state"], "CONFIRMED", rows)
+        self.assertEqual(rows[0]["outcome"], "LANDED", rows)
+        self.assertEqual(len(entered), 1, "the settle entered the write again")
+        self.assertEqual(len(later.runs()), 1,
+                         "the settle wrote the approval a second time")
+
+
+if __name__ == "__main__":
+    unittest.main()

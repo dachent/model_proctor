@@ -223,7 +223,7 @@ class World:
                      "selection": {"keys": [row["key"]]}})
         return base
 
-    def config(self, targets=None, delay=0.0):
+    def config(self, targets=None, delay=0.0, bar=None, code_host=None):
         if targets is not None:
             self.targets = list(targets)
         body = self.roots.config(
@@ -239,6 +239,12 @@ class World:
             project_sha256=__import__("hashlib").sha256(
                 (self.mission_dir / "target.json").read_bytes()).hexdigest())
         body["page_ticket"] = adapter_doubles.TICKET
+        if bar:
+            body["bar"] = bar
+        if code_host:
+            # the platform double's state in one file: the tick process reads and
+            # writes it, and a kill inside a write leaves the object behind
+            body["fake_code_host"] = str(code_host)
         delay_file = durable_tracker.delay_path(self.tracker_path)
         if delay:
             delay_file.write_text(json.dumps({"seconds": float(delay)}),

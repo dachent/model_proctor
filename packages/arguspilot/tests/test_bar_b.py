@@ -64,7 +64,13 @@ class PipelineHost(real.FakeHost):
         return view
 
 
-def a_green_run(*, head=HEAD, jobs=("suites:success", "pinned:success")):
+#: The repository's own workflows name three jobs (`.github/workflows/ci.yml`
+#: carries `suites` and `smoke`, `pinned-check.yml` carries `pinned`), and this
+#: host answers the **real** files, so a green run here names all three.
+REAL_JOBS = ("suites:success", "smoke:success", "pinned:success")
+
+
+def a_green_run(*, head=HEAD, jobs=REAL_JOBS):
     return ifc.RunView("r1", head, "success", jobs=tuple(jobs),
                        started_at="2026-12-24T10:00:00Z")
 
@@ -84,7 +90,7 @@ def bed():
 
 
 def host_for(changed=(), *, head=HEAD, base="integration/s2", state="open",
-             jobs=("suites:success", "pinned:success"), settings=None):
+             jobs=REAL_JOBS, settings=None):
     host = PipelineHost([real.Pr(1, head, base_ref=base, state=state)],
                         {head: (a_green_run(head=head, jobs=jobs),)},
                         settings=settings or {"integration/s2": SPRINT_SETTINGS,
@@ -468,6 +474,7 @@ class TierRules(Base):
                      "Tier: T1\nData: repo_code\nUndo: <=2\n")
         state.runs[platform_double.RUN_ONE]["jobs"] = [
             {"name": "suites", "conclusion": "success"},
+            {"name": "smoke", "conclusion": "success"},
             {"name": "pinned", "conclusion": "success"}]
         state.runs.pop(platform_double.RUN_TWO, None)
         return state
@@ -734,6 +741,7 @@ class Trees(Base):
         state.runs[platform_double.RUN_ONE]["sha"] = self.head_sha
         state.runs[platform_double.RUN_ONE]["jobs"] = [
             {"name": "suites", "conclusion": "success"},
+            {"name": "smoke", "conclusion": "success"},
             {"name": "pinned", "conclusion": "success"}]
         state.runs.pop(platform_double.RUN_TWO, None)
         return state

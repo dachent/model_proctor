@@ -467,9 +467,14 @@ def collect(bundle):
     return out
 
 
-def expected_legs(hosts_):
-    """The unit's closed leg list for these hosts: a bundle holding less is red."""
-    return (["mission-%s" % one for one in hosts_]
+#: The unit always expects both host variants: `--host` narrows what runs, never
+#: what the bundle must hold, so a one-host run is red naming the missing leg.
+EXPECTED_HOSTS = ("github", "bitbucket")
+
+
+def expected_legs(hosts_=None):
+    """The unit's closed leg list: always both hosts, whatever `--host` ran."""
+    return (["mission-%s" % one for one in EXPECTED_HOSTS]
             + ["fault-%s" % one[0] for one in FAULTS]
             + ["outbound-scan"] + [one[0] for one in TEST_LEGS])
 
@@ -487,7 +492,7 @@ def run(out, hosts_=("github", "bitbucket"), only=None, expect=None):
     started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     head = head_of()
     tree = tree_state()
-    expected = list(expect or expected_legs(hosts_))
+    expected = list(expect or expected_legs())
     legs = []
 
     def do(leg_id, kind, fn, report_name="report.json"):

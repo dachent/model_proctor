@@ -104,10 +104,14 @@ class Bundle(Case):
 
 
 class Refusals(Case):
-    def test_verify_recomputes_a_good_bundle(self):
-        answer = smoke_run.verify(self.out)
+    def test_a_good_bundle_passes(self):
+        """The positive side, on a fixture whose tree says clean: every check
+        runs (digests, sizes, head, leg list, the run's own `ok`) and none fires."""
+        copy = self.rewrite(self.copy(), tree="clean")
+        answer = smoke_run.verify(copy)
         self.assertTrue(answer["ok"], answer["findings"])
         self.assertEqual(answer["artifacts"], len(self.data["artifacts"]))
+        self.assertEqual(answer["findings"], [])
 
     def test_a_changed_byte_is_red(self):
         copy = self.copy()
@@ -177,6 +181,14 @@ class Refusals(Case):
 
 
 class LegRules(Case):
+    def test_a_one_host_run_still_expects_both(self):
+        out = self.tmp / "one-host"
+        data = smoke_run.run(out, hosts_=("github",), only=["outbound-scan"])
+        self.assertIn("mission-github", data["expected"])
+        self.assertIn("mission-bitbucket", data["expected"])
+        self.assertFalse(data["ok"])
+        self.assertIn("mission-bitbucket", " ".join(data["problems"]))
+
     def test_a_partial_run_is_red_naming_the_missing_legs(self):
         out = self.tmp / "partial"
         data = smoke_run.run(out, only=["outbound-scan"])
