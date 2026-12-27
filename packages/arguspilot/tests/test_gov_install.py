@@ -375,27 +375,60 @@ class Previous(Installed):
         self.assertEqual(install.authorized(str(self.gov_root)), self.rev3)
 
 
+def locked_or_skip(case, lock):
+    """A proven lock, or a skip only when a probe was made and was not refused.
+
+    S3-N5: this test skipped with `(None)` because the install was refused before
+    the lock (N3's up-front `--project` refusal) and the record carried no
+    attempts at all — a missing record read as "this runner cannot". Nothing was
+    probed there, so nothing is known: that is a failure, never a skip. A skip
+    says one thing only: the three probes ran and this runner let one through
+    (an elevated context), so the lock cannot be proven here.
+    """
+    case.assertIsInstance(lock, dict,
+                          "the install carries no lock record: %r" % (lock,))
+    attempts = lock.get("attempts")
+    case.assertIsInstance(attempts, dict,
+                          "the lock record carries no attempts: %r" % (lock,))
+    case.assertEqual(sorted(attempts), ["delete", "rename", "write"], attempts)
+    if lock.get("locked"):
+        case.assertEqual(set(attempts.values()), {"refused"},
+                         "a locked release with an attempt that was not refused: %r"
+                         % (lock,))
+        return
+    case.assertTrue([one for one in attempts.values() if one != "refused"],
+                    "the lock is not proven although every attempt was refused: %r"
+                    % (lock,))
+    case.skipTest("this runner does not refuse the denied operations (%s)"
+                  % (attempts,))
+
+
 class Entry(Installed):
     """The shipped flag, with the REAL lock, and what it wrote (and refused)."""
 
     def test_the_shipped_flag_with_the_real_lock(self):
         """Red when the flag authorizes on an unproven lock, or exits 0 on a tick
-        that did not complete. The ACL pass is real here (a small release)."""
+        that did not complete. The ACL pass is real here (a small release).
+
+        The shipped path names the project: the `kimi-code` family's first tick is
+        built from it (CFG-1), and without it the installer refuses before the
+        copy and never reaches the lock — the record then has no attempts at all,
+        which is a failure and not a skip (S3-N5).
+        """
         install.lock_release = REAL_LOCK
+        project = Path(self.roots.tmp) / "project.json"
+        project.write_text(json.dumps(gov_kit.PROJECT), encoding="utf-8")
         run = subprocess.run(
             [sys.executable, "-X", "utf8",
              str(gov_kit.REPO / "scripts" / "install.py"),
              "--governor-release", self.rev1, "--gov-root", str(self.gov_root),
              "--repo-root", str(self.source.path),
-             "--runtime", self.runtime],
+             "--runtime", self.runtime,
+             "--project", str(project)],
             cwd=str(Path(self.roots.tmp)), capture_output=True, text=True,
             timeout=900)
         body = json.loads(run.stdout)
-        if not body.get("lock", {}).get("locked"):
-            self.skipTest("this runner does not refuse the denied operations "
-                          "(%s)" % (body.get("lock", {}).get("attempts"),))
-        self.assertEqual(sorted(body["lock"]["attempts"]),
-                         ["delete", "rename", "write"])
+        locked_or_skip(self, body.get("lock"))
         self.assertEqual(set(body["lock"]["attempts"].values()), {"refused"},
                          body["lock"]["attempts"])
         # the stub interpreter cannot start: the first tick fails (P4)
@@ -405,13 +438,23 @@ class Entry(Installed):
         self.assertTrue((self.gov_root / "releases" / self.rev1).is_dir(),
                         "the release folder stays")
 
+    def test_a_lock_record_with_no_attempt_is_not_a_skip(self):
+        """The rule itself: no probe made is a failure; a probe let through is a skip."""
+        with self.assertRaises(AssertionError):
+            locked_or_skip(self, {"locked": False, "attempts": None})
+        with self.assertRaises(AssertionError):
+            locked_or_skip(self, None)
+        with self.assertRaises(unittest.SkipTest):
+            locked_or_skip(self, {"locked": False,
+                                  "attempts": {"write": "possible",
+                                               "delete": "possible",
+                                               "rename": "possible"}})
+
     def test_the_release_is_locked_against_write_delete_and_rename(self):
         """Red when the lock is claimed and a write, a delete or a rename lands."""
         install.lock_release = REAL_LOCK
         record = self.install(principal=None)
-        if not record["lock"]["locked"]:
-            self.skipTest("this runner does not refuse the denied operations "
-                          "(%s)" % (record["lock"]["attempts"],))
+        locked_or_skip(self, record.get("lock"))
         self.addCleanup(install.unlock_release, record["folder"],
                         record["lock"]["previous"])
         target = Path(record["folder"]) / "core" / "stand_in.py"
