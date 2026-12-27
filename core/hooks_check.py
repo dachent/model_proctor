@@ -183,18 +183,23 @@ def derived_shapes(limit=2):
 
 CLEAN_TEXT = "an ordinary line a scanner has nothing to say about\n"
 
-#: A project's own pre-push hook in shell, the same rule as `--pre-push`: every
-#: commit a push brings, read as content, refused on the project's own shapes.
-#: The shipped `.githooks/pre-push` calls the verb instead; this text is for a
-#: checkout that must carry a hook of its own, and for the tests that need one.
-GATE_HOOK_SH = """#!/bin/sh
-# The project's hook is one verb: this text is the same rule, resolved the same
-# way (the project's core/, else git config bvh.harness), for a fixture's tree.
-set -eu
-H=$(git config --get bvh.harness || true)
-exec python "${H:+$H/}core/hooks_check.py" --pre-push --remote "${1:-}" \
-  --url "${2:-}" --repo .
-"""
+
+def _shipped_hook_text():
+    """The shipped hook's own text — one text, not a second copy (r44)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    target = os.path.join(os.path.dirname(here), ".githooks", "pre-push")
+    try:
+        with open(target, encoding="utf-8") as handle:
+            return handle.read().replace("\r\n", "\n")
+    except OSError:
+        return ("#!/bin/sh\necho 'pre-push: no shipped hook beside this module'"
+                " >&2\nexit 1\n")
+
+
+#: The hook a fixture's tree carries, and the same text `HARNESS_HOOK_SHA256`
+#: names: read from `.githooks/pre-push` at import, never kept beside it. A tree
+#: without the file gets a stub that says so and refuses.
+GATE_HOOK_SH = _shipped_hook_text()
 
 
 @dataclass(frozen=True)

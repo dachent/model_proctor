@@ -271,6 +271,17 @@ class Require(Base):
 
 
 class Probe(Base):
+    def setUp(self):
+        super().setUp()
+        # 44: the fixtures' hook resolves its verb as a project's does — the
+        # project's own core/, which the probe copies into each leg's tree
+        (self.repo / "core").mkdir()
+        for name in ("hooks_check.py", "scan_engine.py"):
+            shutil.copy2(ROOT / "core" / name, self.repo / "core" / name)
+        git(["add", "-A"], self.repo)
+        git(["-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm",
+             "its own engine"], self.repo)
+
     def test_a_hook_that_refuses_the_seeded_file_passes(self):
         self.set_hooks_path(".git/hooks")
         self.write_hook("pre-push", HOOK_REFUSES)
@@ -356,7 +367,11 @@ class Probe(Base):
 
     def test_a_hook_that_refuses_everything_is_refused(self):
         self.set_hooks_path(".git/hooks")
-        self.write_hook("pre-push", "#!/bin/sh\nexit 1\n")
+        # 44: it refuses like the shipped hook answers (scan_refused and a rule),
+        # for the bad legs and for the clean one — so its fault is the clean leg
+        self.write_hook("pre-push",
+                        "#!/bin/sh\necho 'scan_refused: provider-key-assignment'"
+                        " >&2\nexit 1\n")
         bad, good = self.probe_files()
         report = self.mod.probe(str(self.repo), "pre-push", str(bad), str(good))
         self.assertEqual(report.code, "hook_refused_clean")
