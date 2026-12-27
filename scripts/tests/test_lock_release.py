@@ -50,6 +50,24 @@ def running_elevated():
         return False
 
 
+def refused_or_skip(case, probe, what):
+    """A skip is a probe that was made and not refused; no probe is a failure.
+
+    S3-N5: a record with no probe (`not_attempted`, or none at all) is not
+    evidence that this runner lets a write through — nothing was tried, so
+    nothing is known, and the test fails. An elevated context answers
+    `possible`, which is the one honest reason to skip.
+    """
+    case.assertIsInstance(probe, dict, "no %s probe was recorded: %r"
+                          % (what, probe))
+    case.assertTrue(probe.get("write_attempted") is True,
+                    "no %s probe was made: %r" % (what, probe))
+    case.assertIn(probe.get("outcome"), ("refused", "possible"), probe)
+    if probe.get("outcome") != "refused":
+        case.skipTest("%s was not refused on this runner (%s)"
+                      % (what, probe.get("outcome")))
+
+
 @unittest.skipUnless(_IS_WINDOWS, "the release lock is a Windows ACL")
 class ThreeTries(unittest.TestCase):
     """STO-1 row 16: the three tries, each attempted and recorded — never skipped.
@@ -234,11 +252,7 @@ class ReleaseLockTest(unittest.TestCase):
     def test_locked_file_is_refused(self):
         result = self._lock()
         self.assertTrue(result["acl_applied"])
-        self.assertIn(result["probe"]["outcome"], ("refused", "possible"))
-        if not result["set"]:
-            # A genuinely unset lock is recorded, not silently passed.
-            self.skipTest("the lock could not be set on this runner "
-                          f"({result['probe']['outcome']}): {result['reason']}")
+        refused_or_skip(self, result["probe"], "the lock")
         self.assertEqual(result["probe"]["outcome"], "refused", result)
         with self.assertRaises(PermissionError):
             (self.release / "new.txt").write_text("x", encoding="utf-8")
@@ -252,12 +266,21 @@ class ReleaseLockTest(unittest.TestCase):
     def test_locked_file_with_owner_rights_full_control_is_refused(self):
         result = self._lock()
         self.assertTrue(result["acl_applied"])
-        if result["owner_probe"]["outcome"] != "refused":
-            self.skipTest("the owner-rights probe was not refused on this runner "
-                          f"({result['owner_probe']['outcome']})")
+        refused_or_skip(self, result["owner_probe"], "the owner-rights")
         self.assertEqual(result["owner_probe"]["outcome"], "refused", result)
         with self.assertRaises(PermissionError):
             self.owner_file.write_text("after\n", encoding="utf-8")
+
+    def test_no_probe_made_is_a_failure_not_a_skip(self):
+        """The rule itself: `not_attempted` and a missing record both fail."""
+        with self.assertRaises(AssertionError):
+            refused_or_skip(self, {"outcome": "not_attempted",
+                                   "write_attempted": False}, "the owner-rights")
+        with self.assertRaises(AssertionError):
+            refused_or_skip(self, None, "the lock")
+        with self.assertRaises(unittest.SkipTest):
+            refused_or_skip(self, {"outcome": "possible", "write_attempted": True},
+                            "the lock")
 
     def test_set_only_counts_when_a_write_was_refused(self):
         result = self._lock()
