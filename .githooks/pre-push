@@ -1,0 +1,22 @@
+#!/bin/sh
+# The project's pre-push gate (CTL-4). One verb does the work: core/hooks_check.py
+# --pre-push reads git's own ref lines and scans every commit the push brings --
+# the blobs of every commit in remote..local, a merge included, a tag peeled --
+# with the project's own engine, and answers with rules and counts, never the
+# text. The bar's steps (registry, rules, freeze, placement, scope, baseline) are
+# not here: they compare a tree against its base and run at the launch and in the
+# bar, where the tree is real.
+#
+# It takes effect in a checkout whose git says so:
+#   git -C <repo-root> config core.hooksPath .githooks
+set -eu
+SCAN="core/hooks_check.py"
+if [ ! -f "$SCAN" ]; then
+  echo "pre-push: the scan is not here; the push is refused" >&2
+  exit 1
+fi
+if ! python "$SCAN" --pre-push >&2; then
+  echo "pre-push: the project's scan refused; the push is refused" >&2
+  exit 1
+fi
+exit 0

@@ -209,11 +209,18 @@ def _report(config, lock_path, components, surfaces, credentials):
 
 
 def _hooks(repo, report):
-    """CTL-4 at a start: the tree's git hooks, or a refusal that names its code.
+    """CTL-4 at a start: the tree's hooks, and the probe made on exactly them.
 
     A tree that is not a repository has no hook that could be inert, so that
     answer is recorded and the launch goes on (`hooks_check.NO_REPOSITORY`);
     every other code — unset, missing, empty, unreadable — is a refusal.
+
+    A hook that is installed is not yet a hook that refuses, so the launch makes
+    the record itself when there is none or it no longer names these hooks and
+    this gate: the owner types nothing. A launch is no push, so nothing recurses;
+    two launches at once both probe and the last atomic write wins, each record
+    meaning the same thing. The pre-push path only ever reads it. The launch
+    refuses when the probe itself fails, naming the probe's own code.
     """
     if repo is None:
         return {"ok": None, "code": None, "repo": None,
@@ -228,7 +235,31 @@ def _hooks(repo, report):
         raise LaunchRefused("hooks_refused", str(repo),
                             ["%s: %s" % (hook.code, hook.detail or hook.code)],
                             report)
-    return hook.as_dict()
+    if hook.code in hooks_check.NO_REPOSITORY:
+        return hook.as_dict()
+    body, code, detail = hooks_check.record_problem(str(repo))
+    made = None
+    if body is None:
+        try:
+            made = hooks_check.record(str(repo))
+        except hooks_check.HookRefused as exc:
+            raise LaunchRefused(
+                "hooks_refused", str(repo),
+                ["%s: the probe could not be made (%s: %s)"
+                 % (code, exc.code, exc.detail or exc.code)], report) from None
+        body, code, detail = hooks_check.record_problem(str(repo))
+    if body is None:
+        raise LaunchRefused(
+            "hooks_refused", str(repo),
+            ["%s: the pre-push hook is installed and the probe made at this "
+             "launch did not show it refusing this tree's gate (%s)"
+             % (code, detail)], report)
+    report_body = hook.as_dict()
+    report_body["probe"] = {"fingerprint": body.get("fingerprint"),
+                            "at": body.get("at"),
+                            "made_by": "this launch" if made is not None
+                            else "an earlier probe"}
+    return report_body
 
 
 def _surface_report(config):

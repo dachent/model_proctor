@@ -678,6 +678,56 @@ class KillAfterTheWrite(_Base):
         self.assertEqual(objects_under(host, key), 0, "no object appeared")
 
 
+class RestoredLease(_Base):
+    """A restored store's row-less lease: held before its end, the ordinary rule after.
+
+    `backup.restore` drops a copy's process rows (the source machine's), so the
+    owner's death cannot be shown here. Before the lease's end the writer must
+    not take the repo — `lease_held` — and past its end the expiry is the
+    evidence: the ordinary reclaim applies, or a restored store could never
+    write again (`holding` always asked the dead-owner rule, and that refuses a
+    lease without a row even after its end).
+    """
+
+    def _row_less_lease(self, *, ttl=60, processes=()):
+        lease = self.project.leases.acquire_remote_write(
+            REPO, "governor/elsewhere", processes, ttl)
+        # the restore's act (`backup._forget_lease_processes`)
+        self.project.conn.execute("DELETE FROM lease_processes")
+        self.project.conn.commit()
+        return lease
+
+    def test_before_the_end_held_and_after_it_the_write_goes_out(self):
+        self._row_less_lease()
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            with self.project.writer.holding():
+                pass
+        self.assertEqual(caught.exception.code, ifc.LEASE_HELD,
+                         caught.exception.detail)
+        self.project.clock.now += 61
+        outcome = send(self.project.writer, self.project.adapter,
+                       key="bvh:restored-lease")
+        self.assertEqual(outcome.intent.state, "CONFIRMED", outcome.why)
+        self.assertEqual(outcome.result.outcome, "LANDED", outcome.why)
+
+    def test_a_living_owner_past_its_end_is_still_refused(self):
+        child = subprocess.Popen([sys.executable, "-c",
+                                  "import time; time.sleep(30)"])
+        self.addCleanup(child.kill)
+        created = ifc.process_creation_time(child.pid)
+        self.assertIsNotNone(created)
+        ident = ifc.ProcessIdentity(child.pid, created)
+        self.project.leases.acquire_remote_write(REPO, "governor/living",
+                                                 (ident,), 60)
+        self.project.clock.now += 61
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            with self.project.writer.holding():
+                pass
+        self.assertEqual(caught.exception.code, ifc.LEASE_HELD,
+                         caught.exception.detail)
+        self.assertIn("lease_child_alive", caught.exception.detail)
+
+
 class SameKeyTest(_Base):
     """F: one key, one write — other content, kind or target is refused."""
 

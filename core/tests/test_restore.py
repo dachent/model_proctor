@@ -238,6 +238,85 @@ class _Helpers(_Base):
 class Restore(_Helpers):
     """The drill: a backup taken, work done, a restore, a resume, an act."""
 
+    def test_a_restored_row_less_lease_is_held_before_its_end_and_free_after(self):
+        """The restored lease has no process row; the writer's two rules decide.
+
+        Before the lease's end the dead-owner rule refuses a lease with no row
+        (`lease_child_unreadable` -> `lease_held`); past its end the ordinary
+        rule reclaims it (the expiry is the evidence), or a restored store could
+        never write again — no shipped command calls `release_overdue`. The
+        restore is accepted first, as the scenario runs; the acceptance is the
+        restore's own act and does not change the lease's evidence.
+        """
+        import remote_writes
+        import time as clock_module
+        lease = self.leases.acquire(
+            "remote_write", "example/repo", "governor/elsewhere",
+            (ifc.ProcessIdentity.current(),), 600)
+        self.drill()
+        self.restore()
+        self.accept()
+        rows = self.conn.execute(
+            "SELECT COUNT(*) FROM lease_processes WHERE lease_id=?",
+            (lease.lease_id,)).fetchone()[0]
+        self.assertEqual(rows, 0, "the source machine's rows came with the copy")
+        clock = {"now": clock_module.time()}
+        # one clock for the writer and the store it asks: the store decides
+        # "expired" by its own, so the two must be the same clock
+        import lease_store
+        store = lease_store.LeaseStore(
+            self.db, clock=lambda: remote_writes._iso(clock["now"]))
+        self.addCleanup(store.close)
+
+        def make():
+            return remote_writes.RemoteWriter(
+                self.db, lane="s1/p03",
+                policy={"scan": "secret-engine/v1", "fail_closed": True},
+                repo="example/repo", clock=lambda: clock["now"],
+                sleep=lambda seconds: None, lease_store=store)
+        writer = make()
+        self.addCleanup(writer.close)
+        with self.assertRaises(remote_writes.RemoteWriteRefused) as caught:
+            with writer.holding():
+                pass
+        self.assertEqual(caught.exception.code, ifc.LEASE_HELD,
+                         caught.exception.detail)
+        clock["now"] += 700
+        with writer.holding() as got:
+            self.assertTrue(got.lease_id, got)
+
+    def test_a_restored_store_forgets_the_source_machines_process_rows(self):
+        """A backup restored here cannot vouch for a lease's owner.
+
+        The rows name the source machine's pids and creation times; a foreign
+        living owner's pid is free (or younger) here, so `dead_owner=True` would
+        read a live owner dead and take its repo. The restore drops the rows, so
+        the held lease is UNREADABLE and stays held until its owner or the
+        lead's release_overdue frees it; the event chain is untouched.
+        """
+        import subprocess
+        import time as clock_module
+        child = subprocess.Popen([sys.executable, "-c",
+                                  "import time; time.sleep(30)"])
+        self.addCleanup(child.kill)
+        created = ifc.process_creation_time(child.pid)
+        self.assertIsNotNone(created, "the child's creation time is unreadable")
+        lease = self.leases.acquire(
+            "remote_write", "example/repo", "governor/elsewhere",
+            (ifc.ProcessIdentity(child.pid, created),), 600)
+        self.drill()
+        self.restore()
+        rows = self.conn.execute(
+            "SELECT COUNT(*) FROM lease_processes").fetchone()[0]
+        self.assertEqual(rows, 0, "a source machine's rows came with the copy")
+        still = [one for one in self.leases.held() if one.lease_id == lease.lease_id]
+        self.assertEqual(len(still), 1, "the restored lease is not held")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            self.leases.reclaim(lease.lease_id, (), dead_owner=True)
+        self.assertEqual(caught.exception.code, ifc.LEASE_CHILD_UNREADABLE,
+                         caught.exception.detail)
+
+
     def test_a_backup_restores_and_resumes(self):
         import anchor
         import state_service
