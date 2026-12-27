@@ -45,6 +45,7 @@ CLI:
   python core/hooks_check.py --repo . --certify [--record-path <file>]
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -366,20 +367,22 @@ def resolve_hooks_dir(repo, value, default):
 _REVIEWED_PATH = ".bvh/scan-reviewed.json"
 
 
-def harness_hook():
-    """The bytes of the harness's own shipped hook, or None.
-
-    The file beside this module's repository root — the one a project installs. A
-    project's own copy is not compared with itself (22c): a record counts only
-    when the hook in force IS this file, byte for byte.
-    """
-    here = os.path.dirname(os.path.abspath(__file__))
-    target = os.path.join(os.path.dirname(here), ".githooks", "pre-push")
+def hook_digest(path):
+    """sha256 of a hook file's bytes with line endings made LF, or None."""
     try:
-        with open(target, "rb") as handle:
-            return handle.read()
+        with open(path, "rb") as handle:
+            data = handle.read()
     except OSError:
         return None
+    return hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
+
+
+# The harness's own shipped hook, known by its digest (r40). A constant in this
+# module, never a file beside it: a project that carries its own copy of the
+# module would otherwise compare its hook with itself. A test keeps this equal
+# to `.githooks/pre-push`.
+HARNESS_HOOK_SHA256 = (
+    "abe5052e05824e3d9c1ae48ab0d34d4af3cb7598a36bc552516334a1cdc5ca7c")
 
 
 def check(repo, hook="pre-push"):
@@ -670,9 +673,11 @@ def probe(repo, hook=PROBE_HOOK, seeded=None, clean=None, timeout=None):
         ident = ["-c", "user.name=bvh-probe", "-c",
                  "user.email=bvh-probe@example.invalid"]
         # The bare folder is given the project's own history first, with the
-        # hooks off (`--no-verify`, in this throwaway area only): the hook asks
-        # the remote what it holds, and a remote that answered "nothing" would
-        # make every leg read the project's whole history. A repository with no
+        # hooks off: this `--no-verify` is the probe's own and stays inside its
+        # throwaway repository (nothing of the project's is touched). The hook
+        # asks the remote what it holds, and a remote that answered "nothing"
+        # would make every leg read the project's whole history. A repository
+        # with no
         # commit has none to give.
         head_here = _git(["rev-parse", "--verify", "-q", "HEAD"], cwd=repo,
                          env=env)
@@ -994,35 +999,46 @@ def _no_userinfo(text):
 
 
 def remote_shas(repo, url):
-    """(shas, code, detail): the shas the remote itself answers, by ls-remote.
+    """(shas, default_sha, code, detail): what the remote answers, one question.
 
     The local `refs/remotes/<name>/` is only our memory of the remote: after a
     remote reset it names commits the remote no longer has, and the push would
     carry a secret the memory called "already there". The remote is asked
     instead; a remote that cannot be asked is a refusal — the push itself would
-    need the same remote. The call keeps the caller's login variables (only the
-    repository-pointing ones are dropped) and its error text loses any userinfo
-    a URL may carry.
+    need the same remote. `--symref` names the **default branch** in the same
+    answer (r40): the reviewed list is read from the commit that branch holds
+    now, one source for every push. The call keeps the caller's login variables
+    (only the repository-pointing ones are dropped) and its error text loses any
+    userinfo a URL may carry.
     """
     if not url:
-        return None, REMOTE_SILENT, "the push names no remote URL to ask"
+        return None, None, REMOTE_SILENT, "the push names no remote URL to ask"
     try:
-        run = subprocess.run(["git", "ls-remote", "--", url], cwd=repo,
-                             capture_output=True, text=True, timeout=120,
-                             env=_repo_env())
+        run = subprocess.run(["git", "ls-remote", "--symref", "--", url],
+                             cwd=repo, capture_output=True, text=True,
+                             timeout=120, env=_repo_env())
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return None, REMOTE_SILENT, "the remote cannot be asked (%s)" % (
+        return None, None, REMOTE_SILENT, "the remote cannot be asked (%s)" % (
             type(exc).__name__,)
     if run.returncode != 0:
-        return None, REMOTE_SILENT, (
+        return None, None, REMOTE_SILENT, (
             "the remote did not answer: %s"
             % (_no_userinfo(run.stderr or "").strip()[-200:],))
     shas = set()
+    named = {}
+    head_ref = None
+    head_sha = None
     for line in run.stdout.splitlines():
         parts = line.split()
-        if len(parts) == 2:
+        if len(parts) == 3 and parts[0] == "ref:" and parts[2] == "HEAD":
+            head_ref = parts[1]
+        elif len(parts) == 2:
             shas.add(parts[0])
-    return shas, None, ""
+            named[parts[1]] = parts[0]
+            if parts[1] == "HEAD":
+                head_sha = parts[0]
+    default = named.get(head_ref) if head_ref else head_sha
+    return shas, default, None, ""
 
 
 def _batch_check(repo, shas):
@@ -1096,19 +1112,19 @@ def prepush_command(repo, stream, remote=None, url=None):
     line (a remote with 750 refs is past Windows' 32767 characters). One `git
     cat-file --batch` reads the objects; a blob's text and a commit's or a
     tag's **message** are scanned (a tree has no text; a submodule is never
-    listed). The reviewed list a push may rely on is read **from the commit it
-    pushes over**, never from one it brings. A remote that does not answer
-    refuses (`remote_unreadable`): the push itself would need it. The answer
-    never carries the URL — a URL can hold a token. Anything that cannot be read
-    refuses by name.
+    listed). The reviewed list a push may rely on has ONE source (r40): the
+    commit the remote's **default branch** holds now — never the ref's own
+    remote sha, a side branch, a tag, or one its own commits carry. A remote
+    that does not answer refuses (`remote_unreadable`): the push itself would
+    need it. The answer never carries the URL — a URL can hold a token.
+    Anything that cannot be read refuses by name.
     """
     engine = _scan()
-    have, code, detail = remote_shas(repo, url)
+    have, default_sha, code, detail = remote_shas(repo, url)
     if code is not None:
         return {"schema": "bvh.hooks-scan/1", "ok": False, "code": code,
                 "detail": detail, "remote": _no_userinfo(remote) or None}
     pushed = []
-    over = []
     refs = []
     for line in stream:
         line = line.strip()
@@ -1125,8 +1141,6 @@ def prepush_command(repo, stream, remote=None, url=None):
             pushed.append(local_sha)
             refs.append((local_sha,
                          None if remote_sha in _ZERO else remote_sha))
-            if remote_sha not in _ZERO:
-                over.append(remote_sha)
     kinds = _batch_check(repo, pushed + sorted(have))
     problems = ["the pushed object %s is not here" % (sha,)
                 for sha in pushed if kinds.get(sha) in (None, "missing")]
@@ -1137,34 +1151,16 @@ def prepush_command(repo, stream, remote=None, url=None):
                 "remote": _no_userinfo(remote) or None, "objects": 0, "blobs": 0,
                 "commits": 0, "gitlinks": 0, "rules": [], "hits": 0,
                 "problems": problems}
-    # 21a: the reviewed list a push may rely on is the one in force at the
-    # commit it pushes OVER — never one its own commits carry, or a push could
-    # allow its own secret. That commit is the ref's own remote sha, not any
-    # commit the remote happens to hold: a merge brings another branch's work,
-    # and its paths are not "new" against a base it never sat on. An empty
-    # remote (or a new ref) has no such commit, so NO list is read where the
-    # remote holds none: a first push that carries a hit is refused, and the
-    # way out is a person's own command.
+    # 21a/40: the reviewed list a push may rely on is ONE source for every push
+    # — the commit the remote's DEFAULT branch holds now (asked in the same
+    # `ls-remote --symref`), never the ref's own remote sha (a list put on a
+    # side branch would then allow a later push that never reached the default
+    # branch), never a tag, never "one of" the commits. Unknown, empty, or not
+    # here: no list, and a hit is refused.
     reviewed = []
     source = None
-    over = [sha for sha in over if kinds.get(sha) not in (None, "missing")]
-    if over:
-        source = over[0]
-    elif known:
-        # a new ref over a remote that has other commits: fall back to one of
-        # them, from the one batch-check, never a process per ref (a remote
-        # with 1500 tag refs cost minutes).
-        commits = [sha for sha in sorted(have) if kinds.get(sha) == "commit"]
-        if not commits:
-            others = [sha for sha in sorted(have)
-                      if kinds.get(sha) in ("tag", "blob", "tree")]
-            if others:
-                peeled = _batch_check(
-                    repo, ["%s^{commit}" % (sha,) for sha in others])
-                commits = sorted({sha for sha, kind in peeled.items()
-                                  if kind == "commit"})
-        if commits:
-            source = commits[0]
+    if default_sha and kinds.get(default_sha) == "commit":
+        source = default_sha
     if source:
         document, _why = _git_text(["show", "%s:%s" % (source, _REVIEWED_PATH)],
                                    repo)
@@ -1201,8 +1197,9 @@ def prepush_command(repo, stream, remote=None, url=None):
         seen = set(pairs)
         wanted = []
         # Each pushed ref against its OWN base (its remote sha; a new ref falls
-        # back to the commit the list came from), so a second ref's new paths
-        # are not judged against the first ref's base (r39).
+        # back to the default branch's commit), so a second ref's new paths are
+        # not judged against the first ref's base. This base is the walk's only;
+        # the reviewed list has the one source above (r40).
         for local_sha, remote_sha in refs:
             base_sha = (remote_sha if remote_sha
                         and kinds.get(remote_sha) not in (None, "missing")
@@ -1263,11 +1260,10 @@ def prepush_command(repo, stream, remote=None, url=None):
         code = SCAN_REFUSED
         if source is None:
             problems.append(
-                "no reviewed list was read: this push has no commit on the "
-                "remote to read one from. Review each hit and add it to %s with "
-                "your own command; a first push needs the base on the remote "
-                "first (a hooks-off push by the owner), because a push never "
-                "allows its own secret." % (_REVIEWED_PATH,))
+                "no reviewed list was read: no commit on the remote's default "
+                "branch holds %s. Review the hit and take it out, or have the "
+                "entry reviewed into the default branch first; an empty remote "
+                "gets its first commit without the hit." % (_REVIEWED_PATH,))
     elif problems:
         code = SCAN_UNREADABLE
     else:
@@ -1390,14 +1386,11 @@ def record_problem(repo, hook=PROBE_HOOK, path=None, shipped=None):
         return None, RECORD_STALE, ("the record at %s names the hook %r, not %r"
                                     % (target, body.get("hook"), hook))
     if shipped is not None:
-        # 22c: a record counts only for the shipped hook, byte for byte
-        try:
-            with open(report_hook_file(repo, hook), "rb") as handle:
-                current = handle.read()
-        except OSError:
-            current = None
-        if current is None or current.replace(bytes([13, 10]), bytes([10])) != \
-                shipped.replace(bytes([13, 10]), bytes([10])):
+        # 22c/40: a record counts only for the harness's shipped hook, known by
+        # its digest — never by a file beside the module, which a project's own
+        # copy would compare with itself
+        current = hook_digest(report_hook_file(repo, hook))
+        if current != shipped:
             return None, RECORD_STALE, ("the hook at %s is not the shipped one, "
                                         "so the record does not count for it"
                                         % (target,))

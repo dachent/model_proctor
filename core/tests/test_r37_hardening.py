@@ -19,6 +19,21 @@ def secret():
     return "Q7z9-" + "w8Er" * 6
 
 
+def bare_remote(path, cwd):
+    """A bare remote whose HEAD names `main`, as a real remote's HEAD does.
+
+    The reviewed list is read from the commit the remote's DEFAULT branch holds
+    (r40); a fresh bare's HEAD names an unborn `master`, which is a remote with
+    no default commit at all.
+    """
+    for args in (["init", "--bare", "--quiet", str(path)],
+                 ["--git-dir", str(path), "symbolic-ref", "HEAD",
+                  "refs/heads/main"]):
+        done = subprocess.run(["git", *args], cwd=str(cwd),
+                              capture_output=True, text=True, timeout=300)
+        assert done.returncode == 0, done.stderr
+
+
 class Shapes(unittest.TestCase):
     """18, 20a, 20b, 20c, 21b: what the engine sees."""
 
@@ -108,7 +123,7 @@ class Push(unittest.TestCase):
         self.git(["add", "-A"], repo)
         self.git(["commit", "-qm", "the base"], repo)
         bare = self.tmp / ("%s.git" % name)
-        self.git(["init", "--bare", "--quiet", str(bare)], self.tmp)
+        bare_remote(bare, self.tmp)
         self.git(["remote", "add", "origin", str(bare)], repo)
         return repo
 
@@ -232,12 +247,18 @@ class Probe(unittest.TestCase):
         repo = self.project("not-shipped")
         body = hooks_check.record(str(repo))
         self.assertIsNone(body["code"], body)
+        # r40: the harness's hook is a digest in the module, not a file here
+        self.assertEqual(hooks_check.hook_digest(
+            str(repo / ".githooks" / "pre-push")),
+            hooks_check.HARNESS_HOOK_SHA256)
         found, _code, _why = hooks_check.record_problem(
-            str(repo), shipped=(repo / ".githooks" / "pre-push").read_bytes())
+            str(repo), shipped=hooks_check.HARNESS_HOOK_SHA256)
         self.assertIsNotNone(found)
         # a hook that differs by one byte is not the shipped one
-        other = (repo / ".githooks" / "pre-push").read_bytes() + b"\n"
-        found, code, why = hooks_check.record_problem(str(repo), shipped=other)
+        hook_path = repo / ".githooks" / "pre-push"
+        hook_path.write_bytes(hook_path.read_bytes() + b"\n")
+        found, code, why = hooks_check.record_problem(
+            str(repo), shipped=hooks_check.HARNESS_HOOK_SHA256)
         self.assertIsNone(found)
         self.assertEqual(code, "probe_record_stale", why)
         self.assertIn("not the shipped one", why)
@@ -312,7 +333,7 @@ class R38(unittest.TestCase):
         self.git(["add", "-A"], repo)
         self.git(["commit", "-qm", "the base"], repo)
         bare = self.tmp / ("%s.git" % name)
-        self.git(["init", "--bare", "--quiet", str(bare)], self.tmp)
+        bare_remote(bare, self.tmp)
         self.git(["remote", "add", "origin", str(bare)], repo)
         return repo
 
@@ -374,7 +395,7 @@ class R38(unittest.TestCase):
         self.assertIsNone(body["code"], body)
         # the hook is not the harness's own: its record never counts
         found, code, why = hooks_check.record_problem(
-            str(repo), shipped=hooks_check.harness_hook())
+            str(repo), shipped=hooks_check.HARNESS_HOOK_SHA256)
         self.assertIsNone(found)
         self.assertEqual(code, "probe_record_stale", why)
         self.assertIn("not the shipped one", why)
@@ -386,6 +407,54 @@ class R38(unittest.TestCase):
             launch_gate._hooks(str(repo), {})
         self.assertEqual(caught.exception.code, "hooks_refused")
         self.assertIn("hook_did_not_refuse", " ".join(caught.exception.problems))
+
+    # 40 — the digest is written in the module, not read from a file beside it
+    def test_r40_the_shipped_hook_is_known_by_a_digest(self):
+        path = REPO_ROOT / ".githooks" / "pre-push"
+        self.assertEqual(hooks_check.hook_digest(str(path)),
+                         hooks_check.HARNESS_HOOK_SHA256,
+                         "the constant and .githooks/pre-push disagree")
+
+    def test_r40_a_vendored_project_does_not_prove_its_own_hook(self):
+        """Red first: the module read the hook beside itself, so a project that
+        carried a copy compared its own hook with itself and the record stood."""
+        import launch_gate
+        helper = self.tmp / "vendored-helper.py"
+        helper.write_text("import sys\nsys.exit(1)\n", encoding="utf-8",
+                          newline="")
+        repo = self.vendored("vendored")
+        hook = ("#!/bin/sh\nexec python " + str(helper).replace("\\", "/")
+                + ' "${1:-}" "${2:-}"\n')
+        (repo / ".githooks" / "pre-push").write_text(hook, encoding="utf-8",
+                                                     newline="")
+        self.git(["add", "-A"], repo)
+        self.git(["commit", "-qm", "a delegating hook of its own"], repo)
+        body = hooks_check.record(str(repo))
+        self.assertIsNotNone(body["code"], "the hook refuses nothing at all")
+        # the record it made must not count: the hook is not the shipped one
+        found, code, why = hooks_check.record_problem(
+            str(repo), shipped=hooks_check.HARNESS_HOOK_SHA256)
+        self.assertIsNone(found)
+        self.assertEqual(code, "probe_record_stale", why)
+        # gut the helper: the launch must probe again and refuse
+        helper.write_text("import sys\nsys.exit(0)\n", encoding="utf-8",
+                          newline="")
+        os.environ["PATH"] = self.env()["PATH"]
+        with self.assertRaises(launch_gate.LaunchRefused) as caught:
+            launch_gate._hooks(str(repo), {})
+        self.assertEqual(caught.exception.code, "hooks_refused")
+
+    def vendored(self, name):
+        """A project carrying its own copy of the module and the hook."""
+        repo = self.project(name)
+        for part in ("core", ".githooks"):
+            target = repo / part
+            if target.exists():
+                shutil.rmtree(target)
+            shutil.copytree(REPO_ROOT / part, target)
+        self.git(["add", "-A"], repo)
+        self.git(["commit", "-qm", "its own copy of the engine"], repo)
+        return repo
 
     # 21a — no list is read from what is being pushed
     def test_21a_the_entry_digests_the_matched_span(self):
@@ -536,17 +605,95 @@ class R38(unittest.TestCase):
             "api_key = " + letters + "1").findings)
 
 
-    # r39 — defined, not merely repeated; each ref against its own base
-    def test_r39_a_letters_only_value_written_twice_is_a_hit(self):
+    # r39 — each ref against its own base; r40 — the list has ONE source
+    def test_r40_a_letters_only_value_without_an_underscore_is_a_hit(self):
         key = "abcdefghijklmnopqrstuvwx"            # letters only, 24
-        twice = "api_key = %s\n# %s is the value we were given\n" % (key, key)
-        self.assertTrue(scan_engine.scan_text(twice).findings,
-                        "a value repeated in a comment was read as a name")
-        # the same value DEFINED as a name elsewhere still reads as one
-        defined = "%s = 1\napi_key = %s\n" % (key, key)
-        self.assertFalse(scan_engine.scan_text(defined).findings)
-        parameter = "def open(%s):\n    pass\napi_key = %s\n" % (key, key)
-        self.assertFalse(scan_engine.scan_text(parameter).findings)
+        for text in ("api_key = %s\n" % (key,),
+                     "api_key = %s\n# %s is the value we were given\n"
+                     % (key, key),
+                     "%s = 1\napi_key = %s\n" % (key, key),
+                     "def open(%s):\n    pass\napi_key = %s\n" % (key, key)):
+            self.assertTrue(scan_engine.scan_text(text).findings, text)
+        # the one arm that frees a value: an underscore reads as a name
+        self.assertFalse(scan_engine.scan_text(
+            "api_key = config_provider_default_key_name").findings)
+
+    def line_and_entry(self):
+        import hashlib
+        import re
+        line = 'api_key = "%s"' % (secret(),)
+        matched = re.compile(
+            dict(scan_engine.RULES)["provider-key-assignment"]).search(line)
+        entry = {"path": "a.txt", "rule": "provider-key-assignment",
+                 "digest": hashlib.sha256(matched.group(0).encode()).hexdigest()}
+        return line, entry
+
+    def quiet_push(self, repo, ref):
+        done = subprocess.run(["git", "push", "--no-verify", "origin", ref],
+                              cwd=str(repo), capture_output=True, text=True,
+                              timeout=300, env=self.env())
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return done
+
+    def commit_hit(self, repo, line, message):
+        (repo / "a.txt").write_text(line + chr(10), encoding="utf-8")
+        self.git(["add", "-A"], repo)
+        self.git(["commit", "-qm", message], repo)
+
+    def test_r40_an_entry_on_the_default_branch_counts(self):
+        repo = self.project("default-list")
+        self.seed_remote(repo)
+        line, entry = self.line_and_entry()
+        self.write_list(repo, self.reviewed_for(repo, [entry]))
+        first = self.push(repo)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.commit_hit(repo, line, "the reviewed spelling")
+        done = self.push(repo)
+        self.assertEqual(done.returncode, 0,
+                         "an entry on the default branch counts:\n%s%s"
+                         % (done.stdout, done.stderr))
+
+    def test_r40_a_list_put_on_a_side_branch_does_not_count(self):
+        """Red first: the list was read from a commit the remote 'has'."""
+        repo = self.project("side-list")
+        self.seed_remote(repo)
+        line, entry = self.line_and_entry()
+        self.git(["checkout", "-q", "-b", "side"], repo)
+        self.write_list(repo, self.reviewed_for(repo, [entry]))
+        self.quiet_push(repo, "side:refs/heads/side")
+        self.git(["checkout", "-q", "-"], repo)
+        self.commit_hit(repo, line, "a spelling only the side branch allows")
+        done = self.push(repo)
+        self.assertNotEqual(done.returncode, 0,
+                            "a side branch's list allowed the default branch:\n"
+                            "%s%s" % (done.stdout, done.stderr))
+
+    def test_r40_a_list_earlier_on_the_same_branch_does_not_count(self):
+        """Red first: the ref's own remote sha held the list (r39)."""
+        repo = self.project("earlier-list")
+        self.seed_remote(repo)
+        line, entry = self.line_and_entry()
+        self.git(["checkout", "-q", "-b", "feat"], repo)
+        self.write_list(repo, self.reviewed_for(repo, [entry]))
+        self.quiet_push(repo, "feat:refs/heads/feat")
+        self.commit_hit(repo, line, "the spelling that branch allows")
+        done = self.push(repo, "feat:refs/heads/feat")
+        self.assertNotEqual(done.returncode, 0,
+                            "the branch's own earlier list allowed the push:\n"
+                            "%s%s" % (done.stdout, done.stderr))
+
+    def test_r40_a_list_in_a_tag_does_not_count(self):
+        repo = self.project("tag-list")
+        self.seed_remote(repo)
+        line, entry = self.line_and_entry()
+        self.write_list(repo, self.reviewed_for(repo, [entry]))
+        self.git(["tag", "-a", "list-tag", "-m", "the list"], repo)
+        self.quiet_push(repo, "refs/tags/list-tag")
+        self.commit_hit(repo, line, "a spelling a tag's list allows")
+        done = self.push(repo)
+        self.assertNotEqual(done.returncode, 0,
+                            "a tag's list allowed the push:\n%s%s"
+                            % (done.stdout, done.stderr))
 
     def test_r39_a_second_ref_is_walked_against_its_own_base(self):
         import hashlib
