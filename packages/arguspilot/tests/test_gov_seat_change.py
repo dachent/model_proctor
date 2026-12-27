@@ -153,6 +153,34 @@ class ModelScoped(Base):
 
     SCOPED = True
 
+    def test_the_same_change_recorded_twice_is_one_row(self):
+        """The dedupe itself: `record_change` twice with the same refused change.
+
+        A refused change leaves the recorded model standing, so the next start
+        asks again and `record_change` sees the same change again; by hand here:
+        the second call returns the record and writes no second row, and the
+        dedupe (`_same_change`) switched off reds it. The tick's own path never
+        reaches it twice for one change, which is why the "once" the test's name
+        claims had no node of its own.
+        """
+        import seats
+        governor = self.governor_on()
+        self.first_start(governor)
+        conn = governor.store().connection()
+        store = governor.store()
+        seat = seats.Table.from_config(table(self.SCOPED)).seat("orchestrator")
+        first = seats.record_change(conn, store, governor, "orchestrator",
+                                    seat, FALLBACK)
+        self.assertIsNotNone(first, first)
+        self.assertEqual(first["state"], "switch_refused", first)
+        rows = len(self.switches())
+        again = seats.record_change(conn, store, governor, "orchestrator",
+                                    seat, FALLBACK)
+        self.assertEqual(len(self.switches()), rows,
+                         "the same change was written a second time")
+        self.assertEqual(again["state"], "switch_refused", again)
+        self.assertEqual(again["verdict"], "UNPROVEN", again)
+
     def test_the_change_is_refused_and_recorded_once(self):
         governor = self.governor_on()
         self.first_start(governor)
