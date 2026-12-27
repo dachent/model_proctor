@@ -360,6 +360,10 @@ class RemoteWriter:
                 f"settle_seconds must be a finite number of at least "
                 f"{SETTLE_MINIMUM}")
         self.settle_seconds = float(settle_seconds)
+        #: The lease this call holds right now, and the owner it writes as (one
+        #: act, one lease: `holding` nests, r20 (8)).
+        self._held_lease = None
+        self._held_owner = None
         self.created_by = _text(created_by or lane, "start", "created_by")
         self._base_owner = _text(owner_id or lane, "start", "owner id")
         self._clock = clock or time.time
@@ -539,7 +543,15 @@ class RemoteWriter:
         write leaves a minute of its lease behind, and the restart's one lookup
         must not wait it out (LED-4 R24). The store makes the death test; this
         call only names the refusal.
+
+        One act, one lease (r20 (8)): a caller that already holds this writer's
+        lease -- the bar's approve/withdraw/list, whose check, look-up and write
+        are one act -- nests, and takes no second lease (the store would answer
+        another owner's).
         """
+        if getattr(self, "_held_lease", None) is not None:
+            yield self._held_lease
+            return
         self._release_own_leftovers()
         owner = self._owner()
         now = self._now()
@@ -569,9 +581,11 @@ class RemoteWriter:
             raise RemoteWriteRefused("lease", code,
                                      f"the repo's lease was not taken "
                                      f"({exc.code})") from None
+        self._held_lease = lease
         try:
             yield lease
         finally:
+            self._held_lease = None
             if not self._release_until(lease.lease_id, owner,
                                        "the write path is done"):
                 _remember_leftover(lease.lease_id, owner)
@@ -1455,7 +1469,7 @@ class RemoteWriter:
                 f"({drill}): nothing is sent from it. accept_restored records "
                 f"the act, then reconcile and adopt settle what is there")
         with self.holding(ttl_seconds) as lease:
-            self._held_owner = lease.owner_id
+            outer, self._held_owner = self._held_owner, lease.owner_id
             try:
                 intent, mode, result = self.begin(
                     adapter, kind, target, body=body, key=key,
@@ -1469,7 +1483,11 @@ class RemoteWriter:
                 if mode in ("doubt", "landed"):
                     return self.settle(adapter, intent, lease,
                                        state=intended)
-                if restored_after is not None and mode in ("new", "retry"):
+                # r20 (9): a retry always looks the key up first -- a late
+                # attempt may have landed after NOT_FOUND, and a blind resend
+                # makes two objects for one key
+                if mode == "retry" or (restored_after is not None
+                                       and mode == "new"):
                     looked = self._settle_from_lookup(adapter, intent, lease,
                                                       mode)
                     if looked is not None:
@@ -1502,7 +1520,7 @@ class RemoteWriter:
                 return self._after(intent, lease, adapter,
                                    state=intended)
             finally:
-                self._held_owner = None
+                self._held_owner = outer
 
     def _settle_from_lookup(self, adapter, intent, lease, mode):
         """A restored store looks the key up before it writes (R11).
@@ -1556,8 +1574,13 @@ class RemoteWriter:
         result = self.result(intent.intent_id)
         return result is not None and result.outcome == "NOT_FOUND"
 
-    def _sweep_order(self, keys=None):
-        """Oldest unsettled first, the settled NOT_FOUND intents last."""
+    def sweep_order(self, keys=None):
+        """Oldest unsettled first, the settled NOT_FOUND intents last.
+
+        The one order of a sweep (r20 (12)): `reconcile` and the tick's own
+        `settle_writes` both take it from here, so rows that ended NOT_FOUND
+        cannot keep a newer intent out of every tick.
+        """
         rows = [intent for intent in self.pending()
                 if keys is None or intent.key in keys]
         rank = lambda intent: (intent.created_at, intent.intent_id)
@@ -1571,7 +1594,7 @@ class RemoteWriter:
         rest, and a sweep longer than a lease still finishes."""
         self._require_gated(adapter, "reconcile")
         outcomes = []
-        for intent in self._sweep_order(keys):
+        for intent in self.sweep_order(keys):
             try:
                 with self.holding() as lease:
                     self._held_owner = lease.owner_id

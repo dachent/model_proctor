@@ -673,14 +673,15 @@ def settle_writes(governor, at=None):
     if writer is None:
         return {"state": "not_configured"}
     try:
-        pending = list(writer.pending())
+        # One order for the sweep, and it is the writer's own (r20 (12)): the
+        # rows that ended NOT_FOUND go last, so they cannot take every slot of
+        # every tick and starve the newer intents behind them.
+        pending = writer.sweep_order()
     except Exception as exc:                   # noqa: BLE001 - an unreadable queue
         return {"state": "refused", "code": getattr(exc, "code", None)
                 or ifc.SCHEMA_REFUSED,
                 "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
-    order = sorted(pending, key=lambda one: (str(getattr(one, "created_at", "")),
-                                             str(getattr(one, "intent_id", ""))))
-    chosen = order[:SETTLE_PER_TICK]
+    chosen = pending[:SETTLE_PER_TICK]
     keys = [one.key for one in chosen if getattr(one, "key", None)]
     if not keys:
         return {"state": "nothing_open", "open": 0}

@@ -288,8 +288,11 @@ class Hook:
             one = self.drift(reader, now=now, webhook=webhook,
                              revokes=self.pending_revokes)
             self._reader = reader
-            self.pending_revokes = []
             out["drift"] = one.as_dict()
+            # r20 (2): the queue is cleared only once the drift's own list is in
+            # hand -- a raise inside drift keeps the previous failures queued --
+            # and every retry below re-queues itself when it fails again.
+            self.pending_revokes = []
             for reason in one.revokes:
                 # the drift's revoke names the PR and its intent key; the head
                 # is the key's own tail
@@ -984,7 +987,7 @@ class Hook:
                 (refusal.make(code, str(number), ""),
                  refusal.make("revoke_failed", str(number),
                               getattr(exc, "code", None) or "unknown")))
-        entry["stale_revoked"].append(answer.as_dict())
+        entry.setdefault("stale_revoked", []).append(answer.as_dict())
         if answer.state == "revoke_failed":
             self.pending_revokes.append((int(number), str(head), code))
             self._page(refusal.make("revoke_failed", str(number),

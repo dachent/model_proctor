@@ -238,5 +238,31 @@ class Unread(Bed):
                          "a read that failed withdrew the approval")
 
 
+class Refused(Bed):
+    """r20 (2): a withdrawal the host refused is retried next tick, and the
+    retry names its own entry instead of wiping the queue."""
+
+    def test_a_refused_withdrawal_is_retried_and_lands(self):
+        self.bed.receipt("tree-head")
+        self.grant(expires=_stamp(6))
+        host = self.host()
+        hook = self.hook_for(host)
+        self.assertTrue(self.answer(hook.tick())["approved"])
+        host.check["revoke"] = True          # the host refuses the withdrawal
+        time.sleep(7)
+        report = hook.tick()                 # the grant ends; the withdrawal fails
+        self.assertEqual([one["state"] for one in
+                          report["reliance_revoked"][0]["stale_revoked"]],
+                         ["revoke_failed"], report["reliance_revoked"])
+        self.assertEqual([list(one)[:1] for one in hook.pending_revokes], [[1]],
+                         hook.pending_revokes)
+        host.check.pop("revoke")
+        report = hook.tick()                 # the retry: it must run
+        self.assertIsNone(report.get("refused"), report.get("refused"))
+        self.assertEqual(host.approved, {},
+                         "the refused withdrawal was never retried")
+        self.assertEqual(hook.pending_revokes, [])
+
+
 if __name__ == "__main__":
     unittest.main()
