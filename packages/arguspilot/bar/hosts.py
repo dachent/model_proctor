@@ -2140,11 +2140,18 @@ class BitbucketHost(RestHost):
             return None
 
         def names(rows_here, field):
+            """The accounts a restriction names: its stable id first (finding 17).
+
+            A restriction states an account by `account_id` (or `uuid`) beside
+            the `nickname` it shows. The id is the account; matching the
+            nickname reads a display name, and an owner configured as its
+            stable id would never match.
+            """
             out = []
             for row in rows_here:
                 for one in (row.get(field) or ()):
-                    out.append(str(one.get("nickname") or one.get("uuid")
-                                   or one.get("account_id") or one)
+                    out.append(str(one.get("account_id") or one.get("uuid")
+                                   or one.get("nickname") or one)
                                if isinstance(one, dict) else str(one))
             return out
 

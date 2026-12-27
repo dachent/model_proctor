@@ -330,7 +330,8 @@ class StableNamesForSettings(unittest.TestCase):
     def test_the_owner_is_matched_by_stable_id(self):
         state = double.platform()
         state.owner = "acc-owner-stable"
-        settings = bb(state, owner="acc-owner-stable").read_settings(BASE)
+        settings = {one.name: one
+                    for one in bb(state, owner="acc-owner-stable").read_settings(BASE)}
         self.assertEqual(settings["owner_only_merge"].state, "present")
 
 
