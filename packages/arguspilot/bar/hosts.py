@@ -852,7 +852,7 @@ class GitHubHost(RestHost):
             if str(one.get("state") or "").upper() != "APPROVED":
                 continue
             commit = str(one.get("commit_id") or "")
-            if commit and not (commit == head or _short_matches(head, commit)):
+            if commit and not _same_head(head, commit):
                 continue                     # an approval of another head
             out.append((account, head if commit else None))
         ours = self._our_check_at(head)
@@ -1024,7 +1024,7 @@ class GitHubHost(RestHost):
             _refuse("approve", ifc.ARGUMENT_MISSING, "number")
         head = _text(expected_head, "approve", "expected_head")
         state = self.pr_state(int(number))
-        if not (state.head_sha == head or _short_matches(state.head_sha, head)):
+        if not _same_head(state.head_sha, head):
             _refuse("approve", ifc.HEAD_MOVED,
                     "the head is %s, not %s" % (state.head_sha[:12], head[:12]))
         delivery = self.post_check(head, CHECK_NAME, "success",
