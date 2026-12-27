@@ -20,6 +20,7 @@ sys.path.insert(0, str(REPO_ROOT / "core"))
 sys.path.insert(0, str(PKG))
 sys.path.insert(0, str(PKG / "bar"))
 
+import hooks_check  # noqa: E402
 import inventory  # noqa: E402
 import manifest  # noqa: E402
 import suite  # noqa: E402
@@ -144,21 +145,9 @@ class Environment(unittest.TestCase):
 class Hooks(unittest.TestCase):
     """CTL-4 before a push: the hook the file names, or a refusal with its code."""
 
-    #: A hook that scans the pushed objects, so the probe finds it refusing the
-    #: seeded secret and letting the clean twin through — the record the push
-    #: path reads can then stand.
-    HONEST = ("#!/bin/sh\n"
-              "status=0\n"
-              "while read local_ref local_sha remote_ref remote_sha; do\n"
-              "  case \"$local_sha\" in\n"
-              "    0000000000000000000000000000000000000000) continue ;;\n"
-              "  esac\n"
-              "  if git show --format= \"$local_sha\" 2>/dev/null | "
-              "grep -Eq 'api_key = bvh|Bearer bvh'; then\n"
-              "    echo 'the seeded secret is refused'; status=1\n"
-              "  fi\n"
-              "done\n"
-              "exit $status\n")
+    #: The rule in shell, over every commit a push brings (the module's own
+    #: fixture text), so the probe finds it refusing and the push path passes.
+    HONEST = hooks_check.GATE_HOOK_SH
 
     def repo(self, folder, hooks_path=None, hook=False, text=None, commit=False):
         import subprocess

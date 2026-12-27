@@ -25,6 +25,7 @@ from _support import PKG, REPO_ROOT, import_package
 import_package()
 sys.path.insert(0, str(REPO_ROOT / "core"))
 import brief as brief_mod  # noqa: E402
+import hooks_check  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import launch_gate  # noqa: E402
 import lease_store  # noqa: E402
@@ -35,20 +36,9 @@ LAUNCH_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "launch"
 LOCK_FILE = REPO_ROOT / "versions.lock.json"
 TEXT = "\n".join(f"step {n}: read the tree and write the report" for n in range(1, 30))
 
-#: A pre-push hook that scans the pushed objects: the probe's seeded secret is
-#: refused by it and the clean twin lands, so a record made on it can stand.
-HONEST_HOOK = ("#!/bin/sh\n"
-               "status=0\n"
-               "while read local_ref local_sha remote_ref remote_sha; do\n"
-               "  case \"$local_sha\" in\n"
-               "    0000000000000000000000000000000000000000) continue ;;\n"
-               "  esac\n"
-               "  if git show --format= \"$local_sha\" 2>/dev/null | "
-               "grep -Eq 'api_key = bvh|Bearer bvh'; then\n"
-               "    echo 'the seeded secret is refused'; status=1\n"
-               "  fi\n"
-               "done\n"
-               "exit $status\n")
+#: A pre-push hook over every commit a push brings (the module's own fixture
+#: text): the probe's shapes are refused by it and the clean twin lands.
+HONEST_HOOK = hooks_check.GATE_HOOK_SH
 
 
 def readings():

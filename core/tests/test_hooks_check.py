@@ -20,20 +20,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 MODULE = ROOT / "core" / "hooks_check.py"
 
-#: An honest pre-push hook for the probe: it reads the refs git feeds it and
-#: refuses a commit whose diff carries the probe's run-time secret shapes.
-HOOK_REFUSES = ("#!/bin/sh\n"
-                "status=0\n"
-                "while read local_ref local_sha remote_ref remote_sha; do\n"
-                '  case "$local_sha" in\n'
-                "    0000000000000000000000000000000000000000) continue ;;\n"
-                "  esac\n"
-                '  if git show --format= "$local_sha" 2>/dev/null | '
-                "grep -Eq 'api_key = bvh|Bearer bvh'; then\n"
-                "    status=1\n"
-                "  fi\n"
-                "done\n"
-                "exit $status\n")
+#: An honest pre-push hook for the probe: every commit a push brings, read as
+#: content, refused on the project's own shapes — the module's own shell fixture,
+#: bound below once `load` is defined.
 HOOK_ALLOWS = "#!/bin/sh\nexit 0\n"
 #: Red: a hook written for the checker — it refuses a marker, not the gate's
 #: shapes, and the probe's texts never carry it.
@@ -52,6 +41,18 @@ ONE_FAMILY_HOOK = ("#!/bin/sh\n"
                    "done\n"
                    "exit $status\n")
 HOOK_HANGS = "#!/bin/sh\nsleep 600\n"
+#: Red: reads the tip's own diff only, so a bad commit under a clean one passes.
+TIP_ONLY_HOOK = ("#!/bin/sh\n"
+                 "status=0\n"
+                 "while read local_ref local_sha remote_ref remote_sha; do\n"
+                 '  case "$local_sha" in\n'
+                 "    0000000000000000000000000000000000000000) continue ;;\n"
+                 "  esac\n"
+                 '  if git diff-tree --no-commit-id -r --root "$local_sha" | '
+                 "grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9]{20,}';"
+                 " then status=1; fi\n"
+                 "done\n"
+                 "exit $status\n")
 
 
 def load():
@@ -59,6 +60,14 @@ def load():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+HOOK_REFUSES = load().GATE_HOOK_SH
+
+
+def honest_scan():
+    """The shell rule on its own (a hook that sources it, a hook that prints)."""
+    return HOOK_REFUSES.split("#!/bin/sh\n", 1)[1].replace("set -eu\n", "")
 
 
 def git(args, cwd):
@@ -241,6 +250,13 @@ class Probe(Base):
         report = self.mod.probe(str(self.repo), "pre-push", str(bad), str(good))
         self.assertTrue(report.ok, report.as_dict())
 
+    def test_a_hook_that_reads_only_the_tip_is_refused(self):
+        """Red: a hook that reads one commit's diff is not a gate for a push."""
+        self.set_hooks_path(".git/hooks")
+        self.write_hook("pre-push", TIP_ONLY_HOOK)
+        report = self.mod.probe(str(self.repo), "pre-push")
+        self.assertEqual(report.code, "hook_did_not_refuse", report.as_dict())
+
     def test_a_probe_with_no_texts_is_derived_from_the_project(self):
         """The bad shapes are the project's own scan rules, two families."""
         shapes = self.mod.derived_shapes()
@@ -416,13 +432,7 @@ class Probe(Base):
 
     def test_a_hook_that_sources_a_sibling_works(self):
         self.set_hooks_path(".git/hooks")
-        scan = ("status=0" + chr(10) +
-                'while read a b c d; do' + chr(10) +
-                '  case "$b" in 0000000000000000000000000000000000000000) '
-                'continue ;; esac' + chr(10) +
-                '  git show --format= "$b" 2>/dev/null | '
-                "grep -Eq 'api_key = bvh|Bearer bvh' && status=1" + chr(10) +
-                "done" + chr(10) + "exit $status" + chr(10))
+        scan = honest_scan()
         self.write_hook("_lib.sh", scan)
         self.write_hook("pre-push",
                         "#!/bin/sh" + chr(10) +
@@ -445,13 +455,7 @@ class Probe(Base):
     def test_the_probe_runs_with_an_isolated_environment(self):
         self.set_hooks_path(".git/hooks")
         marker = self.tmp / "seen.txt"
-        scan = ("status=0" + chr(10) +
-                'while read a b c d; do' + chr(10) +
-                '  case "$b" in 0000000000000000000000000000000000000000) '
-                'continue ;; esac' + chr(10) +
-                '  git show --format= "$b" 2>/dev/null | '
-                "grep -Eq 'api_key = bvh|Bearer bvh' && status=1" + chr(10) +
-                "done" + chr(10) + "exit $status" + chr(10))
+        scan = honest_scan()
         self.write_hook("pre-push",
                         "#!/bin/sh" + chr(10) +
                         'printf "GIT_DIR=%s\nHOME=%s\nCONFIG=%s\n" '
@@ -504,6 +508,209 @@ class Probe(Base):
             subprocess.run(["taskkill", "/F", "/IM", "sleep.exe"],
                            capture_output=True, text=True)
         self.assertEqual(report.code, "probe_timeout")
+
+
+class Push(Base):
+    """RED FIRST, each through a real `git push` with `.githooks` in force.
+
+    A fresh project per case, the repository's own hook and engine copied in,
+    a bare remote: the push either lands (the fault) or is refused.
+    """
+
+    def project(self, name):
+        repo = self.tmp / name
+        (repo / "core").mkdir(parents=True)
+        for module in ("hooks_check.py", "scan_engine.py"):
+            shutil.copy2(ROOT / "core" / module, repo / "core" / module)
+        (repo / ".githooks").mkdir()
+        shutil.copy2(ROOT / ".githooks" / "pre-push",
+                     repo / ".githooks" / "pre-push")
+        git(["init", "-q", str(repo)], self.tmp)
+        git(["config", "core.hooksPath", ".githooks"], repo)
+        git(["config", "user.name", "t"], repo)
+        git(["config", "user.email", "t@e"], repo)
+        (repo / "README").write_text("a fixture\n", encoding="utf-8")
+        self.commit(repo, "the base")
+        bare = self.tmp / ("%s.git" % name)
+        git(["init", "--bare", "--quiet", str(bare)], self.tmp)
+        git(["remote", "add", "origin", str(bare)], repo)
+        return repo
+
+    SECRET = "api_key = bvh%s\n" % ("a1b2c3d4e5f60718" * 2)
+
+    def commit(self, repo, message):
+        run = git(["add", "-A"], repo)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        done = git(["commit", "-qm", message], repo)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def push(self, repo, ref="HEAD:refs/heads/main"):
+        return subprocess.run(["git", "push", "origin", ref], cwd=str(repo),
+                              capture_output=True, text=True, timeout=300)
+
+    def refused(self, name, build, ref="HEAD:refs/heads/main"):
+        repo = self.project(name)
+        build(repo)
+        done = self.push(repo, ref)
+        self.assertNotEqual(done.returncode, 0,
+                            "the bad push landed:\n%s%s" % (done.stdout,
+                                                            done.stderr))
+        return done
+
+    def test_a_secret_in_an_earlier_commit_is_read(self):
+        def build(repo):
+            (repo / "one.txt").write_text(self.SECRET, encoding="utf-8")
+            git(["add", "one.txt"], repo)
+            git(["commit", "-qm", "the bad one"], repo)
+            (repo / "two.txt").write_text("an ordinary line\n", encoding="utf-8")
+            self.commit(repo, "a clean tip")
+        self.refused("history", build)
+
+    def test_a_secret_in_a_merge_commit_is_read(self):
+        def build(repo):
+            (repo / "notes.txt").write_text("base\n", encoding="utf-8")
+            self.commit(repo, "notes")
+            git(["checkout", "-q", "-b", "side"], repo)
+            (repo / "notes.txt").write_text("side\n", encoding="utf-8")
+            self.commit(repo, "side")
+            git(["checkout", "-q", "-"], repo)
+            (repo / "notes.txt").write_text("main\n", encoding="utf-8")
+            self.commit(repo, "main")
+            git(["merge", "-q", "side"], repo)
+            (repo / "notes.txt").write_text("resolved\n" + self.SECRET,
+                                            encoding="utf-8")
+            self.commit(repo, "the merge, secret in the resolution")
+        self.refused("merge", build)
+
+    def test_a_secret_cleaned_from_the_working_tree_is_read(self):
+        def build(repo):
+            (repo / "gone.txt").write_text(self.SECRET, encoding="utf-8")
+            git(["add", "gone.txt"], repo)
+            git(["commit", "-qm", "a secret, committed"], repo)
+            (repo / "gone.txt").unlink()
+        done = self.refused("cleaned", build)
+        self.assertIn("scan_refused", done.stderr + done.stdout)
+
+    def test_a_name_with_a_space_is_read(self):
+        def build(repo):
+            (repo / "a b.txt").write_text(self.SECRET, encoding="utf-8")
+            self.commit(repo, "a name with a space")
+        self.refused("space", build)
+
+    def test_a_name_outside_ascii_is_read(self):
+        def build(repo):
+            (repo / "na\u00efve.txt").write_text(self.SECRET, encoding="utf-8")
+            self.commit(repo, "a name outside ascii")
+        self.refused("unicode", build)
+
+    def test_an_annotated_tag_carries_its_commit(self):
+        def build(repo):
+            (repo / "tagged.txt").write_text(self.SECRET, encoding="utf-8")
+            self.commit(repo, "a secret under a tag")
+            git(["tag", "-a", "v1", "-m", "a tag"], repo)
+        self.refused("tag", build, ref="refs/tags/v1")
+
+    def test_a_secret_added_and_removed_is_still_read(self):
+        def build(repo):
+            (repo / "here.txt").write_text(self.SECRET, encoding="utf-8")
+            self.commit(repo, "a secret")
+            (repo / "here.txt").unlink()
+            self.commit(repo, "and now it is gone")
+        self.refused("removed", build)
+
+    def test_a_clean_push_lands(self):
+        repo = self.project("clean")
+        (repo / "fine.txt").write_text("an ordinary line\n", encoding="utf-8")
+        self.commit(repo, "nothing to see")
+        done = self.push(repo)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_a_named_path_that_is_not_there_is_not_clean(self):
+        report = self.mod.scan_paths_command([str(self.tmp / "absent.txt")])
+        self.assertFalse(report["ok"], report)
+        self.assertEqual(report["code"], "scan_missing", report)
+
+
+class Record(Base):
+    """One record per project, bound to the engine, and only the probe's trees."""
+
+    def build(self, name):
+        repo = self.tmp / name
+        (repo / "core").mkdir(parents=True)
+        for module in ("hooks_check.py", "scan_engine.py"):
+            shutil.copy2(ROOT / "core" / module, repo / "core" / module)
+        (repo / ".githooks").mkdir()
+        shutil.copy2(ROOT / ".githooks" / "pre-push",
+                     repo / ".githooks" / "pre-push")
+        git(["init", "-q", str(repo)], self.tmp)
+        git(["config", "core.hooksPath", ".githooks"], repo)
+        git(["config", "user.name", "t"], repo)
+        git(["config", "user.email", "t@e"], repo)
+        (repo / "README").write_text("a fixture\n", encoding="utf-8")
+        git(["add", "-A"], repo)
+        git(["commit", "-qm", "the base"], repo)
+        return repo
+
+    def state(self):
+        folder = self.tmp / "state"
+        folder.mkdir(exist_ok=True)
+        os.environ["BVH_PATH_STATE"] = str(folder)
+        self.addCleanup(os.environ.pop, "BVH_PATH_STATE", None)
+        return folder
+
+    def test_two_projects_in_one_state_folder_keep_their_own_records(self):
+        state = self.state()
+        first = self.build("first")
+        second = self.build("second")
+        body = self.mod.record(str(first))
+        self.assertIsNone(body["code"], body)
+        self.assertIsNotNone(self.mod.record_problem(str(first))[0])
+        # the other project has no record of its own, whatever the folder holds
+        missing, code, _why = self.mod.record_problem(str(second))
+        self.assertIsNone(missing)
+        self.assertEqual(code, "probe_record_missing")
+        files = sorted(one.name for one in state.glob("hooks-probe-*.json"))
+        self.assertEqual(len(files), 1, files)
+
+    def test_a_worktree_belongs_to_its_project(self):
+        self.state()
+        repo = self.build("project")
+        tree = self.tmp / "lane"
+        git(["worktree", "add", "--detach", str(tree), "HEAD"], repo)
+        body = self.mod.record(str(repo))
+        self.assertIsNone(body["code"], body)
+        found, code, why = self.mod.record_problem(str(tree))
+        self.assertIsNotNone(found, "%s: %s" % (code, why))
+
+    def test_a_changed_engine_makes_the_record_stale(self):
+        self.state()
+        repo = self.build("engine")
+        body = self.mod.record(str(repo))
+        self.assertIsNone(body["code"], body)
+        with open(repo / "core" / "scan_engine.py", "a", encoding="utf-8") as fh:
+            fh.write("\n# a changed rule set\n")
+        found, code, why = self.mod.record_problem(str(repo))
+        self.assertIsNone(found)
+        self.assertEqual(code, "probe_record_stale", why)
+        self.assertIn("changed", why)
+
+    def test_a_stranger_worktree_entry_survives_the_probe(self):
+        repo = self.build("prune")
+        away = self.tmp / "away"
+        git(["worktree", "add", "--detach", str(away), "HEAD"], repo)
+        shutil.rmtree(away, ignore_errors=True)     # its folder is away for now
+
+        def listed():
+            out = git(["worktree", "list", "--porcelain"], repo).stdout
+            return [os.path.normcase(os.path.realpath(line.split(" ", 1)[1]))
+                    for line in out.splitlines() if line.startswith("worktree ")]
+
+        before = listed()
+        report = self.mod.probe(str(repo), "pre-push")
+        self.assertTrue(report.ok, report.as_dict())
+        self.assertIn(os.path.normcase(os.path.realpath(str(away))), listed(),
+                      "the probe pruned another worktree's entry")
+        self.assertEqual(before, listed())
 
 
 class Cli(Base):

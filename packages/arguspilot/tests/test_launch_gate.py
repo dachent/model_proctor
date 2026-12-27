@@ -15,7 +15,8 @@ from _resolved import same_path
 from _support import PKG, REPO_ROOT, import_package
 
 import_package()
-import launch_gate  # noqa: E402
+import launch_gate  # noqa: E402  (it puts core/ on sys.path)
+import hooks_check  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "launch"
 LOCK = json.loads((FIXTURES / "versions.lock.json").read_text(encoding="utf-8"))
@@ -241,18 +242,9 @@ class Hooks(unittest.TestCase):
     hook refusing — and a hook nobody has shown refusing does not start a run.
     """
 
-    HONEST = ("#!/bin/sh\n"
-              "status=0\n"
-              "while read local_ref local_sha remote_ref remote_sha; do\n"
-              "  case \"$local_sha\" in\n"
-              "    0000000000000000000000000000000000000000) continue ;;\n"
-              "  esac\n"
-              "  if git show --format= \"$local_sha\" 2>/dev/null | "
-              "grep -Eq 'api_key = bvh|Bearer bvh'; then\n"
-              "    echo 'the seeded secret is refused'; status=1\n"
-              "  fi\n"
-              "done\n"
-              "exit $status\n")
+    #: The rule in shell, over every commit a push brings (the module's own
+    #: fixture text); the shipped hook calls the verb instead.
+    HONEST = hooks_check.GATE_HOOK_SH
     PERMISSIVE = "#!/bin/sh\n# a hook that is there and lets everything pass\nexit 0\n"
 
     def repo(self, folder, hooks_path=None, hook=None, text=None):
@@ -306,9 +298,12 @@ class Hooks(unittest.TestCase):
                              body["fingerprint"])
 
     def test_a_hook_that_lets_everything_pass_does_not_start_a_run(self):
-        """Red first: the shipped launch started a run over a `exit 0` hook."""
+        """Red first: the shipped launch started a run over a `exit 0` hook.
+
+        The launch now makes the record itself, so the refusal is the probe's own
+        answer (`hook_did_not_refuse`), not a missing record the owner must make.
+        """
         with tempfile.TemporaryDirectory(prefix="launch-permissive-") as tmp:
-            import hooks_check
             state = Path(tmp) / "state"
             state.mkdir()
             os.environ["BVH_PATH_STATE"] = str(state)
@@ -319,14 +314,65 @@ class Hooks(unittest.TestCase):
             with self.assertRaises(launch_gate.LaunchRefused) as caught:
                 launch_gate.require_launch(config, observed=OK, repo=str(tree))
             self.assertEqual(caught.exception.code, "hooks_refused")
-            self.assertIn("probe_record_missing",
+            self.assertIn("hook_did_not_refuse",
                           " ".join(caught.exception.problems))
-            self.assertIn("--record", " ".join(caught.exception.problems))
-            # the record can be made, and it says what the probe saw
-            body = hooks_check.record(str(tree))
-            self.assertEqual(body["code"], "hook_did_not_refuse", body)
-            with self.assertRaises(launch_gate.LaunchRefused):
-                launch_gate.require_launch(config, observed=OK, repo=str(tree))
+            # and the record it wrote says what the probe saw
+            import hooks_check
+            body, code, _detail = hooks_check.record_problem(str(tree))
+            self.assertIsNone(body)
+            self.assertEqual(code, "probe_record_stale")
+
+    def test_a_first_launch_makes_the_record_without_a_manual_step(self):
+        """The owner types nothing: a fresh project's first launch probes once."""
+        with tempfile.TemporaryDirectory(prefix="launch-first-") as tmp:
+            state = Path(tmp) / "state"
+            state.mkdir()
+            os.environ["BVH_PATH_STATE"] = str(state)
+            self.addCleanup(os.environ.pop, "BVH_PATH_STATE", None)
+            config = write_config(tmp, {})
+            tree = self.repo(Path(tmp) / "tree", hooks_path=".git/hooks",
+                             hook=".git/hooks", text=self.HONEST)
+            self.assertEqual(list(state.glob("hooks-probe-*.json")), [])
+            report = launch_gate.require_launch(config, observed=OK,
+                                                repo=str(tree))
+            self.assertTrue(report["ok"], report)
+            self.assertEqual(report["hooks"]["probe"]["made_by"], "this launch")
+            self.assertEqual(len(list(state.glob("hooks-probe-*.json"))), 1)
+            # the second launch reads it and probes nothing
+            again = launch_gate.require_launch(config, observed=OK, repo=str(tree))
+            self.assertEqual(again["hooks"]["probe"]["made_by"], "an earlier probe")
+            self.assertEqual(again["hooks"]["probe"]["fingerprint"],
+                             report["hooks"]["probe"]["fingerprint"])
+
+    def test_two_launches_at_once_do_not_break_each_other(self):
+        with tempfile.TemporaryDirectory(prefix="launch-race-") as tmp:
+            import threading
+            state = Path(tmp) / "state"
+            state.mkdir()
+            os.environ["BVH_PATH_STATE"] = str(state)
+            self.addCleanup(os.environ.pop, "BVH_PATH_STATE", None)
+            config = write_config(tmp, {})
+            tree = self.repo(Path(tmp) / "tree", hooks_path=".git/hooks",
+                             hook=".git/hooks", text=self.HONEST)
+            answers = []
+
+            def launch():
+                try:
+                    answers.append(("ok", launch_gate.require_launch(
+                        config, observed=OK, repo=str(tree))))
+                except launch_gate.LaunchRefused as exc:   # noqa: BLE001
+                    answers.append(("refused", exc.code))
+                except BaseException as exc:               # noqa: BLE001
+                    answers.append(("raised", "%s: %s"
+                                    % (type(exc).__name__, exc)))
+
+            threads = [threading.Thread(target=launch) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            self.assertEqual([one[0] for one in answers], ["ok", "ok"], answers)
+            self.assertEqual(len(list(state.glob("hooks-probe-*.json"))), 1)
 
     def test_a_changed_hook_makes_the_record_stale_and_refuses(self):
         with tempfile.TemporaryDirectory(prefix="launch-stale-") as tmp:
@@ -344,7 +390,9 @@ class Hooks(unittest.TestCase):
                 self.PERMISSIVE, encoding="utf-8", newline="")
             with self.assertRaises(launch_gate.LaunchRefused) as caught:
                 launch_gate.require_launch(config, observed=OK, repo=str(tree))
-            self.assertIn("changed since the record",
+            # the launch probed again (the record was stale) and the probe is
+            # what refused: a changed hook is not the old record's answer
+            self.assertIn("hook_did_not_refuse",
                           " ".join(caught.exception.problems))
 
     def test_a_tree_that_is_not_a_repository_is_recorded(self):

@@ -1,9 +1,11 @@
 #!/bin/sh
-# The project's pre-push gate (CTL-4): the files a push carries, scanned by the
-# project's own engine, and the engine's words to stderr. The bar's steps --
-# registry, rules, freeze, placement, scope, baseline -- run in a real checkout
-# at the launch, not here: they compare a tree against its base, which a
-# throwaway checkout of the pushed commit does not have.
+# The project's pre-push gate (CTL-4). One verb does the work: core/hooks_check.py
+# --pre-push reads git's own ref lines and scans every commit the push brings --
+# the blobs of every commit in remote..local, a merge included, a tag peeled --
+# with the project's own engine, and answers with rules and counts, never the
+# text. The bar's steps (registry, rules, freeze, placement, scope, baseline) are
+# not here: they compare a tree against its base and run at the launch and in the
+# bar, where the tree is real.
 #
 # It takes effect in a checkout whose git says so:
 #   git -C <repo-root> config core.hooksPath .githooks
@@ -13,22 +15,7 @@ if [ ! -f "$SCAN" ]; then
   echo "pre-push: the scan is not here; the push is refused" >&2
   exit 1
 fi
-status=0
-while read local_ref local_sha remote_ref remote_sha; do
-  case "$local_sha" in
-    0000000000000000000000000000000000000000) continue ;;
-  esac
-  files=$(git diff-tree --no-commit-id --name-only -r --root \
-    --diff-filter=ACM "$local_sha")
-  if [ -z "$files" ]; then
-    continue
-  fi
-  # shellcheck disable=SC2086
-  if ! python "$SCAN" --scan-paths $files >&2; then
-    status=1
-  fi
-done
-if [ "$status" -ne 0 ]; then
+if ! python "$SCAN" --pre-push >&2; then
   echo "pre-push: the project's scan refused; the push is refused" >&2
   exit 1
 fi

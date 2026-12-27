@@ -29,15 +29,24 @@ CONTROLS = ("ctl-4-ci-repeat-of-the-hooks-check",)
 #: The hook a scratch repository gets: an honest pre-push hook over the commit
 #: git is pushing — the probe makes a real push, so the hook sees the repository.
 GOOD_HOOK = """#!/bin/sh
+set -eu
 status=0
 while read local_ref local_sha remote_ref remote_sha; do
   case "$local_sha" in
     0000000000000000000000000000000000000000) continue ;;
   esac
-  if git show --format= "$local_sha" 2>/dev/null |
-      grep -Eq 'api_key = bvh|Bearer bvh'; then
-    echo "the seeded secret is refused"; status=1
-  fi
+  case "$remote_sha" in
+    0000000000000000000000000000000000000000)
+      set -- $(git rev-list "$local_sha" --not --remotes) ;;
+    *)
+      set -- $(git rev-list "$remote_sha..$local_sha") ;;
+  esac
+  for commit in "$@"; do
+    if git diff-tree -r -m --root --no-commit-id -p "$commit" 2>/dev/null \\
+        | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}'; then
+      status=1
+    fi
+  done
 done
 exit $status
 """

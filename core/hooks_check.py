@@ -108,9 +108,11 @@ def seeded_text():
 SHAPE_FAMILIES = (
     ("provider-key-assignment", lambda token: "api_key = %s\n" % token),
     ("bearer-token", lambda token: "Authorization: Bearer %s\n" % token),
+    # assembled from parts: this module must not carry a secret shape itself, or
+    # a project holding it could never push
     ("private-key-block",
-     lambda token: "-----BEGIN RSA PRIVATE KEY-----\n%s\n"
-                   "-----END RSA PRIVATE KEY-----\n" % token),
+     lambda token: "-----BEGIN " + "RSA PRIVATE KEY-----\n%s\n" % token
+     + "-----END " + "RSA PRIVATE KEY-----\n"),
 )
 
 
@@ -146,6 +148,33 @@ def derived_shapes(limit=2):
 
 
 CLEAN_TEXT = "an ordinary line a scanner has nothing to say about\n"
+
+#: A project's own pre-push hook in shell, the same rule as `--pre-push`: every
+#: commit a push brings, read as content, refused on the project's own shapes.
+#: The shipped `.githooks/pre-push` calls the verb instead; this text is for a
+#: checkout that must carry a hook of its own, and for the tests that need one.
+GATE_HOOK_SH = """#!/bin/sh
+set -eu
+status=0
+while read local_ref local_sha remote_ref remote_sha; do
+  case "$local_sha" in
+    0000000000000000000000000000000000000000) continue ;;
+  esac
+  case "$remote_sha" in
+    0000000000000000000000000000000000000000)
+      set -- $(git rev-list "$local_sha" --not --remotes) ;;
+    *)
+      set -- $(git rev-list "$remote_sha..$local_sha") ;;
+  esac
+  for commit in "$@"; do
+    if git diff-tree -r -m --root --no-commit-id -p "$commit" 2>/dev/null \\
+        | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then
+      status=1
+    fi
+  done
+done
+exit $status
+"""
 
 
 @dataclass(frozen=True)
@@ -566,6 +595,35 @@ def probe(repo, hook=PROBE_HOOK, seeded=None, clean=None, timeout=None):
                 return answer("hook_did_not_refuse",
                               "the %s commit was accepted by the hook; the "
                               "project's gate refuses that text" % (rule,))
+        # a bad commit with a clean one on top: a hook that reads only the tip's
+        # own diff sees the clean file and nothing else, so it passes this push
+        rule, text = bad[0]
+        history_work, failure = prepare("history")
+        if failure is not None:
+            return answer("probe_area_failed", failure)
+        bad_name = "probe-%s.txt" % synthetic_secret()
+        with open(os.path.join(history_work, bad_name), "w", encoding="utf-8",
+                  newline="") as handle:
+            handle.write(text)
+        _git(ident + ["add", bad_name], cwd=history_work, env=env)
+        _git(ident + ["commit", "-qm", "bvh probe: history, %s" % (rule,)],
+             cwd=history_work, env=env)
+        clean_name = "probe-%s.txt" % synthetic_secret()
+        with open(os.path.join(history_work, clean_name), "w", encoding="utf-8",
+                  newline="") as handle:
+            handle.write(clean_body)
+        _git(ident + ["add", clean_name], cwd=history_work, env=env)
+        _git(ident + ["commit", "-qm", "bvh probe: history, clean"],
+             cwd=history_work, env=env)
+        code, out, err, problem = push("history", history_work)
+        if problem == "timeout":
+            return answer("probe_timeout",
+                          "the hook ran longer than %ss on the history push and "
+                          "was killed with its tree" % limit)
+        if code == 0 or landed("history"):
+            return answer("hook_did_not_refuse",
+                          "a bad commit buried under a clean tip was accepted: "
+                          "the hook read the tip only")
         # the clean twin is another throwaway tree: no faithful commit is in its
         # history, so a hook that reads the pushed commit's diff sees only the
         # clean file (a hook that refuses it is `hook_refused_clean`, not a side
@@ -595,10 +653,9 @@ def probe(repo, hook=PROBE_HOOK, seeded=None, clean=None, timeout=None):
                 _git(["worktree", "remove", "--force", tree], cwd=repo, env=env)
             except Exception:                  # noqa: BLE001 - the area goes anyway
                 pass
-            try:
-                _git(["worktree", "prune"], cwd=repo, env=env)
-            except Exception:                  # noqa: BLE001
-                pass
+        # No `git worktree prune` here: prune drops the entries of other
+        # people's worktrees whose folder happens to be away. Only what this
+        # probe added is removed, by name.
         shutil.rmtree(area, ignore_errors=True)
 
 
@@ -610,7 +667,11 @@ def fingerprint(repo, hook=PROBE_HOOK):
 
     def feed(label, body):
         digest.update(label.encode("utf-8") + b"\0")
-        digest.update(body if isinstance(body, bytes) else body.encode("utf-8"))
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        # git may check the same file out with other line endings in a worktree
+        # (core.autocrlf); a hook that differs only there is the same hook
+        digest.update(body.replace(b"\r\n", b"\n"))
         digest.update(b"\0")
 
     report = check(repo, hook=hook)
@@ -627,6 +688,20 @@ def fingerprint(repo, hook=PROBE_HOOK):
                 return None
             feed(os.path.relpath(path, report.hooks_dir).replace(os.sep, "/"), body)
     root = os.path.abspath(str(repo))
+    # The hook's own engine is part of what it is: change the scan rules or the
+    # check itself and a record made before that no longer names this gate. The
+    # repository's own copies win (they are what the hook runs); a project
+    # without them is fingerprinted against this module's folder.
+    here = os.path.dirname(os.path.abspath(__file__))
+    for name in ("hooks_check.py", "scan_engine.py", "scan_rules.json"):
+        body = None
+        for base in (os.path.join(root, "core"), here):
+            path = os.path.join(base, name)
+            if os.path.isfile(path):
+                with open(path, "rb") as handle:
+                    body = handle.read()
+                break
+        feed("engine/%s" % (name,), body if body is not None else b"")
     try:
         with open(os.path.join(root, ".bvh", "prepush.json"), "rb") as handle:
             prepush = handle.read()
@@ -678,16 +753,19 @@ def scan_tree_command(root):
 
 
 def scan_paths_command(paths):
-    """The project's own scan of named files (a hook's pushed files).
+    """The project's own scan of named files.
 
-    A file that is not there (a deletion) is nothing to scan; a file found and
+    A path that is not there is `scan_missing` — never a silent clean: a hook
+    that names a file it could not read has learned nothing. A file found and
     not read is `scan_unreadable`.
     """
     engine = _scan()
     found = read = failed = 0
     rules = set()
+    missing = []
     for path in paths:
         if not os.path.isfile(path):
+            missing.append(path)
             continue
         result = engine.scan_file(path)
         found += result.found
@@ -696,30 +774,188 @@ def scan_paths_command(paths):
         rules.update(result.rules)
     if rules:
         code = SCAN_REFUSED
+    elif missing:
+        code = SCAN_MISSING
     elif failed or read != found:
         code = SCAN_UNREADABLE
     else:
         code = None
     return {"schema": "bvh.hooks-scan/1", "ok": code is None, "code": code,
-            "paths": len(list(paths)), "rules": sorted(rules), "found": found,
-            "read": read, "failed": failed}
+            "paths": len(list(paths)), "missing": len(missing),
+            "rules": sorted(rules), "found": found, "read": read,
+            "failed": failed}
 
 
-def record_path(path=None):
-    """The machine-local record a launch writes and a pre-push path reads."""
+SCAN_MISSING = "scan_missing"
+PUSH_LINE_UNREADABLE = "push_line_unreadable"
+_ZERO = ("0" * 40, "0" * 64)
+
+
+def _git_answer(argv, cwd):
+    """(code, bytes, text-error): git's own answer, with its failure named."""
+    try:
+        run = subprocess.run(["git", *argv], cwd=cwd, capture_output=True,
+                             timeout=300)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, b"", "%s: %s" % (type(exc).__name__, exc)
+    return run.returncode, run.stdout, (run.stderr or b"").decode(
+        "utf-8", "replace").strip()
+
+
+def _git_text(argv, cwd):
+    code, out, err = _git_answer(argv, cwd)
+    if code != 0:
+        return None, err
+    return out.decode("utf-8", "replace").strip(), None
+
+
+def _pushed_commits(repo, local_sha, remote_sha):
+    """The commits this push brings, by git's own answer — never "nothing".
+
+    A known `remote_sha` bounds the range; an all-zero one (a new ref) or one
+    this repository does not have means "what no remote ref has", so a push from
+    a repository that has never fetched still has its history read.
+    """
+    known = False
+    if remote_sha and remote_sha not in _ZERO:
+        code, _out, _err = _git_answer(["cat-file", "-e", remote_sha], repo)
+        known = code == 0
+    if known:
+        listing, err = _git_text(["rev-list", "%s..%s" % (remote_sha, local_sha)],
+                                 repo)
+    else:
+        listing, err = _git_text(["rev-list", local_sha, "--not", "--remotes"],
+                                 repo)
+    if listing is None:
+        return None, err
+    return [line for line in listing.splitlines() if line], None
+
+
+def _commit_blobs(repo, commit):
+    """(blob, path) for every file the commit adds or changes.
+
+    `-m --root` makes a merge show its difference to each parent, so a secret
+    added in the merge itself is read; `-z` keeps a name with a space or a
+    non-ASCII letter in one piece. A deletion has no content to scan.
+    """
+    code, raw, err = _git_answer(["diff-tree", "-r", "-m", "--root",
+                                  "--no-commit-id", "--no-renames",
+                                  "--diff-filter=d", "--name-only", "-z",
+                                  commit], repo)
+    if code != 0:
+        return None, err
+    paths = [part for part in raw.decode("utf-8", "surrogateescape").split("\0")
+             if part]
+    rows = []
+    for path in paths:
+        blob, why = _git_text(["rev-parse", "%s:%s" % (commit, path)], repo)
+        if blob is None:
+            return None, "%s: %s" % (path, why)
+        rows.append((blob, path))
+    return rows, None
+
+
+def prepush_command(repo, stream):
+    """The pre-push gate: every commit a push brings, read as blobs, scanned.
+
+    git feeds the refs on stdin (`<local ref> <local sha> <remote ref>
+    <remote sha>`); the answer is the project's own scan of what those refs
+    carry — the commits' content, not the working tree, not the tip, not a file
+    name. Anything that cannot be read refuses by name.
+    """
+    engine = _scan()
+    scanned, commits, rules, hits = set(), 0, set(), 0
+    problems = []
+    for line in stream:
+        line = line.strip()
+        if not line:
+            continue
+        fields = line.split()
+        if len(fields) != 4:
+            return {"schema": "bvh.hooks-scan/1", "ok": False,
+                    "code": PUSH_LINE_UNREADABLE,
+                    "detail": "a pre-push line is not four fields: %r"
+                              % (line[:120],)}
+        _local_ref, local_sha, _remote_ref, remote_sha = fields
+        if local_sha in _ZERO:
+            continue
+        commit, why = _git_text(["rev-parse", "--verify", "--quiet",
+                                 "%s^{commit}" % local_sha], repo)
+        if commit is None:
+            problems.append("the pushed object %s does not name a commit (%s)"
+                            % (local_sha, why))
+            continue
+        listing, why = _pushed_commits(repo, commit, remote_sha)
+        if listing is None:
+            problems.append("the commits of %s cannot be listed (%s)"
+                            % (commit, why))
+            continue
+        for one in listing:
+            commits += 1
+            rows, why = _commit_blobs(repo, one)
+            if rows is None:
+                problems.append("%s cannot be read (%s)" % (one, why))
+                continue
+            for blob, _path in rows:
+                if blob in scanned:
+                    continue
+                scanned.add(blob)
+                code, body, err = _git_answer(["cat-file", "blob", blob], repo)
+                if code != 0:
+                    problems.append("blob %s cannot be read (%s)"
+                                    % (blob, err))
+                    continue
+                result = engine.scan_text(body)
+                rules.update(result.rules)
+                hits += result.hits
+    if rules:
+        code = SCAN_REFUSED
+    elif problems:
+        code = SCAN_UNREADABLE
+    else:
+        code = None
+    return {"schema": "bvh.hooks-scan/1", "ok": code is None, "code": code,
+            "commits": commits, "blobs": len(scanned), "rules": sorted(rules),
+            "hits": hits, "problems": problems}
+
+
+def repo_identity(repo):
+    """A stable name for the project a checkout belongs to, or None.
+
+    The **common** git dir, so a lane's worktree and its project answer one
+    name: one record per project, never one folder of records shared by two.
+    """
+    import hashlib
+    answer, _why = _git_text(["rev-parse", "--git-common-dir"],
+                             os.path.abspath(str(repo)))
+    if not answer:
+        return None
+    common = answer if os.path.isabs(answer) else os.path.join(
+        os.path.abspath(str(repo)), answer)
+    path = os.path.normcase(os.path.realpath(common))
+    return hashlib.sha256(path.encode("utf-8")).hexdigest()
+
+
+def record_path(path=None, repo=None):
+    """The machine-local record for one project, a launch writes it and a
+    pre-push path reads it."""
     if path is not None:
         return os.path.abspath(str(path))
     state = os.environ.get("BVH_PATH_STATE")
     if not state:
         import paths
         state = paths.get("state")
-    return os.path.join(state, "hooks-probe.json")
+    identity = repo_identity(repo) if repo is not None else None
+    name = "hooks-probe.json" if identity is None else (
+        "hooks-probe-%s.json" % (identity[:16],))
+    return os.path.join(state, name)
 
 
 def record(repo, hook=PROBE_HOOK, path=None, timeout=None):
     """Probe once, and record the answer bound to the fingerprint it was made on."""
     from datetime import datetime, timezone
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    identity = repo_identity(repo)
     mine = fingerprint(repo, hook=hook)
     if mine is None:
         raise HookRefused("hooks_path_unset",
@@ -727,9 +963,9 @@ def record(repo, hook=PROBE_HOOK, path=None, timeout=None):
                           "name it")
     report = probe(repo, hook=hook, timeout=timeout)
     body = {"schema": RECORD_SCHEMA, "repo": os.path.abspath(str(repo)),
-            "hook": hook, "fingerprint": mine, "code": report.code,
-            "detail": report.detail, "at": stamp}
-    target = record_path(path)
+            "identity": identity, "hook": hook, "fingerprint": mine,
+            "code": report.code, "detail": report.detail, "at": stamp}
+    target = record_path(path, repo=repo)
     os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
     temporary = target + ".tmp-" + str(os.getpid())
     with open(temporary, "w", encoding="utf-8") as handle:
@@ -753,7 +989,7 @@ def record_problem(repo, hook=PROBE_HOOK, path=None):
     mine = fingerprint(repo, hook=hook)
     if mine is None:
         return None, "hooks_path_unset", "the hooks folder cannot be read"
-    target = record_path(path)
+    target = record_path(path, repo=repo)
     try:
         with open(target, encoding="utf-8") as handle:
             body = json.load(handle)
@@ -764,6 +1000,10 @@ def record_problem(repo, hook=PROBE_HOOK, path=None):
                                     % target)
     if not isinstance(body, dict) or body.get("schema") != RECORD_SCHEMA:
         return None, RECORD_STALE, ("the probe record at %s is not a hooks probe"
+                                    % target)
+    identity = repo_identity(repo)
+    if identity is not None and body.get("identity") != identity:
+        return None, RECORD_STALE, ("the record at %s names another project"
                                     % target)
     if body.get("fingerprint") != mine:
         return None, RECORD_STALE, ("the hooks or the gate changed since the "
@@ -795,8 +1035,15 @@ def main(argv=None):
                              "1 with the code scan_refused or scan_unreadable")
     parser.add_argument("--scan-paths", nargs="+", default=None,
                         help="the project's own scan of named files")
+    parser.add_argument("--pre-push", action="store_true",
+                        help="the pre-push gate: read git's stdin lines and scan "
+                             "every commit the push brings")
     args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
     try:
+        if args.pre_push:
+            document = prepush_command(args.repo or os.getcwd(), sys.stdin)
+            print(json.dumps(document, indent=2))
+            return 0 if document["ok"] else 1
         if args.scan_tree:
             document = scan_tree_command(args.scan_tree)
             print(json.dumps(document, indent=2))
