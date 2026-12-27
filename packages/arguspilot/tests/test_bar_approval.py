@@ -335,7 +335,7 @@ class Findings(unittest.TestCase):
         self.assertEqual(listed.state, "approved", listed.as_dict())
         one = approval.approve_one(bed.gated, read, verdict, writer=bed.writer,
                                    outcome_path=bed.outcome, settle=30)
-        self.assertTrue(one.state, "approved")
+        self.assertEqual(one.state, "approved")
         names = [entry[1] for entry in bed.host.checks]
         self.assertIn(approval.FINDINGS_CHECK, names)
 
