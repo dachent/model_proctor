@@ -503,9 +503,19 @@ class RestHost:
                     "%s answered something that is not JSON" % self.FAMILY)
 
     def pages(self, url, call="call", key="values"):
-        """Every page to its end; a page left unread is `not all shown` (`H8`)."""
+        """Every page to its end; a page left unread is `not all shown` (`H8`).
+
+        GitHub states the next page in the `Link` **header** for a wrapped
+        listing (`check_runs`, `workflow_runs`, `jobs`) exactly as it does for a
+        bare list, and states the whole listing's `total_count` beside one page
+        of it. A header not followed drops every page after the first -- an
+        earlier red run, a withdrawal, an existing findings list (finding 1) --
+        and a count larger than what was read is the same fault seen from the
+        answer, so both are `not all shown`, never a short list taken as whole.
+        """
         out = []
         seen = 0
+        stated = 0
         while url:
             seen += 1
             if seen > MAX_PAGES:
@@ -520,20 +530,36 @@ class RestHost:
                         "%s answered something that is not JSON" % self.FAMILY)
             if isinstance(body, list):
                 out.extend(body)
-                url = _link_next(answer)
+                url = self._next_page(answer, None, call)
                 continue
             if not isinstance(body, dict) or key not in body:
                 raise NotAllShown(call, "a page carries no %r" % key)
             out.extend(body.get(key) or [])
-            url = body.get("next")
-            if url:
-                try:
-                    if not self._sendable(url if url.startswith("http")
-                                          else self.API + url):
-                        raise TransportRefused("next names another host: %r" % url)
-                except ValueError:
-                    raise NotAllShown(call, "a page names an unreadable next")
+            total = body.get("total_count")
+            if isinstance(total, int) and not isinstance(total, bool):
+                stated = max(stated, total)
+            url = self._next_page(answer, body.get("next"), call)
+        if stated > len(out):
+            raise NotAllShown(call, "the listing states %d and %d were read"
+                              % (stated, len(out)))
         return out
+
+    def _next_page(self, answer, named, call):
+        """The next page a page names: the header first, then the body.
+
+        Only this API's own address is followed, so a page cannot send the
+        bearer anywhere else (`H7`); an unreadable one is `not all shown`.
+        """
+        url = _link_next(answer) or (str(named) if named else "")
+        if not url:
+            return ""
+        absolute = url if url.startswith("http") else self.API + url
+        try:
+            if not self._sendable(absolute):
+                raise TransportRefused("next names another host: %r" % url)
+        except ValueError:
+            raise NotAllShown(call, "a page names an unreadable next")
+        return absolute
 
     # -- the tree question -------------------------------------------------
     def same_tree(self, left, right):
