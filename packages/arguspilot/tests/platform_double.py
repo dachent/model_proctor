@@ -1077,3 +1077,31 @@ class FileGitHub(GitHub):
 def github_in_file(path):
     """The GitHub dialect whose state is the file at `path` (read, saved, held)."""
     return FileGitHub(path)
+
+
+class FileBitbucket(Bitbucket):
+    """Bitbucket's dialect over one file: the write is saved, then held.
+
+    The same two facts as `FileGitHub`, in this dialect's own shapes: a build
+    status and a commit comment are the objects a findings list or a withdrawal
+    is, and a test that kills the writer between one of them and its answer
+    needs the platform to hold what the kill left behind.
+    """
+
+    def __init__(self, path):
+        self.path = str(path)
+        super().__init__(load(self.path))
+
+    def __call__(self, method, url, headers, payload):
+        answer = super().__call__(method, url, headers, payload)
+        if method != "GET":
+            save(self.state, self.path)
+            seconds = _delay_seconds(self.path)
+            if seconds:
+                time.sleep(seconds)
+        return answer
+
+
+def bitbucket_in_file(path):
+    """The Bitbucket dialect over the same file (read, saved, held)."""
+    return FileBitbucket(path)

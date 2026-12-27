@@ -116,14 +116,18 @@ class Bed:
     def spawn(self, mode):
         proc = subprocess.Popen(
             [sys.executable, str(CHILD), mode, str(self.db), str(self.code),
-             str(self.number), HEAD],
+             str(self.number), HEAD, self.dialect],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             cwd=str(REPO_ROOT))
         self.processes.append(proc)
         return proc
 
     def objects(self, name):
+        """What the platform holds under this name, in this dialect's shape."""
         state = double.load(str(self.code))
+        if self.dialect == "bitbucket":
+            return [one for one in state.statuses.get(HEAD, ())
+                    if str(one.get("key") or one.get("name") or "") == name]
         out = []
         for one in state.checks.get(HEAD, ()):
             if one.get("name") == name:
@@ -167,7 +171,7 @@ class Bed:
                                 principal=double.APP)
                if self.dialect == "github"
                else hosts.BitbucketHost(
-                   double.bitbucket(double.load(str(self.code))), double.REPO))
+                   double.bitbucket_in_file(self.code), double.REPO))
         gated = gate.gated_code_host(raw)
         self._restart = (conn, writer, leases, gate)
         governor = SimpleNamespace(
