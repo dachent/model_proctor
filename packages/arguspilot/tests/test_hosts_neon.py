@@ -298,12 +298,12 @@ class NewestFirst(unittest.TestCase):
                                "conclusion": "success",
                                "app": {"slug": APP},
                                "started_at": "2026-12-27T10:00:00Z"}]
-        # newest first, as the platform answers
+        # stored oldest first; the platform answers newest first
         state.statuses[HEAD] = [
-            {"context": "ci", "state": "success", "creator": {"id": 999}},
-            {"context": "ci", "state": "failure", "creator": {"id": 1}},
             {"context": hosts.CHECK_NAME, "state": "failure",
-             "creator": {"id": 999}}]
+             "creator": {"id": 999}},
+            {"context": "ci", "state": "failure", "creator": {"id": 1}},
+            {"context": "ci", "state": "success", "creator": {"id": 999}}]
         authors = gh(state).check_authors(HEAD)
         self.assertEqual(authors["ci"], "gh:999")
         self.assertEqual(authors[hosts.CHECK_NAME], "gh-app:%s" % APP)

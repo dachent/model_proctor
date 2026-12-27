@@ -859,7 +859,20 @@ class GitHubHost(RestHost):
         return (Account("gh-app:%s" % mine, mine), head)
 
     def check_authors(self, sha):
-        """GitHub's check runs by app slug, and its commit statuses by creator."""
+        """GitHub's check runs by app slug, and its commit statuses by creator.
+
+        The value is the platform's own stable id for the poster (`gh-app:<slug>`
+        for a GitHub App, `gh:<login>` for a user's commit status, the
+        Bitbucket account for a build status), and `""` when the platform states
+        no poster — the bar refuses a check carrying the governor's name with no
+        stated author rather than trusting it.
+
+        The platform lists a commit's statuses **newest first**, so the first
+        status of a name is the latest one and a later (older) one never
+        overwrites it. A check run of an App is never covered by a status of the
+        same name: the required check is the App's run, and another account's
+        status of that name must not be able to speak for it (finding 14).
+        """
         sha = _text(sha, "check_authors", "sha")
         out = {}
         runs = self.pages(self._path("/commits/%s/check-runs?per_page=100"
@@ -877,8 +890,8 @@ class GitHubHost(RestHost):
             if not isinstance(one, dict):
                 continue
             name = str(one.get("context") or one.get("name") or "")
-            if not name:
-                continue
+            if not name or name in out:
+                continue           # an App's run stands, or a newer status does
             account = self._account(one.get("creator"))
             out[name] = account.id or ""
         return out
@@ -1770,7 +1783,11 @@ class BitbucketHost(RestHost):
         return tuple(out)
 
     def check_authors(self, sha):
-        """Bitbucket's commit build statuses, by key, with the poster it states."""
+        """Bitbucket's commit build statuses, by key, with the poster it states.
+
+        Newest first, as the platform lists them: the first status of a name is
+        the one in force, and an older repeat never overwrites it (finding 14).
+        """
         sha = _text(sha, "check_authors", "sha")
         out = {}
         statuses = self.pages("%s/commit/%s/statuses?pagelen=100"
@@ -1779,7 +1796,7 @@ class BitbucketHost(RestHost):
             if not isinstance(one, dict):
                 continue
             name = str(one.get("key") or one.get("name") or "")
-            if not name:
+            if not name or name in out:
                 continue
             account = self._account(one.get("creator") or one.get("created_by")
                                     or one.get("user"))
