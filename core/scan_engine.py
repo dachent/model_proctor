@@ -412,8 +412,8 @@ def scan_tree(root, allow=None, allow_markers=None, skip=()):
 def scan_env(environ, allow=None, allow_markers=None):
     """Scan an environment: names the variable and the rule, never the value.
 
-    A secret's name can be in the variable's NAME (), so the pair is
-    scanned as ; the answer still carries the name and the rule only.
+    A secret's name can be in the variable's NAME (`NAME=...`), so the pair is
+    scanned as `NAME=VALUE`; the answer still carries the name and the rule only.
     """
     hits = []
     for name in sorted(environ):

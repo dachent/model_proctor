@@ -109,11 +109,29 @@ def fenced(text, language):
 
 
 def example_config(text):
+    """The document's one example project config, picked by its own schema.
+
+    The rulebook also prints other JSON artifacts (an `adapters` fragment, a
+    recorded settings read); only the block that names the project-config schema
+    is the example this test validates, and there must be exactly one.
+    """
     blocks = fenced(text, "json")
-    if len(blocks) != 1:
-        raise AssertionError("the document prints %d json blocks, not one"
-                             % len(blocks))
-    return json.loads(blocks[0])
+    found, refused = [], []
+    for one in blocks:
+        try:
+            body = json.loads(one)
+        except ValueError:
+            refused.append(one[:40])
+            continue
+        if isinstance(body, dict) and \
+                body.get("schema") == "bvh.project-config/v1":
+            found.append(body)
+    if len(found) != 1:
+        raise AssertionError(
+            "the document prints %d project-config examples, not one (of %d json "
+            "blocks; not JSON: %r)"
+            % (len(found), len(blocks), refused))
+    return found[0]
 
 
 def table_rows(text, heading):
