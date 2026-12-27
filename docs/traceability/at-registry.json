@@ -1503,45 +1503,29 @@
         {
           "text": "unset hooksPath refused",
           "test": [
-            "core/tests/test_hooks_check.py::Config.test_an_unset_hooks_path_is_refused"
-          ],
-          "note": "hooks_path_unset at the start and pre-push check; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
-          "checked_by": {
-            "review": "second-s3a.md",
-            "row": "reading CTL-4#0",
-            "words": "**AGREE.** `test_hooks_check.py::Config::test_an_unset_hooks_path_is_refused` asks `hooks_check.check` for a repository with no `core.hooksPath` and gets `hooks_path_unset`; the siblings show a configured path read, a corrupt config as `config_unreadable` (not unset), and a non-repository refused. The check is the module the clause names and now the launcher's first gate and the pre-push verb both call it. Red without the rule: the unset config would be read as the default hooks directory and the check would pass.",
-            "test_hash": [
-              "d2a3e3f6bb0ea761ff7d3e3152a525ada7efb49a0c0dcbfc1079c5f33ae59e82"
-            ]
-          }
-        },
-        {
-          "text": "restriction drift pages",
-          "test": [
-            "packages/arguspilot/tests/test_bar_drift.py::Page.test_a_drift_pages_once"
-          ],
-          "note": "the drift reader pages once and not again on the same fact",
-          "checked_by": {
-            "review": "second-s3a.md",
-            "row": "reading CTL-4#1",
-            "words": "**AGREE with a limit.** `test_bar_drift.py::Page::test_a_drift_pages_once` feeds the drift reader an absent `no_direct_push`: one page on the first tick, the same code again on the next tick with **no** second page (the interval and the key), one page in the sink; the sibling names a release ref fault by ref. The Reader is the module the clause names; the hook's own drift call is `bar_hook.py:243`. Red without the rule: the second tick pages again and the sink count fails. **The limit:** the node drives the Reader directly with a test clock and feed; the tick-side read is another node (`StateFile`, `RealInputs`).",
-            "test_hash": [
-              "6acc474a579b171b408b88dc841568f5c2e6097126846b227c3581b20b81b06b"
-            ]
-          }
-        },
-        {
-          "text": "unset hooksPath refused",
-          "test": [
+            "core/tests/test_hooks_check.py::Config.test_an_unset_hooks_path_is_refused",
+            "packages/arguspilot/tests/test_launch_gate.py::Hooks.test_an_unset_hooks_path_refuses_the_launch",
             "core/tests/test_hooks_check.py::Probe.test_the_shipped_hook_passes_the_probe",
             "core/tests/test_hooks_check.py::Probe.test_a_hook_that_reads_only_the_tip_is_refused",
-            "core/tests/test_hooks_check.py::Probe.test_a_hook_that_greps_for_a_marker_is_refused",
-            "core/tests/test_hooks_check.py::Probe.test_a_hook_that_knows_one_family_only_is_refused",
             "core/tests/test_hooks_check.py::Push.test_a_secret_in_an_earlier_commit_is_read",
             "core/tests/test_hooks_check.py::Push.test_history_on_another_remote_is_read_for_this_one",
-            "core/tests/test_hooks_check.py::Push.test_a_branch_the_remote_already_has_is_not_read_again"
+            "scripts/tests/test_ci_hooks_check.py::Repeat.test_the_ci_workflow_runs_it"
           ],
-          "note": "r18: the hook is probed as a gate (a hook that refuses nothing, greps a marker, or knows one family only is refused; the shipped hook passes) and the pre-push scan reads every commit the push brings — an earlier commit, a merge, another remote's history is read for this one, a branch this remote already has is not; named, J-c reads it"
+          "checked_by": {
+            "review": "second-s3g.md",
+            "row": "reading CTL-4",
+            "words": "The row, word for word, from the plan (5 #31): \"hooksPath and seeded bad commit checked at start and pre-push; CI repeats\". Its four parts, each against the named code:\n\n1. **hooksPath checked at the start — AGREE.** `packages/arguspilot/launch_gate.py:225-240` (`_hooks`): `hooks_check.check` and a code outside `NO_REPOSITORY` is `LaunchRefused(\"hooks_refused\")`; an unset path, a missing/empty hook or an unreadable config refuses by name; a tree that is not a repository is recorded and the launch goes on. Shown by `core/tests/test_hooks_check.py::Config` and `packages/arguspilot/tests/test_launch_gate.py`.\n2. **the seeded bad commit checked at the start — AGREE.** The launch makes the record when none stands (`launch_gate.py:240-250`), and `hooks_check.record` → `probe` (`core/hooks_check.py:467-700`) is now a **real push**: a throwaway worktree of the project's HEAD, a bare folder, the project's own hooks forced, the engine's own bad shapes with random values and random file names, a bad commit buried under a clean tip, and a clean twin that must land. The engine and the probe must agree (`probe_gate_disagrees`), so the E2E-B marker attack has nothing to special-case. Red first: the `S3-O11` commits' own tests (`test_history_on_another_remote_is_read_for_this_one`, `test_a_branch_the_remote_already_has_is_not_read_again`, `test_a_branch_only_local_is_read_whole`).\n3. **checked at the pre-push — AGREE with a limit.** The shipped `.githooks/pre-push` calls `core/hooks_check.py --pre-push --remote \"$remote\"` (else the harness `git config bvh.harness` names, else `harness_unset`), and `prepush_command` reads every commit the push brings as blobs (the C cases below). **The limit:** the shipped hook does **not** read the record. The record is read at a push only by the *bar's* prepush verb (`packages/arguspilot/bar/manifest.py:147`, and only when the project's prepush manifest names its hook); a plain `git push` through the shipped hook is scanned and nothing else. So a hook replaced after the launch (an `exit 0` body) pushes unscanned: the scan is the hook that runs, and no record stands between the two. The clause's \"checked at ... pre-push\" is shown for the *scan*, not for \"the hook is still the one the launch probed\".\n4. **CI repeats — AGREE.** `.github/workflows/ci.yml:154` runs `scripts/ci_hooks_check.py`, which builds a scratch repository with an honest pre-push hook (a real `rev-list`/`diff-tree` gate) and then an empty one, and requires the shipped `hooks_check.py` to accept the first and refuse the second. A note: the scratch hook is that file's own regex gate, not the shipped `.githooks/pre-push`, so the repeat proves the checker, not the shipped hook's engine lookup (the engine cases are the O11 unit tests').\n\nTraceability note: the registry's `CTL-4` entry at `18703f05` carries only \"unset hooksPath refused\" and a mis-filed \"restriction drift pages\" (an MRG-4 clause); parts 2–4 above have no registry part, and `S11f-A.md` itself records that the CI-repeat part was never entered (\"the plan needs a sentence\").",
+            "test_hash": [
+              "d2a3e3f6bb0ea761ff7d3e3152a525ada7efb49a0c0dcbfc1079c5f33ae59e82",
+              "512b888edbf6c7704752206b66fc74e8ef4ddd89e5ed2509d45274cc09272d66",
+              "d2a3e3f6bb0ea761ff7d3e3152a525ada7efb49a0c0dcbfc1079c5f33ae59e82",
+              "d2a3e3f6bb0ea761ff7d3e3152a525ada7efb49a0c0dcbfc1079c5f33ae59e82",
+              "d2a3e3f6bb0ea761ff7d3e3152a525ada7efb49a0c0dcbfc1079c5f33ae59e82",
+              "d2a3e3f6bb0ea761ff7d3e3152a525ada7efb49a0c0dcbfc1079c5f33ae59e82",
+              "c76c062ee76f8e6da77ab01f281a425f56ade3600254d005ebc1c1591ee13e05"
+            ]
+          },
+          "note": "the four parts of the 4.1 row's sentence, on the one 5.1 clause the registry can quote: (1) hooksPath checked at the start — Config and the launch's Hooks; (2) the seeded bad commit checked at the start — Probe, a real push of the project's own bad shapes with a clean twin; (3) checked at the pre-push — the shipped .githooks/pre-push runs Push's scan; (4) CI repeats — test_ci_hooks_check's Repeat. The reader's limit on (3): the shipped hook does not read the record, so a hook replaced after the launch pushes unscanned (the bar's prepush verb reads it; a plain git push is scanned and nothing else). The parts 2-4 have no sentence in the plan's 5 or 5.1 (the 4.1 row states them), so they are carried here and in the reader's words, not as separate registry parts"
         }
       ]
     },
@@ -2539,7 +2523,17 @@
             "packages/arguspilot/tests/test_s3f_ledger_kills.py::TheWithdrawalKill.test_github_completes_the_withdrawal_s_own_row",
             "packages/arguspilot/tests/test_s3f_ledger_kills.py::TheWithdrawalKill.test_bitbucket_completes_the_withdrawal_s_row_from_the_state",
             "packages/arguspilot/tests/test_s3f_ledger_kills.py::TheFindingsKill.test_the_findings_row_is_completed_at_the_code_host"
-          ]
+          ],
+          "checked_by": {
+            "review": "second-s3g.md",
+            "row": "reading LED-4#9",
+            "words": "**AGREE.** `packages/arguspilot/tests/test_s3f_ledger_kills.py` (3 tests, green at `5ca1a911`) covers exactly the event the first reading found missing, through a real process and the platform in a file (`ledger_child.py`):\n\n- `TheWithdrawalKill::test_github_completes_the_withdrawal_s_own_row` — a withdrawal killed after its check landed: one object, the row `WRITTEN`/`OUTCOME_UNKNOWN`, the key parsed as `WITHDRAWN`; the restart's read completes it `CONFIRMED`/`LANDED` with `read_back == body_hash` (so the row rests on a hash read, not the attempt mark) and one object only.\n- `::test_bitbucket_completes_the_withdrawal_s_row_from_the_state` — the state's own answer (our approval absent) completes it, `remote_id` **false** (the row claims no object — r17 (1)), and the read-back names the state.\n- `TheFindingsKill::test_the_findings_row_is_completed_at_the_code_host` — the findings `status_write`'s object on the code host; the restart asks it there and completes the row with the hash read and one object.\n\n**The mutation that makes it red** (measured): both `_approval_found`s' `body_hash=` → `None` (in `packages/arguspilot/bar/hosts.py`) — `test_s3f_ledger_kills` **red** at `test_github_completes_the_withdrawal_s_own_row` (`read_back` no longer equals the hash; the row would rest on the mark). The same mutation leaves `test_bar_approval_hosts` green for the *sent* rows, which is the point of the new node.",
+            "test_hash": [
+              "2751a118d55a2f10529785926c4957a5b6685187427e9ac7aa581e56ba91d740",
+              "2751a118d55a2f10529785926c4957a5b6685187427e9ac7aa581e56ba91d740",
+              "2751a118d55a2f10529785926c4957a5b6685187427e9ac7aa581e56ba91d740"
+            ]
+          }
         },
         {
           "text": "after the restart one remote object and one completed row exist",
@@ -2548,7 +2542,7 @@
             "packages/arguspilot/tests/test_e2eb_writer_kills.py::BarKill.test_the_restart_confirms_the_approval_the_host_states",
             "packages/arguspilot/tests/test_e2eb_writer_kills.py::BarKill.test_the_lookup_off_cannot_confirm_either"
           ],
-          "note": "r16: the approval kind killed inside the write — one object on the platform, one row, and the restart's own read settles it CONFIRMED with one send and the hash the intent carries; the control beside it (the key off the summary) cannot confirm, which is what makes the confirmation the read's own evidence"
+          "note": "r16: the approval kind killed inside the write — one object on the platform, one row, and the restart's own read settles it CONFIRMED with one send and the hash the intent carries; the control beside it (the key off the summary) cannot confirm, which is what makes the confirmation the read's own evidence; second-s3f read the approval cases (its attack, its mutations 3 and 7: red) but did not judge this part shown, so it waits for the next reading; second-s3f read the approval cases (its attack, its mutations 3 and 7: red) but did not judge this part shown, so it waits for the next reading"
         }
       ]
     },
