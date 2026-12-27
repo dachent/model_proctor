@@ -1173,7 +1173,8 @@ def prepush_command(repo, stream, remote=None, url=None):
             # a commit or tag message is text a push publishes: read it too,
             # past the headers (the first empty line)
             _head, _sep, body = body.partition(b"\n\n")
-        result = engine.scan_text(body, reviewed=reviewed)
+        result = engine.scan_text(body, reviewed=reviewed,
+                                  path=paths.get(sha, "%s:%s" % (kind, sha)))
         rules.update(result.rules)
         hits += result.hits
     if rules:
