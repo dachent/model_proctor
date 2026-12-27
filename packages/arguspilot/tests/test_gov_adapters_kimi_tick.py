@@ -212,8 +212,8 @@ class Smoke(unittest.TestCase):
         path = self.tmp / ("governor-%d.json" % len(self.guest))
         path.write_text(json.dumps(config), encoding="utf-8")
         done = subprocess.run(
-            [sys.executable, "-X", "utf8",
-             str(_HERE / "kimi_fixtures.py"), "--config", str(path), "--once"],
+            gov_kit.governor_start(_HERE / "kimi_fixtures.py",
+                                   ["--config", path, "--once"]),
             capture_output=True, text=True, encoding="utf-8", timeout=240,
             cwd=str(_REPO), env=self.child_env())
         try:
@@ -398,8 +398,8 @@ class Smoke(unittest.TestCase):
         path = self.tmp / "killed.json"
         path.write_text(json.dumps(config), encoding="utf-8")
         process = subprocess.Popen(
-            [sys.executable, "-X", "utf8",
-             str(_HERE / "kimi_fixtures.py"), "--config", str(path), "--once"],
+            gov_kit.governor_start(_HERE / "kimi_fixtures.py",
+                                   ["--config", path, "--once"]),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             encoding="utf-8", cwd=str(_REPO), env=self.child_env())
         self.guest.append(process)

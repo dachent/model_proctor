@@ -73,6 +73,10 @@ EXIT_REFUSED = 2
 KEEP_TRASH_DAYS = 14
 CONFIG_REQUIRED = ("db", "spool", "state", "custody", "gov", "manifest",
                    "authorized", "adapters")
+#: The fake family's own keys: the test family's stand-ins (`fake_host`,
+#: `fake_tracker`, `fake_code_host`). Read only when `adapters` is `fake`, and
+#: refused for every other family before anything is built.
+FAKE_KEYS = ("fake_host", "fake_tracker", "fake_code_host")
 CONFIG_OPTIONAL = ("sessions", "policy", "page_ticket", "targets", "cap",
                    "bar", "instance_id", "host_pages", "installed", "roster",
                    "seats", "lock", "fake_host", "fake_tracker", "fake_code_host",
@@ -231,6 +235,18 @@ class Governor:
         if unknown:
             raise GovRefused("config", ifc.REQUEST_INVALID,
                              "unknown configuration key(s) %s" % unknown)
+        # the fake family's stand-ins are a test means, never a shipped target's:
+        # a config that names one beside another family is refused here, so no
+        # real governor can be pointed at a stand-in by a key
+        family = config.get("adapters")
+        name = family.get("family") if isinstance(family, dict) else family
+        if str(name) != "fake":
+            fake = [key for key in FAKE_KEYS if key in config]
+            if fake:
+                raise GovRefused(
+                    "config", ifc.REQUEST_INVALID,
+                    "the fake family's key(s) %s are refused for adapters %r: a "
+                    "test stand-in is not a shipped target's" % (fake, name))
         self.config = dict(config)
         self.db = _path(config, "db", True)
         self.spool = _path(config, "spool", True)

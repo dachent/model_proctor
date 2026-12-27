@@ -217,10 +217,16 @@ jobs:
   smoke:
     # S-E2Eb (plan 4.3): one detached end-to-end unit on the integrated head —
     # the fixture mission on both host variants, its three seeded faults, the
-    # plan's challenge, the CFG-2 pair, the App check and the outbound-scan
-    # census — writing ONE bundle whose hashes the next step recomputes. It runs
-    # beside `suites`, not inside it: the suites take about 35 minutes of the
-    # 60-minute limit by themselves, and this unit is minutes.
+    # CFG-2 pair, the App check and the outbound-scan census (every gated write
+    # method, both hosts) — writing ONE bundle into an empty folder, which the
+    # next step verifies against the unit's own closed leg list.
+    #
+    # One run of each test file here: the unit runs `test_gov_settings_gate.py`
+    # and `test_se2eb_app_check.py` as its own legs (the plan's E2E unit), and
+    # `suites` runs the same files among its matrix on the same head; the
+    # *other* step acceptance tests run in `suites` only, and are not repeated
+    # here. The unused-module leg (`CTL-1[6]`, plan 4.3 S-E2Eb) is named and run
+    # below: it is the cell's own clause.
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -235,8 +241,17 @@ jobs:
       - name: The end-to-end unit, one bundle (S-E2Eb)
         shell: pwsh
         run: |
+          # `--out` must be empty: `run` refuses a folder holding an older run
           python packages/arguspilot/tests/smoke_run.py run --out smoke-bundle 2>&1 | Tee-Object -FilePath smoke-run.txt
           if ($LASTEXITCODE -ne 0) { Write-Host "the smoke run is RED"; exit 1 }
+      - name: The unused-module clause, named and run (CTL-1[6])
+        # plan 4.3 S-E2Eb: "a module on the production path whose result is
+        # unused shows no declared change and is refused" — the node that holds
+        # the rule, run here as the cell's own leg
+        shell: pwsh
+        run: |
+          python -m unittest discover -s core/tests -p "test_shipped_callers.py" -k test_a_module_reached_with_its_result_unused_declares_its_delta
+          if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Recompute the bundle's hashes and head (S-E2Eb)
         # Also on a red run: a bundle that exists is evidence either way, and a
         # verifier that passes it is a lie worth stopping the job for.

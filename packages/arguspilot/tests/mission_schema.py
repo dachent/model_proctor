@@ -103,9 +103,11 @@ def validate(mission_path=None, repo=None):
             continue
         unknown = sorted(set(row) - set(TICKET_KEYS)
                          - {"plan", "plan_author", "draft", "revision",
-                            "blocked_by"})
+                            "blocked_by", "body"})
         if unknown:
             problems.append(_problem(where, "unknown_key", str(unknown)))
+        if "body" in row and not isinstance(row["body"], str):
+            problems.append(_problem(where + ".body", "shape", "a string"))
         for key in ("key", "state", "title", "lane"):
             if not str(row.get(key) or "").strip():
                 problems.append(_problem(where + "." + key, "missing", "empty"))

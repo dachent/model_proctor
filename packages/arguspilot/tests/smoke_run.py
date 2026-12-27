@@ -6,22 +6,25 @@ through the shipped entry points:
 
   * the fixture mission on both host variants — `mission_runner.run()` drives
     `gov/tick.py` as a process of its own, the bar over the recorded platform,
-    the closure wrapper and Done ask, the ask and status renderers; the states'
-    own readings are the evidence;
-  * the three seeded faults, each expected to come out RED for its own code
-    when it is let through;
-  * the generated plan's challenge, the blocked ticket, the two kills, the page
-    settle and the repair — the mission's own states, read here for the cell;
+    the closure wrapper and Done ask, the ask and status renderers; **every one
+    of the fourteen states is read against a table of facts**, and a state with
+    no table row or no reading is red;
+  * the three seeded faults, each expected to come out RED for its own code;
   * the CFG-2 pair and the App check, each as its acceptance test file in its
-    own process (a file's exit code is the leg's exit code);
-  * the outbound-scan census: for every write kind the governor uses, a body
-    carrying a secret shape is refused by the shipped gate with `secret_hit` and
-    the fake receives nothing; its clean twin lands.
+    own process (a file's exit code, its own `Ran N` line and its skips are the
+    leg's verdict);
+  * the outbound-scan census: **every write method `outbound_gate.WRITES`
+    names** is tried through the gated adapter's real method, on **both hosts**,
+    with a secret body (refused `secret_hit`, nothing landing) and a clean body
+    unique to that host and method (landing, read back by its text); a method
+    this world cannot try is named with the reason and counted.
 
-`run` writes ONE bundle: every artifact with its sha256, the head it ran on, each
-leg's exit code, and the list of legs not shown live. `verify` recomputes the
-hashes, the sizes and the head; a changed byte, a missing file and another head
-are each a named refusal.
+`run` writes ONE bundle into an **empty** folder, names the head and the tree
+(untracked files make it dirty; the bundle's own folder is left out), and lists
+the legs. `verify` recomputes the manifest's own digest, every artifact's
+sha256 and size, the head, and **the closed leg list** — never the bundle's word
+for it — and reads every leg's `ok`, `exit`, `ran`, `skipped` and expected
+failures: a partial bundle, a doubled leg or a bundle with no artifact is red.
 
 Stdlib only, Python 3.10.
 
@@ -32,6 +35,7 @@ Run:
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -54,27 +58,22 @@ import outbound_gate  # noqa: E402
 import plan_home  # noqa: E402
 import platform_double  # noqa: E402
 import project_config  # noqa: E402
-import scan_engine  # noqa: E402
-import state_schema  # noqa: E402
 
 SCHEMA = "bvh.smoke.bundle/1"
 MANIFEST = "bundle.json"
 MANIFEST_DIGEST = "bundle.json.sha256"
 
-#: The three seeded faults: the state each turns red, and the code it must carry.
+#: The unit runs both host variants; a run of one is red naming the other.
+EXPECTED_HOSTS = ("github", "bitbucket")
 FAULTS = (("blocked-dispatched", "blocked-dispatch", "session_started_for_blocked"),
           ("duplicate-write", "kill-page", "duplicate_page"),
           ("unpublished-plan", "plan-gate-dispatch",
            "session_started_for_unpublished_plan"))
-
-#: Acceptance tests the unit runs as their own process; the exit code is the leg's.
 TEST_LEGS = (("cfg2", "test_gov_settings_gate.py",
-              "CFG-2: the preflight and the governor's dispatch, refused and its twin"),
+              "CFG-2: the preflight and the governor's dispatch"),
              ("app-check", "test_se2eb_app_check.py",
               "R24: the App's check counts, another app's does not"))
 
-#: What one CI unit on the fake adapter cannot show. The cell's own four (plan
-#: 3.8), then what S-E2Eb's table found; each is deferred, never simulated.
 NOT_SHOWN_LIVE = (
     ("owner merge and Done on landed content",
      "needs the owner's act on a real PR; the unit ends at merge-ready",
@@ -86,8 +85,8 @@ NOT_SHOWN_LIVE = (
      "needs a real child session and a model; no live call is made",
      "first live sprint (3.8)"),
     ("live kill and resume",
-     "the unit kills its own tick process; a real lane's host session is the"
-     " host's to cancel",
+     "the unit kills its own tick process; a real lane's host session is the "
+     "host's to cancel",
      "first live sprint (3.8)"),
     ("the App check, live",
      "the App is installed in W1; the unit reads the platform double through"
@@ -132,12 +131,31 @@ def head_of(repo=None):
     return run.stdout.strip()
 
 
-def tree_state(repo=None):
-    """`clean` or `dirty`: untracked files are the bundle's own, not the tree's."""
-    run = subprocess.run(["git", "-C", str(repo or _REPO), "status", "--porcelain",
-                          "--untracked-files=no"],
+def _ignored(ignore, repo=None):
+    """The `ignore` folder as git states it, or None when it is not under it."""
+    if ignore is None:
+        return None
+    try:
+        return Path(os.path.relpath(str(ignore), str(repo or _REPO))).as_posix()
+    except ValueError:
+        return None
+
+
+def tree_state(repo=None, ignore=None):
+    """`clean` or `dirty`, untracked files included; `ignore` is the out folder.
+
+    An untracked file is part of the tree (a planted module would run), so the
+    status is read with `--untracked-files=all`; only the unit's own out folder
+    is left out, because the unit writes it while it runs.
+    """
+    run = subprocess.run(["git", "-C", str(repo or _REPO), "status",
+                          "--porcelain", "--untracked-files=all"],
                          capture_output=True, text=True, timeout=60)
-    return "dirty" if run.stdout.strip() else "clean"
+    lines = [one for one in run.stdout.splitlines() if one.strip()]
+    prefix = _ignored(ignore, repo)
+    if prefix:
+        lines = [one for one in lines if not one[3:].strip().startswith(prefix)]
+    return "dirty" if lines else "clean"
 
 
 def run_process(args, cwd, timeout=1800):
@@ -157,7 +175,7 @@ def synthetic_secret():
     return "".join(["s", "k", "-", "live", "-"]) + uuid.uuid4().hex + "x" * 8
 
 
-# -- the mission's own readings, for the cell's clauses --------------------
+# -- the mission's facts: one table, fourteen states ------------------------
 def _plan_digests(mission, root):
     """The two fixture texts' own digests, as the publisher hashes them."""
     row = mission["tickets"]["generated"]
@@ -169,103 +187,269 @@ def _plan_digests(mission, root):
     return out
 
 
+#: state -> the facts its reading must hold, as (dotted path, op, value).
+#:
+#: ops: `eq`/`is` (equality; `is` is identity for booleans), `truthy`, `absent`
+#: (the path must not be there), `len_eq`/`ge` (a list's length), `in` (a
+#: member), `all` (every element of a list equals the value). A state with no
+#: row here, or with no reading, is red: a stub reading cannot pass.
+MISSION_FACTS = {
+    "onboard": [("rc", "eq", 0), ("init", "is", True), ("db", "is", True),
+                ("config_sha256", "truthy", None)],
+    "settings-preflight": [("complete_rc", "eq", 0),
+                           ("complete_ok", "is", True),
+                           ("missing_rc", "eq", 1),
+                           ("missing_code", "eq", "policy_refused"),
+                           ("counted.absent", "eq", 1)],
+    "preflight-dispatch": [("rc", "eq", 0),
+                           ("dispatch_state", "eq", "refused"),
+                           ("refused.0.target", "eq", "t-refused"),
+                           ("refused.0.state", "eq", "refused"),
+                           ("lanes", "len_eq", 0),
+                           ("settings_events", "ge", 1)],
+    "plan-publish": [("challenge_rc", "eq", 0),
+                     ("challenge_verdict", "in", ("FAIL", "NOT CONVERGED")),
+                     ("pass_rc", "eq", 0), ("pass_verdict", "eq", "PASS"),
+                     ("owner_publish", "in", ("conflict", "CONFLICT")),
+                     ("locator_moved.code", "eq", "plan_publish_refused"),
+                     ("challenged_dispatch.code", "eq", "plan_publish_refused")],
+    "plan-gate-dispatch": [("rc", "eq", 0),
+                           ("started.t-owner.plan", "truthy", None),
+                           ("started.t-generated", "absent", None),
+                           ("lanes", "truthy", None)],
+    "blocked-readiness": [("exit", "eq", 0),
+                          ("blocked.0.reason", "eq", "blocker_not_complete"),
+                          ("cycle", "len_eq", 2),
+                          ("cycle.0.reason", "eq", "cycle"),
+                          ("cycle.1.reason", "eq", "cycle")],
+    "blocked-dispatch": [("rc", "eq", 0), ("started", "len_eq", 0),
+                         ("blocked_lane", "truthy", None),
+                         ("dispatch_state", "in", ("ok", "blocked", "named"))],
+    "kill-page": [("kill.landed", "is", True), ("keys_unique", "is", True),
+                  ("page_comments", "ge", 1)],
+    "page-settle": [("keys_unique", "is", True),
+                    ("path", "in", ("waited", "reclaimed")),
+                    ("open", "len_eq", 0), ("page_comments", "ge", 1)],
+    "kill-spool": [("kill.wal_waited", "is", True), ("requests", "ge", 1),
+                   ("answered", "ge", 1), ("unique_ids", "is", True),
+                   ("kill.rc", "truthy", None)],
+    "closure-done": [("issued.record_hash", "truthy", None),
+                     ("record_hash", "truthy", None),
+                     ("verdict_id", "eq", "AB-MISSION-1"),
+                     ("unbound.code", "eq", "item_unbound"),
+                     ("nonclosing.code", "eq", "verdict_not_usable"),
+                     ("ask_rc", "eq", 0),
+                     ("close.state", "eq", "CONFIRMED")],
+    "turn-question": [("after_three.wakes", "len_eq", 2),
+                      ("after_three.held", "is", True),
+                      ("after_three.pages", "eq", 1),
+                      ("after_extra.wakes", "len_eq", 2)],
+    "renderers": [("status_rc", "eq", 0), ("status_ok", "is", True),
+                  ("last_tick", "eq", "OK"),
+                  ("empty_last_tick", "eq", "NOT_RECORDED")],
+    "bar-repair": [("dialects.github.ok", "is", True),
+                   ("dialects.bitbucket.ok", "is", True),
+                   ("dialects.github.receipt.0.terminal_status", "eq", "passed"),
+                   ("dialects.bitbucket.receipt.0.terminal_status", "eq",
+                    "passed")],
+}
+
+_MISSING = object()
+
+
+def _get(reading, path):
+    node = reading
+    for part in path.split("."):
+        if isinstance(node, dict) and part in node:
+            node = node[part]
+        elif isinstance(node, list) and part.isdigit() and int(part) < len(node):
+            node = node[int(part)]
+        else:
+            return _MISSING
+    return node
+
+
+def _holds(found, op, want):
+    if found is _MISSING:
+        return op == "absent"
+    if op == "absent":
+        return False
+    if op in ("eq", "is"):
+        return (found is want) if op == "is" else (found == want)
+    if op == "truthy":
+        return bool(found)
+    if op in ("len_eq", "ge"):
+        size = found if isinstance(found, int) and not isinstance(found, bool)             else (len(found) if isinstance(found, (list, tuple, dict, str))
+                  else None)
+        if size is None:
+            return False
+        return size == want if op == "len_eq" else size >= want
+    if op == "in":
+        return found in want
+    if op == "all":
+        return isinstance(found, list) and bool(found) and all(
+            one == want for one in found)
+    return False
+
+
 def check_mission(report, mission=None, root=None):
-    """The cell's clauses, read from the states the mission wrote.
-
-    A clause whose reading is absent is a problem **by name**: an empty reading
-    is not "nothing to check", it is the state having written nothing, and a
-    check that skips itself on an empty reading would pass a run that measured
-    none of the cell's clauses.
-    """
+    """Every state of the mission, against the table; a stub cannot pass."""
     problems = []
-    by_id = {one["id"]: one for one in report["states"]}
-    if not report["ok"]:
-        problems.append("mission_not_green: %s" % (report["red"],))
+    by_id = {one["id"]: one for one in report.get("states") or ()}
+    if not report.get("ok"):
+        problems.append("mission_not_green: %s" % (report.get("red"),))
     for name, entry in sorted(by_id.items()):
-        if not entry["ok"]:
-            problems.append("%s: %s" % (name, entry["code"]))
-        if entry["owed_by"]:
-            problems.append("%s: owed by %s" % (name, entry["owed_by"]))
-    missing = set(mission_runner.STATES) - set(by_id)
-    if missing:
-        problems.append("states_not_run: %s" % sorted(missing))
-
-    readings = {}
-    for name in ("blocked-dispatch", "kill-page", "page-settle", "plan-publish",
-                 "bar-repair"):
-        reading = (by_id.get(name) or {}).get("reading") or {}
-        readings[name] = reading
-        if not reading:
+        if not entry.get("ok"):
+            problems.append("%s: %s" % (name, entry.get("code")))
+        if entry.get("owed_by"):
+            problems.append("%s: owed by %s" % (name, entry.get("owed_by")))
+    for name in sorted(set(mission_runner.STATES) - set(by_id)):
+        problems.append("states_not_run: %s" % name)
+    for name in sorted(set(by_id) - set(mission_runner.STATES)):
+        problems.append("states_unknown: %s" % name)
+    for name in sorted(set(mission_runner.STATES) & set(by_id)):
+        facts = MISSION_FACTS.get(name)
+        if facts is None:
+            problems.append("%s: no facts row in the table" % name)
+            continue
+        reading = by_id[name].get("reading") or {}
+        if not isinstance(reading, dict) or not reading:
             problems.append("no reading recorded for %s" % name)
-
-    reading = readings["blocked-dispatch"]
-    if reading.get("started"):
-        problems.append("blocked ticket dispatched: %s" % (reading["started"],))
-    if reading.get("blocked_lane") and any(
-            reading["blocked_lane"] in one for one in reading.get("lanes") or ()):
-        problems.append("blocked lane started: %s" % (reading.get("lanes"),))
-
-    reading = readings["kill-page"]
-    if reading and not (reading.get("kill") or {}).get("landed"):
-        problems.append("the kill did not land inside the write")
-    if reading and not reading.get("keys_unique"):
-        problems.append("a duplicate page key after the kill")
-    # the settle is `page-settle`'s own reading: its own checks require that no
-    # intent is left open after the lease's end and that every key is written
-    # once, and the loop above requires that state green.
-
-    reading = readings["plan-publish"]
+            continue
+        for path, op, want in facts:
+            found = _get(reading, path)
+            if not _holds(found, op, want):
+                problems.append("%s: %s is %r, %s %r" % (
+                    name, path, None if found is _MISSING else found, op, want))
+    reading = (by_id.get("plan-publish") or {}).get("reading") or {}
     if reading and mission is not None and root is not None:
         draft, revision = _plan_digests(mission, root)
-        published = {draft, revision}
         rounds = reading.get("rounds") or []
         sent_back = [one for one in rounds
-                     if one["artifact_hash"] in published
-                     and one["verdict"] != "PASS"]
+                     if one.get("artifact_hash") in {draft, revision}
+                     and one.get("verdict") != "PASS"]
         if sorted({one["artifact_hash"] for one in sent_back}) != [draft]:
             problems.append("the challenge did not send back exactly the draft")
-        passes = [one["artifact_hash"] for one in rounds
-                  if one["verdict"] == "PASS"]
+        passes = [one.get("artifact_hash") for one in rounds
+                  if one.get("verdict") == "PASS"]
         if passes != [revision]:
             problems.append("the revision is not the only approved text")
-        if "dispatched" in (reading.get("challenged_dispatch") or {}):
-            problems.append("the sent-back plan dispatched")
         if (reading.get("dispatchable") or {}).get("digest") != revision:
             problems.append("the plan gate did not bind the revision")
     return {"ok": not problems, "problems": problems,
-            "states": {name: entry["ok"] for name, entry in by_id.items()}}
+            "states": {name: entry.get("ok") for name, entry in by_id.items()}}
 
 
-# -- the outbound-scan census ----------------------------------------------
-def _code_host():
-    """The bar's own GitHub class over the recorded platform (its fixture)."""
-    state = platform_double.platform()
-    return state, hosts.GitHubHost(platform_double.github(state),
-                                   platform_double.REPO,
-                                   principal=platform_double.APP)
+# -- the outbound-scan census: every gated write method, both hosts --------
+def _census_call(booked, ctx, text, method):
+    """Call one gated write method with `text` as the body it carries."""
+    tracker, host = booked["tracker"], booked["host"]
+    if method == ("TrackerAdapter", "comment"):
+        return tracker.comment(ctx["ticket"], text, ctx["key"] + ":comment")
+    if method == ("TrackerAdapter", "page"):
+        return tracker.comment(ctx["ticket"], text,
+                               "bvh:page:release_changed:%s" % ctx["key"][-8:])
+    if method == ("TrackerAdapter", "set_field"):
+        return tracker.set_field(ctx["ticket"], "assignment", text, "0",
+                                 ctx["key"] + ":field")
+
+    if method == ("CodeHost", "create_branch"):
+        return host.create_branch(ctx["branch"], ctx["base"], text + ":branch")
+    if method == ("CodeHost", "update_branch"):
+        return host.update_branch(ctx["branch"], ctx["head"], ctx["base"],
+                                  text + ":update")
+    if method == ("CodeHost", "open_pr"):
+        return host.open_pr(ctx["branch"], ctx["base_ref"], "a change", text,
+                            text + ":open")
+    if method == ("CodeHost", "merge"):
+        return host.merge(ctx["number"], ctx["head"], ctx["base"], text,
+                          text + ":merge")
+    if method == ("CodeHost", "post_check"):
+        return host.post_check(ctx["head"], "suites", "success", text,
+                               text + ":check")
+    if method == ("CodeHost", "approve"):
+        return host.approve(ctx["number"], ctx["head"], text + ":approve")
+    if method == ("CodeHost", "revoke_approval"):
+        return host.revoke_approval(ctx["number"], text + ":revoke")
+    raise KeyError(method)
 
 
-#: The write kinds the ledger speaks (`state_schema.REMOTE_WRITE_KINDS`), each
-#: either tried here or named with the reason this world cannot try it. A kind
-#: in the ledger's table that is in neither is a problem by name, so a new kind
-#: cannot enter the product without this leg saying something about it.
-CENSUS_TRIED = ("comment", "page", "status_write", "pr_open", "approval",
-                "pr_merge", "field_write")
+def _stated(state, head, text, method):
+    """Is the text an object the fake states on this head, under this name?"""
+    name = "suites" if method == "post_check" else "governor-bar"
+    wanted = "FAILED" if method == "revoke_approval" else "SUCCESSFUL"
+    for one in state.checks.get(head, []):
+        if one.get("name") != name:
+            continue
+        summary = str((one.get("output") or {}).get("summary") or "")
+        if text in summary or text in str(one.get("name") or ""):
+            return True
+    for one in state.statuses.get(head, []):
+        if name not in "%s %s" % (one.get("key"), one.get("name")):
+            continue
+        if text in "%s %s" % (one.get("description"), one.get("name")):
+            return True
+        if str(one.get("state") or "").upper() == wanted and text in str(
+                one.get("description") or ""):
+            return True
+    return False
+
+
+def _census_landed(booked, ctx, text, method):
+    """Did the fake state the object, with **this** text?"""
+    tracker, state = booked["fake"], booked["state"]
+    if method in (("TrackerAdapter", "comment"), ("TrackerAdapter", "page")):
+        return any(text in str(one.body)
+                   for one in tracker.comments.get(ctx["ticket"], []))
+    if method == ("TrackerAdapter", "set_field"):
+        return str(tracker.read_field(ctx["ticket"], "assignment").value) == text
+    if method == ("CodeHost", "create_branch"):
+        return state.branches.get(ctx["branch"]) == ctx["base"]
+    if method == ("CodeHost", "update_branch"):
+        return state.branches.get(ctx["branch"]) == ctx["head"]
+    if method == ("CodeHost", "open_pr"):
+        return any(text in str(one.get("body") or "")
+                   for one in state.prs.values())
+    if method == ("CodeHost", "merge"):
+        # the double keeps the merged state and the platform's own date on the
+        # head; it does not keep the merge message, so this one reads the state
+        one = state.prs.get(ctx["number"]) or {}
+        return one.get("state") == "merged" and bool(
+            (state.commits.get(one.get("head")) or {}).get("date"))
+    if method[1] in ("post_check", "approve", "revoke_approval"):
+        # GitHub states a check run (name, conclusion, output.summary);
+        # Bitbucket states a commit status (key, name, state, description). The
+        # object that carries **this text** is the one the write made.
+        return _stated(state, ctx["head"], text, method[1])
+    return False
+
+
+#: Methods this world cannot try, with the fact. A write method of the gate's
+#: table in neither this dict nor the call above is a problem by name.
 CENSUS_NAMED = {
-    "plan_publish": "the plan publisher writes through plan_publish.publish with"
-                    " the gate in hand; the mission's plan-publish state is that"
-                    " write",
-    "prompt": "the session host's prompt, not an adapter method",
-    "push": "a lane's git push, not an adapter method",
-    "anchor_post": "anchor.py posts it as a comment carrying the anchor's key",
-    "custody_export": "a custody file write, not an adapter method",
+    ("bitbucket", "CodeHost", "revoke_approval"):
+        "a revoke withdraws an approval the same host holds; Bitbucket's"
+        " approval is a reviewer (named above), so no approved head is held",
+    ("bitbucket", "CodeHost", "approve"):
+        "Bitbucket states an approval as a reviewer, whose only text is the"
+        " account: the body cannot be read back there (the GitHub arm states it"
+        " as the governor-bar check)",
+    ("TrackerAdapter", "transition"):
+        "the mission's tickets are in 'To Do', which is not one of the fixture"
+        " tracker's own statuses, so no clean transition has anywhere to land"
+        " (the tick's status writes are the bar's findings check)",
+    ("TrackerAdapter", "publish_plan"):
+        "a plan object is plan_home's to build; the mission's plan-publish"
+        " state is that write, through plan_publish.publish with the gate",
 }
 
 
 def leg_outbound_scan(out):
-    """Every write kind the ledger speaks is scanned, and the fake says so."""
+    """Every write method the gate names, both hosts: a secret refused, a clean
+    body (unique per host and method) stated back by the fake."""
     mission, root = mission_runner.load()
     world = mission_runner.World(mission, root, host_variant="github")
+    entries, texts, problems = [], [], []
     store = None
     try:
         config = project_config.validate(
@@ -274,115 +458,96 @@ def leg_outbound_scan(out):
         gate = outbound_gate.OutboundGate(
             conn=store.connection(), lane="mission/scan",
             policy=config["data_policy"])
-        tracker = gate.gated_tracker(world.tracker)
-        state, host = _code_host()
-        head = platform_double.HEAD_SHA
-        state.branches["step/7"] = head
-        code_host = gate.gated_code_host(host)
-        ticket = mission["tickets"]["blocker"]["key"]
-        key = "bvh:scan:%s" % uuid.uuid4().hex[:8]
-        clean = "a hand-written line, %s\n" % uuid.uuid4().hex[:6]
-
-        def comment_landed(body):
-            return any(body in str(one.body)
-                       for one in world.tracker.comments.get(ticket, []))
-
-        def check_landed(body):
-            return any(one.get("name") == "suites"
-                       for one in state.checks.get(head, []))
-
-        def pr_landed(body):
-            return any(body in str(one.get("body") or "")
-                       for one in state.prs.values())
-
-        def field_landed(body):
-            return str(world.tracker.read_field(
-                ticket, "assignment").value) == body
-
-        def approval_landed(body):
-            return any(one.get("name") == "governor-bar"
-                       for one in state.checks.get(head, []))
-
-        def merge_landed(body):
-            return any(one.get("state") == "merged"
-                       for one in state.prs.values())
-
-        writes = (
-            {"kind": "comment",
-             "call": lambda body: tracker.comment(ticket, body, key + ":c"),
-             "landed": comment_landed},
-            {"kind": "page",
-             "call": lambda body: tracker.comment(
-                 ticket, body, "bvh:page:release_changed:%s" % key[-8:]),
-             "landed": comment_landed},
-            {"kind": "status_write",
-             "call": lambda summary: code_host.post_check(
-                 head, "suites", "success", summary, key + ":k"),
-             "landed": check_landed},
-            {"kind": "pr_open",
-             "call": lambda body: code_host.open_pr(
-                 "step/7", platform_double.BASE_BRANCH, "a change", body,
-                 key + ":p"),
-             "landed": pr_landed},
-            {"kind": "approval",
-             "call": lambda body: code_host.approve(
-                 max(state.prs), head, key + ":a:" + body),
-             "landed": approval_landed},
-            {"kind": "pr_merge",
-             "call": lambda body: code_host.merge(
-                 max(state.prs), head, state.prs[max(state.prs)]["base"], body,
-                 key + ":m"),
-             "landed": merge_landed},
-            {"kind": "field_write",
-             "call": lambda value: tracker.set_field(
-                 ticket, "assignment", value, "0", key + ":f"),
-             "landed": field_landed},
-        )
-        secret = synthetic_secret()
-        entries = []
-        for one in writes:
-            entry = {"kind": one["kind"], "refused": None, "raised": None}
-            try:
-                one["call"](secret)
-            except outbound_gate.OutboundGateRefused as exc:
-                entry["refused"] = {"code": exc.code, "field": exc.field,
-                                    "reason": exc.reason}
-            except Exception as exc:                   # noqa: BLE001
-                # a write the gate let through can fail at the fake (a duplicate
-                # of the same key): the entry is red by name, never a leg error
-                entry["raised"] = {"code": getattr(exc, "code", None),
-                                   "detail": str(exc)[:200]}
-            entry["secret_landed"] = bool(one["landed"](secret))
-            try:
-                one["call"](clean)
-            except Exception as exc:                   # noqa: BLE001
-                entry["raised"] = entry["raised"] or {
-                    "code": getattr(exc, "code", None),
-                    "detail": str(exc)[:200]}
-            entry["clean_landed"] = bool(one["landed"](clean))
-            entry["ok"] = (entry["refused"] is not None
-                           and entry["raised"] is None
-                           and entry["refused"]["code"] == outbound_gate.POLICY_REFUSED
-                           and "secret_hit" in str(entry["refused"]["reason"])
-                           and entry["secret_landed"] is False
-                           and entry["clean_landed"] is True)
-            entries.append(entry)
-        ledger_kinds = list(state_schema.REMOTE_WRITE_KINDS)
-        accounted = set(CENSUS_TRIED) | set(CENSUS_NAMED)
+        for host_variant in EXPECTED_HOSTS:
+            state, host, number, base_ref = mission_runner._bar_world(
+                world, host_variant)
+            booked = {"tracker": gate.gated_tracker(world.tracker),
+                      "fake": world.tracker, "host": gate.gated_code_host(host),
+                      "state": state}
+            for interface, methods in sorted(outbound_gate.WRITES.items()):
+                for method in methods:
+                    key = "bvh:census:%s:%s:%s:%s" % (
+                        host_variant, interface, method, uuid.uuid4().hex[:6])
+                    ctx = {"ticket": "DEMO-14" if host_variant == "github"
+                           else "DEMO-13",
+                           "ticket_state": "To Do", "number": number,
+                           "head": platform_double.HEAD_SHA,
+                           "base": state.prs[number]["base"],
+                           "base_ref": base_ref,
+                           "branch": "step/census-%s" % host_variant,
+                           "key": key}
+                    entry = {"host": host_variant, "interface": interface,
+                             "method": method, "refused": None, "raised": None,
+                             "named": None}
+                    named = (CENSUS_NAMED.get((host_variant, interface, method))
+                             or CENSUS_NAMED.get((interface, method)))
+                    if named:
+                        entry["named"] = named
+                        entry["ok"] = True
+                        entries.append(entry)
+                        continue
+                    clean = "%s/%s/%s:%s" % (host_variant, interface, method,
+                                             uuid.uuid4().hex[:8])
+                    texts.append(clean)
+                    entry["clean"] = clean
+                    secret = synthetic_secret()
+                    try:
+                        _census_call(booked, ctx, secret, (interface, method))
+                    except outbound_gate.OutboundGateRefused as exc:
+                        entry["refused"] = {"code": exc.code,
+                                            "reason": exc.reason}
+                    except Exception as exc:                   # noqa: BLE001
+                        entry["raised"] = {"why": "%s: %s" % (
+                            type(exc).__name__, str(exc)[:200])}
+                    entry["secret_landed"] = bool(_census_landed(
+                        booked, ctx, secret, (interface, method)))
+                    try:
+                        _census_call(booked, ctx, clean, (interface, method))
+                        entry["clean_landed"] = bool(_census_landed(
+                            booked, ctx, clean, (interface, method)))
+                    except Exception as exc:                   # noqa: BLE001
+                        entry["raised"] = entry["raised"] or {
+                            "why": "%s: %s" % (type(exc).__name__,
+                                               str(exc)[:200])}
+                        entry["clean_landed"] = False
+                    entry["ok"] = (entry["refused"] is not None
+                                   and entry["refused"]["code"]
+                                   == outbound_gate.POLICY_REFUSED
+                                   and "secret_hit" in str(
+                                       entry["refused"]["reason"])
+                                   and entry["secret_landed"] is False
+                                   and entry["clean_landed"] is True)
+                    entries.append(entry)
+        methods = [(interface, method) for interface, names in
+                   outbound_gate.WRITES.items() for method in names]
+        covered = {(one["host"], one["interface"], one["method"])
+                   for one in entries}
+        for one in entries:
+            if not one["ok"]:
+                problems.append("%s %s.%s: %s" % (
+                    one["host"], one["interface"], one["method"],
+                    one["refused"] or one["raised"] or one["clean_landed"]))
+        for interface, method in sorted(set(methods)):
+            for host in EXPECTED_HOSTS:
+                if (host, interface, method) not in covered:
+                    problems.append("%s %s.%s: no case" % (host, interface,
+                                                            method))
+        if len(texts) != len(set(texts)):
+            problems.append("a clean text is not unique to its leg")
+        if not entries:
+            problems.append("the census tried nothing")
         reading = {"gate": {"lane": "mission/scan",
                             "policy": config["data_policy"]},
-                   "ledger_kinds": ledger_kinds,
-                   "tried": list(CENSUS_TRIED),
-                   "named": [{"kind": name, "why": why}
-                             for name, why in sorted(CENSUS_NAMED.items())],
-                   "writes": entries}
+                   "methods": ["%s.%s" % one for one in
+                               sorted(set(methods))],
+                   "hosts": list(EXPECTED_HOSTS),
+                   "tried": len([one for one in entries if one["named"] is None]),
+                   "named": [{"method": "%s.%s" % (one["interface"],
+                                                   one["method"]),
+                              "why": one["named"]}
+                             for one in entries if one["named"]],
+                   "entries": entries}
         _write_json(Path(out) / "census.json", reading)
-        problems = ["%s: %s" % (one["kind"], one) for one in entries
-                    if not one["ok"]]
-        problems += ["%s: neither tried nor named" % name
-                     for name in sorted(set(ledger_kinds) - accounted)]
-        problems += ["%s: tried and named" % name
-                     for name in sorted(set(CENSUS_TRIED) & set(CENSUS_NAMED))]
         return {"ok": not problems, "code": None if not problems
                 else "outbound_write_not_scanned", "problems": problems,
                 "reading": reading}
@@ -406,8 +571,6 @@ def leg_mission(out, host_variant):
 def leg_fault(out, fault, state, code):
     report = mission_runner.run(out=Path(out), fault=fault, only=[state])
     entry = {one["id"]: one for one in report["states"]}[state]
-    # a seeded fault comes out RED for its own code: the runner marks that state
-    # `ok` (the fault ran as expected) and `red` with the code it was caught by
     ok = bool(entry["red"]) and entry["code"] == code
     return {"ok": ok, "code": None if ok else "fault_not_red",
             "problems": [] if ok else [{"state": state, "expected": code,
@@ -418,18 +581,32 @@ def leg_fault(out, fault, state, code):
 
 
 def leg_counts(text):
-    """(ran, skipped) from a unittest report; a report without a count ran none."""
-    ran = re.search(r"(?m)^Ran (\d+) tests?", text or "")
-    skipped = re.search(r"skipped=(\d+)", text or "")
-    return (int(ran.group(1)) if ran else 0,
-            int(skipped.group(1)) if skipped else 0)
+    """(ran, skipped, expected_failures) from unittest's own **last** lines.
+
+    unittest writes both to stderr; only the last `Ran N tests` and the last
+    verdict line are the run's own report, so a body that prints `Ran 9 tests`
+    earlier cannot stand in for it.
+    """
+    ran, verdict = None, None
+    for one in (text or "").splitlines():
+        match = re.match(r"^Ran (\d+) tests?", one.strip())
+        if match:
+            ran = int(match.group(1))
+        if re.match(r"^(OK|FAILED)\b", one.strip()):
+            verdict = one.strip()
+    if ran is None or verdict is None:
+        return (0, 0, 0)
+    skipped = re.search(r"skipped=(\d+)", verdict)
+    expected = re.search(r"expected failures=(\d+)", verdict)
+    return (ran, int(skipped.group(1)) if skipped else 0,
+            int(expected.group(1)) if expected else 0)
 
 
-def leg_verdict(rc, ran, skipped):
-    """(code, why): a leg is green only when its file ran every one of its tests.
+def leg_verdict(rc, ran, skipped, expected_failures=0):
+    """(code, why): green only when the file ran every one of its tests.
 
-    Python 3.10 answers exit 0 for `Ran 0 tests` — a file that was moved or
-    renamed answers green — and a skipped test measured nothing.
+    Exit 0 for `Ran 0 tests` is a moved file; a skip measured nothing; an
+    expected failure is not a test that passed.
     """
     why = []
     if rc != 0:
@@ -438,12 +615,16 @@ def leg_verdict(rc, ran, skipped):
         why.append("no test ran (a missing or renamed file answers 0)")
     if skipped:
         why.append("%d test(s) skipped" % skipped)
+    if expected_failures:
+        why.append("%d expected failure(s) are not a pass" % expected_failures)
     if rc != 0:
         return "test_leg_red", why
     if not ran:
         return "no_tests_ran", why
     if skipped:
         return "tests_skipped", why
+    if expected_failures:
+        return "tests_expected_failure", why
     return None, why
 
 
@@ -454,18 +635,18 @@ def leg_test(out, pattern, what):
     run = run_process([sys.executable, "-B", "-m", "unittest", "discover",
                        "-s", "packages/arguspilot/tests", "-p", pattern],
                       cwd=_REPO)
-    text = run["out"] + run["err"]
     (out / "output.txt").write_text(
         "%s\n--- stderr ---\n%s" % (run["out"], run["err"]), encoding="utf-8",
         newline="\n")
-    ran, skipped = leg_counts(text)
-    tail = [one for one in text.strip().splitlines() if one.strip()][-1:]
-    code, why = leg_verdict(run["rc"], ran, skipped)
+    ran, skipped, expected = leg_counts(run["err"])
+    tail = [one for one in run["err"].strip().splitlines() if one.strip()][-1:]
+    code, why = leg_verdict(run["rc"], ran, skipped, expected)
     return {"ok": code is None, "exit": run["rc"], "seconds": run["seconds"],
             "code": code,
             "problems": [{"why": one, "tail": tail} for one in why],
             "reading": {"file": pattern, "what": what, "ran": ran,
-                        "skipped": skipped, "tail": tail}}
+                        "skipped": skipped, "expected_failures": expected,
+                        "tail": tail}}
 
 
 # -- the bundle ------------------------------------------------------------
@@ -484,11 +665,6 @@ def collect(bundle):
     return out
 
 
-#: The unit always expects both host variants: `--host` narrows what runs, never
-#: what the bundle must hold, so a one-host run is red naming the missing leg.
-EXPECTED_HOSTS = ("github", "bitbucket")
-
-
 def expected_legs(hosts_=None):
     """The unit's closed leg list: always both hosts, whatever `--host` ran."""
     return (["mission-%s" % one for one in EXPECTED_HOSTS]
@@ -496,19 +672,23 @@ def expected_legs(hosts_=None):
             + ["outbound-scan"] + [one[0] for one in TEST_LEGS])
 
 
-def run(out, hosts_=("github", "bitbucket"), only=None, expect=None):
-    """Run the unit and write one bundle.
+def run(out, hosts_=EXPECTED_HOSTS, only=None, expect=None):
+    """Run the unit into one **empty** folder and write the bundle.
 
-    `only` narrows what runs; the expectation does **not** narrow with it, so a
-    partial run is red naming the legs it did not run. `expect` is the closed
-    list a bundle is judged against (the tests use it to build a small bundle
-    whose list is its own).
+    `only` narrows what runs and never the expectation, so a partial run is red
+    naming the legs it did not run; `expect` is the closed list a bundle is
+    judged against (the tests build a small bundle whose list is its own).
     """
     out = Path(out)
+    if out.exists():
+        if not out.is_dir():
+            raise SystemExit("the out path is not a folder: %s" % out)
+        if any(out.iterdir()):
+            raise SystemExit("the out folder is not empty: %s" % out)
     out.mkdir(parents=True, exist_ok=True)
     started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     head = head_of()
-    tree = tree_state()
+    tree = tree_state(ignore=out)
     expected = list(expect or expected_legs())
     legs = []
 
@@ -552,12 +732,12 @@ def run(out, hosts_=("github", "bitbucket"), only=None, expect=None):
     artifacts = collect(out)
     ran_ids = [one["id"] for one in legs]
     problems = []
-    missing = [one for one in expected if one not in ran_ids]
-    extra = [one for one in ran_ids if one not in expected]
-    if missing:
-        problems.append("legs missing: %s" % ", ".join(missing))
-    if extra:
-        problems.append("legs not expected: %s" % ", ".join(extra))
+    for one in expected:
+        if one not in ran_ids:
+            problems.append("legs missing: %s" % one)
+    for one in ran_ids:
+        if one not in expected:
+            problems.append("legs not expected: %s" % one)
     problems += ["leg red: %s (%s)" % (one["id"], one["code"])
                  for one in legs if not one["ok"]]
     data = {"schema": SCHEMA, "head": head, "tree": tree,
@@ -578,7 +758,7 @@ def run(out, hosts_=("github", "bitbucket"), only=None, expect=None):
 
 
 def verify(bundle, head=None, repo=None):
-    """Recompute the manifest's digest, every artifact's, and the head."""
+    """Recompute the manifest, the artifacts, the head and the closed leg list."""
     bundle = Path(bundle)
     findings = []
     manifest = bundle / MANIFEST
@@ -589,10 +769,13 @@ def verify(bundle, head=None, repo=None):
     if not side.is_file():
         findings.append("manifest_digest_missing: %s" % MANIFEST_DIGEST)
     else:
-        said = side.read_text(encoding="utf-8").split()[0]
-        if said != digest_of(manifest):
+        said = side.read_text(encoding="utf-8").split()
+        if not said:
+            findings.append("manifest_digest_empty: %s names no digest"
+                            % MANIFEST_DIGEST)
+        elif said[0] != digest_of(manifest):
             findings.append("manifest_changed: %s says %s, the file is %s"
-                            % (MANIFEST_DIGEST, said[:12],
+                            % (MANIFEST_DIGEST, said[0][:12],
                                digest_of(manifest)[:12]))
     try:
         data = json.loads(manifest.read_text(encoding="utf-8"))
@@ -601,31 +784,64 @@ def verify(bundle, head=None, repo=None):
                 "findings": findings + ["manifest_unreadable: %s" % exc]}
     if data.get("schema") != SCHEMA:
         findings.append("manifest_schema: %r" % (data.get("schema"),))
-    # the bundle's own facts: a run that answered red or on a dirty tree is not
-    # a pass just because its files are intact
     if data.get("ok") is not True:
         findings.append("bundle_red: the run answered ok=%r (%s)"
                         % (data.get("ok"), data.get("problems")))
     if data.get("tree") != "clean":
         findings.append("tree_dirty: the bundle ran on a %r tree"
                         % (data.get("tree"),))
-    expected = data.get("expected")
-    ran_ids = [one.get("id") for one in data.get("legs") or ()]
-    if not isinstance(expected, list) or not expected:
-        findings.append("expected_missing: the bundle names no expected leg"
-                        " list, so a missing leg cannot be seen")
-    else:
-        for name in expected:
-            if name not in ran_ids:
-                findings.append("legs_missing: %s" % name)
-        for name in ran_ids:
-            if name not in expected:
-                findings.append("legs_unexpected: %s" % name)
-    wanted = head or head_of(repo)
-    if data.get("head") != wanted:
-        findings.append("other_head: the bundle ran on %s, this is %s"
-                        % (str(data.get("head"))[:12], wanted[:12]))
-    listed = {one["path"]: one for one in data.get("artifacts") or ()}
+    # the closed list, from this module: the bundle's own word for it is not the
+    # authority, and every leg's own facts are read
+    closed = expected_legs()
+    stated = data.get("expected")
+    if stated != closed:
+        findings.append("expected_differs: the bundle names %r, the unit's list "
+                        "is %r" % (stated, closed))
+    legs = data.get("legs")
+    if not isinstance(legs, list) or not legs:
+        findings.append("legs_missing_all: the bundle holds no leg")
+        legs = []
+    ids = [one.get("id") for one in legs if isinstance(one, dict)]
+    if len(ids) != len(set(ids)):
+        findings.append("legs_duplicated: %s" % sorted(
+            one for one in set(ids) if ids.count(one) > 1))
+    for name in closed:
+        if name not in ids:
+            findings.append("legs_missing: %s" % name)
+    for name in ids:
+        if name not in closed:
+            findings.append("legs_unexpected: %s" % name)
+    for one in legs:
+        if not isinstance(one, dict):
+            findings.append("leg_shape: %r is not an object" % (one,))
+            continue
+        leg_id = one.get("id")
+        if one.get("ok") is not True:
+            findings.append("leg_not_ok: %s (code %r)"
+                            % (leg_id, one.get("code")))
+        if one.get("exit") != 0:
+            findings.append("leg_exit: %s answered %r"
+                            % (leg_id, one.get("exit")))
+        reading = one.get("reading")
+        if not isinstance(reading, dict) or not reading:
+            findings.append("leg_reading_missing: %s" % leg_id)
+            continue
+        if "ran" in reading:
+            if int(reading.get("ran") or 0) < 1:
+                findings.append("leg_ran: %s ran %r test(s)"
+                                % (leg_id, reading.get("ran")))
+            if int(reading.get("skipped") or 0):
+                findings.append("leg_skipped: %s skipped %r"
+                                % (leg_id, reading.get("skipped")))
+            if int(reading.get("expected_failures") or 0):
+                findings.append("leg_expected_failures: %s holds %r"
+                                % (leg_id, reading.get("expected_failures")))
+    artifacts = data.get("artifacts")
+    if not isinstance(artifacts, list) or not artifacts:
+        findings.append("artifacts_missing: the bundle lists no artifact")
+        artifacts = []
+    listed = {one["path"]: one for one in artifacts
+              if isinstance(one, dict) and "path" in one}
     for rel, one in sorted(listed.items()):
         path = bundle / rel
         if not path.is_file():
@@ -641,10 +857,14 @@ def verify(bundle, head=None, repo=None):
     present = {one["path"] for one in collect(bundle)}
     for rel in sorted(present - set(listed)):
         findings.append("artifact_unlisted: %s" % rel)
+    wanted = head or head_of(repo)
+    if data.get("head") != wanted:
+        findings.append("other_head: the bundle ran on %s, this is %s"
+                        % (str(data.get("head"))[:12], wanted[:12]))
     return {"schema": SCHEMA, "ok": not findings, "findings": findings,
             "head": wanted, "artifacts": len(listed),
-            "legs": [{"id": one["id"], "ok": one["ok"], "exit": one["exit"]}
-                     for one in data.get("legs") or ()]}
+            "legs": [{"id": one.get("id"), "ok": one.get("ok"),
+                      "exit": one.get("exit")} for one in legs]}
 
 
 def main(argv=None):
@@ -652,7 +872,7 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     one = sub.add_parser("run", help="run the unit and write one bundle")
     one.add_argument("--out", required=True)
-    one.add_argument("--host", dest="hosts_", default="github,bitbucket")
+    one.add_argument("--host", dest="hosts_", default=",".join(EXPECTED_HOSTS))
     one.add_argument("--only", default=None,
                      help="a comma-separated leg list (a partial run is red)")
     two = sub.add_parser("verify", help="recompute the bundle's hashes and head")
