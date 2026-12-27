@@ -47,6 +47,7 @@ CLI:
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -840,29 +841,55 @@ PUSH_LINE_UNREADABLE = "push_line_unreadable"
 _ZERO = ("0" * 40, "0" * 64)
 
 
-def _git_answer(argv, cwd):
+def _git_answer(argv, cwd, feed=None, env=None):
     """(code, bytes, text-error): git's own answer, with its failure named.
 
-    Every `GIT_*` variable is dropped: git reads the tree it is pointed at by
-    `cwd`, never a caller's `GIT_DIR`.
+    Every `GIT_*` variable is dropped unless the caller names its own
+    environment: git reads the tree it is pointed at by `cwd`, never a caller's
+    `GIT_DIR`.
     """
     try:
         run = subprocess.run(["git", *argv], cwd=cwd, capture_output=True,
-                             timeout=300, env=_clean_env())
+                             timeout=300,
+                             input=feed.encode("utf-8") if feed else None,
+                             env=env or _clean_env())
     except (OSError, subprocess.TimeoutExpired) as exc:
         return None, b"", "%s: %s" % (type(exc).__name__, exc)
     return run.returncode, run.stdout, (run.stderr or b"").decode(
         "utf-8", "replace").strip()
 
 
-def _git_text(argv, cwd):
-    code, out, err = _git_answer(argv, cwd)
+def _git_text(argv, cwd, feed=None, env=None):
+    code, out, err = _git_answer(argv, cwd, feed=feed, env=env)
     if code != 0:
         return None, err
     return out.decode("utf-8", "replace").strip(), None
 
 
+#: The variables that point git at a *repository*: dropped before every call the
+#: module makes. Everything else is kept — a push that logs in through
+#: `GIT_SSH_COMMAND`, `GIT_ASKPASS` or `-c` (`GIT_CONFIG_PARAMETERS`) must be able
+#: to ask its remote, or the question itself would be refused.
+_REPO_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+             "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_PREFIX",
+             "GIT_QUARANTINE_PATH")
+
+
+def _repo_env():
+    """The caller's environment without the variables that name a repository."""
+    env = dict(os.environ)
+    for name in _REPO_ENV:
+        env.pop(name, None)
+    return env
+
+
 REMOTE_SILENT = "remote_unreadable"
+_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/@\s]*@")
+
+
+def _no_userinfo(text):
+    """A URL's user and token out of a text: `scheme://user:token@host` -> host."""
+    return _USERINFO.sub(r"\1", text or "")
 
 
 def remote_shas(repo, url):
@@ -872,27 +899,50 @@ def remote_shas(repo, url):
     remote reset it names commits the remote no longer has, and the push would
     carry a secret the memory called "already there". The remote is asked
     instead; a remote that cannot be asked is a refusal — the push itself would
-    need the same remote.
+    need the same remote. The call keeps the caller's login variables (only the
+    repository-pointing ones are dropped) and its error text loses any userinfo
+    a URL may carry.
     """
     if not url:
         return None, REMOTE_SILENT, "the push names no remote URL to ask"
     try:
         run = subprocess.run(["git", "ls-remote", "--", url], cwd=repo,
                              capture_output=True, text=True, timeout=120,
-                             env=_clean_env())
+                             env=_repo_env())
     except (OSError, subprocess.TimeoutExpired) as exc:
         return None, REMOTE_SILENT, "the remote cannot be asked (%s)" % (
             type(exc).__name__,)
     if run.returncode != 0:
         return None, REMOTE_SILENT, (
-            "the remote did not answer: %s" % ((run.stderr or "").strip()
-                                               [-200:],))
+            "the remote did not answer: %s"
+            % (_no_userinfo(run.stderr or "").strip()[-200:],))
     shas = set()
     for line in run.stdout.splitlines():
         parts = line.split()
         if len(parts) == 2:
             shas.add(parts[0])
     return shas, None, ""
+
+
+def _batch_check(repo, shas):
+    """{sha: type} for many shas in ONE `git cat-file --batch-check`."""
+    if not shas:
+        return {}
+    try:
+        process = subprocess.Popen(["git", "cat-file", "--batch-check"], cwd=repo,
+                                   stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, env=_clean_env())
+    except OSError:
+        return {}
+    out, _err = process.communicate(
+        (chr(10).join(shas) + chr(10)).encode("utf-8"), timeout=600)
+    kinds = {}
+    for line in out.decode("utf-8", "replace").splitlines():
+        parts = line.split()
+        if len(parts) >= 2:
+            kinds[parts[0]] = parts[1]
+    return kinds
 
 
 def _cat_file_batch(repo, shas):
@@ -937,19 +987,23 @@ def prepush_command(repo, stream, remote=None, url=None):
     """The pre-push gate: what the remote lacks, in one object walk, scanned.
 
     git feeds the refs on stdin and gives the hook the remote's name and URL.
-    The remote is **asked** (`git ls-remote`) for the shas it holds; those that
-    exist here are excluded, and `git rev-list --objects <the pushed shas>
-    --not <them>` names every new object in one call — commits, trees, renames,
-    tags and merges included. One `git cat-file --batch` reads them; only blobs
-    are scanned (a commit or a tree has no text; a submodule is never listed).
-    A remote that does not answer refuses (`remote_unreadable`): the push itself
-    would need it. Anything that cannot be read refuses by name.
+    The remote is **asked** (`git ls-remote`, with the caller's login variables
+    kept) for the shas it holds; `git cat-file --batch-check` says in one call
+    which of those and of the pushed shas exist here; `git rev-list --objects
+    --stdin` names every new object — commits, trees, renames, tags and merges
+    included — with the shas on its **standard input**, never on the command
+    line (a remote with 750 refs is past Windows' 32767 characters). One `git
+    cat-file --batch` reads the objects; only blobs are scanned (a commit or a
+    tree has no text; a submodule is never listed). A remote that does not
+    answer refuses (`remote_unreadable`): the push itself would need it. The
+    answer never carries the URL — a URL can hold a token. Anything that cannot
+    be read refuses by name.
     """
     engine = _scan()
     have, code, detail = remote_shas(repo, url)
     if code is not None:
         return {"schema": "bvh.hooks-scan/1", "ok": False, "code": code,
-                "detail": detail, "remote": remote or None, "url": url or None}
+                "detail": detail, "remote": remote or None}
     pushed = []
     for line in stream:
         line = line.strip()
@@ -964,29 +1018,22 @@ def prepush_command(repo, stream, remote=None, url=None):
         _local_ref, local_sha, _remote_ref, _remote_sha = fields
         if local_sha not in _ZERO:
             pushed.append(local_sha)
-    problems = []
-    missing = []
-    for sha in pushed:
-        exists, _why = _git_text(["cat-file", "-e", sha], repo)
-        if _git_answer(["cat-file", "-e", sha], repo)[0] != 0:
-            missing.append("the pushed object %s is not here" % (sha,))
-    problems.extend(missing)
-    known = []
-    for sha in sorted(have):
-        if _git_answer(["cat-file", "-e", sha], repo)[0] == 0:
-            known.append(sha)
+    kinds = _batch_check(repo, pushed + sorted(have))
+    problems = ["the pushed object %s is not here" % (sha,)
+                for sha in pushed if kinds.get(sha) in (None, "missing")]
+    known = [sha for sha in sorted(have)
+             if kinds.get(sha) not in (None, "missing")]
     if not pushed:
         return {"schema": "bvh.hooks-scan/1", "ok": True, "code": None,
-                "remote": remote or None, "url": url or None,
-                "objects": 0, "blobs": 0, "commits": 0, "gitlinks": 0,
-                "rules": [], "hits": 0, "problems": problems}
-    argv = ["rev-list", "--objects", *pushed]
-    if known:
-        argv.append("--not")
-        argv.extend(known)
-    listing, why = _git_text(argv, repo)
+                "remote": remote or None, "objects": 0, "blobs": 0,
+                "commits": 0, "gitlinks": 0, "rules": [], "hits": 0,
+                "problems": problems}
+    feed = chr(10).join(pushed + (["--not"] + known if known else [])) + chr(10)
+    listing, why = _git_text(["rev-list", "--objects", "--stdin"], repo,
+                             feed=feed)
     if listing is None:
-        problems.append("the new objects cannot be listed (%s)" % (why,))
+        problems.append("the new objects cannot be listed (%s)"
+                        % (_no_userinfo(why or ""),))
         listing = ""
     shas = [line.split(" ", 1)[0] for line in listing.splitlines() if line]
     commits = sum(1 for line in listing.splitlines()
@@ -1011,7 +1058,7 @@ def prepush_command(repo, stream, remote=None, url=None):
     else:
         code = None
     return {"schema": "bvh.hooks-scan/1", "ok": code is None, "code": code,
-            "remote": remote or None, "url": url or None,
+            "remote": remote or None,
             "asked": len(have), "excluded": len(known),
             "objects": len(shas), "blobs": blobs, "commits": commits,
             "gitlinks": 0, "rules": sorted(rules), "hits": hits,

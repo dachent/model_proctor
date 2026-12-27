@@ -70,9 +70,9 @@ def honest_scan():
     return HOOK_REFUSES.split("#!/bin/sh\n", 1)[1].replace("set -eu\n", "")
 
 
-def git(args, cwd):
+def git(args, cwd, stdin=None):
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True,
-                          timeout=120)
+                          input=stdin, timeout=300)
 
 
 @unittest.skipUnless(shutil.which("git"), "git is required")
@@ -1030,6 +1030,130 @@ class Shapes(unittest.TestCase):
                 self.SECRET.encode("utf-16-le"))
             self.commit(repo, "a BOM-less UTF-16 secret")
         self.refused("utf16", build)
+
+
+class Use(unittest.TestCase):
+    """Three faults of real use: a token in a URL, many refs, a login the hook
+    must not strip."""
+
+    def setUp(self):
+        self.mod = load()
+        self.tmp = Path(tempfile.mkdtemp(prefix="use-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def project(self, name):
+        repo = self.tmp / name
+        (repo / "core").mkdir(parents=True)
+        for module in ("hooks_check.py", "scan_engine.py"):
+            shutil.copy2(ROOT / "core" / module, repo / "core" / module)
+        git(["init", "-q", str(repo)], self.tmp)
+        git(["config", "user.name", "t"], repo)
+        git(["config", "user.email", "t@e"], repo)
+        (repo / "README").write_text("a fixture\n", encoding="utf-8")
+        git(["add", "-A"], repo)
+        git(["commit", "-qm", "the base"], repo)
+        return repo
+
+    def bare(self, name):
+        bare = self.tmp / ("%s.git" % name)
+        git(["init", "--bare", "--quiet", str(bare)], self.tmp)
+        return bare
+
+    def line(self, repo, remote_sha="0" * 40):
+        head = git(["rev-parse", "HEAD"], repo).stdout.strip()
+        return ["refs/heads/main %s refs/heads/main %s" % (head, remote_sha)]
+
+    def test_a_url_with_a_token_is_not_in_the_answer(self):
+        """Red: the answer carried `url`, and a URL can hold a token."""
+        repo = self.project("token")
+        token = "t0ken-" + "s3cr3t" * 3
+        report = self.mod.prepush_command(
+            str(repo), self.line(repo), remote="origin",
+            url="https://user:%s@127.0.0.1:1/x.git" % token)
+        self.assertEqual(report["code"], "remote_unreadable", report)
+        self.assertNotIn("url", report)
+        self.assertNotIn(token, json.dumps(report),
+                         "the made-up token is in the answer")
+
+    def test_1500_refs_do_not_overflow_the_command_line(self):
+        """Red: the remote's shas went on argv; ~750 refs pass 32767 characters."""
+        import time
+        repo = self.project("many-refs")
+        bare = self.bare("many-refs")
+        # 1500 distinct objects here (one call) and one ref to each in the bare
+        files = self.tmp / "blobs"
+        files.mkdir()
+        paths = []
+        for index in range(1500):
+            one = files / ("b%04d.txt" % index)
+            one.write_text("ref %d" % index, encoding="utf-8", newline="")
+            paths.append(str(one))
+        hashed = git(["hash-object", "-w", "--stdin-paths"], repo,
+                     stdin=chr(10).join(paths) + chr(10))
+        self.assertEqual(hashed.returncode, 0, hashed.stderr)
+        shas = hashed.stdout.split()
+        self.assertEqual(len(shas), 1500)
+        # the same objects in the bare, so its refs can name them
+        theirs = subprocess.run(["git", "--git-dir", str(bare),
+                                 "hash-object", "-w", "--stdin-paths"],
+                                input=(chr(10).join(paths) + chr(10)).encode(),
+                                capture_output=True, timeout=600)
+        self.assertEqual(theirs.returncode, 0, theirs.stderr)
+        feed = chr(10).join("create refs/tags/t%04d %s" % (index, sha)
+                           for index, sha in enumerate(shas)) + chr(10)
+        made = subprocess.run(["git", "--git-dir", str(bare), "update-ref",
+                               "--stdin"], input=feed.encode("utf-8"),
+                              capture_output=True, timeout=600)
+        self.assertEqual(made.returncode, 0, made.stderr)
+        (repo / "clean.txt").write_text("an ordinary line", encoding="utf-8")
+        git(["add", "-A"], repo)
+        git(["commit", "-qm", "a clean commit"], repo)
+        started = time.time()
+        report = self.mod.prepush_command(str(repo), self.line(repo),
+                                          remote="origin", url=str(bare))
+        seconds = time.time() - started
+        self.assertTrue(report["ok"], report)
+        self.assertGreaterEqual(report["asked"], 1500, report)
+        self.assertGreaterEqual(report["excluded"], 1500, report)
+        print("1500 refs: %.1f s, %d asked, %d excluded"
+              % (seconds, report["asked"], report["excluded"]))
+
+    def test_a_login_given_by_c_on_the_push_is_kept_for_the_question(self):
+        """Red: dropping every GIT_* refused a push that logs in through -c.
+
+        The push reaches its remote only through `url.<bare>.insteadOf` given by
+        the environment (`GIT_CONFIG_COUNT`, as `git -c` sets it). The hook's
+        question must inherit it, or a push that works is refused as
+        `remote_unreadable`.
+        """
+        repo = self.project("insteadof")
+        bare = self.bare("insteadof")
+        (repo / "one.txt").write_text("an ordinary line\n", encoding="utf-8")
+        git(["add", "-A"], repo)
+        git(["commit", "-qm", "clean"], repo)
+        reached = "https://example.invalid/mirror.git"
+        env = dict(os.environ,
+                   GIT_CONFIG_COUNT="1",
+                   GIT_CONFIG_KEY_0="url.%s.insteadOf" % bare,
+                   GIT_CONFIG_VALUE_0=reached)
+        done = subprocess.run(["git", "push", reached,
+                               "HEAD:refs/heads/main"], cwd=str(repo),
+                              capture_output=True, text=True, env=env,
+                              timeout=300)
+        self.assertEqual(done.returncode, 0,
+                         "a push that logs in through -c was refused:\n%s%s"
+                         % (done.stdout, done.stderr))
+
+    def test_the_question_loses_a_token_from_the_url_it_cannot_reach(self):
+        token = "t0ken-" + "s3cr3t" * 3
+        repo = self.project("unreachable")
+        report = self.mod.prepush_command(
+            str(repo), self.line(repo), remote="origin",
+            url="ssh://git:%s@127.0.0.1:1/nowhere.git" % token)
+        self.assertEqual(report["code"], "remote_unreadable", report)
+        self.assertNotIn(token, json.dumps(report))
 
 
 class Cli(Base):
