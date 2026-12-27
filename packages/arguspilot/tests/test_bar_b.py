@@ -854,5 +854,36 @@ class Trees(Base):
         self.assertIn("repo_checkout", json.dumps(one), one)
 
 
+class Moved(Base):
+    """r20 (4, second half): a 200 that still states the old head cannot be told
+    apart inside one call -- the limit -- and the **next** tick sees the moved
+    head and withdraws what that stale read approved."""
+
+    def test_the_tick_after_a_stale_read_withdraws_the_approval(self):
+        self.bed.receipt("tree-head")
+        host = host_for()
+        first = self.answer(self.hook_tick(host))
+        self.assertTrue(first["approved"], first)
+        # the replica catches up: the pull request stands on another head that
+        # nobody evaluated
+        moved = "c" * 40
+        host.prs[1].head_sha = moved
+        host.trees[moved] = "tree-head"
+        one = self.answer(self.hook_tick(host))
+        self.assertFalse(one["approved"], one)
+        self.assertEqual(host.approved, {},
+                         "the approval of the old head stood: %s" % (host.approved,))
+        self.assertEqual([row["state"] for row in one["stale_revoked"]],
+                         ["revoked"], one)
+
+    def hook_tick(self, host):
+        import bar_hook
+        import suite
+        body = self.bed.config(host)[0]["bar"]
+        body["db"] = str(self.bed.roots.db)
+        self.hook(host, body)
+        return self._hook.tick()
+
+
 if __name__ == "__main__":
     unittest.main()

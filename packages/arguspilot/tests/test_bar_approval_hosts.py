@@ -24,7 +24,9 @@ governor's own writers.
 Run: python -m unittest discover -s packages/arguspilot/tests
      -p "test_bar_approval_hosts.py" -v
 """
+import contextlib
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -160,6 +162,22 @@ class World:
             if entry.get("state") == "APPROVED":
                 out.append(entry)
         return out
+
+    def kill_after(self, name):
+        """The host's act lands, and the process dies before its result row."""
+        original = getattr(self.host, name)
+
+        def lost(*args):
+            original(*args)
+            raise KeyboardInterrupt("killed before the result row")
+
+        setattr(self.host, name, lost)
+        return original
+
+    def failure_checks(self, head=HEAD):
+        """How many withdrawals stand on a head: the blocking runs of ours."""
+        return [one for one in self.state.checks.get(head, ())
+                if str(one.get("conclusion")) == "failure"]
 
 
 def post_run(state, sha, summary, app=double.APP, conclusion="success",
@@ -435,10 +453,22 @@ class LongList(unittest.TestCase):
             one for one in world.state.statuses.get(HEAD, ())
             if one.get("key") != approval.FINDINGS_CHECK]
         row = world.rows("status_write")[-1]
+        # one part missing means the object is not there: not found, never
+        # "confirmed by the comment alone" -- the pointer would be lost for good
+        with self.assertRaises(ifc.InterfaceRefused):
+            world.host.lookup_by_key(row["key"])
+        whole, where = self.sent(world)
+        self.assertEqual(where, "comment")
+        tail = "\n" + row["key"]
+        self.assertTrue(whole.endswith(tail), whole[-60:])
+        world.host.post_check(HEAD, approval.FINDINGS_CHECK, "neutral",
+                              whole[:-len(tail)], row["key"])
         found = world.host.lookup_by_key(row["key"])
         self.assertEqual(found.body_hash, row["body_hash"], found)
         self.assertEqual(len(world.state.commit_comments.get(HEAD, [])), 1,
-                         "the look-up wrote a second comment")
+                         "the rewrite wrote a second comment")
+        self.assertEqual(len(world.state.statuses[HEAD]), 1,
+                         "the missing status was not written exactly once")
 
     def test_a_list_longer_than_the_platform_takes_ends_with_a_line(self):
         for dialect in ("github", "bitbucket"):
@@ -502,6 +532,468 @@ class UnreadablePending(unittest.TestCase):
             reason=refusal.make("base_moved", world.number, "the test"),
             writer=Blind(), settle=30)
         self.assertEqual(out.state, "revoked", out.as_dict())
+
+
+class Sealed(unittest.TestCase):
+    """r20 (15): a re-read that shows no approval is not an approval.
+
+    `_seen(view, "")` answered `None` for an empty list (`bool(()) or None`), so a
+    caller with no account configured had `is False` fail and `approve_one`
+    returned "approved" with zero approvals on the host.
+    """
+
+    def test_a_reread_with_no_approval_is_not_an_approval(self):
+        import dataclasses
+        world = World(self, "github")
+        original = world.host.approve
+        written = {"done": False}
+
+        def approve_then_lose(number, head, key):
+            answer = original(number, head, key)
+            written["done"] = True          # the write landed ...
+            return answer
+
+        original_state = world.host.pr_state
+
+        def pr_state(number):
+            view = original_state(number)
+            if written["done"]:             # ... and the re-read states no approval
+                world.state.checks.clear()
+                return dataclasses.replace(view, approvals=())
+            return view
+
+        world.host.approve = approve_then_lose
+        world.host.pr_state = pr_state
+        one = approval.approve_one(world.gated(), world.read(), Verdict(True, ()),
+                                   writer=world.writer, settle=30, account=None)
+        self.assertNotEqual(one.state, "approved", one.as_dict())
+        self.assertFalse(one.host.get("approvals"),
+                         "an approval was claimed with none on the host: %s"
+                         % (one.as_dict(),))
+
+
+class WithdrawalRow(unittest.TestCase):
+    """r20 (11): the push-in-window withdrawal is *the* withdrawal -- a revoke key,
+    an intent row, and the same retry rules. r20 (13): the open approval is
+    settled first, so the withdrawal's occasion counts it."""
+
+    def moved(self, world):
+        """The head moves after the approval's write and before its re-read."""
+        import dataclasses
+        moved = "c" * 40
+        flag = {"moved": False}
+        original_approve = world.host.approve
+        original_state = world.host.pr_state
+
+        def approve(number, head, key):
+            answer = original_approve(number, head, key)
+            flag["moved"] = True
+            # the platform itself states the new head (Bitbucket's withdrawal
+            # reads the pull request resource, not this host's pr_state)
+            world.state.prs[world.number]["head"] = moved
+            world.state.branches["topic"] = moved
+            return answer
+
+        def pr_state(number):
+            view = original_state(number)
+            return (dataclasses.replace(view, head_sha=moved)
+                    if flag["moved"] else view)
+
+        world.host.approve = approve
+        world.host.pr_state = pr_state
+        return moved
+
+    def test_a_head_that_moves_between_the_write_and_the_re_read_is_withdrawn(self):
+        for dialect in ("github", "bitbucket"):
+            with self.subTest(dialect=dialect):
+                world = World(self, dialect)
+                moved = self.moved(world)
+                one = world.approve()
+                self.assertEqual(one.state, "revoked", one.as_dict())
+                rows = world.rows()
+                states = [(approval.parse_key(row["key"]).state, row["state"])
+                          for row in rows]
+                self.assertIn((approval.WITHDRAWN, "CONFIRMED"), states,
+                              "the withdrawal has no intent row: %s" % (rows,))
+                if dialect == "github":
+                    self.assertEqual(len(world.failure_checks()), 1,
+                                     world.failure_checks())
+                world.host.pr_state = world.make_host().pr_state
+                world.host.approve = world.make_host().approve
+                world.state.branches["topic"] = HEAD
+                world.state.prs[world.number]["head"] = HEAD   # the head reverts
+                again = world.approve()
+                self.assertIn(again.state, ("approved", "already"),
+                              "the head can never be approved again: %s"
+                              % (again.as_dict(),))
+                self.assertTrue(world.host.pr_state(world.number).approvals,
+                                "no verdict of ours stands after the revert")
+                del moved
+
+    def test_the_open_approval_is_settled_before_the_occasion_is_chosen(self):
+        world = World(self, "github")
+        original = world.kill_after("approve")
+        with self.assertRaises(KeyboardInterrupt):
+            world.approve()
+        world.host.approve = original
+        self.assertEqual([one["outcome"] for one in world.rows()],
+                         ["OUTCOME_UNKNOWN"], world.rows())
+        first = world.withdraw()
+        self.assertEqual(first.state, "revoked", first.as_dict())
+        rows = world.rows()
+        self.assertEqual([approval.parse_key(row["key"]).occasion
+                          for row in rows], [1, 2],
+                         "the withdrawal did not count the approval it ends: %s"
+                         % (rows,))
+        second = world.withdraw()
+        self.assertEqual(second.state, "revoked", second.as_dict())
+        self.assertEqual(len(world.failure_checks()), 1,
+                         "a second withdrawal was posted: %s"
+                         % (world.failure_checks(),))
+
+
+class OneAct(unittest.TestCase):
+    """r20 (8): the check, the look-up and the send of one pull request are one
+    act under the writer's held lease -- another governor's withdrawal cannot
+    complete between them."""
+
+    def test_a_withdrawal_inside_another_act_is_refused_and_retried(self):
+        for dialect in ("github", "bitbucket"):
+            with self.subTest(dialect=dialect):
+                world = World(self, dialect)
+                second = World(self, dialect, state=world.state, db=world.db)
+                fired = []
+                real = world.writer.intents
+
+                def intents(state=None):
+                    rows = real(state)
+                    if not fired and state is None:   # inside the check
+                        fired.append(second.withdraw())
+                    return rows
+
+                world.writer.intents = intents
+                one = world.approve()
+                self.assertEqual(one.state, "approved", one.as_dict())
+                self.assertTrue(fired, "the window was never entered")
+                self.assertNotEqual(fired[0].state, "revoked",
+                                    "a withdrawal completed inside another act: %s"
+                                    % (fired[0].as_dict(),))
+                again = second.withdraw()
+                self.assertEqual(again.state, "revoked", again.as_dict())
+                self.assertEqual(world.approvals(), [],
+                                 "the approval stood after the withdrawal")
+
+
+class Retry(unittest.TestCase):
+    """r20 (9): a retry after NOT_FOUND looks the key up first.
+
+    The row's window passed with the object invisible; a blind retry posts a
+    second object for one key.
+    """
+
+    def test_a_retry_after_not_found_does_not_post_a_second_object(self):
+        world = World(self, "github")
+        original = world.kill_after("approve")
+        with self.assertRaises(KeyboardInterrupt):
+            world.approve()
+        world.host.approve = original
+        row = world.rows()[0]
+        # the window passed while the host did not show the object
+        world.conn.execute("UPDATE remote_write_results SET written_at=?",
+                           ("2000-01-01T00:00:00Z",))
+        world.conn.commit()
+        blind = world.host.lookup_by_key
+
+        def missing(key):
+            raise ifc.InterfaceRefused("CodeHost", "lookup_by_key",
+                                       ifc.KEY_LOOKUP_MISSING, key)
+
+        world.host.lookup_by_key = missing
+        world.writer.reconcile(world.gated())
+        self.assertEqual(world.rows()[0]["outcome"], "NOT_FOUND", world.rows())
+        world.host.lookup_by_key = blind
+        self.assertEqual(len(world.runs()), 1, world.runs())
+
+        def call(gated, key):
+            return gated.approve(world.number, HEAD, key)
+
+        outcome = world.writer.send(
+            world.gated(), call, kind="approval", target=str(world.number),
+            body=approval.fact(world.number, HEAD, approval.APPROVED),
+            key=row["key"], ttl_seconds=30)
+        self.assertFalse(getattr(outcome, "sent", False),
+                         "the retry sent the write again")
+        self.assertEqual(len(world.runs()), 1,
+                         "a second object was posted: %s" % (world.runs(),))
+        self.assertEqual(world.rows()[0]["state"], "CONFIRMED", world.rows())
+
+
+class Lists(unittest.TestCase):
+    """r20 (7a, 7b, 7d): a findings list's word comes from the outcome and from
+    what the host states now; a changed list is a new object."""
+
+    def lists(self, count=1, tag="F"):
+        return ["%s%d: a finding with no failing test" % (tag, number)
+                for number in range(count)]
+
+    def test_a_refused_write_is_not_approved(self):
+        for dialect in ("github", "bitbucket"):
+            with self.subTest(dialect=dialect):
+                world = World(self, dialect)
+
+                def refused(*args):
+                    raise ifc.InterfaceRefused("CodeHost", "post_check",
+                                               ifc.CHECK_REFUSED, "down")
+
+                world.host.post_check = refused
+                one = approval.post_findings(
+                    world.gated(), world.host.pr_state(world.number),
+                    self.lists(2), writer=world.writer, settle=30)
+                self.assertNotEqual(one.state, "approved", one.as_dict())
+                self.assertIn("adapter_unknown", one.codes, one.as_dict())
+
+    def test_a_list_the_host_no_longer_states_is_not_approved(self):
+        world = World(self, "github")
+        pr = world.host.pr_state(world.number)
+        first = approval.post_findings(world.gated(), pr, self.lists(1),
+                                       writer=world.writer, settle=30)
+        self.assertEqual(first.state, "approved", first.as_dict())
+        world.state.checks.clear()          # the list is deleted on the host
+        again = approval.post_findings(world.gated(), pr, self.lists(1),
+                                       writer=world.writer, settle=30)
+        self.assertNotEqual(again.state, "approved",
+                            "a list that is not there was called written: %s"
+                            % (again.as_dict(),))
+        self.assertIn("adapter_unknown", again.codes, again.as_dict())
+
+    def test_a_list_written_before_the_digest_is_still_read(self):
+        """r20 (7d): a key without the digest -- a list written before it -- is
+        read as it always was; the digest only narrows a key that carries one."""
+        for dialect in ("github", "bitbucket"):
+            with self.subTest(dialect=dialect):
+                world = World(self, dialect)
+                text = ("Findings, listed for the merge decision (COU-4): "
+                        "- F0: one finding, from before the digest key")
+                old_key = "%s:findings:%s:%s" % (approval.KEY_PREFIX,
+                                                 world.number, HEAD)
+                world.host.post_check(HEAD, approval.FINDINGS_CHECK, "neutral",
+                                      text, old_key)
+                found = world.host.lookup_by_key(old_key)
+                self.assertEqual(found.kind, "check", found)
+                self.assertEqual(
+                    found.body_hash,
+                    remote_writes.body_hash(
+                        remote_writes.body_with_key(text, old_key)),
+                    "the old key's own row no longer reads back")
+                self.assertNotEqual(approval.findings_key(world.number, HEAD,
+                                                          text), old_key,
+                                    "the mint still writes the old shape")
+
+    def test_a_changed_list_is_a_new_object_and_the_old_one_stays(self):
+        world = World(self, "github")
+        pr = world.host.pr_state(world.number)
+        first = approval.post_findings(world.gated(), pr, self.lists(1),
+                                       writer=world.writer, settle=30)
+        self.assertEqual(first.state, "approved", first.as_dict())
+        before = [one for one in world.state.checks.get(HEAD, ())
+                  if one.get("name") == approval.FINDINGS_CHECK]
+        second = approval.post_findings(world.gated(), pr,
+                                        self.lists(1) + self.lists(1, "G"),
+                                        writer=world.writer, settle=30)
+        self.assertNotEqual(second.key, first.key,
+                            "a changed list reused the old key")
+        after = [one for one in world.state.checks.get(HEAD, ())
+                 if one.get("name") == approval.FINDINGS_CHECK]
+        self.assertEqual(len(before), 1, before)
+        self.assertEqual(len(after), 2,
+                         "the changed list was not posted beside the old one: %s"
+                         % (after,))
+
+
+class AfterTheWrite(unittest.TestCase):
+    """r20 (4, first half): an approval that ends OUTCOME_UNKNOWN is re-read, and
+    a moved head is withdrawn."""
+
+    def test_an_unknown_approval_on_a_moved_head_is_withdrawn(self):
+        for dialect in ("github", "bitbucket"):
+            with self.subTest(dialect=dialect):
+                world = World(self, dialect)
+                moved = "c" * 40
+                calls = {"approved": False}
+                original = world.host.approve
+                original_state = world.host.pr_state
+
+                def approve(number, head, key):
+                    calls["approved"] = True
+                    return original(number, head, key)
+
+                import dataclasses
+
+                def pr_state(number):
+                    view = original_state(number)
+                    return (dataclasses.replace(view, head_sha=moved)
+                            if calls["approved"] else view)
+
+                world.host.approve = approve
+                world.host.pr_state = pr_state
+                blind = world.host.lookup_by_key
+                once = {"blind": True}
+
+                def missing(key):
+                    if once["blind"]:          # the write's own settle sees nothing
+                        once["blind"] = False
+                        raise ifc.InterfaceRefused("CodeHost", "lookup_by_key",
+                                                   ifc.KEY_LOOKUP_MISSING, key)
+                    return blind(key)
+
+                world.host.lookup_by_key = missing
+                one = world.approve()
+                world.host.lookup_by_key = blind
+                self.assertEqual(one.state, "revoked", one.as_dict())
+                self.assertIn("push_in_window", one.codes, one.as_dict())
+                states = [(approval.parse_key(row["key"]).state
+                           if approval.parse_key(row["key"]) else "", row["state"])
+                          for row in world.rows()]
+                self.assertIn((approval.WITHDRAWN, "CONFIRMED"), states, states)
+
+
+class Narrow:
+    """A GitHub transport whose compare answer stops at its own 300-file cap."""
+
+    def __init__(self, inner, names):
+        self.inner = inner
+        self.names = list(names)
+
+    def __call__(self, method, url, headers, payload):
+        if "/compare/" in url:
+            return double.Answer(200, {"files": [{"filename": one}
+                                                 for one in self.names[:300]]})
+        if "/pulls/" in url and "/files" in url:
+            page = int((re.search(r"[?&]page=(\d+)", url) or [None, "1"])[1])
+            rows = self.names[(page - 1) * 100:page * 100]
+            links = (("Link", '<https://api.github.com/repos/example/repo/pulls/1/'
+                      'files?per_page=100&page=%d>; rel="next"' % (page + 1)),)                 if page * 100 < len(self.names) else ()
+            return double.Answer(200, [{"filename": one} for one in rows], links)
+        return self.inner(method, url, headers, payload)
+
+
+class Wide(unittest.TestCase):
+    """r21 (finding 16): a sprint's pull request has more than 300 files; the
+    compare answer stops there and the request's own list proves the count."""
+
+    def test_a_request_over_the_compare_cap_is_read_from_its_own_files(self):
+        world = World(self, "github")
+        names = ["src/f%04d.py" % number for number in range(301)]
+        host = world.make_host(transport=Narrow(double.github(world.state), names))
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            host.changed_paths(BASE, HEAD)
+        self.assertEqual(caught.exception.code, ifc.ADAPTER_UNKNOWN)
+        got = host.changed_paths(BASE, HEAD, number=world.number)
+        self.assertEqual(len(got), 301, "the request's own files read short")
+        self.assertEqual(got[0], names[0])
+        self.assertEqual(got[-1], names[-1])
+
+    def test_the_request_s_own_cap_is_still_a_refusal(self):
+        world = World(self, "github")
+        names = ["src/f%05d.py" % number for number in range(3000)]
+        host = world.make_host(transport=Narrow(double.github(world.state), names))
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            host.changed_paths(BASE, HEAD, number=world.number)
+        self.assertEqual(caught.exception.code, ifc.ADAPTER_UNKNOWN,
+                         "the 3,000-file cap was not named")
+        self.assertIn("3000", str(caught.exception.detail), caught.exception)
+
+
+class Doubles(unittest.TestCase):
+    """r20 (9), second half: two objects for one key is doubt, named, never the
+    newest of them as if the write had landed once."""
+
+    def test_two_lists_for_one_key_are_doubt(self):
+        for dialect in ("github", "bitbucket"):
+            with self.subTest(dialect=dialect):
+                world = World(self, dialect)
+                pr = world.host.pr_state(world.number)
+                text = ("Findings, listed for the merge decision (COU-4): "
+                        "- F0: one finding, posted twice")
+                key = approval.findings_key(world.number, HEAD, text)
+                world.host.post_check(HEAD, approval.FINDINGS_CHECK, "neutral",
+                                      text, key)
+                if dialect == "bitbucket":
+                    # the host's own write is idempotent here; the duplicate is
+                    # what a double send leaves, so it is put there by hand
+                    rows = world.state.statuses[HEAD]
+                    world.state.statuses[HEAD] = rows + [dict(rows[-1], uuid="dup")]
+                else:
+                    world.host.post_check(HEAD, approval.FINDINGS_CHECK,
+                                          "neutral", text, key)
+                with self.assertRaises(ifc.InterfaceRefused) as caught:
+                    world.host.lookup_by_key(key)
+                self.assertEqual(caught.exception.code, ifc.ADAPTER_UNKNOWN,
+                                 caught.exception)
+                self.assertIn("duplicate", str(caught.exception.detail).lower(),
+                              caught.exception)
+
+
+class Slow(unittest.TestCase):
+    """r21 (4): the act asks for a lease that outlives it, and a host that spends
+    its own time on every call cannot outlive it.
+
+    The act's worst case is its host calls -- a withdrawal reads the request's
+    head, writes the status, deletes and reads the object back, and the settle
+    beside it does the same: eight calls at a sixty-second transport budget is
+    480 s. A lease that ended inside the act would be finding 8 again, so the ask
+    is `approval.ACT_LEASE_SECONDS` whatever the settle window says.
+    """
+
+    class Recording:
+        """A writer that records the lease each act asks for."""
+
+        def __init__(self, real):
+            self.real = real
+            self.asked = []
+            self.held = 0
+
+        def __getattr__(self, name):
+            return getattr(self.real, name)
+
+        def holding(self, ttl_seconds=60):
+            self.asked.append(ttl_seconds)
+            inner = self.real.holding(ttl_seconds)
+
+            @contextlib.contextmanager
+            def wrapper():
+                self.held += 1
+                try:
+                    with inner as lease:
+                        yield lease
+                finally:
+                    self.held -= 1
+            return wrapper()
+
+    def test_the_act_asks_for_a_lease_that_outlives_it(self):
+        world = World(self, "github")
+        world.approve()
+        writer = self.Recording(world.writer)
+        original = world.host.revoke_approval
+
+        def slow(number, key):
+            time.sleep(0.05)
+            self.assertEqual(writer.held, 1,
+                             "the lease was not held during the host's call")
+            return original(number, key)
+
+        world.host.revoke_approval = slow
+        one = approval.revoke(world.gated(), world.number, world.head(),
+                              reason=refusal.make("base_moved", world.number, "x"),
+                              writer=writer, settle=1)
+        self.assertEqual(one.state, "revoked", one.as_dict())
+        self.assertEqual(writer.asked[0], approval.ACT_LEASE_SECONDS,
+                         "a settle window was asked for as if it were the lease")
+        self.assertGreaterEqual(approval.ACT_LEASE_SECONDS, 480,
+                                "the lease does not cover the act's own calls")
+        self.assertEqual(writer.held, 0, "the lease was not released")
+        self.assertEqual(len(writer.asked), 1,
+                         "the act took a second lease: %s" % (writer.asked,))
 
 
 class TheOneText(unittest.TestCase):

@@ -16,6 +16,7 @@ The bar's reason is recorded beside the host's answer, never inside it: a row of
 `host` (what the host says the PR is), and the suite asserts on the two apart, so
 a bar that refuses everything cannot pass by making the host agree.
 """
+import contextlib
 import hashlib
 import json
 import os
@@ -165,12 +166,30 @@ def _after_view(view, read):
             "mergeable": view.mergeable}
 
 
-def _revoke(host, number, key):
-    """`(delivery, why)`: a revoke that did not answer is its own state, retried."""
-    try:
-        return host.revoke_approval(int(number), key), ""
-    except Exception as exc:                       # noqa: BLE001 - one refusal
-        return None, getattr(exc, "code", None) or type(exc).__name__
+#: How long one act's lease is asked for (r21 (4)). The act's own worst case is
+#: its host calls -- a withdrawal asks the request's head, writes the status and
+#: deletes, then reads the object back, and the settle beside it does the same:
+#: eight calls at a sixty-second transport budget is 480 s. A lease that ended
+#: inside the act would be finding 8 again, so the ask is above that sum and the
+#: act's own `settle` (a settle window, never a lease length) does not shorten it.
+ACT_LEASE_SECONDS = 600
+
+
+@contextlib.contextmanager
+def _act(writer, settle):
+    """One act of one pull request, under the writer's own held lease (r20 (8)).
+
+    The earlier-withdrawal check, the key's look-up and the write of one pull
+    request must not be interleaved with another governor's act on it: the
+    store's remote-write lease is what makes them one act. A writer that cannot
+    hold one (a scene's stand-in) writes no rows either, and is used as it is.
+    """
+    holding = getattr(writer, "holding", None) if writer is not None else None
+    if not callable(holding):
+        yield
+        return
+    with holding(max(int(settle or 60), ACT_LEASE_SECONDS)):
+        yield
 
 
 def _seen(view, account):
@@ -179,18 +198,39 @@ def _seen(view, account):
         return None
     approvals = tuple(str(one) for one in getattr(view, "approvals", ()) or ())
     if not account:
-        return bool(approvals) or None
+        # no account to look for: the host's own list is the word, and an empty
+        # list is "no approval", never "cannot be told" (r20 (15))
+        return bool(approvals)
     return account in approvals
 
 
 def approve_one(host, read, verdict, *, writer=None, outcome_path=None,
                 settle=None, account=None):
     """The whole act, in the order the rules fix; nothing is written on doubt."""
-    cfg_account = account if isinstance(account, str) else ""
     if read is None or getattr(read, "pr", None) is None:
         return record(outcome_path, Attempt(
             "refused", reasons=(refusal.make("adapter_unknown", "the PR",
                                              "no read to approve from"),)))
+    pr = read.pr
+    try:
+        with _act(writer, settle):
+            return _approve(host, read, verdict, writer=writer,
+                            outcome_path=outcome_path, settle=settle,
+                            account=account)
+    except Exception as exc:                       # noqa: BLE001 - the act's lease
+        code = getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN
+        return record(outcome_path, Attempt(
+            "unknown", "", pr.head_sha,
+            (refusal.make("adapter_unknown", pr.number,
+                          "the act's remote-write lease was not taken (%s): "
+                          "nothing is sent and nothing is claimed" % code),),
+            host_says(read)))
+
+
+def _approve(host, read, verdict, *, writer=None, outcome_path=None,
+             settle=None, account=None):
+    """The approval's body: the check, the look-up and the send, under one act."""
+    cfg_account = account if isinstance(account, str) else ""
     pr = read.pr
     head = pr.head_sha
     base = key_for(pr.number, head)
@@ -248,20 +288,10 @@ def approve_one(host, read, verdict, *, writer=None, outcome_path=None,
                               "answer: nothing is claimed until it does"),),
                 host_says(read), False, found))
         if view.head_sha != head:
-            delivery, why = _revoke(host, pr.number, key)
-            reason = refusal.make("push_in_window", pr.number,
-                                  "the head is %s, the approved head was %s"
-                                  % (view.head_sha[:12], head[:12]))
-            if delivery is None:
-                return record(outcome_path, Attempt(
-                    "revoke_failed", key, head,
-                    (reason, refusal.make("revoke_failed", pr.number,
-                                          "the revoke did not answer (%s)"
-                                          % why)), _after_view(view, read),
-                    False, None))
-            return record(outcome_path, Attempt(
-                "revoked", key, head, (reason,), _after_view(view, read),
-                False, delivery))
+            return _withdrawn_after_a_move(
+                host, pr, head, key, view, read, outcome_path, writer, settle,
+                False, "the head is %s, the approved head was %s"
+                % (view.head_sha[:12], head[:12]))
         return record(outcome_path, Attempt("already", key, head, (),
                                             _after_view(view, read), False,
                                             found))
@@ -301,6 +331,15 @@ def approve_one(host, read, verdict, *, writer=None, outcome_path=None,
                                     "the write's outcome is %r: it is neither "
                                     "an approval nor a safe retry"
                                     % (state.lower(),))]
+        # r20 (4): a write that ended in doubt is re-read once, and a head that
+        # has moved is withdrawn -- the host may hold the approval on a head
+        # nobody evaluated
+        view = _reread(host, pr.number)
+        if view is not None and view.head_sha != head:
+            return _withdrawn_after_a_move(
+                host, pr, head, key, view, read, outcome_path, writer, settle,
+                True, "the head moved to %s under a write that ended in doubt"
+                % (view.head_sha[:12],), reasons)
         return record(outcome_path, Attempt("unknown", key, head,
                                             tuple(reasons), host_says(read),
                                             True, delivery))
@@ -314,23 +353,10 @@ def approve_one(host, read, verdict, *, writer=None, outcome_path=None,
                           "approval is looked at again on the next tick"),),
             host_says(read), True, delivery))
     if view.head_sha != head:
-        withdrawn, why = _revoke(host, pr.number, key)
-        if withdrawn is None:
-            return record(outcome_path, Attempt(
-                "revoke_failed", key, head,
-                (refusal.make("push_in_window", pr.number,
-                              "the head moved to %s between the approval and "
-                              "the re-read" % view.head_sha[:12]),
-                 refusal.make("revoke_failed", pr.number,
-                              "the revoke did not answer (%s): it is retried "
-                              "and paged" % why)),
-                _after_view(view, read), True, None))
-        return record(outcome_path, Attempt(
-            "revoked", key, head,
-            (refusal.make("push_in_window", pr.number,
-                          "the head moved to %s between the approval and the "
-                          "re-read" % view.head_sha[:12]),),
-            _after_view(view, read), True, withdrawn))
+        return _withdrawn_after_a_move(
+            host, pr, head, key, view, read, outcome_path, writer, settle, True,
+            "the head moved to %s between the approval and the re-read"
+            % (view.head_sha[:12],))
     account = (cfg_account or "")
     if _seen(view, account) is False:
         return record(outcome_path, Attempt(
@@ -358,6 +384,31 @@ def revoke_key_for(number, head):
 #: Bitbucket's status description): it carries the intent key, which is what a
 #: look-up on GitHub matches. The intent's **content** is `fact(..., WITHDRAWN)`.
 REVOKE_BODY = "the bar withdrew its verdict %s"
+
+
+def _withdrawn_after_a_move(host, pr, head, key, view, read, outcome_path,
+                            writer, settle, sent, why, first=()):
+    """The approval does not stand on this head: `revoke` is the one withdrawal.
+
+    r20 (11): the withdrawal carries its own revoke key and its intent row, so a
+    kill inside it is settled by the next tick, and a head that is reverted can be
+    approved again (its occasion counts the withdrawal). The move's own reason is
+    kept beside whatever ended the write.
+    """
+    withdrawn = revoke(host, int(pr.number), head,
+                       reason=refusal.make("push_in_window", int(pr.number), why),
+                       writer=writer, settle=settle)
+    tried = tuple(first) + tuple(withdrawn.reasons)
+    if withdrawn.state != "revoked":
+        return record(outcome_path, Attempt(
+            "revoke_failed", key, head,
+            tried + (refusal.make("revoke_failed", int(pr.number),
+                                  "the withdrawal did not answer: it is retried "
+                                  "and paged"),),
+            _after_view(view, read), sent, None))
+    return record(outcome_path, Attempt("revoked", key, head, tried,
+                                       _after_view(view, read), sent,
+                                       withdrawn.delivery))
 
 
 def _earlier_withdrawal(writer, key):
@@ -461,30 +512,55 @@ def revoke(host, number, head, *, reason, writer=None, settle=None):
     intent key (`revoke_key_for`), the row is written **before** the call, and a
     reply lost to a kill is settled by the look-up of that key on the next tick
     (`RemoteWriter.settle`), never guessed. Without a writer (a scene with no
-    store) the call is the host's own and no row is claimed.
+    store) the call is the host's own and no row is claimed. It is the **one**
+    way to withdraw (r20 (11)), and the whole act -- the open approval settled
+    first, then the occasion, then the write -- is one act under the writer's
+    lease (r20 (8), (13)).
     """
+    try:
+        with _act(writer, settle):
+            return _withdraw(host, number, head, reason=reason, writer=writer,
+                             settle=settle)
+    except Exception as exc:                       # noqa: BLE001 - the act's lease
+        code = getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN
+        return Attempt("revoke_failed", revoke_key_for(number, head), head,
+                       (reason, refusal.make("revoke_failed", number,
+                                             "the act's remote-write lease was "
+                                             "not taken (%s): it is retried"
+                                             % code)))
+
+
+def _withdraw(host, number, head, *, reason, writer=None, settle=None):
+    """The withdrawal's body: settle what it ends, choose the occasion, write."""
     base = revoke_key_for(number, head)
+    if writer is None:
+        try:
+            delivery = host.revoke_approval(int(number), base)
+        except Exception as exc:                   # noqa: BLE001 - one refusal
+            delivery, why = None, getattr(exc, "code", None) or "unknown"
+        else:
+            why = ""
+        if delivery is None:
+            return Attempt("revoke_failed", base, head,
+                           (reason, refusal.make("revoke_failed", number,
+                                                 "the revoke did not answer (%s): "
+                                                 "it is retried and paged" % why)))
+        return Attempt("revoked", base, head, (reason,), {}, False, delivery)
+
+    def call(gated, intent_key):
+        return gated.revoke_approval(int(number), intent_key)
+
+    # Act 1's own row, still open, is settled **before** the occasion is counted
+    # and before the withdrawal lands: afterwards the platform no longer shows the
+    # approval, and the row could only end NOT_FOUND -- "may be written again" --
+    # for a write that did land (r17); and a withdrawal that does not count the
+    # approval it ends mints the approval's own occasion again (r20 (13)).
+    _settle_open_approvals(writer, host, number, head)
     try:
         key = _occasion_key(writer, base, key_for(number, head))
     except refusal.BarRefused as exc:
         return Attempt("revoke_failed", base, head,
                        (reason, refusal.make(exc.code, number, exc.detail)))
-    if writer is None:
-        delivery, why = _revoke(host, number, key)
-        if delivery is None:
-            return Attempt("revoke_failed", key, head,
-                           (reason, refusal.make("revoke_failed", number,
-                                                 "the revoke did not answer (%s): "
-                                                 "it is retried and paged" % why)))
-        return Attempt("revoked", key, head, (reason,), {}, False, delivery)
-
-    def call(gated, intent_key):
-        return gated.revoke_approval(int(number), intent_key)
-
-    # Act 1's own row, still open, is settled **before** the withdrawal lands:
-    # afterwards the platform no longer shows the approval, and the row could only
-    # end NOT_FOUND -- "may be written again" -- for a write that did land (r17).
-    _settle_open_approvals(writer, host, number, head)
 
     try:
         # An `approval` kind, not a status write: the withdrawal is the approval's
@@ -564,11 +640,47 @@ def post_findings(host, pr, findings, *, writer, settle=None):
              for one in (findings or ())]
     if not lines:
         return Attempt("already", "", pr.head_sha, ())
-    key = "%s:findings:%s:%s" % (KEY_PREFIX, int(pr.number), pr.head_sha[:40])
+    # One function makes the text, for the write and the hash (r18): what a
+    # platform cannot take in one object ends with a line that counts what is
+    # missing, and that fitted text is the intent's body -- so the row confirms
+    # against exactly what was sent, never against a cut the host made.
+    summary = fit("Findings, listed for the merge decision (COU-4): "
+                  + "; ".join("- %s" % line for line in lines),
+                  _text_limit(host))
+    key = findings_key(pr.number, pr.head_sha, summary)
     if writer is None:
         return Attempt("refused", key, pr.head_sha, (refusal.make(
             "approval_refused", pr.number,
             "no remote writer was given"),))
+    try:
+        with _act(writer, settle):
+            return _list(host, pr, summary, key, writer, settle)
+    except Exception as exc:                      # noqa: BLE001 - the act's lease
+        return Attempt("unknown", key, pr.head_sha, (refusal.make(
+            "adapter_unknown", pr.number,
+            "the act's remote-write lease was not taken (%s): nothing is sent"
+            % (getattr(exc, "code", None) or type(exc).__name__)),))
+
+
+def findings_key(number, head, text):
+    """The key of one findings list: its head and a digest of its own content.
+
+    A changed list is another object, never a silent "already" (r20 (7d)): the
+    old list stays where it was posted, and the newest is the one posted last.
+    The digest is 16 hex; the host's grammar takes it as optional, so a key
+    written before it is still read.
+    """
+    digest = hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()[:16]
+    return "%s:findings:%s:%s:%s" % (KEY_PREFIX, int(number), head_of(head),
+                                     digest)
+
+
+def _list(host, pr, summary, key, writer, settle):
+    """The findings body: the look-up, the write, and the host's own word."""
+    def call(gated, intent_key):
+        return gated.post_check(pr.head_sha, FINDINGS_CHECK, "neutral",
+                                summary, intent_key)
+
     try:
         found = host.lookup_by_key(key)
     except ifc.InterfaceRefused as exc:
@@ -578,18 +690,6 @@ def post_findings(host, pr, findings, *, writer, settle=None):
         found = None
     if found is not None:
         return Attempt("already", key, pr.head_sha, (), {}, False, found)
-    summary = ("Findings, listed for the merge decision (COU-4): "
-               + "; ".join("- %s" % line for line in lines))
-    # One function makes the text, for the write and the hash (r18): what a
-    # platform cannot take in one object ends with a line that counts what is
-    # missing, and that fitted text is the intent's body -- so the row confirms
-    # against exactly what was sent, never against a cut the host made.
-    summary = fit(summary, _text_limit(host))
-
-    def call(gated, intent_key):
-        return gated.post_check(pr.head_sha, FINDINGS_CHECK, "neutral",
-                                summary, intent_key)
-
     try:
         delivery = writer.send(host, call, kind="status_write",
                                target=str(pr.number), body=summary, key=key,
@@ -598,4 +698,27 @@ def post_findings(host, pr, findings, *, writer, settle=None):
         return Attempt("unknown", key, pr.head_sha, (refusal.make(
             "adapter_unknown", key, "the list was not written (%s)"
             % (getattr(exc, "code", None) or type(exc).__name__)),))
+    # r20 (7a): the word comes from the write's own outcome ...
+    outcome = str(getattr(getattr(delivery, "result", None), "outcome", "") or "")
+    if outcome.upper() not in ("LANDED", "CONFIRMED", "READ_BACK"):
+        return Attempt("unknown", key, pr.head_sha, (refusal.make(
+            "adapter_unknown", key, "the write ended %r: no list is claimed"
+            % (outcome.lower() or "unrecorded",)),), {}, True, delivery)
+    # ... and from what the host states **now**: a list it no longer shows is not
+    # there, whatever the store's row says (r20 (7b))
+    try:
+        host.lookup_by_key(key)
+    except ifc.InterfaceRefused as exc:
+        if exc.code == ifc.KEY_LOOKUP_MISSING:
+            return Attempt("unknown", key, pr.head_sha, (refusal.make(
+                "adapter_unknown", key,
+                "the store says the list was written and the host does not "
+                "state it: nothing is claimed"),), {}, True, delivery)
+        return Attempt("unknown", key, pr.head_sha, (refusal.make(
+            "adapter_unknown", key, "the re-read failed (%s)" % exc.code),),
+            {}, True, delivery)
+    except Exception as exc:                      # noqa: BLE001 - unreadable
+        return Attempt("unknown", key, pr.head_sha, (refusal.make(
+            "adapter_unknown", key, "the re-read failed (%s)"
+            % type(exc).__name__),), {}, True, delivery)
     return Attempt("approved", key, pr.head_sha, (), {}, True, delivery)

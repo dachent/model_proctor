@@ -271,6 +271,8 @@ class Once(unittest.TestCase):
 
 class Windows(unittest.TestCase):
     def test_a_push_between_the_read_and_the_approval_leaves_no_approval(self):
+        """r20 (4): the write ends in doubt and the head has moved -- the re-read
+        sees it and the approval is withdrawn, the safe side; nothing stands."""
         bed = Bed(self)
         read = bed.read()
         verdict = bed.verdict(read)
@@ -281,7 +283,8 @@ class Windows(unittest.TestCase):
         bed.host.refs["topic"] = moved
         one = approval.approve_one(bed.gated, read, verdict, writer=bed.writer,
                                    outcome_path=bed.outcome, settle=30)
-        self.assertEqual(one.state, "unknown", one.as_dict())
+        self.assertEqual(one.state, "revoked", one.as_dict())
+        self.assertIn("push_in_window", one.codes, one.as_dict())
         self.assertNotIn("approved", [a for values in bed.host.approvals.values()
                                       for a in values])
 
