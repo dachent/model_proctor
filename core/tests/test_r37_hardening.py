@@ -244,24 +244,20 @@ class Probe(unittest.TestCase):
         self.assertNotEqual(before, after)
 
     def test_22c_only_the_shipped_hook_counts(self):
+        """41: the hook that counts is the harness's own, by its digest — a
+        project's copy of the module does not compare its hook with itself."""
         repo = self.project("not-shipped")
         body = hooks_check.record(str(repo))
         self.assertIsNone(body["code"], body)
-        # r40: the harness's hook is a digest in the module, not a file here
         self.assertEqual(hooks_check.hook_digest(
             str(repo / ".githooks" / "pre-push")),
             hooks_check.HARNESS_HOOK_SHA256)
-        found, _code, _why = hooks_check.record_problem(
-            str(repo), shipped=hooks_check.HARNESS_HOOK_SHA256)
-        self.assertIsNotNone(found)
-        # a hook that differs by one byte is not the shipped one
+        self.assertTrue(hooks_check.hook_is_shipped(str(repo)))
+        self.assertIsNotNone(hooks_check.record_problem(str(repo))[0])
         hook_path = repo / ".githooks" / "pre-push"
         hook_path.write_bytes(hook_path.read_bytes() + b"\n")
-        found, code, why = hooks_check.record_problem(
-            str(repo), shipped=hooks_check.HARNESS_HOOK_SHA256)
-        self.assertIsNone(found)
-        self.assertEqual(code, "probe_record_stale", why)
-        self.assertIn("not the shipped one", why)
+        self.assertFalse(hooks_check.hook_is_shipped(str(repo)))
+        self.assertIsNone(hooks_check.record_problem(str(repo))[0])
 
     def test_23_the_record_s_hook_name_is_checked(self):
         repo = self.project("hook-name")
@@ -378,35 +374,66 @@ class R38(unittest.TestCase):
                              done.stdout + done.stderr)
             self.assertNotIn("Traceback", done.stderr)
 
-    # 22c — a helper the hook calls, gutted after the record
-    def test_22c_a_delegating_hook_is_probed_at_every_launch(self):
+    # 41 — only the harness's own hook; the engine it runs is what is proven
+    def test_r41_a_foreign_hook_is_refused_and_never_probed(self):
+        """Red first: an HONEST delegating hook passed the launch's own probe
+        before r41; the plan asks that the required hook is the harness's own."""
         import launch_gate
-        helper = self.tmp / "helper.py"
-        helper.write_text(
-            "import subprocess, sys\n"
-            "sys.exit(subprocess.call([sys.executable, 'core/hooks_check.py',\n"
-            "                          '--pre-push', '--remote', sys.argv[1],\n"
-            "                          '--url', sys.argv[2], '--repo', '.']))\n",
-            encoding="utf-8", newline="")
-        hook = ("#!/bin/sh\nexec python " + str(helper).replace("\\", "/")
-                + ' "${1:-}" "${2:-}"\n')
-        repo = self.project("delegator", hook_text=hook)
-        body = hooks_check.record(str(repo))
-        self.assertIsNone(body["code"], body)
-        # the hook is not the harness's own: its record never counts
-        found, code, why = hooks_check.record_problem(
-            str(repo), shipped=hooks_check.HARNESS_HOOK_SHA256)
-        self.assertIsNone(found)
-        self.assertEqual(code, "probe_record_stale", why)
-        self.assertIn("not the shipped one", why)
-        # gut the helper: the launch must probe again and refuse
-        helper.write_text("import sys\nsys.exit(0)\n", encoding="utf-8",
-                          newline="")
+        hook = ("#!/bin/sh\nexec python core/hooks_check.py --pre-push "
+                "--remote \"${1:-}\" --url \"${2:-}\" --repo .\n")
+        repo = self.project("foreign", hook_text=hook)
+        with self.assertRaises(launch_gate.LaunchRefused) as caught:
+            launch_gate._hooks(str(repo), {})
+        self.assertEqual(caught.exception.code, "hooks_refused")
+        self.assertIn("hook_not_shipped", " ".join(caught.exception.problems))
+        # no record was made for a hook the launch does not accept
+        self.assertEqual(hooks_check.record_problem(str(repo))[1],
+                         "probe_record_missing")
+
+    def test_r41_gutting_any_engine_file_after_the_record_refuses(self):
+        """41: hooks_check.py and scan_engine.py are in the fingerprint, so a
+        record made before a change does not stand."""
+        import launch_gate
+        os.environ["PATH"] = self.env()["PATH"]
+        for name, body in (("core/hooks_check.py", "import sys\nsys.exit(0)\n"),
+                           ("core/scan_engine.py", "RULES = ()\n")):
+            repo = self.project("gutted-%s" % (name.split("/")[1][:-3],))
+            made = hooks_check.record(str(repo))
+            self.assertIsNone(made["code"], made)
+            (repo / name).write_text(body, encoding="utf-8", newline="")
+            with self.assertRaises(launch_gate.LaunchRefused) as caught:
+                launch_gate._hooks(str(repo), {})
+            self.assertEqual(caught.exception.code, "hooks_refused", name)
+
+    def test_r41_the_harness_a_project_names_is_what_is_proven(self):
+        """41: a project with no core/ of its own runs the harness it names; a
+        gutted engine there is refused, not passed because the hook is shipped."""
+        import launch_gate
+        repo = self.project("named")
+        shutil.rmtree(repo / "core")
+        other = self.tmp / "other-harness"
+        shutil.copytree(REPO_ROOT / "core", other / "core")
+        (other / "core" / "scan_engine.py").write_text("RULES = ()\n",
+                                                       encoding="utf-8",
+                                                       newline="")
+        self.git(["config", "bvh.harness", str(other)], repo)
+        self.git(["add", "-A"], repo)
+        self.git(["commit", "-qm", "no engine of its own"], repo)
         os.environ["PATH"] = self.env()["PATH"]
         with self.assertRaises(launch_gate.LaunchRefused) as caught:
             launch_gate._hooks(str(repo), {})
         self.assertEqual(caught.exception.code, "hooks_refused")
-        self.assertIn("hook_did_not_refuse", " ".join(caught.exception.problems))
+
+    def test_r41_a_hook_whose_engine_is_missing_is_broken_not_a_refusal(self):
+        repo = self.project("broken")
+        # the hook is the shipped one; its verb crashes and names nothing, so
+        # the push fails without the hook's own answer — broken, never a pass
+        (repo / "core" / "hooks_check.py").write_text(
+            "import sys\nsys.exit(2)\n", encoding="utf-8", newline="")
+        self.git(["add", "-A"], repo)
+        self.git(["commit", "-qm", "a verb that crashes"], repo)
+        report = hooks_check.probe(str(repo))
+        self.assertEqual(report.code, "probe_hook_broken", report.as_dict())
 
     # 40 — the digest is written in the module, not read from a file beside it
     def test_r40_the_shipped_hook_is_known_by_a_digest(self):
@@ -429,20 +456,12 @@ class R38(unittest.TestCase):
                                                      newline="")
         self.git(["add", "-A"], repo)
         self.git(["commit", "-qm", "a delegating hook of its own"], repo)
-        body = hooks_check.record(str(repo))
-        self.assertIsNotNone(body["code"], "the hook refuses nothing at all")
-        # the record it made must not count: the hook is not the shipped one
-        found, code, why = hooks_check.record_problem(
-            str(repo), shipped=hooks_check.HARNESS_HOOK_SHA256)
-        self.assertIsNone(found)
-        self.assertEqual(code, "probe_record_stale", why)
-        # gut the helper: the launch must probe again and refuse
-        helper.write_text("import sys\nsys.exit(0)\n", encoding="utf-8",
-                          newline="")
+        # 41: its own hook is not the harness's, so the launch refuses it by name
         os.environ["PATH"] = self.env()["PATH"]
         with self.assertRaises(launch_gate.LaunchRefused) as caught:
             launch_gate._hooks(str(repo), {})
         self.assertEqual(caught.exception.code, "hooks_refused")
+        self.assertIn("hook_not_shipped", " ".join(caught.exception.problems))
 
     def vendored(self, name):
         """A project carrying its own copy of the module and the hook."""

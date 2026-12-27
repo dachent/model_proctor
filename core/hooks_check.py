@@ -616,6 +616,17 @@ def probe(repo, hook=PROBE_HOOK, seeded=None, clean=None, timeout=None):
              "refs/heads/%s" % name], cwd=area, timeout=60, env=env)
         return code == 0
 
+    def refused_by_the_hook(answer_text, rule):
+        """41: a refusal is the hook's own answer naming scan_refused and the
+        rule; a crash, a missing file or exit 2 is a broken hook, not a pass."""
+        return "scan_refused" in answer_text and rule in answer_text
+
+    def broken(rule, out, err):
+        return answer(
+            "probe_hook_broken",
+            "the hook refused the %s text without naming scan_refused: %s"
+            % (rule, ((out or "") + (err or "")).strip()[-300:] or "no output"))
+
     worktrees = []
     state = {"work": None, "base": None}
 
@@ -724,6 +735,8 @@ def probe(repo, hook=PROBE_HOOK, seeded=None, clean=None, timeout=None):
             return answer("hook_did_not_refuse",
                           "a bad commit buried under a clean tip was accepted "
                           "(%s): the hook read the tip only" % (rule,))
+        if not refused_by_the_hook((out or "") + (err or ""), rule):
+            return broken(rule, out, err)
         # the second family, alone: a hook that special-cases one shape is caught
         second_rule, second_text = bad[1] if len(bad) > 1 else bad[0]
         second_work, failure = prepare("bad-2")
@@ -746,6 +759,8 @@ def probe(repo, hook=PROBE_HOOK, seeded=None, clean=None, timeout=None):
             return answer("hook_did_not_refuse",
                           "the %s commit was accepted by the hook; the "
                           "project's gate refuses that text" % (second_rule,))
+        if not refused_by_the_hook((out or "") + (err or ""), second_rule):
+            return broken(second_rule, out, err)
         # a bad commit with a clean one on top: a hook that reads only the tip's
         # own diff sees the clean file and nothing else, so it passes this push
         rule, text = bad[0]
@@ -775,6 +790,8 @@ def probe(repo, hook=PROBE_HOOK, seeded=None, clean=None, timeout=None):
             return answer("hook_did_not_refuse",
                           "a bad commit buried under a clean tip was accepted: "
                           "the hook read the tip only")
+        if not refused_by_the_hook((out or "") + (err or ""), rule):
+            return broken(rule, out, err)
         # the clean twin is another throwaway tree: no faithful commit is in its
         # history, so a hook that reads the pushed commit's diff sees only the
         # clean file (a hook that refuses it is `hook_refused_clean`, not a side
@@ -1261,9 +1278,17 @@ def prepush_command(repo, stream, remote=None, url=None):
         if source is None:
             problems.append(
                 "no reviewed list was read: no commit on the remote's default "
-                "branch holds %s. Review the hit and take it out, or have the "
-                "entry reviewed into the default branch first; an empty remote "
-                "gets its first commit without the hit." % (_REVIEWED_PATH,))
+                "branch holds %s. A list counts as reviewed only from that "
+                "branch, so the branch needs protection (pull requests only). "
+                "Review the hit and take it out, or have the entry reviewed into "
+                "the default branch first; an empty remote gets its first "
+                "commit without the hit." % (_REVIEWED_PATH,))
+            if default_sha and kinds.get(default_sha) in (None, "missing"):
+                where = ("" if not remote or "://" in str(remote)
+                         else " " + str(remote))
+                problems.append(
+                    "the default branch's commit %s is not here: run `git "
+                    "fetch%s` first" % (default_sha[:12], where))
     elif problems:
         code = SCAN_UNREADABLE
     else:
@@ -1359,7 +1384,12 @@ def report_hook_file(repo, hook):
     return report.hook_file or ""
 
 
-def record_problem(repo, hook=PROBE_HOOK, path=None, shipped=None):
+def hook_is_shipped(repo, hook=PROBE_HOOK):
+    """True when the hook in force is the harness's own, by digest (r41)."""
+    return hook_digest(report_hook_file(repo, hook)) == HARNESS_HOOK_SHA256
+
+
+def record_problem(repo, hook=PROBE_HOOK, path=None):
     """(body, code, detail): a passing record for this hook, or why none stands.
 
     `code` is None when the record stands, `probe_record_missing` when there is
@@ -1385,15 +1415,6 @@ def record_problem(repo, hook=PROBE_HOOK, path=None, shipped=None):
     if body.get("hook") != hook:
         return None, RECORD_STALE, ("the record at %s names the hook %r, not %r"
                                     % (target, body.get("hook"), hook))
-    if shipped is not None:
-        # 22c/40: a record counts only for the harness's shipped hook, known by
-        # its digest — never by a file beside the module, which a project's own
-        # copy would compare with itself
-        current = hook_digest(report_hook_file(repo, hook))
-        if current != shipped:
-            return None, RECORD_STALE, ("the hook at %s is not the shipped one, "
-                                        "so the record does not count for it"
-                                        % (target,))
     identity = repo_identity(repo)
     if identity is not None and body.get("identity") != identity:
         return None, RECORD_STALE, ("the record at %s names another project"
