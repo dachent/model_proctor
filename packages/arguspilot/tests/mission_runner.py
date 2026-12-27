@@ -190,6 +190,7 @@ class World:
         for row in self.mission["tickets"].values():
             dependencies = (row["blocked_by"],) if row.get("blocked_by") else ()
             seeds[row["key"]] = {"state": row["state"], "title": row["title"],
+                                 "body": row.get("body"),
                                  "dependencies": dependencies}
         self.tracker = durable_tracker.JsonTracker(self.tracker_path,
                                                    seed_tickets=seeds)
@@ -935,23 +936,113 @@ def state_kill_spool(world, ctx):
             "code": None if ok else "spool_request_lost_or_doubled"}
 
 
+CLOSURE_ITEM = "the check is green"
+CLOSURE_COMMIT = "a" * 40
+CLOSURE_TREE = "c" * 40
+CLOSURE_VERDICT = "AB-MISSION-1"
+CLOSURE_NONCLOSING = "AB-MISSION-2"
+CLOSURE_AT = "2026-12-24T12:00:00Z"
+
+
+def _closure_seeds(store, ticket):
+    """The three things the record builder reads, each by its own writer.
+
+    A ticket's text is the tracker's (the owner writes it there; the mission's
+    tracker is the fixture's file, so its body is seeded with the ticket). The
+    arms and the verdict go through the ledger's own A/B writers (what
+    `ab_store.store` writes in a sprint), and the receipt through `ReceiptStore`.
+    """
+    import receipt_store
+    conn = store.connection()
+    manifest = "e" * 64
+    if conn.execute("SELECT 1 FROM ab_runs WHERE id='AB-A-1'").fetchone() is None:
+        store.record_ab_run(conn, "AB-A-1", "A", "1" * 40, manifest,
+                            sprint="mission", status="complete",
+                            at=CLOSURE_AT)
+        store.record_ab_run(conn, "AB-B-1", "B", "2" * 40, manifest,
+                            sprint="mission", status="complete",
+                            at=CLOSURE_AT)
+        store.record_ab_run(conn, "AB-A-2", "A", "1" * 40, manifest,
+                            sprint="mission", status="complete",
+                            attempt_no=2, at=CLOSURE_AT)
+    if conn.execute("SELECT 1 FROM ab_verdicts WHERE id=?",
+                    (CLOSURE_VERDICT,)).fetchone() is None:
+        store.record_verdict(conn, CLOSURE_VERDICT, "mission", "AB-A-1",
+                             "1" * 40, "PASS", ["docs/mission.md"],
+                             b_run="AB-B-1", b_tree_sha="2" * 40,
+                             a_repeat_run="AB-A-2", planted_checked=1,
+                             items=((None, "docs/mission.md", "same"),),
+                             at=CLOSURE_AT)
+    if conn.execute("SELECT 1 FROM ab_verdicts WHERE id=?",
+                    (CLOSURE_NONCLOSING,)).fetchone() is None:
+        # the same arms, an item that measured nothing: a verdict that does not
+        # close, and a record is issued for one that does and no other
+        store.record_verdict(conn, CLOSURE_NONCLOSING, "mission", "AB-A-1",
+                             "1" * 40, "NOT_MEASURED", ["docs/mission.md"],
+                             items=((None, "docs/mission.md", "not_measured"),),
+                             at=CLOSURE_AT)
+    if conn.execute("SELECT 1 FROM receipts WHERE id='r-closure-1'").fetchone() \
+            is None:
+        receipt_store.ReceiptStore(store).issue(ifc.Receipt(
+            receipt_id="r-closure-1", ticket_key=ticket,
+            acceptance_item=CLOSURE_ITEM, assignment_id="assign-closure-1",
+            provider_kind="command", provider_id="prov-closure-1",
+            origin="governor", input_hash="f" * 64, artifact_hash="0" * 64,
+            tree_hash=CLOSURE_TREE, observed_tree_hash=CLOSURE_TREE,
+            terminal_status="passed", verified_tree=CLOSURE_TREE,
+            issued_by="governor", issued_at=CLOSURE_AT))
+
+
+def _closure_residual(store):
+    """The residual source the record reads, in the shape P03 answers with.
+
+    `ClosureRecord.issue` takes the source from its caller (never a closer's
+    list, CLO-3); the mission binds the record module's own scene source, which
+    answers P03's shape with no residuals. P03's own check is exercised through
+    `gov/closing.py` and its tests; here the subject is the builder.
+    """
+    import closure_record
+    return closure_record.scene_residual([])
+
+
+def _closure_ask(records, ticket, verdict_id, residual=None):
+    """One issue call, its record or its named refusal."""
+    import closure_record
+    try:
+        issued = records.issue(ticket, CLOSURE_COMMIT, CLOSURE_TREE,
+                              ruling_id=closure_record.owner_rule.NONE,
+                              verdict_id=verdict_id, residual=residual,
+                              at=CLOSURE_AT)
+        return {"record_hash": getattr(issued.record, "record_hash", None)}
+    except Exception as exc:                       # noqa: BLE001 - the reading
+        return {"code": getattr(exc, "code", None), "detail": str(exc)[:300]}
+
+
 def state_closure_done(world, ctx):
-    import closure_store
+    """The closure record through the shipped builder, then the Done ask."""
+    import closure_record
+    import grant_register
     owner = world.mission["tickets"]["owner"]["key"]
+    blocker = world.mission["tickets"]["blocker"]["key"]
     store = world.ledger()
     try:
         _ensure_ticket(store, owner, world.mission["tickets"]["owner"]["title"])
-        closure = closure_store.ClosureStore(store)
-        record = closure.issue_record(
-            store.connection(), owner, "one acceptance item: the check is green",
-            "a" * 40, 0, verdict_id="AB-MISSION-1",
-            items=(("A1", "the check is green", "R-1", "passed"),))
+        _closure_seeds(store, owner)
+        records = closure_record.ClosureRecord(
+            store, world.tracker, grant_register.AuthorityRegister(store))
+        residual = _closure_residual(store)
+        issued = _closure_ask(records, owner, CLOSURE_VERDICT, residual)
+        # an acceptance item with no passed receipt at the tree stops the record
+        unbound = _closure_ask(records, blocker, CLOSURE_VERDICT, residual)
+        # and so does a verdict that does not close
+        nonclosing = _closure_ask(records, blocker, CLOSURE_NONCLOSING,
+                                  residual)
+        record = records.current(owner)
     finally:
         store.close()
     asked = run_python([DONE_ASK, "--db", world.db, "--ticket", owner],
                        world.tmp)
-    empty_ticket = world.mission["tickets"]["blocker"]["key"]
-    refused = run_python([DONE_ASK, "--db", world.db, "--ticket", empty_ticket],
+    refused = run_python([DONE_ASK, "--db", world.db, "--ticket", blocker],
                          world.tmp)
     close_scene = run_python([WRAPPER, "--scene",
                               world.mission_dir / world.mission["scenes"]["close"]],
@@ -959,8 +1050,10 @@ def state_closure_done(world, ctx):
     transcript = run_python([WRAPPER, "--scene",
                              world.mission_dir / world.mission["scenes"]["transcript"]],
                             world.tmp)
-    reading = {"record_hash": record.record_hash,
-               "verdict_id": record.verdict_id,
+    record_hash = getattr(record, "record_hash", None)
+    reading = {"issued": issued, "record_hash": record_hash,
+               "verdict_id": getattr(record, "verdict_id", None),
+               "unbound": unbound, "nonclosing": nonclosing,
                "ask_rc": asked["rc"], "ask": asked["json"],
                "refused_rc": refused["rc"],
                "refused_code": (refused["json"] or {}).get("code"),
@@ -968,8 +1061,11 @@ def state_closure_done(world, ctx):
                "close_rc": close_scene["rc"], "close": close_scene["json"],
                "transcript_rc": transcript["rc"],
                "transcript_code": (transcript["json"] or {}).get("code")}
-    ok = (bool(reading["verdict_id"]) and asked["rc"] == 0
-          and (asked["json"] or {}).get("record_hash") == record.record_hash
+    ok = (bool(record_hash) and issued.get("record_hash") == record_hash
+          and unbound.get("code") == "item_unbound"
+          and nonclosing.get("code") == "verdict_not_usable"
+          and asked["rc"] == 0
+          and (asked["json"] or {}).get("record_hash") == record_hash
           and refused["rc"] == 1
           and (refused["json"] or {}).get("ok") is False
           and reading["refused_record"] is None
@@ -977,8 +1073,15 @@ def state_closure_done(world, ctx):
           and (reading["close"] or {}).get("state") == "CONFIRMED"
           and reading["transcript_rc"] == 1
           and reading["transcript_code"] == ifc.TRANSCRIPT_NOT_APPROVAL)
-    return {"ok": ok, "reading": reading,
-            "code": None if ok else "closure_or_done_not_held"}
+    if not ok:
+        if nonclosing.get("code") != "verdict_not_usable":
+            code = "nonclosing_verdict_issued"
+        elif unbound.get("code") != "item_unbound":
+            code = "unbound_item_issued"
+        else:
+            code = "closure_or_done_not_held"
+        return {"ok": False, "reading": reading, "code": code}
+    return {"ok": True, "reading": reading, "code": None}
 
 
 def state_renderers(world, ctx):
