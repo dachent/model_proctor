@@ -111,13 +111,13 @@
           "test": [
             "core/tests/test_ab_acceptance2.py::G1CountsPerArm.test_a_suite_dropped_in_silence_is_a_fail"
           ],
-          "note": "an undeclared dropped suite is a FAIL, not a smaller run",
+          "note": "an undeclared dropped suite is a FAIL, not a smaller run; re-read at S3-O12: the same file gained the changed-body cases and the entry-point reason assertions; the named method is unchanged",
           "checked_by": {
             "review": "second-s3a.md",
             "row": "reading AB-1#6",
             "words": "**AGREE.** `test_ab_acceptance2.py::G1CountsPerArm::test_a_suite_dropped_in_silence_is_a_fail` removes one suite from the compared counts and `undeclared(...)` asserts the FAIL verdict with `undeclared_change` and the dropped suite in `data[\"undeclared\"]`, through the shipped builder (`self.verdict` runs the sprint/`ab_verdict` pipeline). Red without the rule: the declared-set comparison is what names the change; the verdict would be a pass.",
             "test_hash": [
-              "a0a9b00ffd3b090469285f558cf415398e4411b9b2e4b294de6f8dcf7551a8b8"
+              "583a95f99e7fb31a5b688abb645cf1da2d9cc596cee1061ceb841c844f7e2fcc"
             ]
           }
         },
@@ -241,13 +241,43 @@
         },
         {
           "text": "a stale A, a changed test file with no declaration",
-          "remaining": "S11-inc",
-          "note": "the reader's limit on AB-1#3: the cited node shows only the third item (a re-run after a FAIL, same_tree_flip); the stale A is Admission::stale_a and the undeclared change is G1CountsPerArm's undeclared_change, neither cited here"
+          "note": "the reader's limit, recorded: this part names the changed-file half; the clause's \"a B run that drops or renames a test A had\" is other nodes (G1CountsPerArm's dropped suite, G3Declarations' move), and the part's text stays as it is",
+          "test": [
+            "core/tests/test_ab_acceptance.py::Admission.test_a_stale_reference_gives_no_verdict",
+            "core/tests/test_ab_acceptance2.py::G3Declarations.test_a_changed_body_with_no_declaration_is_an_undeclared_change",
+            "core/tests/test_ab_acceptance2.py::G3Declarations.test_a_changed_body_with_its_declaration_passes_and_the_brief_lists_it"
+          ],
+          "checked_by": {
+            "review": "second-s3i.md",
+            "row": "reading AB-1#16",
+            "words": "The plan's words (S11-inc cell): \"a B run that drops or renames a test A had, or\nwhose tree changes a test file of A (R14: this is how 'weakened' is observed:\nsame name, same pass, changed file), with no declared change, gives FAIL, and\nwith a declaration is listed by name in the brief\".\n\n**AGREE.** The missing shape from my last reading is now there, end to end:\n\n- `core/tests/test_ab_acceptance2.py::G3Declarations::test_a_changed_body_with_no_declaration_is_an_undeclared_change`\n  builds `\"changed body\"` as `sprint({BUOY: lib.base_files()[BUOY] + b\"# weaker\\n\"})`\n  — the same path, the same test names, the same passes, the body changed — and\n  asserts `FAIL` / `undeclared_change` naming `lib/harbor/tests/test_buoy.py`.\n  It also guards its own scene: the two arms' names are equal and the set of\n  results is exactly `[\"pass\", \"skipped\"]`, so a scene that changed a name or a\n  pass is a failure of the node, not a pass of the rule. The verdict comes from\n  the shipped `compare` (the `Scene` runs the command and reads exit, JSON and\n  rows), so this is the pipeline, not hand-made facts.\n- `::test_a_changed_body_with_its_declaration_passes_and_the_brief_lists_it` —\n  the same change declared is a `PASS`, and the compare's own stdout carries\n  `## Declarations` and `- preregistered `lib/harbor/tests/test_buoy.py` changed`\n  (`Answer.stdout` now keeps what the command printed).\n- The stale-A half is unchanged and still shown by\n  `core/tests/test_ab_acceptance.py::Admission::test_a_stale_reference_gives_no_verdict`\n  (`NOT_MEASURED` / `stale_a`).\n\n*My mutation.* `core/ab_git.py::change_map`: the digest comparison removed\n(`elif False and right[path] != oid:`), so a file that keeps its path is never a\nchange. Baseline `Ran 2 tests OK` (23.0 s, the two nodes and nothing else);\nmutated, both red:\n\n```\nFAIL: test_a_changed_body_with_no_declaration_is_an_undeclared_change\n  ('FAIL', 1, 'pinned_disagreement') != ('FAIL', 1, 'undeclared_change')\n  ... ['the pinned check printed another list of changed tests']\nFAIL: test_a_changed_body_with_its_declaration_passes_and_the_brief_lists_it\n  'FAIL' not found in ('PASS',) : FAIL / declared_change_missing, missing\n  ['lib/harbor/tests/test_buoy.py']\nFAILED (failures=2)\n```\n\n*The limit.* The clause's words \"a B run that drops or renames a test A had\"\nare other nodes (`G1CountsPerArm::test_a_suite_dropped_in_silence_is_a_fail`,\n`G3Declarations::test_a_move_does_not_cover_an_edit`); this part names only the\nchanged-file half, and the part's text should stay as it is.\n\n*The registry should carry:*\n`core/tests/test_ab_acceptance.py::Admission.test_a_stale_reference_gives_no_verdict`,\n`core/tests/test_ab_acceptance2.py::G3Declarations.test_a_changed_body_with_no_declaration_is_an_undeclared_change`,\n`core/tests/test_ab_acceptance2.py::G3Declarations.test_a_changed_body_with_its_declaration_passes_and_the_brief_lists_it`.",
+            "test_hash": [
+              "a917c0406e9d3e6f5a6f2eed3dabfba6c0e0fb42594e5acb7f36f11a8d5d0021",
+              "583a95f99e7fb31a5b688abb645cf1da2d9cc596cee1061ceb841c844f7e2fcc",
+              "583a95f99e7fb31a5b688abb645cf1da2d9cc596cee1061ceb841c844f7e2fcc"
+            ]
+          }
         },
         {
           "text": "R17: for sprint 1 the pinned-check summary and the host's run list",
-          "remaining": "S11-inc",
-          "note": "the reader's limit on AB-1#14: the brief's shape is shown; a run whose pinned facts were absent would render the same sections, and nothing here refuses a trusted text whose facts are gone (the runner's own refusal is another part)"
+          "note": "the reader's limit, recorded: the clause's \"on the admission PR\" is the pinned run 8001; the scene's main_source is none, so the node shows the summary beside the verdict and the run list without asserting the admission PR's identity",
+          "test": [
+            "packages/arguspilot/tests/test_ab_verdict.py::Brief.test_the_three_witnesses_are_read_together_and_a_disagreement_fails",
+            "packages/arguspilot/tests/test_ab_verdict.py::Brief.test_the_pinned_summary_and_the_host_runs_are_printed_beside_it",
+            "core/tests/test_ab_acceptance.py::PinnedCheck.test_a_pinned_list_that_differs_from_ours_is_a_fail",
+            "core/tests/test_sprint_ab.py::Brief.test_the_brief_carries_the_trusted_verdict_beside_the_scripts"
+          ],
+          "checked_by": {
+            "review": "second-s3i.md",
+            "row": "reading AB-1#17",
+            "words": "The plan's words: \"for sprint 1 the brief shows the pinned check's own summary\non the admission PR and the host's run list for the frozen head beside the\nscript's verdict, and a disagreement between them is a FAIL\".\n\n**AGREE**, with one limit. The new node reads all three witnesses at the shipped\ngate, as a command:\n\n`packages/arguspilot/tests/test_ab_verdict.py::Brief::test_the_three_witnesses_are_read_together_and_a_disagreement_fails`\n\n- the scene `\"pinned printed another list\"` is an honest sprint whose pinned\n  summary was replaced by another sprint's (`EVIDENCE[\"quiet\"].summary()`) and\n  then judged by the shipped `ab_verdict` CLI;\n- it asserts `FAIL` with `pinned_disagreement`;\n- it asserts the brief's attempts section holds real rows —\n  `run `7001` CI attempt 1` and `run `8001` Pinned check attempt 1` — not\n  \"- none\";\n- it asserts `## Pinned check (its own saved summary)`,\n  `pinned_disagreement: pear/tests/test_basket.py`, and the pinned section above\n  `## Verdict`;\n- and the printed brief starts `# Sprint s1 A/B brief`, which is the clause's\n  \"for sprint 1\".\n\nThe same renderer is both the compare's brief and the gate's (`core/ab_cli.py:72`\nis the only `## Attempts on the frozen head`), so my earlier note that the\nattempts section was rendered and asserted nowhere no longer holds.\n\n*My mutations, both red.*\n\n1. `core/sprint_ab.py`: the pinned disagreement made a pass\n   (`if sorted(ours) != sorted(theirs): return None`). Baseline `Ran 1 test OK`\n   (12.1 s); mutated:\n   `AssertionError: 'PASS' != 'FAIL'` at the node's `self.verdict(answer, FAIL, \"pinned_disagreement\")`,\n   `PASS exit 0`.\n2. `core/ab_cli.py`, the attempts loop emptied (`for one in []:`). Mutated:\n   `AssertionError: 'run `7001` CI attempt 1' not found in … \"## Attempts on the\n   frozen head\\n\\n## Workflows on that head that do not count…\"`, i.e. the\n   section printed with no rows, which the node refuses.\n\n*The limit.* The clause's \"on the admission PR\" is the pinned summary's run\n(`8001`), and the scene's `main_source` is `none` (the brief says so in its own\nwords); the node shows the summary standing beside the verdict and the run list,\nand does not assert the admission PR's identity beyond that. If the part is meant\nto demand a `main_source` as well, that is another node's job.\n\n*The registry should carry:*\n`packages/arguspilot/tests/test_ab_verdict.py::Brief.test_the_three_witnesses_are_read_together_and_a_disagreement_fails`,\n`packages/arguspilot/tests/test_ab_verdict.py::Brief.test_the_pinned_summary_and_the_host_runs_are_printed_beside_it` (the honest twin: both sections, in order),\n`core/tests/test_ab_acceptance.py::PinnedCheck.test_a_pinned_list_that_differs_from_ours_is_a_fail` (the same rule at the compare's acceptance level),\n`core/tests/test_sprint_ab.py::Brief.test_the_brief_carries_the_trusted_verdict_beside_the_scripts` (the trusted lines beside the pinned summary).",
+            "test_hash": [
+              "c139ae326e87086b46c7006747f4c3111cc69d60f3f31544af163423f9fd4033",
+              "c139ae326e87086b46c7006747f4c3111cc69d60f3f31544af163423f9fd4033",
+              "a917c0406e9d3e6f5a6f2eed3dabfba6c0e0fb42594e5acb7f36f11a8d5d0021",
+              "546668cdf147ceed192e599d2ce92062cc3b0e1c519ccb4d8025378445c73c2d"
+            ]
+          }
         }
       ]
     },
@@ -1367,13 +1397,13 @@
           "test": [
             "core/tests/test_control_registry.py::EntryPoint.test_the_entry_point_must_be_the_declared_module"
           ],
-          "note": "an entry point that is another module is refused (entry_point_not_module)",
+          "note": "an entry point that is another module is refused (entry_point_not_module); re-read at S3-O12: the same file gained the changed-body cases and the entry-point reason assertions; the named method is unchanged",
           "checked_by": {
             "review": "second-s3a.md",
             "row": "reading CTL-1#5",
             "words": "**AGREE with a limit.** `test_control_registry.py::EntryPoint::test_the_entry_point_must_be_the_declared_module` registers an entry whose entry point names `other.py` while the entry declares another module, and the check refuses `entry_point_not_module` (`core/control_registry.py:373-377`). Red without the rule: the entry point is accepted as wired. **The limit:** the node shows the entry must be *its declared* module; the \"test-only\" shape proper (a module with no shipped CLI at all) is the class's sibling nodes (`entry_point_not_shipped` for `-c`/`-m`, a path under the seed tree, no `__main__` guard), not this one.",
             "test_hash": [
-              "c9c356ea47e6b3f7783fd58c945ce7c442031144966303e1e9cea777abd6703a"
+              "e1069b448e279a9160777bd6ea57856da37aa5af79594261f6ae555e0e96f9eb"
             ]
           }
         },
@@ -1391,8 +1421,26 @@
         },
         {
           "text": "test-only module",
-          "remaining": "S2",
-          "note": "the reader's limit on row 17: the cited node shows the entry point must be its declared module; the test-only shape proper (no shipped CLI, a seed-tree path, no __main__ guard) is the class's sibling nodes"
+          "note": "the reader's limit, recorded: the walker is a test the CI runs, not a product verb (the lead's ruling, WIRE-B); the two entry-point nodes are a facet of the clause, not the reach measurement",
+          "test": [
+            "core/tests/test_shipped_callers.py::Walker.test_a_live_registry_row_is_not_a_caller",
+            "core/tests/test_shipped_callers.py::TheTree.test_a_new_module_with_no_caller_is_red",
+            "core/tests/test_shipped_callers.py::TheTree.test_every_shipped_module_is_reached_named_or_owed",
+            "core/tests/test_control_registry.py::EntryPoint.test_a_module_argument_is_not_a_shipped_entry_point",
+            "core/tests/test_control_registry.py::EntryPoint.test_an_entry_point_under_the_seed_tree_is_refused"
+          ],
+          "checked_by": {
+            "review": "second-s3i.md",
+            "row": "reading CTL-1#8",
+            "words": "The plan's words (row 4): \"P7-41 test-only module refused as unwired\", from\n§40's lesson: \"Code and controls built and tested but never wired … (P7-41 40:\ncomparator imported only by tests) … a call-graph or runtime trace showing the\ncode is reached on the production path (CLO-1, CTL-1)\". The lead's own ruling in\n`WIRE-B` states the rule and its home: \"A registry row is not a caller … that is\nits test, not a use\", guarded by `core/tests/test_shipped_callers.py`.\n\n**AGREE**, with one limit. The clause's mechanism is the walker, and it is shown\nwith its own red case:\n\n- `core/tests/test_shipped_callers.py::Walker::test_a_live_registry_row_is_not_a_caller`\n  builds a scratch tree whose `core/only_row.py` carries a live registry row and\n  whose only entry point imports a different module, and the walker returns\n  `[\"core/only_row.py\"]` — \"a registry row, a test or an unused file is not a\n  use\";\n- `TheTree::test_a_new_module_with_no_caller_is_red` runs the same over the real\n  tree (an invented `core/just_added.py`, then a scratch tree with no entry\n  points, is named);\n- `TheTree::test_every_shipped_module_is_reached_named_or_owed` is the rule over\n  this repository, with the named and owed routes printed.\n\nThe two entry-point nodes I sent back now pin their own sentences:\n\n- `core/tests/test_control_registry.py::EntryPoint::test_a_module_argument_is_not_a_shipped_entry_point`\n  asserts `\"a seed enters through the shipped CLI\"` in the problem's detail;\n- `::test_an_entry_point_under_the_seed_tree_is_refused` asserts\n  `\"a path under the seed's own tree is not it\"`.\n\n*My mutations, both red.*\n\n1. `core/control_registry.py`, the `-m` reason's sentence replaced by\n   \"not a shipped entry point\": baseline `Ran 5 tests OK` (0.4 s); mutated,\n   `AssertionError: 'a seed enters through the shipped CLI' not found in \"not a\n   shipped entry point, '-m' (the gate function is not the entry point)\"`.\n   So the node no longer passes on any other guard's answer with the same code.\n2. `core/tests/test_shipped_callers.py::walk`: a module that holds a `CONTROLS`\n   tuple (the registry-row shape) counted as reached\n   (`… and b\"CONTROLS\" not in (root / one).read_bytes()`). Baseline\n   `Ran 1 test OK`; mutated,\n   `AssertionError: Lists differ: [] != ['core/only_row.py'] : a registry row, a\n   test or an unused file is not a use`.\n\n*The limit.* The guard is a test the CI runs, not a product verb: `walk` lives in\n`core/tests/test_shipped_callers.py`, by the lead's ruling quoted above, so the\nclause is reached by the CI step rather than by the tick or an operator command.\nThe two entry-point nodes are a facet of the clause (the seed must enter through\nthe shipped CLI), not the reach measurement itself.\n\n*The registry should carry:*\n`core/tests/test_shipped_callers.py::Walker.test_a_live_registry_row_is_not_a_caller`,\n`core/tests/test_shipped_callers.py::TheTree.test_a_new_module_with_no_caller_is_red`,\n`core/tests/test_shipped_callers.py::TheTree.test_every_shipped_module_is_reached_named_or_owed`,\n`core/tests/test_control_registry.py::EntryPoint.test_a_module_argument_is_not_a_shipped_entry_point`,\n`core/tests/test_control_registry.py::EntryPoint.test_an_entry_point_under_the_seed_tree_is_refused`.",
+            "test_hash": [
+              "f4e2f0553e44c2228582122e84258e5ea599331649aa09fca858f9a4c03bea32",
+              "f4e2f0553e44c2228582122e84258e5ea599331649aa09fca858f9a4c03bea32",
+              "f4e2f0553e44c2228582122e84258e5ea599331649aa09fca858f9a4c03bea32",
+              "e1069b448e279a9160777bd6ea57856da37aa5af79594261f6ae555e0e96f9eb",
+              "e1069b448e279a9160777bd6ea57856da37aa5af79594261f6ae555e0e96f9eb"
+            ]
+          }
         }
       ]
     },
@@ -2542,7 +2590,17 @@
             "packages/arguspilot/tests/test_e2eb_writer_kills.py::BarKill.test_the_restart_confirms_the_approval_the_host_states",
             "packages/arguspilot/tests/test_e2eb_writer_kills.py::BarKill.test_the_lookup_off_cannot_confirm_either"
           ],
-          "note": "r16: the approval kind killed inside the write — one object on the platform, one row, and the restart's own read settles it CONFIRMED with one send and the hash the intent carries; the control beside it (the key off the summary) cannot confirm, which is what makes the confirmation the read's own evidence; second-s3f read the approval cases (its attack, its mutations 3 and 7: red) but did not judge this part shown, so it waits for the next reading; second-s3f read the approval cases (its attack, its mutations 3 and 7: red) but did not judge this part shown, so it waits for the next reading"
+          "note": "the reader's limit, recorded: the row ends CONFIRMED on its state and one object; the hash line is the node's own (the shipped hosts always pass a hash), and the kill lands after the send, so the state carries the half",
+          "checked_by": {
+            "review": "second-s3h.md",
+            "row": "reading LED-4#10",
+            "words": "The plan's words (line 664): \"the governor is killed after each kind of remote\nwrite and before its result row: after the restart one remote object and one\ncompleted row exist, and a landed batch is attributed\". The registry part's text\nis the first half of that sentence; the approval is one kind.\n\n**AGREE.** `packages/arguspilot/tests/test_e2eb_writer_kills.py::BarKill` kills a\nreal tick process inside the bar's approval write (`world.spawn_tick()`, the\nplatform's 3 s delay on the answer, the kill once the check has landed), then\nrestarts through `world.tick()` three times and reads the store:\n\n- `test_the_approval_kill_is_one_object_and_the_host_states_it` — the kill left\n  the answer (`landed`), the tick died non-zero, exactly one `governor-bar`\n  check on the head, exactly one `remote_write_results` row for the approval\n  intent and it is `OUTCOME_UNKNOWN`, the restart wrote no second approval, every\n  settle entry has `sent` false, and `GitHubHost.lookup_by_key` finds the key as\n  an `approval`;\n- `test_the_restart_confirms_the_approval_the_host_states` — the row ends\n  `CONFIRMED`, one object only, nothing sent, and the host's own read states\n  `body_hash == rows[0][\"body_hash\"]`;\n- `test_the_lookup_off_cannot_confirm_either` — the red control: with the key\n  taken off the object, the row is not `CONFIRMED`.\n\nThis is the real tick, the platform double in a file, and the durable tracker\n(`control.db`), which is the test the rule needs.\n\n*The mutation I ran.* `packages/arguspilot/bar/hosts.py`, the GitHub\n`_approval_found`: `body_hash=None` in place of\n`body_hash=remote_writes.body_hash(approval.fact(...))`. Baseline `Ran 3 tests OK`\n(98.5 s); mutated:\n\n```\nFAIL: test_the_restart_confirms_the_approval_the_host_states\n  AssertionError: None != '9568c31a...b2e3' : the host's own read states another content\nFAILED (failures=1)\n```\n\nOne of the three went red, at the hash line. Worth recording as a limit of the\nnode rather than a fault: the `state == CONFIRMED` assertion above it still\npassed with no hash read, because `core/remote_writes.py:1068` demands a hash\nonly when no attempt is marked, and the kill happens after the send. No shipped\nhost returns a `Found` without a hash (every `ifc.Found` in `bar/hosts.py`\npasses `remote_writes.body_hash(...)`), so nothing real reaches that state; the\n\"one completed row\" half rests on the row's state, not on the hash.",
+            "test_hash": [
+              "ad95e96ab48e4199560139f472e5686f0798ff5707416298d6cf498ae6094b81",
+              "ad95e96ab48e4199560139f472e5686f0798ff5707416298d6cf498ae6094b81",
+              "ad95e96ab48e4199560139f472e5686f0798ff5707416298d6cf498ae6094b81"
+            ]
+          }
         }
       ]
     },
@@ -3016,13 +3074,13 @@
           "test": [
             "core/tests/test_ab_acceptance2.py::G1CountsPerArm.test_a_suite_dropped_in_silence_is_a_fail"
           ],
-          "note": "an undeclared dropped test is a FAIL (see AB-1's same node)",
+          "note": "an undeclared dropped test is a FAIL (see AB-1's same node); re-read at S3-O12: the same file gained the changed-body cases and the entry-point reason assertions; the named method is unchanged",
           "checked_by": {
             "review": "second-s3b.md",
             "row": "reading MRG-5#3",
             "words": "`core/tests/test_ab_acceptance2.py:203::G1CountsPerArm::test_a_suite_dropped_in_silence_is_a_fail` builds a sprint whose scene drops a suite with no `dropped` row, runs the shipped `collect` then `compare` (`core/tests/ab_acceptance2_lib.py:371-380`) and asserts `FAIL` with reason `undeclared_change` and the lost test id and its file in `undeclared`. The rule is `core/sprint_ab.py:789-809` (B1: an id A ran and B does not must arrive at a name B ran, or a true row must name it). Delete that loop and the scene's `expected 0` hides the lost suite — red.",
             "test_hash": [
-              "a0a9b00ffd3b090469285f558cf415398e4411b9b2e4b294de6f8dcf7551a8b8"
+              "583a95f99e7fb31a5b688abb645cf1da2d9cc596cee1061ceb841c844f7e2fcc"
             ]
           }
         },
