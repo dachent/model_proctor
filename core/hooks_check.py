@@ -618,8 +618,11 @@ def probe(repo, hook=PROBE_HOOK, seeded=None, clean=None, timeout=None):
 
     def refused_by_the_hook(answer_text, rule):
         """41: a refusal is the hook's own answer naming scan_refused and the
-        rule; a crash, a missing file or exit 2 is a broken hook, not a pass."""
-        return "scan_refused" in answer_text and rule in answer_text
+        rule; a crash, a missing file or exit 2 is a broken hook, not a pass.
+        A caller's own text has no rule name (`the caller's text`)."""
+        if "scan_refused" not in answer_text:
+            return False
+        return rule == "the caller's text" or rule in answer_text
 
     def broken(rule, out, err):
         return answer(
