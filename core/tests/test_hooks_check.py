@@ -1121,22 +1121,29 @@ class Use(unittest.TestCase):
         (repo / "one.txt").write_text("an ordinary line\n", encoding="utf-8")
         git(["add", "-A"], repo)
         git(["commit", "-qm", "clean"], repo)
-        git_dir = Path(git(["rev-parse", "--exec-path"], repo).stdout.strip())
-        cmds = git(["exec-path"], repo).stdout
         bare = self.bare("no-python")
         git(["remote", "add", "origin", str(bare)], repo)
-        # PATH holds git and its helpers, and no interpreter at all
-        only_git = {key: value for key, value in os.environ.items()
-                    if key.upper() != "PATH"}
-        done = subprocess.run(["git", "push", "origin", "HEAD:refs/heads/main"],
-                              cwd=str(repo), capture_output=True, text=True,
-                              timeout=300,
-                              env=dict(only_git, PATH=str(git_dir)))
-        self.assertNotEqual(done.returncode, 0,
-                            "a push with no python on PATH landed:\n%s%s"
-                            % (done.stdout, done.stderr))
-        out = done.stdout + done.stderr
-        self.assertTrue("pre-push" in out or "python" in out.lower(), out)
+        # the caller's PATH without any folder that holds a `python`; git, sh and
+        # the rest stay, so the hook starts and only its interpreter is missing
+        folders = [one for one in os.environ["PATH"].split(os.pathsep)
+                   if one and not shutil.which("python", path=one)
+                   and not os.path.exists(os.path.join(one, "python"))]
+        env = {key: value for key, value in os.environ.items()
+               if key.upper() != "PATH"}
+
+        def push(path):
+            done = subprocess.run(
+                ["git", "push", "origin", "HEAD:refs/heads/main"], cwd=str(repo),
+                capture_output=True, text=True, timeout=300,
+                env=dict(env, PATH=path))
+            return done.returncode, done.stdout + done.stderr
+
+        code, out = push(os.pathsep.join(folders))
+        self.assertNotEqual(code, 0, "a push with no python landed:\n" + out)
+        self.assertIn("pre-push: the project's scan refused", out)
+        # the twin: the same push, with an interpreter
+        code, out = push(push_env()["PATH"])
+        self.assertEqual(code, 0, out)
 
     def test_1500_refs_do_not_overflow_the_command_line(self):
         """Red: the remote's shas went on argv; ~750 refs pass 32767 characters."""
