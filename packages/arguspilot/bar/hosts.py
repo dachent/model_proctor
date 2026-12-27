@@ -979,7 +979,17 @@ class GitHubHost(RestHost):
             _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
                     "%r: no verdict of ours under that key stands at that head"
                     % key)
-        conclusion = str(latest[1].get("conclusion") or "")
+        conclusion = str(latest[1].get("conclusion") or "").strip()
+        status = str(latest[1].get("status") or "").strip().lower()
+        if not conclusion or status in ("queued", "in_progress", "waiting",
+                                        "pending", "requested"):
+            # A run of ours that has not concluded is an object whose answer is
+            # **not ready**: "not yet", never "no such object" -- read as absent,
+            # the settle would end NOT_FOUND ("may be written again") for a check
+            # that is already there (r17).
+            _refuse("lookup_by_key", ifc.ADAPTER_UNKNOWN,
+                    "%r: the run of ours at this head has not concluded yet "
+                    "(%s): not yet a verdict" % (key, status or "no conclusion"))
         if conclusion in GREEN:
             stated = approval.APPROVED
         elif conclusion == BLOCKING:

@@ -162,12 +162,13 @@ class World:
         return out
 
 
-def post_run(state, sha, summary, app=double.APP, conclusion="success"):
+def post_run(state, sha, summary, app=double.APP, conclusion="success",
+             status="completed"):
     """One governor-bar check, in the platform's own shape."""
     state.next_check += 1
     state.checks.setdefault(sha, []).append({
         "id": state.next_check, "name": double.GOVERNOR_CHECK,
-        "head_sha": sha, "status": "completed", "conclusion": conclusion,
+        "head_sha": sha, "status": status, "conclusion": conclusion,
         "output": {"title": double.GOVERNOR_CHECK, "summary": summary},
         "app": {"slug": app, "id": state.app_ids.get(app, 0)},
         "started_at": "2026-12-24T10:00:00Z"})
@@ -356,6 +357,27 @@ class NotOurs(unittest.TestCase):
             world.host.lookup_by_key(key)
         self.assertEqual(caught.exception.code, ifc.KEY_LOOKUP_MISSING,
                          caught.exception)
+
+    def test_a_run_of_ours_with_no_conclusion_is_not_yet(self):
+        """r17 (3): a run that has not concluded is `adapter_unknown`, not absent.
+
+        `key_lookup_missing` means "no such object"; a run of ours at the head,
+        carrying the key, that has not concluded is an object whose answer is not
+        ready. Read as absent, the settle would doubt and then declare NOT_FOUND
+        ("may be written again") for a check that is already there.
+        """
+        for status, conclusion in (("completed", ""), ("in_progress", "")):
+            with self.subTest(status=status):
+                world = World(self, "github")
+                key = approval.key_for(world.number, HEAD) + ":1"
+                post_run(world.state, HEAD, "the bar approved %s" % key,
+                         conclusion=conclusion, status=status)
+                with self.assertRaises(ifc.InterfaceRefused) as caught:
+                    world.host.lookup_by_key(key)
+                self.assertEqual(caught.exception.code, ifc.ADAPTER_UNKNOWN,
+                                 caught.exception)
+                self.assertIn("not yet", str(caught.exception.detail).lower(),
+                              caught.exception.detail)
 
     def test_a_conclusion_that_is_neither_is_no_verdict(self):
         world = World(self, "github")
