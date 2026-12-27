@@ -5,3 +5,10 @@ __pycache__/
 .mimosa/
 harnesses/kimi-code/delegate/agents.json
 harnesses/*/roster.json
+# the per-machine count cache CI writes at the repository root
+current-counts.json
+# one per-test report per suite, written by scripts/run_report.py in CI
+test-reports/
+
+# PowerShell module analysis cache (written wherever pwsh starts)
+Microsoft/

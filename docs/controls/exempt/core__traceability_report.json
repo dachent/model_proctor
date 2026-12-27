@@ -1,0 +1,5 @@
+{
+  "schema": "bvh.controls.exempt/1",
+  "module": "core/traceability_report.py",
+  "reason": "S11-inc's traceability report: it reads the plan and the contract and prints a table; it gates nothing"
+}

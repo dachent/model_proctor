@@ -1,0 +1,5 @@
+{
+  "schema": "bvh.controls.exempt/1",
+  "module": "scripts/lock_release.py",
+  "reason": "the release lock is a pending row (ctl-sto-1-release-lock): its probe records refused-or-possible on one login (plan 3.1), which is not a code, and the governor's installer is the shipped path it runs on"
+}

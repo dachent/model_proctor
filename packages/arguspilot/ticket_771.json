@@ -1,0 +1,44 @@
+{
+  "fields": {
+    "description": {
+      "content": [
+        {
+          "content": [
+            {
+              "text": "## Implementation Plan",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        },
+        {
+          "content": [
+            {
+              "text": "Status: approved",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        },
+        {
+          "content": [
+            {
+              "text": "Synthetic plan body for an offline fixture.",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        }
+      ],
+      "type": "doc",
+      "version": 1
+    },
+    "issuelinks": [],
+    "status": {
+      "name": "To Do"
+    },
+    "summary": "Synthetic ticket 771"
+  },
+  "id": "771",
+  "key": "PROJ-771"
+}

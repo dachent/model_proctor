@@ -1,0 +1,271 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "core/gate_base.py",
+  "controls": [
+    {
+      "id": "ctl-2-input-empty",
+      "requirement": "CTL-2",
+      "owner_step": "S4",
+      "module": "core/gate_base.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/gate_base.py",
+        "--input",
+        "data={tree}/data.json",
+        "--kind",
+        "data=json-object"
+      ],
+      "seed": {
+        "files": {
+          "data.json": ""
+        },
+        "expect_exit": 1,
+        "expect_code": "input_empty"
+      },
+      "twin": {
+        "files": {
+          "data.json": "{\"a\": 1}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_gate_base.py::EmptyInput::test_an_empty_file_fails_with_its_counts",
+      "note": "an empty input is a failure with its counts, never an empty document"
+    },
+    {
+      "id": "ctl-2-input-missing",
+      "requirement": "CTL-2",
+      "owner_step": "S4",
+      "module": "core/gate_base.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/gate_base.py",
+        "--input",
+        "data={tree}/data.json",
+        "--kind",
+        "data=json-object"
+      ],
+      "seed": {
+        "files": {},
+        "expect_exit": 1,
+        "expect_code": "input_missing"
+      },
+      "twin": {
+        "files": {
+          "data.json": "{}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_gate_base.py::MissingInput::test_a_required_input_that_is_absent_fails",
+      "note": "a required input that does not exist fails"
+    },
+    {
+      "id": "ctl-2-input-unreadable",
+      "requirement": "CTL-2",
+      "owner_step": "S4",
+      "module": "core/gate_base.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/gate_base.py",
+        "--input",
+        "data={tree}/data.json",
+        "--kind",
+        "data=json-object"
+      ],
+      "seed": {
+        "files": {},
+        "files_bytes": {
+          "data.json": [
+            255,
+            254,
+            0,
+            120
+          ]
+        },
+        "expect_exit": 1,
+        "expect_code": "input_unreadable"
+      },
+      "twin": {
+        "files": {
+          "data.json": "{}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_gate_base.py::UnreadableInput::test_a_file_that_cannot_be_decoded_is_unreadable",
+      "note": "a file that exists but cannot be read is not empty"
+    },
+    {
+      "id": "ctl-2-input-shape",
+      "requirement": "CTL-2",
+      "owner_step": "S4",
+      "module": "core/gate_base.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/gate_base.py",
+        "--input",
+        "data={tree}/data.json",
+        "--kind",
+        "data=json-object"
+      ],
+      "seed": {
+        "files": {
+          "data.json": "{\"a\": 1, \"a\": 2}"
+        },
+        "expect_exit": 1,
+        "expect_code": "input_shape"
+      },
+      "twin": {
+        "files": {
+          "data.json": "{}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_gate_base.py::ShapeInput::test_a_duplicate_key_is_not_a_document",
+      "note": "a duplicate key, NaN or an array where an object is required fails"
+    },
+    {
+      "id": "ctl-2-long-path",
+      "requirement": "CTL-2",
+      "owner_step": "S4",
+      "module": "core/gate_base.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/gate_base.py",
+        "--check-path",
+        "{tree}/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.json"
+      ],
+      "seed": {
+        "files": {},
+        "args": [
+          "--check-path",
+          "{tree}/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.json"
+        ],
+        "expect_exit": 1,
+        "expect_code": "input_long_path"
+      },
+      "twin": {
+        "files": {},
+        "args": [
+          "--check-path",
+          "{long}/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.json"
+        ],
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_gate_base.py::LongPath::test_an_unprefixed_long_path_fails_before_any_io",
+      "note": "a path at or past MAX_PATH fails before any I/O; the \\\\?\\ prefix passes"
+    },
+    {
+      "id": "ctl-2-one-readable-among-unreadable",
+      "requirement": "CTL-2",
+      "owner_step": "S4",
+      "module": "core/gate_base.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/gate_base.py",
+        "--input",
+        "good={tree}/good.json",
+        "--input",
+        "bad={tree}/bad.json",
+        "--kind",
+        "good=json-object",
+        "--kind",
+        "bad=json-object"
+      ],
+      "seed": {
+        "files": {
+          "good.json": "{\"a\": 1}"
+        },
+        "files_bytes": {
+          "bad.json": [
+            255,
+            254
+          ]
+        },
+        "expect_exit": 1,
+        "expect_code": "input_unreadable",
+        "expect_text": "\"failed\": 1"
+      },
+      "twin": {
+        "files": {
+          "good.json": "{\"a\": 1}",
+          "bad.json": "{\"b\": 2}"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_gate_base.py::CountsTest::test_one_readable_file_among_unreadable_ones_fails_with_the_counts",
+      "note": "one readable file among unreadable ones fails with found/read/failed"
+    },
+    {
+      "id": "ctl-2-empty-set",
+      "requirement": "CTL-2",
+      "owner_step": "S4",
+      "module": "core/gate_base.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/gate_base.py"
+      ],
+      "seed": {
+        "files": {},
+        "expect_exit": 1,
+        "expect_code": "inputs_none"
+      },
+      "twin": {
+        "files": {
+          "data.json": "{}"
+        },
+        "args": [
+          "--input",
+          "data={tree}/data.json"
+        ],
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_gate_base.py::EmptySet::test_no_input_at_all_is_a_failure",
+      "note": "a gate given nothing proves nothing: no --input is inputs_none"
+    },
+    {
+      "id": "ctl-2-duplicate-path",
+      "requirement": "CTL-2",
+      "owner_step": "S4",
+      "module": "core/gate_base.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/gate_base.py"
+      ],
+      "seed": {
+        "files": {
+          "data.json": "{}"
+        },
+        "args": [
+          "--input",
+          "a={tree}/data.json",
+          "--input",
+          "b={tree}/data.json"
+        ],
+        "expect_exit": 1,
+        "expect_code": "input_duplicate_path"
+      },
+      "twin": {
+        "files": {
+          "data.json": "{}",
+          "other.json": "{}"
+        },
+        "args": [
+          "--input",
+          "a={tree}/data.json",
+          "--input",
+          "b={tree}/other.json"
+        ],
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_gate_base.py::CountsTest::test_the_same_file_twice_is_refused",
+      "note": "the same file named twice under two names is refused"
+    }
+  ]
+}

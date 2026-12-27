@@ -1,0 +1,5 @@
+{
+  "schema": "bvh.controls.exempt/1",
+  "module": "core/merge_train.py",
+  "reason": "the merge train is run by hand from its command line in sprints 1 and 2 (plan 3.2 R15); it ships no JSON refusal code of the kind a register seeds, and every refusal is a TrainRefused message that core/tests/test_merge_train.py pins"
+}

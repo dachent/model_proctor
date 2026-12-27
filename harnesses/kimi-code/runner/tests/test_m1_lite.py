@@ -351,5 +351,64 @@ class A02AcceptDuringLiveWriter(unittest.TestCase):
         self.assertTrue(out["accepted"])
 
 
+class A05bVerifierEnvAllowlist(unittest.TestCase):
+    """STO-4 (08 must-fix 3): the verifier env is an allowlist, not
+    `os.environ` minus two names. A credential-shaped inherited variable must
+    not reach the verifier at all."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="m1-a05b-")
+        self.ws = make_workspace(self.tmp, FIXED)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_an_inherited_variable_does_not_reach_the_verifier(self):
+        secret = "".join(["s", "k", "-", "live", "-"]) + "0123456789abcdef0123456789abcdef"
+        marker = "PROCTOR_TEST_SECRET"
+        self.task = make_task(
+            self.tmp, ["{python}", "-c",
+                       "import os, sys; sys.exit(4 if os.environ.get('" + marker
+                       + "') else 0)"],
+            task_id="t_allow")
+        rc, out = run_runner("init", "--workspace", self.ws, "--task", self.task)
+        self.assertEqual(rc, 0, out)
+        rc, out = run_runner("verify", "--workspace", self.ws, "--task", self.task,
+                             env_extra={marker: secret})
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(out["passed"], "an unlisted inherited variable reached the verifier")
+
+    def test_pythonstartup_and_pythonoptimize_are_still_absent(self):
+        self.task = make_task(
+            self.tmp, ["{python}", "-c",
+                       "import os, sys; bad = [k for k in ('PYTHONSTARTUP', "
+                       "'PYTHONOPTIMIZE') if k in os.environ]; "
+                       "sys.exit(5 if bad else (0 if __debug__ else 6))"],
+            task_id="t_startup")
+        rc, out = run_runner("init", "--workspace", self.ws, "--task", self.task)
+        self.assertEqual(rc, 0, out)
+        rc, out = run_runner("verify", "--workspace", self.ws, "--task", self.task,
+                             env_extra={"PYTHONSTARTUP": "C:/nope.py",
+                                        "PYTHONOPTIMIZE": "1"})
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(out["passed"], out)
+
+    def test_the_path_and_systemroot_do_reach_it(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_runner_env_under_test", RUNNER)
+        runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runner)
+        base = {"PATH": "C:/Windows", "SystemRoot": "C:/Windows",
+                "PROCTOR_TEST_SECRET": "x" * 30, "PYTHONOPTIMIZE": "1",
+                "PYTHONSTARTUP": "C:/nope.py", "AWS_SECRET_ACCESS_KEY": "x" * 40}
+        env = runner.verifier_environment(base)
+        self.assertEqual(env["PATH"], "C:/Windows")
+        self.assertEqual(env["SystemRoot"], "C:/Windows")
+        self.assertEqual(env["PYTHONDONTWRITEBYTECODE"], "1")
+        for absent in ("PROCTOR_TEST_SECRET", "PYTHONOPTIMIZE", "PYTHONSTARTUP",
+                       "AWS_SECRET_ACCESS_KEY"):
+            self.assertNotIn(absent, env)
+
+
 if __name__ == "__main__":
     unittest.main()

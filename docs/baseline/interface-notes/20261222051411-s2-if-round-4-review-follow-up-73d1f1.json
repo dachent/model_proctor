@@ -1,0 +1,28 @@
+{
+  "at": "2026-12-22T05:14:11",
+  "consumer_tests": [],
+  "definitions": {
+    "interface:LeaseStore": "fed26cb0c2badd50dd3fc36b658b857328e14d66ed310360b2145842670c13dc",
+    "refusals:LeaseStore": "7eac11af51fb58b366e36aae0e6f7b04956797b1e6e862037a173567988fadc7",
+    "refusals:Ledger": "6d5d58a5008e98beff1eba389db3430f34fef042a624a22fd0a1e10f383f94b2",
+    "suite:contract": "974523595986efb9139f415de26c1b5a84e3e4a7e73e1031f5fea6bbebcd5d6e",
+    "table:ab_items": "7ac5e9c4811ba1cc4fd1467568bd9984cc739d06ad8e2878e94477598ae83567",
+    "table:ab_verdicts": "9c560ed55d79fda7a73a08be289beee5c6a27fde9a2f542cc4a5cfafcd668105",
+    "table:anchors": "b4e04e3481ed3993679024843cdec59a77bc3d3e8e03292ad18cbb8172d8c0e9",
+    "table:definitional_rulings": "45bd2d5fcb9b91a8722e2720ebed4568e1d02ec77158d180381f97f291085746",
+    "table:events": "3eaedc6a8b643a33135ec56690c233a1be265d1bc31a2408a53a303e48338636",
+    "table:grants": "9366a9627f718d1e90059b9eeb61e807ce72e7812e1f559ec48101267798db99",
+    "table:incidents": "7008f3a82de6f3947dca0a92b6a6ef2387b7bfc0fec197c7f1dfea3498c6848f",
+    "table:leases": "337d0448b30594002b2211237c0e492d83dcd2cbd6108bb385730594d3a8e0ca",
+    "table:measurements": "27b815ebf822afe6b1b6a9fec21cc574a6a7edfdbfb9509a8ebada1efdd62a93",
+    "table:receipts": "23ba0d6c690444d8e7413cd9ad31d0d29ebc84e9142182dd50265a0ff7e617fa",
+    "table:remote_write_intents": "87a16462dee262a98eef70b285f0df82cf13f73e030350a16a43c272cfdbd4c9",
+    "table:remote_write_results": "3ead984b978035111afc502d15356de58ba121b876c5b46a241969be553beef9",
+    "table:ruling_candidates": "522a7b108f373e9baa6a727a860e424dad555d5c2b6ff92827a0dd2db4fc9861",
+    "table:waivers": "60e7e1d896635feb327693e001b9063d3b321e0855fdc6053700f5442be559ff"
+  },
+  "hash": "a4a57e11ed7251bc801f393dd535798c605baf352e0cf9770a9bae6640ff0288",
+  "lead": "lead session, 2026-12-22",
+  "reason": "S2-IF-3: the partial-index guards, the seeded second commit, lease overdue and the documents",
+  "removed": []
+}

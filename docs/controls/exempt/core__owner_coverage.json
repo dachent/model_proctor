@@ -1,0 +1,5 @@
+{
+  "schema": "bvh.controls.exempt/1",
+  "module": "core/owner_coverage.py",
+  "reason": "S11-inc's LED-6 owner-message coverage check: it reads a host log and a record and reports; it gates nothing"
+}

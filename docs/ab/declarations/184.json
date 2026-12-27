@@ -1,0 +1,26 @@
+[
+  {
+    "test": "harnesses/kimi-code/delegate/tests/test_breakaway.py",
+    "kind": "changed"
+  },
+  {
+    "test": "scripts/tests/test_run_report.py",
+    "kind": "changed"
+  },
+  {
+    "test": "scripts/tests/test_run_report.py::Crash.test_a_helper_s_setUpModule_skip_covers_the_imported_class",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_run_report.py::Crash.test_a_twins_plan_is_named_not_shared",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_run_report.py::Join.test_a_root_through_a_junction_and_a_short_name_is_the_same_tree",
+    "kind": "added"
+  },
+  {
+    "test": "scripts/tests/test_run_report.py::Shortfall.test_the_five_shapes",
+    "kind": "added"
+  }
+]

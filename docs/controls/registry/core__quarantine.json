@@ -1,0 +1,301 @@
+{
+  "schema": "bvh.controls.registry/1",
+  "module": "core/quarantine.py",
+  "controls": [
+    {
+      "id": "ctl-5-same-tree-flip",
+      "requirement": "CTL-5",
+      "owner_step": "S4",
+      "module": "core/quarantine.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/quarantine.py",
+        "--history",
+        "{tree}/history.json",
+        "--serial",
+        "{tree}/serial.json"
+      ],
+      "seed": {
+        "files": {
+          "history.json": "{\n  \"tests\": [\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green\",\n        \"sha\": \"c2\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\"\n      }\n    }\n  ]\n}",
+          "serial.json": "[]"
+        },
+        "expect_exit": 1,
+        "expect_code": "quarantined",
+        "expect_text": "same_tree_flip"
+      },
+      "twin": {
+        "files": {
+          "history.json": "{\n  \"tests\": [\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green\",\n        \"sha\": \"c9\",\n        \"tree\": \"t9\",\n        \"outcome\": \"passed\"\n      }\n    }\n  ]\n}",
+          "serial.json": "[]"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_quarantine.py::Flip::test_a_same_tree_flip_is_quarantined",
+      "note": "a test that fails then passes on one tree quarantines the gate"
+    },
+    {
+      "id": "ctl-5-retrigger-not-a-pass",
+      "requirement": "CTL-5",
+      "owner_step": "S4",
+      "module": "core/quarantine.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/quarantine.py",
+        "--history",
+        "{tree}/history.json",
+        "--serial",
+        "{tree}/serial.json"
+      ],
+      "seed": {
+        "files": {
+          "history.json": "{\n  \"tests\": [\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\"\n      }\n    }\n  ]\n}",
+          "serial.json": "[]"
+        },
+        "expect_exit": 1,
+        "expect_code": "quarantined",
+        "expect_text": "retrigger_not_a_pass"
+      },
+      "twin": {
+        "files": {
+          "history.json": "{\n  \"tests\": [\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green\",\n        \"sha\": \"c2\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\"\n      },\n      \"alone\": {\n        \"run_id\": \"run-alone\",\n        \"sha\": \"cccccccccccccccccccccccccccccccccccccccc\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\",\n        \"run_alone\": true\n      }\n    }\n  ]\n}",
+          "serial.json": "[{\"test\": \"pkg/tests/test_x.py::T::t\", \"ticket\": \"PROJ-7\", \"commit\": \"cccccccccccccccccccccccccccccccccccccccc\", \"logs\": [\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"], \"reason\": \"load-sensitive\"}]"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_quarantine.py::Retrigger::test_a_second_run_of_the_same_commit_is_not_a_pass",
+      "note": "re-running the same commit cannot satisfy the gate"
+    },
+    {
+      "id": "ctl-5-undecided-alone-run",
+      "requirement": "CTL-5",
+      "owner_step": "S4",
+      "module": "core/quarantine.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/quarantine.py",
+        "--history",
+        "{tree}/history.json",
+        "--serial",
+        "{tree}/serial.json"
+      ],
+      "seed": {
+        "files": {
+          "history.json": "{\n  \"tests\": [\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green\",\n        \"sha\": \"c2\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\"\n      }\n    }\n  ]\n}",
+          "serial.json": "[\n  {\n    \"test\": \"pkg/tests/test_x.py::T::t\",\n    \"ticket\": \"PROJ-7\",\n    \"commit\": \"cccccccccccccccccccccccccccccccccccccccc\",\n    \"logs\": [\n      \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n    ],\n    \"reason\": \"load-sensitive\"\n  }\n]"
+        },
+        "expect_exit": 1,
+        "expect_code": "undecided",
+        "expect_text": "serial_run_alone"
+      },
+      "twin": {
+        "files": {
+          "history.json": "{\n  \"tests\": [\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green\",\n        \"sha\": \"c2\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\"\n      },\n      \"alone\": {\n        \"run_id\": \"run-alone\",\n        \"sha\": \"cccccccccccccccccccccccccccccccccccccccc\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\",\n        \"run_alone\": true\n      }\n    }\n  ]\n}",
+          "serial.json": "[\n  {\n    \"test\": \"pkg/tests/test_x.py::T::t\",\n    \"ticket\": \"PROJ-7\",\n    \"commit\": \"cccccccccccccccccccccccccccccccccccccccc\",\n    \"logs\": [\n      \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n    ],\n    \"reason\": \"load-sensitive\"\n  }\n]"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_quarantine.py::Serial::test_a_serial_entry_without_an_alone_run_is_undecided",
+      "note": "a serial entry is undecided until the alone run decides it"
+    },
+    {
+      "id": "ctl-5-unproven-alone-run",
+      "requirement": "CTL-5",
+      "owner_step": "S4",
+      "module": "core/quarantine.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/quarantine.py",
+        "--history",
+        "{tree}/history.json",
+        "--serial",
+        "{tree}/serial.json"
+      ],
+      "seed": {
+        "files": {
+          "history.json": "{\n  \"tests\": [\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green\",\n        \"sha\": \"c2\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\"\n      },\n      \"alone\": {\n        \"run_id\": \"run-alone\",\n        \"sha\": \"cccccccccccccccccccccccccccccccccccccccc\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\"\n      }\n    }\n  ]\n}",
+          "serial.json": "[\n  {\n    \"test\": \"pkg/tests/test_x.py::T::t\",\n    \"ticket\": \"PROJ-7\",\n    \"commit\": \"cccccccccccccccccccccccccccccccccccccccc\",\n    \"logs\": [\n      \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n    ],\n    \"reason\": \"load-sensitive\"\n  }\n]"
+        },
+        "expect_exit": 1,
+        "expect_code": "quarantined",
+        "expect_text": "alone_run_not_alone"
+      },
+      "twin": {
+        "files": {
+          "history.json": "{\n  \"tests\": [\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green\",\n        \"sha\": \"c2\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\"\n      },\n      \"alone\": {\n        \"run_id\": \"run-alone\",\n        \"sha\": \"cccccccccccccccccccccccccccccccccccccccc\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\",\n        \"run_alone\": true\n      }\n    }\n  ]\n}",
+          "serial.json": "[\n  {\n    \"test\": \"pkg/tests/test_x.py::T::t\",\n    \"ticket\": \"PROJ-7\",\n    \"commit\": \"cccccccccccccccccccccccccccccccccccccccc\",\n    \"logs\": [\n      \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n    ],\n    \"reason\": \"load-sensitive\"\n  }\n]"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_quarantine.py::Serial::test_an_alone_run_not_marked_alone_is_not_evidence",
+      "note": "an alone-run that does not say it ran alone is not evidence"
+    },
+    {
+      "id": "ctl-5-fails-alone",
+      "requirement": "CTL-5",
+      "owner_step": "S4",
+      "module": "core/quarantine.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/quarantine.py",
+        "--history",
+        "{tree}/history.json",
+        "--serial",
+        "{tree}/serial.json"
+      ],
+      "seed": {
+        "files": {
+          "history.json": "{\n  \"tests\": [\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green\",\n        \"sha\": \"c2\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\"\n      },\n      \"alone\": {\n        \"run_id\": \"run-alone\",\n        \"sha\": \"cccccccccccccccccccccccccccccccccccccccc\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\",\n        \"run_alone\": true\n      }\n    }\n  ]\n}",
+          "serial.json": "[\n  {\n    \"test\": \"pkg/tests/test_x.py::T::t\",\n    \"ticket\": \"PROJ-7\",\n    \"commit\": \"cccccccccccccccccccccccccccccccccccccccc\",\n    \"logs\": [\n      \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n    ],\n    \"reason\": \"load-sensitive\"\n  }\n]"
+        },
+        "expect_exit": 1,
+        "expect_code": "failed",
+        "expect_text": "fails_alone"
+      },
+      "twin": {
+        "files": {
+          "history.json": "{\n  \"tests\": [\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green\",\n        \"sha\": \"c2\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\"\n      },\n      \"alone\": {\n        \"run_id\": \"run-alone\",\n        \"sha\": \"cccccccccccccccccccccccccccccccccccccccc\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\",\n        \"run_alone\": true\n      }\n    }\n  ]\n}",
+          "serial.json": "[\n  {\n    \"test\": \"pkg/tests/test_x.py::T::t\",\n    \"ticket\": \"PROJ-7\",\n    \"commit\": \"cccccccccccccccccccccccccccccccccccccccc\",\n    \"logs\": [\n      \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n    ],\n    \"reason\": \"load-sensitive\"\n  }\n]"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_quarantine.py::Serial::test_a_test_that_also_fails_alone_stays_a_failure",
+      "note": "a test that also fails alone stays a failure"
+    },
+    {
+      "id": "ctl-5-serial-entry-incomplete",
+      "requirement": "CTL-5",
+      "owner_step": "S4",
+      "module": "core/quarantine.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/quarantine.py",
+        "--history",
+        "{tree}/history.json",
+        "--serial",
+        "{tree}/serial.json"
+      ],
+      "seed": {
+        "files": {
+          "history.json": "{\n  \"tests\": [\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green\",\n        \"sha\": \"c2\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\"\n      }\n    }\n  ]\n}",
+          "serial.json": "[{\"test\": \"pkg/tests/test_x.py::T::t\", \"ticket\": \"PROJ-7\", \"commit\": \"cccccccccccccccccccccccccccccccccccccccc\", \"logs\": [\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"], \"reason\": \"load-sensitive\"}]"
+        },
+        "expect_exit": 1,
+        "expect_code": "serial_entry_incomplete"
+      },
+      "twin": {
+        "files": {
+          "history.json": "{\n  \"tests\": [\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green\",\n        \"sha\": \"c2\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\"\n      },\n      \"alone\": {\n        \"run_id\": \"run-alone\",\n        \"sha\": \"cccccccccccccccccccccccccccccccccccccccc\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\",\n        \"run_alone\": true\n      }\n    }\n  ]\n}",
+          "serial.json": "[\n  {\n    \"test\": \"pkg/tests/test_x.py::T::t\",\n    \"ticket\": \"PROJ-7\",\n    \"commit\": \"cccccccccccccccccccccccccccccccccccccccc\",\n    \"logs\": [\n      \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n    ],\n    \"reason\": \"load-sensitive\"\n  }\n]"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_quarantine.py::Serial::test_an_entry_without_its_ticket_or_logs_is_refused",
+      "note": "the exception needs its ticket, its commit and two distinct log digests"
+    },
+    {
+      "id": "ctl-5-both-runs-failed",
+      "requirement": "CTL-5",
+      "owner_step": "S4",
+      "module": "core/quarantine.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/quarantine.py",
+        "--history",
+        "{tree}/history.json",
+        "--serial",
+        "{tree}/serial.json"
+      ],
+      "seed": {
+        "files": {
+          "history.json": "{\n  \"tests\": [\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green\",\n        \"sha\": \"c2\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      }\n    }\n  ]\n}",
+          "serial.json": "[]"
+        },
+        "expect_exit": 1,
+        "expect_code": "failed",
+        "expect_text": "both_runs_failed"
+      },
+      "twin": {
+        "files": {
+          "history.json": "{\n  \"tests\": [\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green\",\n        \"sha\": \"c9\",\n        \"tree\": \"t9\",\n        \"outcome\": \"passed\"\n      }\n    }\n  ]\n}",
+          "serial.json": "[]"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_quarantine.py::Failures::test_two_failed_runs_are_a_failure_not_a_pass",
+      "note": "failed twice is a failure, never an allowed answer"
+    },
+    {
+      "id": "ctl-5-regression",
+      "requirement": "CTL-5",
+      "owner_step": "S4",
+      "module": "core/quarantine.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/quarantine.py",
+        "--history",
+        "{tree}/history.json",
+        "--serial",
+        "{tree}/serial.json"
+      ],
+      "seed": {
+        "files": {
+          "history.json": "{\n  \"tests\": [\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green\",\n        \"sha\": \"c2\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      }\n    }\n  ]\n}",
+          "serial.json": "[]"
+        },
+        "expect_exit": 1,
+        "expect_code": "failed",
+        "expect_text": "regression"
+      },
+      "twin": {
+        "files": {
+          "history.json": "{\n  \"tests\": [\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green\",\n        \"sha\": \"c9\",\n        \"tree\": \"t9\",\n        \"outcome\": \"passed\"\n      }\n    }\n  ]\n}",
+          "serial.json": "[]"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_quarantine.py::Failures::test_a_pass_then_a_failure_is_a_regression",
+      "note": "pass then fail is a regression, not a pass"
+    },
+    {
+      "id": "ctl-5-duplicate-test-rows",
+      "requirement": "CTL-5",
+      "owner_step": "S4",
+      "module": "core/quarantine.py",
+      "state": "live",
+      "entry_point": [
+        "python",
+        "{repo}/core/quarantine.py",
+        "--history",
+        "{tree}/history.json",
+        "--serial",
+        "{tree}/serial.json"
+      ],
+      "seed": {
+        "files": {
+          "history.json": "{\n  \"tests\": [\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green\",\n        \"sha\": \"c2\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\"\n      }\n    },\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red2\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green2\",\n        \"sha\": \"c3\",\n        \"tree\": \"t1\",\n        \"outcome\": \"passed\"\n      }\n    }\n  ]\n}",
+          "serial.json": "[]"
+        },
+        "expect_exit": 1,
+        "expect_code": "duplicate_test_rows"
+      },
+      "twin": {
+        "files": {
+          "history.json": "{\n  \"tests\": [\n    {\n      \"test\": \"pkg/tests/test_x.py::T::t\",\n      \"red\": {\n        \"run_id\": \"run-red\",\n        \"sha\": \"c1\",\n        \"tree\": \"t1\",\n        \"outcome\": \"failed\"\n      },\n      \"green\": {\n        \"run_id\": \"run-green\",\n        \"sha\": \"c9\",\n        \"tree\": \"t9\",\n        \"outcome\": \"passed\"\n      }\n    }\n  ]\n}",
+          "serial.json": "[]"
+        },
+        "expect_exit": 0
+      },
+      "acceptance_test": "core/tests/test_quarantine.py::History::test_the_same_test_twice_is_refused",
+      "note": "one test, one row: a duplicate row is refused"
+    }
+  ]
+}

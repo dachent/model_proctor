@@ -1,0 +1,22 @@
+{
+  "clusters": {
+    "490-family": {
+      "final_integration_pr_destination": "main",
+      "parent_branch": "PROJ-490-integration",
+      "tickets": [
+        "PROJ-491",
+        "PROJ-493",
+        "PROJ-494"
+      ]
+    },
+    "496-family": {
+      "final_integration_pr_destination": "main",
+      "parent_branch": "PROJ-496-integration",
+      "tickets": [
+        "PROJ-498",
+        "PROJ-499",
+        "PROJ-500"
+      ]
+    }
+  }
+}

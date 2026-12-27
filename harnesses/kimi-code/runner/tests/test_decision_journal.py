@@ -26,10 +26,13 @@ Run: python -m unittest discover -s runner/tests -v
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -267,6 +270,131 @@ class AcceptanceProvenance(_Base):
         self.assertEqual(st["receipt_sha256"],
                          hashlib.sha256(
                              (sdir / "receipt-t1.json").read_bytes()).hexdigest())
+
+
+class _StoreCase(_Base):
+    """The same refusals with the journal on the governor's store (S2-P12)."""
+
+    def store(self):
+        sys.path.insert(0, str(ROOT.parents[1] / "core"))
+        import ledger
+        import loop_state
+        import state_commands
+        self.loop_state = loop_state
+        self.state_commands = state_commands
+        ws = Path(self.ws).resolve()
+        key = re.sub(r"[^A-Za-z0-9_.-]+", "_", ws.name)
+        digest = hashlib.sha256(str(ws).encode("utf-8")).hexdigest()[:8]
+        self.sdir = ws.parent / ".runner-state" / f"{key}-{digest}"
+        self.tmp_state = Path(self.tmp) / "state"
+        self.tmp_state.mkdir()
+        self.db = self.tmp_state / "control.db"
+        self.spool = Path(self.tmp) / "spool"
+        ledger.Ledger.create(self.db).close()
+        self._handlers = loop_state.LoopHandlers()
+        commands = self.commands()
+        commands.publish()
+        commands.close()
+        return self.db
+
+    def commands(self):
+        return self.state_commands.StateCommands(
+            self.db, self.spool, self.tmp_state,
+            handlers=self._handlers.mapping(),
+            snapshot_parts={"loop": self._handlers.snapshot_part})
+
+    def env(self):
+        return {"MODEL_PROCTOR_CONTROL_DB": str(self.db),
+                "BVH_PATH_STATE": str(self.tmp_state),
+                "BVH_PATH_SPOOL": str(self.spool)}
+
+    def dispatch(self, content=FIXED):
+        env = dict(self.env())
+        if content is not None:
+            env.update({"FAKE_WORKER_WRITE": "math_utils.py",
+                        "FAKE_WORKER_CONTENT": content})
+        return run_runner("dispatch", "--workspace", self.ws,
+                          "--task", self.task, "--delegate", str(FAKE_WORKER),
+                          env_extra=env)
+
+    def tick(self):
+        commands = self.commands()
+        try:
+            return commands.take()
+        finally:
+            commands.close()
+
+    def ticker(self):
+        stop = threading.Event()
+        errors = []
+
+        def run():
+            while not stop.is_set():
+                try:
+                    answers, named = self.tick()
+                    if named:
+                        errors.append(named)
+                except Exception as exc:
+                    errors.append(repr(exc))
+                time.sleep(0.05)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        return stop, thread, errors
+
+
+class StoreRefusalIsJournaled(_StoreCase):
+    def test_a_refusal_is_a_ledger_event(self):
+        """LED-1 on the runner: a refusal is a row AND a ledger event.
+
+        The refusal is emitted while the line is still in the spool (a journal
+        write never masks a refusal), and the next tick applies it.
+        """
+        self.store()
+        rc, out = run_runner("init", "--workspace", self.ws, "--task",
+                             self.task, env_extra=self.env())
+        self.assertEqual(rc, 0, out)
+        stop, thread, errors = self.ticker()
+        try:
+            rc, out = self.dispatch()
+            self.assertEqual(rc, 0, out)
+            self.assertEqual(errors, [])
+            rc, ver = run_runner("verify", "--workspace", self.ws,
+                                 "--task", self.task, env_extra=self.env())
+            self.assertEqual(rc, 0, ver)
+        finally:
+            stop.set()
+            thread.join(timeout=10)
+        # mutate the tree: a stale receipt, refused with the journal spooled
+        (Path(self.ws) / "math_utils.py").write_text(BUGGY, encoding="utf-8")
+        rc, out = run_runner("accept", "--workspace", self.ws, "--task",
+                             self.task, env_extra=self.env())
+        self.assertEqual(rc, 1, out)
+        self.assertIn("stale_receipt", out["reason"])
+        self.assertNotIn("error", out, "the refusal emit contract is unchanged")
+        self.assertFalse((self.sdir / "journal.jsonl").exists(),
+                         "store mode wrote a journal.jsonl")
+        self.tick()
+        import ledger as ledger_module
+        handle = ledger_module.Ledger.open(self.db)
+        try:
+            conn = handle.connection()
+            rows = conn.execute(
+                "SELECT event, action, reason, exit_code, journal_id FROM "
+                "journal_entries WHERE event='decision'").fetchall()
+            ledger = conn.execute(
+                "SELECT kind, entity_type FROM events WHERE "
+                "entity_type='journal'").fetchall()
+        finally:
+            handle.close()
+        self.assertEqual(len(rows), 1, [dict(r) for r in rows])
+        self.assertEqual(rows[0]["action"], "accept")
+        self.assertTrue(str(rows[0]["reason"]).startswith("stale_receipt"),
+                        dict(rows[0]))
+        self.assertEqual(rows[0]["exit_code"], 1)
+        self.assertEqual(rows[0]["journal_id"], str(self.sdir.resolve()))
+        self.assertTrue(ledger, ledger)
+        self.assertIn("refusal", [row["kind"] for row in ledger])
 
 
 if __name__ == "__main__":

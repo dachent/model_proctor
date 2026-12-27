@@ -1,0 +1,5 @@
+{
+  "schema": "bvh.controls.exempt/1",
+  "module": "core/sprint_ab.py",
+  "reason": "no seed: it reads a repository and the host's runs; its codes are shown by tests"
+}

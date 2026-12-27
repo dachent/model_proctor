@@ -40,7 +40,18 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 KIMI = ROOT / "harnesses" / "kimi-code"     # Kimi harness sources
-TOOL_DIR = Path(r"C:\Tools\model-proctor")
+
+
+def _paths():
+    """core/paths.py — the one write-path source (STO-1)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("paths", ROOT / "core" / "paths.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+TOOL_DIR = Path(_paths().get("tools"))
 ICACLS = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"),
                       "System32", "icacls.exe")
 
@@ -57,20 +68,42 @@ DELEGATE_FILES = ["delegate.py", "killauthority.py", "catalog.py",
 RUNNER_FILES = [(KIMI, "runner", "runner.py"), (KIMI, "runner", "pilot.py"),
                 (ROOT, "core", "task_schema.py"),
                 (ROOT, "core", "timeout_stack.py"),
-                (ROOT, "evals", "pricing.yaml")]
-# The advancement gate and the eight files its loopctl needs, installed flat
-# into <tool-dir>/loop/ (the layout the hook and loopctl resolve beside
-# themselves). Sources are scattered: hooks/, loop/, wirewatch/, core/, scripts/.
+                (ROOT, "core", "paths.py"),
+                # S1b: the delegate seals its child env with these
+                # (scan_engine) and seeds the pinned skills with these
+                # (skill_pins). preflight.py and versions.lock.json are
+                # installed so the launch preflight (RUN-1) can run from the
+                # flat layout; S10's launcher is what calls it, and nothing
+                # calls it from this installer.
+                (ROOT, "core", "scan_engine.py"),
+                (ROOT, "core", "skill_pins.py"),
+                (ROOT, "core", "preflight.py"),
+                (ROOT, "evals", "pricing.yaml"),
+                (ROOT, "", "versions.lock.json")]
+# The advancement gate and the files its loopctl needs, installed flat into
+# <tool-dir>/loop/ (the layout the hook and loopctl resolve beside themselves).
+# Sources are scattered: hooks/, loop/, wirewatch/, core/, scripts/.
 LOOP_FILES = [(KIMI, "hooks", "proctor_advancement_gate.ps1"),
               (KIMI, "loop", "loopctl.py"), (KIMI, "loop", "loop_spec.py"),
               (KIMI, "loop", "template.md"), (KIMI, "wirewatch", "evaluator.py"),
               (ROOT, "scripts", "extract_log.py"),
-              (ROOT, "core", "wire_triggers.py"), (ROOT, "core", "decisions.py")]
+              (ROOT, "core", "wire_triggers.py"), (ROOT, "core", "decisions.py"),
+              (ROOT, "core", "paths.py"),
+              # S2-P12: the loop's store mode. The gate asks loopctl, loopctl
+              # asks loop_state, and the client half of loop_state reads the
+              # snapshot through state_service; its governor half (the ledger)
+              # is imported lazily and lives in the governor's release.
+              (ROOT, "core", "loop_state.py"),
+              (ROOT, "core", "state_service.py"),
+              (ROOT, "core", "interfaces.py"),
+              (ROOT, "core", "state_schema.py")]
 SKILLS = ("model-proctor",)
 # Everything the installed SKILL.md tells a leader to invoke or pass.
 REQUIRED_AFTER_INSTALL = ["runner.py", "delegate.py", "killauthority.py", "catalog.py",
                           "seat_override.py", "task_schema.py", "timeout_stack.py",
-                          "pricing.yaml", "heartbeat.py", "stall_guard.py"
+                          "paths.py", "scan_engine.py", "skill_pins.py",
+                          "preflight.py", "versions.lock.json", "pricing.yaml",
+                          "heartbeat.py", "stall_guard.py"
                           ] + [f"loop/{name}" for _b, _s, name in LOOP_FILES]
 MANIFEST_NAME = "install-manifest.json"
 # Distinct from 1 (incomplete install) so a caller can tell a refusal from a
@@ -230,9 +263,23 @@ def main(argv=()):
         help="install skills here instead of %%USERPROFILE%%\\.kimi-code\\skills")
     args = parser.parse_args(list(argv))
     tool_dir = args.tool_dir or TOOL_DIR
-    skills_dir = args.skills_dir or (Path(os.environ["USERPROFILE"]) / ".kimi-code" / "skills")
+    skills_dir = args.skills_dir or Path(_paths().get("skills"))
 
     targets = _targets()
+    # The one write-path source: every destination this installer touches is
+    # resolved first. tool_dir/skills_dir ARE the roots this run declares (the
+    # default comes from paths; --tool-dir/--skills-dir name another), so they
+    # are passed as the owner's explicit roots -- a worker has neither the role
+    # nor the override.
+    paths_mod = _paths()
+    explicit = (tool_dir, skills_dir)
+    for name, _src in targets:
+        paths_mod.resolve("install", tool_dir / name, role=paths_mod.ROLE_OWNER,
+                          explicit_roots=explicit)
+    paths_mod.resolve("write", tool_dir / MANIFEST_NAME, role=paths_mod.ROLE_OWNER,
+                      explicit_roots=explicit)
+    paths_mod.resolve("install", skills_dir / SKILLS[0] / "SKILL.md",
+                      role=paths_mod.ROLE_OWNER, explicit_roots=explicit)
     manifest = read_manifest(tool_dir)
     patches = local_patches(tool_dir, targets, manifest)
     if patches and not args.force:

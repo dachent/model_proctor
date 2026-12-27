@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""What the acceptance file cannot see: the planted check's own honesty, `declare
+--write`, and the R5 table as the data the code reads.
+
+Everything else the old file tested is covered, with the real command line, by
+`test_ab_acceptance.py` (HonestSprints, Declared, NotCovered, Completeness,
+Admission, ManifestAndRecord, PinnedCheck, PlantedAndOutputs, Declare,
+TwoSprints, Store and the reported Attempts defect); it was deleted rather than
+kept beside it.
+"""
+import contextlib
+import hashlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+_CORE = _HERE.parent
+sys.path.insert(0, str(_CORE))
+sys.path.insert(0, str(_HERE))
+
+import ab_acceptance_lib as lib  # noqa: E402
+import ab_cli  # noqa: E402
+import ab_files  # noqa: E402
+import ab_table  # noqa: E402
+import sprint_ab  # noqa: E402
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class PlantedCheck(unittest.TestCase):
+    """The planted check must fail when the comparison cannot see the change."""
+
+    def setUp(self):
+        self.work = Path(tempfile.mkdtemp(prefix="s11-plant-test-"))
+        self.folder = self.work / "out"
+        (self.folder / "replay").mkdir(parents=True)
+        self.data = b'{"r1": 1}\n'
+        (self.folder / "replay" / "r1.json").write_bytes(self.data)
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.work, ignore_errors=True)
+
+    def test_an_honest_arm_is_planted_and_named(self):
+        arm = {"folder": str(self.folder),
+               "outputs": {"replay/r1.json": digest(self.data)}}
+        found, untried = ab_files.plant(arm, ["replay/r1.json"],
+                                     self.work / "a", sprint_ab.compare_arms)
+        self.assertTrue(found)
+        self.assertEqual(untried, [])
+
+    def test_an_arm_whose_comparison_cannot_see_the_change_is_not_checked(self):
+        """Red: the check answers `done` without comparing anything."""
+        blind = self.data + b"\nplanted\n"
+        arm = {"folder": str(self.folder),
+               "outputs": {"replay/r1.json": digest(blind)}}
+        found, untried = ab_files.plant(arm, ["replay/r1.json"],
+                                     self.work / "b", sprint_ab.compare_arms)
+        self.assertFalse(found)
+        self.assertEqual(untried, ["replay/r1.json"])
+
+
+class Rows(unittest.TestCase):
+    def test_every_row_of_the_table_is_data_the_code_reads(self):
+        """Red: the table and the code drift apart and nobody notices."""
+        effects = {row[3] for row in ab_table.R5_TABLE} | \
+                  {row[4] for row in ab_table.R5_TABLE}
+        self.assertEqual(effects, {"ok", "fail", "not_measured", "FAIL"})
+        for row in ab_table.R5_TABLE:
+            self.assertEqual(len(row), 5, row)
+
+
+class DeclareWrites(unittest.TestCase):
+    """`declare --write` puts the rows it printed into the file it named."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.shop = lib.Shop()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.shop.close()
+
+    def test_it_writes_the_file_it_names(self):
+        line = self.shop.line()
+        step = line.branch(11, {lib.TEXT: '{"label": 2}\n'})
+        self.shop.flush()
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = ab_cli.main(["declare", "--repo", str(self.shop.repo),
+                                "--base", line.base, "--head", step, "--pr", "11",
+                                "--write"])
+        self.assertEqual(code, 0, err.getvalue())
+        answer = json.loads(out.getvalue())
+        written = Path(self.shop.repo) / answer["path"]
+        self.assertTrue(written.is_file())
+        self.assertEqual(json.loads(written.read_text(encoding="utf-8")),
+                         answer["rows"])
+        self.assertIn({"test": lib.TEXT, "kind": "changed"}, answer["rows"])
+
+
+class Console(unittest.TestCase):
+    """The verdict must not depend on what the console can encode.
+
+    A tool that answers PASS and then exits 1 on a file name is wrong. The child
+    is started with neither PYTHONUTF8 nor PYTHONIOENCODING (a normal Windows
+    pipe), and again with PYTHONIOENCODING=cp1252, which cannot hold Cyrillic.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.shop = lib.Shop()
+        name = "pear/tests/test_\u0441\u0430\u0434.py"
+        line = cls.shop.line(files={name: lib.tests("Sad", "test_a")})
+        line.pr(11, {name: lib.tests("Sad", "test_a", note="x")})
+        cls.shop.flush()
+        cls.one = lib.Evidence(line)
+        assert cls.one.collect().exit == 0
+        cls.running = {
+            label: cls.shop.pool.submit(
+                cls.run_tool, "compare", cls.one.record, "--json-out",
+                cls.one.dir / (label.replace(" ", "-") + ".json"), extra=extra)
+            for label, extra in (("neither variable", {}),
+                                 ("cp1252", {"PYTHONIOENCODING": "cp1252"}))}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.shop.close()
+
+    @staticmethod
+    def run_tool(*args, extra=None):
+        env = {key: value for key, value in os.environ.items()
+               if key not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+        env.update(extra or {})
+        return subprocess.run(
+            [sys.executable, "-B", str(_CORE / "sprint_ab.py"),
+             *[str(one) for one in args]],
+            capture_output=True, env=env, timeout=300)
+
+    def test_a_name_the_console_cannot_encode_does_not_kill_the_command(self):
+        """Red: a PASS or a FAIL costs exit 1 and a traceback because of a file name."""
+        for label in self.running:
+            with self.subTest(label):
+                done = self.running[label].result()
+                err = done.stderr.decode("utf-8", "replace")
+                self.assertNotIn("Traceback", err, err[-600:])
+                self.assertEqual(done.returncode, 1, err[-600:])
+                self.assertIn(b"FAIL", done.stdout)
+                json.loads((self.one.dir / (label.replace(" ", "-") + ".json"))
+                           .read_text(encoding="utf-8"))
+
+
+class Survivors(unittest.TestCase):
+    """One test per mutant of the second review: each is red with the mutation in."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.shop = lib.Shop()
+        cls.ev = {}
+
+        def quiet():
+            line = cls.shop.line().pr(11, {lib.SOURCE: "def add():\n    return 2\n"})
+            return lib.Evidence(line)
+
+        one = quiet()
+        one.runs = [lib.host_run(7001, lib.CI, "success", start=8),
+                    lib.host_run(6999, lib.CI, "success", start=9),
+                    lib.host_run(8001, lib.PINNED, "success", start=1)]
+        cls.ev["m2"] = one
+        one = quiet()
+        one.pinned["run_attempt"] = 2
+        cls.ev["m3"] = one
+        one = quiet()
+        one.pinned["conclusion"] = "failure"
+        cls.ev["m4"] = one
+        one = quiet()
+        one.set(lib.BASKET + "::Basket.test_weigh", None)
+        cls.ev["m10"] = one
+        one = quiet()
+        one.b["run_id"] = "8001"
+        one.pinned["run_attempt"] = 1
+        cls.ev["g4"] = one
+        root = cls.shop.line().base
+        base = cls.shop.commit(dict(cls.shop.trees[root],
+                                    **{lib.SOURCE: "def add():\n    return 5\n"}),
+                               root, message="base")
+        line = lib.Line(cls.shop, base)
+        noop = cls.shop.commit(line.tree(), base, root, message="a merge of an ancestor")
+        line.head = noop
+        line.prs = []
+        cls.ev["m11"] = lib.Evidence(line)
+        cls.shop.flush()
+        cls.running = {name: cls.shop.pool.submit(one.go)
+                       for name, one in cls.ev.items()}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.shop.close()
+
+    def verdict(self, out):
+        return out.verdict, out.reason
+
+    def test_the_first_run_is_the_earliest_by_its_clock_not_by_the_list(self):
+        """m2: the list order decides which green run counts."""
+        self.assertEqual(self.verdict(self.running["m2"].result()),
+                         ("NO OUTPUT CHANGE", "no_output_change_or_none_declared"))
+
+    def test_the_pinned_summary_must_name_the_attempt_the_host_has(self):
+        """m3: a summary of another attempt of the same run is believed."""
+        out = self.running["m3"].result()
+        self.assertEqual(self.verdict(out)[0], "NOT_MEASURED")
+        self.assertEqual(self.ev["m3"].compare().reason, "pinned_summary_foreign")
+
+    def test_a_pinned_summary_that_says_failure_is_a_fail(self):
+        """m4: the pinned check's own conclusion is not the host's."""
+        self.assertEqual(self.verdict(self.running["m4"].result()),
+                         ("NOT_MEASURED", "pinned_summary_foreign"))
+
+    def test_a_run_row_never_changes_its_status(self):
+        """m8: a stored run row takes another status quietly."""
+        line = self.shop.line().pr(11, {lib.SOURCE: "def add():\n    return 3\n"})
+        self.shop.flush()
+        green = lib.Evidence(line).host(
+            lib.host_run(7001, lib.CI, "success"),
+            lib.host_run(8001, lib.PINNED, "success", start=1))
+        green.b["attempt"] = 1
+        lost = lib.Evidence(line).host(
+            lib.host_run(7001, lib.CI, "success"),
+            lib.host_run(8001, lib.PINNED, "cancelled", start=1))
+        lost.b["attempt"] = 1
+        database = self.shop.database()
+        green.collect()
+        first = green.store(database, "V-green")
+        self.assertEqual(first.exit, 0, str(first))
+        lost.collect()
+        second = lost.store(database, "V-lost")
+        self.assertEqual((second.exit, second.reason), (2, "run_differs"), str(second))
+
+    def test_a_candidate_that_is_short_of_a_result_is_not_measured(self):
+        """m10: the candidate's own counts are not checked."""
+        out = self.running["m10"].result()
+        self.assertEqual(out.verdict, "NOT_MEASURED")
+        self.assertEqual(out.reason, "results_short")
+
+    def test_the_pinned_run_is_never_the_candidate(self):
+        """G4: B is the sprint's own test run; the pinned check runs only main's suites."""
+        out = self.running["g4"].result()
+        self.assertEqual(out.verdict, "NOT_MEASURED")
+        self.assertEqual(out.reason, "candidate_is_pinned")
+
+    def test_a_merge_no_pull_request_names_is_unattributed(self):
+        """m11: a home-made merge passes for a pull request."""
+        out = self.running["m11"].result()
+        self.assertEqual(out.verdict, "NOT_MEASURED")
+        self.assertEqual(out.reason, "unattributed_commit")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -276,6 +276,94 @@ matcher = "Agent"
 command = 'pwsh -NoProfile -NonInteractive -File "C:/Tools/model-proctor/loop/proctor_advancement_gate.ps1"'
 ```
 
+## 9b. Store mode (S2-P12)
+
+The loop keeps its state in files — `installed.json`, `delivered.jsonl`,
+`owner-inbox.jsonl`, `job0/last_run.json` — and that stays the default. On a
+machine with a control.db the loop can be moved onto it once, and then it uses
+that store only: every write is a request in the governor's spool, every read is
+its one snapshot, and no file is written beside the loop or read as a fallback.
+
+**Crossing.** `python loopctl.py import --state-root <loop root> --all` (or
+`--state-dir <dir>`, `--journal <runner journal.jsonl>`). Every `installed.json`
+under the root must be named or the import refuses whole; the rows and their
+import events go down in one transaction, then `<loop root>/store.json` (the
+mode: the store's path, the import id, the time), then each file is renamed
+`<name>.imported` (never deleted). A root with `*.imported` files and no
+`store.json` refuses by name — a deleted marker must not make a moved loop look
+unbound.
+
+With no marker the files are the truth: every source of the plan is applied,
+byte-identical to an earlier import or not, and each application gets its own
+new event — a kill between the commit and the marker is finished by a repeat
+that appends events and leaves the same rows. With a marker the crossing does
+what a loop's fresh files say: `installed.json` or `last_run.json` fresh means
+that loop is crossed whole (its binding and its run applied, identical or not);
+only `delivered.jsonl` or `owner-inbox.jsonl` fresh means just those rows are
+applied, the binding and the run the store holds stand; nothing fresh means
+rename only. Journals keep their own rule: identical lines at identical
+positions are skipped. A `last_run.json` whose stamp equals the store's is the
+same run only when it says the same verdict and the same stop keys; anything
+else at that stamp is refused by name. **Known limit:** with the marker present
+and every file put back unchanged, an interrupted rename cannot be told from a
+deliberate repeat — the store's state stands and only the renames finish.
+
+An import that applies a binding or a run for a loop refuses while that loop's
+queue holds anything unfinished (a request file, a live reserve, a row with no
+final answer): an older bind claimed before the crossing would otherwise land
+over the imported rows. The refusal names the entry and its way out — tick until
+the queue is empty, or, for a row whose file is away, `way_out`'s text.
+
+**Applications.** `python loopctl.py tick` applies what is spooled:
+`StateCommands.take()` with the loop's handlers, until the governor (S7a) runs it.
+A request it cannot answer stays in the spool; a caller is told `applied`,
+`refused` (with the code) or `pending` (path named), never "done".
+
+**What is blocked when no governor ticks.** The one gate (`loop_state.gate`) is
+what the host hook, `loopctl advancement` and the runner all ask. In store mode
+it blocks — exit 2 at the hook — when the snapshot is missing, unreadable or
+older than two ticks; when its `parts.loop` is absent or unreadable; when a
+`loop_bind` or `loop_job0` for this session is still unanswered; when the
+newest bind of a loop's queue was refused (the session stays blocked with
+`bind_refused:<code>` until a newer bind applies); and when any loop bound to
+the session fails its own check (Job 0 never ran, is older than its
+`job0_max_age_ms` judged at read time, or a stop is unresolved). A settled bind
+is history: the board's row answers for the loop, and only an unfinished bind
+stands in front of it. A session the store does not name is inert. `status`
+prints which mode it read.
+
+**After the import, every spawn on this machine is blocked while nobody ticks.**
+A missing, unreadable or stale board is a block for *any* session, including one
+no loop names, because a stale snapshot is never a pass. Until S7a's governor
+runs `StateCommands.take()` on its own, run `python loopctl.py tick` (or the
+process that will be the governor) after every crossing and after every batch of
+loop requests; a spawn in between is refused with "no governor is ticking: run
+`loopctl.py tick`". A refusal names its own way out: a stuck queue names the
+unreadable spool file and says to move it away.
+
+**A bind whose file is gone for good.** A bind is claimed before it is read, and
+the claim writes the bind's `session` and `loop_id` into the request row's
+answer beside its hash, so a file that disappears between the claim and the
+read leaves a row that still knows whose bind it is. The gate blocks exactly
+that session and the loop's own session with the entry named
+(`pending:away:<sid>/req-<id>.json`); no other session is held by it. A row
+written before this (no names in its answer) keeps the older, wider rule and
+still blocks a session the store finds bound to no loop at all. The ordinary
+way out — and what the gate's `way_out` says — is to put the file back and run
+`tick`, then retry. Nothing else in the code moves such a row: a fresh bind for
+the same loop is spooled behind it and the queue still ends there
+(`RuleG::test_a_stranded_bind_blocks_its_loop_not_a_session_of_its_own`
+walks it). When the file is gone for good, the loop stays blocked until the one
+row is removed, and that is a write to control.db beside the ledger — the
+owner's act, not a command, and no event records it:
+
+    python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute(\
+'DELETE FROM spool_requests WHERE state=\'received\' AND sid=? AND request_id=?', \
+(sys.argv[2], sys.argv[3])); c.commit()" <state>/control.db <sid> <request id>
+
+The queue then moves on and the next bind lands; nothing else in the store is
+touched, and the deletion itself is not on the ledger.
+
 ## 10. Follow-ups
 
 - `scripts/install.py` does not yet ship `loop/` (template, spec, loopctl, hook)

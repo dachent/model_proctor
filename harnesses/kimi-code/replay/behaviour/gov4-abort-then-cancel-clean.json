@@ -1,0 +1,114 @@
+{
+  "case_id": "gov4-abort-then-cancel-clean",
+  "class": "harness_session_behaviour",
+  "dispatch": {
+    "agent": "lane-a",
+    "timeout_s": 1800
+  },
+  "event_shape": "GOV4-turn-after-cancel",
+  "events": [
+    {
+      "repeat_of_previous": false,
+      "role": "agent",
+      "same_target_as_previous": false,
+      "source": {
+        "file": "kimi-spike-a-49c9d5",
+        "length": 869,
+        "offset": 757618,
+        "sha256": "2cc9267f8d3b4ee85f75d7baae8acc29478d1270bbc78963cfee0da74e0b4804"
+      },
+      "t_ms": 0,
+      "target": "37ca26a812c7",
+      "tool": "bash",
+      "type": "tool_call"
+    },
+    {
+      "aborted_by": "queue_abort",
+      "queued": true,
+      "ref": "15399cbb3861",
+      "role": "host",
+      "source": {
+        "file": "kimi-spike-a-49c9d5",
+        "length": 129,
+        "offset": 758487,
+        "sha256": "b17d50604cff5ab9b61fcd2ce0a15e3265d169393d96f715652231cc5e1fc461"
+      },
+      "t_ms": 3656,
+      "type": "prompt_aborted"
+    },
+    {
+      "cancel_reason": "user_cancelled",
+      "role": "host",
+      "source": {
+        "file": "kimi-spike-a-49c9d5",
+        "length": 116,
+        "offset": 758616,
+        "sha256": "b13341fe63350cfe39361565428451ae153b5c5cc013168960f9cc31294ac8ab"
+      },
+      "t_ms": 3683,
+      "turn": 5,
+      "type": "turn_cancel"
+    },
+    {
+      "role": "host",
+      "source": {
+        "file": "kimi-spike-a-49c9d5",
+        "length": 90,
+        "offset": 758850,
+        "sha256": "190c0886a84e3bc8fe892a5d889d2cb27ae0fd1bf2c47e16f3a5603339e4240a"
+      },
+      "t_ms": 3683,
+      "turn": 5,
+      "type": "interruption_recorded"
+    },
+    {
+      "ok": true,
+      "reason": null,
+      "role": "user",
+      "source": {
+        "file": "kimi-spike-a-49c9d5",
+        "length": 278,
+        "offset": 758940,
+        "sha256": "1513d84131dd60a682e4ddb76f91a9ff6c582c092766d4e9d650de2c4d062c3b"
+      },
+      "t_ms": 4769,
+      "type": "tool_result"
+    },
+    {
+      "end_reason": "cancelled",
+      "role": "host",
+      "source": {
+        "file": "kimi-spike-a-49c9d5",
+        "length": 324,
+        "offset": 760349,
+        "sha256": "38cda0fca3077c96c6a985748c5f37c333b46cf1cbf36c91e87f55ba9dcdcf55"
+      },
+      "t_ms": 4771,
+      "turn": 5,
+      "type": "turn_ended"
+    },
+    {
+      "aborted_by": "turn_cancel",
+      "queued": false,
+      "ref": "01e4566e7d0a",
+      "role": "host",
+      "source": {
+        "file": "kimi-spike-a-49c9d5",
+        "length": 125,
+        "offset": 760673,
+        "sha256": "ed4d16675e0ba7d816e80e120dd26a87fd5e129071fdbc00bd2f13db5b4bfa1b"
+      },
+      "t_ms": 4772,
+      "type": "prompt_aborted"
+    }
+  ],
+  "expect": {
+    "detector": "behaviour_reference",
+    "must_precede_row": null,
+    "verdict": null
+  },
+  "incident_date": "2026-12-21",
+  "schema_version": 1,
+  "seed": "recorded",
+  "source_note": "clean twin: the queue is aborted, then the turn is cancelled, and no new turn follows"
+}
