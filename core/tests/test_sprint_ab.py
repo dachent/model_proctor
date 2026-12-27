@@ -461,6 +461,35 @@ class PlantedNotTried(unittest.TestCase):
                          "an untried check named a planted path")
         self.assertFalse(out.planted_checked, str(out.planted_checked))
 
+    def test_one_of_two_planted_paths_missed_is_not_measured(self):
+        """AB-1[4] at the verdict (audit-1's hole): the arm carries two output
+        paths, the comparison sees the first and is blind to the second.
+
+        The row answers NOT_MEASURED with `planted_not_tried` and names the
+        missed path -- never NO OUTPUT CHANGE, and never a pass on the one path
+        it did see. The found path stays tried; only the missed one is named.
+        """
+        from unittest import mock
+
+        real = sprint_ab.compare_arms
+        seen_first = {lib.R1}
+
+        def half_blind(want, got, given=(), **rest):
+            if isinstance(want, dict) and set(want) == {"outputs"}:
+                name = set(real(want, got, given, **rest))
+                return {one: None for one in name & seen_first}
+            return real(want, got, given, **rest)
+
+        with mock.patch.object(sprint_ab, "compare_arms", half_blind):
+            out = sprint_ab.compare(sprint_ab.collect(self.spec))
+        self.assertEqual(out.verdict, "NOT_MEASURED", str(out))
+        self.assertEqual(out.reason, "planted_not_tried", str(out))
+        self.assertFalse(out.planted_checked, str(out.planted_checked))
+        self.assertEqual(sorted(out.planted), [lib.R1],
+                         "the found path stays tried; the missed one is named")
+        self.assertTrue(any(lib.R3 in one for one in out.notes),
+                        "the verdict names the path it never tried: %r" % (out.notes,))
+
 
 if __name__ == "__main__":
     unittest.main()

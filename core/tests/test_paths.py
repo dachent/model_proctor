@@ -330,6 +330,31 @@ class DirectWriteProbeTest(PathsEnv):
         self.assertIn("does not exist", rec["detail"])
         self.assertTrue(rec["write_attempted"], rec)
 
+    def test_a_refused_write_is_recorded_as_refused(self):
+        """The record follows the write's result (STO-1, finding 3 of the audit).
+
+        The probe is a real write: when the OS refuses it the record says
+        `refused` and names the error, so a record fabricated as `possible`
+        without attempting anything cannot stand.
+        """
+        from unittest import mock
+        self.paths.ensure_roots(role=self.paths.ROLE_OWNER)
+        root = self.paths.roots()["sandbox"]
+        real = Path.write_text
+        prefix = self.paths.PROBE_PREFIX
+
+        def deny(self, *args, **kwargs):
+            if self.name.startswith(prefix):
+                raise PermissionError(13, "the write is denied")
+            return real(self, *args, **kwargs)
+
+        with mock.patch.object(Path, "write_text", deny):
+            rec = self.paths.probe_write(root)
+        self.assertEqual(rec["outcome"], "refused", rec)
+        self.assertIn("PermissionError", rec["detail"], rec)
+        self.assertEqual(rec["method"], "write", rec)
+        self.assertTrue(rec["write_attempted"], rec)
+
     def test_global_probe_never_writes(self):
         records = self.paths.probe_roots(include_global=True)
         for rec in records:

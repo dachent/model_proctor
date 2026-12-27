@@ -92,6 +92,39 @@ class ThreeTries(unittest.TestCase):
             os.environ["BVH_PATH_GOV"] = self._saved_gov
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def test_the_record_is_the_probe_s_own_answer(self):
+        """STO-1 (audit finding, STO-1#6): `set_lock` cannot claim a refusal.
+
+        The lock's answer must be the probe's own record: the shipped
+        `probe_write` is asked, and the failed-try outcome is that object. A
+        record written without calling the probe (the audit's mutation) fails
+        here because no probe was attempted at all.
+        """
+        sentinel = {"target": str(self.release), "operation": "write",
+                    "write_attempted": True, "method": "write",
+                    "outcome": "possible", "detail": "the test's own answer"}
+        calls = []
+        real = self.mod.probe_write
+
+        def note(path):
+            calls.append(str(path))
+            return sentinel
+
+        self.mod.probe_write = note
+        try:
+            result = self.mod.set_lock(self.release)
+            self.locked = True
+            self.previous = result.get("previous")
+        finally:
+            self.mod.probe_write = real
+        self.assertTrue(calls, "set_lock never asked the probe")
+        self.assertIs(result["probe"], sentinel,
+                      "the failed try is the probe's own record")
+        self.assertFalse(result["set"], "a possible write set the lock")
+        self.assertIn("possible", result["reason"])
+        self.assertEqual(result["owner_probe"]["outcome"], "possible",
+                         "the owner-rights try is the probe's answer too")
+
     def test_the_three_tries_are_each_attempted_and_recorded(self):
         import json as json_module
         # 1. the control file: a write that works
