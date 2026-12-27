@@ -20,6 +20,8 @@ import time
 import unittest
 from pathlib import Path
 
+import gov_kit  # noqa: E402
+
 _HERE = Path(__file__).resolve().parent
 _PKG = _HERE.parent
 _REPO = _PKG.parents[1]
@@ -197,8 +199,8 @@ class Installed(unittest.TestCase):
     def first_tick(self, config_path):
         """The release's own config, its own entry point, as a process."""
         done = subprocess.run(
-            [sys.executable, "-X", "utf8", str(_HERE / "kimi_fixtures.py"),
-             "--config", str(config_path), "--once"],
+            gov_kit.governor_start(_HERE / "kimi_fixtures.py",
+                                   ["--config", config_path, "--once"]),
             capture_output=True, text=True, encoding="utf-8", timeout=300,
             cwd=str(_REPO), env=self.env())
         try:

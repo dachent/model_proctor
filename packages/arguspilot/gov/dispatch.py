@@ -470,7 +470,8 @@ def red_main(store, conn, code_host, *, repo, base_ref, at=None):
     body = {"state": "green", "repo": repo, "head": head,
             "verdicts": verdicts, "missing": missing, "pending": pending}
     if failed:
-        key = "RED-MAIN-%s" % str(head)[:8].upper()
+        # one hyphen: `ticket_key`'s shape (`REDMAIN-D6F07F4E`), and one place
+        key = "REDMAIN-%s" % str(head)[:8].upper()
         stamp = clock.now(at)
         body.update(state="red", ticket=key, failed=failed)
         if conn.execute("SELECT 1 FROM tickets WHERE key=?", (key,)).fetchone() \

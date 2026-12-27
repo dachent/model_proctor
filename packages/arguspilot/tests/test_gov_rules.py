@@ -270,6 +270,27 @@ class RedMain(GovCase):
         self.assertIn("pinned-check", body["failed"])
         self.assertEqual(body["pending"], [], body)
 
+    def test_the_key_the_governor_makes_is_a_ticket_key(self):
+        """The red-main ticket's key is one the ledger will take.
+
+        It is the one key the governor writes itself (every other key is the
+        tracker's or the config's), so it is the one to hold against
+        `ticket_key`: a second hyphen made `create_ticket` refuse and the
+        governor could never open its own red-main ticket.
+        """
+        import ticket_key
+        governor = self.governor()
+        self._runs(governor, ("run-old", "run-new"))
+        body = dispatch.red_main(governor.store(), self.conn,
+                                 governor.code_host,
+                                 repo="example/assignment",
+                                 base_ref=adapter_doubles.BASE_REF)
+        self.assertTrue(ticket_key.is_key(body["ticket"]), body)
+        self.assertEqual(
+            governor.store().connection().execute(
+                "SELECT COUNT(*) AS n FROM tickets WHERE key=?",
+                (body["ticket"],)).fetchone()["n"], 1)
+
     def test_the_answer_does_not_depend_on_the_order_of_the_list(self):
         governor = self.governor()
         head = self._runs(governor, ("run-old", "run-new"))

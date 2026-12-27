@@ -224,7 +224,7 @@ path in it is absolute, and the installer creates the folders.
 | `lock` | no | The file that keeps one governor on one state root. |
 | `sessions` | no | Where the host's session records are kept. |
 | `instance_id`, `host_pages`, `host_ttl_seconds` | no | The session host's instance name, its page channel and the lease a start takes. |
-| `fake_host`, `fake_tracker` | no | The test family's stand-ins. Never set on a real project. |
+| `fake_host`, `fake_tracker`, `fake_code_host` | no | The test family's stand-ins, read only when `adapters` is `fake` and refused for every other family. Never set on a real project. |
 | `bar` | no | A bar hook registered by name, for tests. |
 
 An unknown key is refused at start by name, never ignored.

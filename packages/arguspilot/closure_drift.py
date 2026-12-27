@@ -285,6 +285,26 @@ def _ledger_keys(conn):
     return [row[0] for row in rows]
 
 
+def held_keys(conn, targets=()):
+    """The tickets the governor holds: its targets' keys **and** the ledger's.
+
+    A ticket the governor's own config names is one it holds, whether or not the
+    ledger has written a row for it yet; and the ledger's rows are read too, so a
+    ticket the tracker dropped is still named (`unreadable`, CTL-2) rather than
+    falling out of the report with the row that mentioned it.
+    """
+    keys = []
+    for document in targets or ():
+        ticket = (document.get("tracker_ticket")
+                  if isinstance(document, dict) else None)
+        if isinstance(ticket, str) and ticket.strip() and ticket not in keys:
+            keys.append(ticket)
+    for key in _ledger_keys(conn):
+        if key not in keys:
+            keys.append(key)
+    return keys
+
+
 def _state(conn, ticket):
     """The ledger's state for one ticket, or None; an unreadable store refuses."""
     try:

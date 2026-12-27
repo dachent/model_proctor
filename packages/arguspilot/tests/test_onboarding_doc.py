@@ -164,13 +164,21 @@ def argv_for(line):
     return argv
 
 
-def _run(argv, expect=None, cwd=None, env_extra=None, timeout=600):
+def _run(argv, expect=None, cwd=None, env_extra=None, timeout=600,
+         governor=False):
     env = dict(os.environ)
     env.pop("PYTHONPYCACHEPREFIX", None)
     env["PYTHONIOENCODING"] = "utf-8"
     if env_extra:
         env.update(env_extra)
-    answer = subprocess.run([sys.executable] + [str(one) for one in argv],
+    prefix = []
+    if governor:
+        # a governor is started by its definition (`py_start`): beside a release
+        # it is refused any other way (STO-1[4]), and the case below is about
+        # the store, not the start
+        import py_start
+        prefix = py_start.flags(str(argv[0]))
+    answer = subprocess.run([sys.executable] + prefix + [str(one) for one in argv],
                             cwd=str(cwd or REPO_ROOT), capture_output=True,
                             text=True, timeout=timeout, env=env)
     if expect is not None and answer.returncode != expect:
@@ -653,9 +661,9 @@ class RunAsWritten(unittest.TestCase):
                              "value": "off"}],
                 "not_wanted": [], "baseline": {}}
 
-    def _here(self, *argv, expect=None, env_extra=None):
+    def _here(self, *argv, expect=None, env_extra=None, governor=False):
         return _run(argv, expect=expect, cwd=self.root / "state",
-                    env_extra=env_extra)
+                    env_extra=env_extra, governor=governor)
 
     def _name(self, *argv, expect=None):
         return self._here(CONSOLE, "--as", "arguspilot", *argv, expect=expect)
@@ -816,7 +824,7 @@ class RunAsWritten(unittest.TestCase):
         self.assertEqual(body["code"], "schema_refused")
         empty = self._governor("governor-4.json", adapters="fake")
         body = _last_json(self._here(PACKAGE / "gov" / "tick.py", "--config",
-                                     empty, "--once", expect=2))
+                                     empty, "--once", expect=2, governor=True))
         self.assertEqual(body["code"], "schema_refused")
         self.assertIn("store", body["detail"])
 

@@ -123,16 +123,18 @@ class World:
         """One tick as its own process; `offset` steps only this process's clock."""
         env = child_env(self.tmp, offset)
         proc = subprocess.run(
-            [sys.executable, "-B", str(TICK), "--config", str(self.config_path),
-             "--once"], env=env, cwd=str(self.tmp),
+            gov_kit.governor_start(TICK, ["--config",
+                                          self.config_path, "--once"]),
+            env=env, cwd=str(self.tmp),
             capture_output=True, text=True, timeout=timeout)
         return {"rc": proc.returncode, "report": last_json(proc.stdout),
                 "err": proc.stderr[-2000:]}
 
     def spawn(self):
         return subprocess.Popen(
-            [sys.executable, "-B", str(TICK), "--config", str(self.config_path),
-             "--once"], env=child_env(self.tmp), cwd=str(self.tmp),
+            gov_kit.governor_start(TICK, ["--config",
+                                          self.config_path, "--once"]),
+            env=child_env(self.tmp), cwd=str(self.tmp),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
     def rows(self, sql, args=()):

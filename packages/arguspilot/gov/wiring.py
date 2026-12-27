@@ -602,6 +602,8 @@ def closure_drift(governor, report=None, at=None):
         if ticket and ticket not in routes:
             routes.append(ticket)
     answer = drift.check(governor.store().connection(), governor.tracker, words,
+                         tickets=drift.held_keys(governor.store().connection(),
+                                                 governor.targets),
                          routes=routes)
     body = answer.as_dict()
     body["at"] = store_clock(governor, at)

@@ -397,8 +397,8 @@ class ReleaseStop(GovCase):
         path.write_text(json.dumps(config), encoding="utf-8")
         env = gov_kit.child_env()
         done = subprocess.run(
-            [sys.executable, "-X", "utf8", str(gov_kit.GOV / "tick.py"),
-             "--config", str(path), "--once"],
+            gov_kit.governor_start(gov_kit.GOV / "tick.py",
+                                   ["--config", path, "--once"]),
             capture_output=True, text=True, timeout=180, env=env, cwd=str(gov_kit.REPO))
         self.assertEqual(done.returncode, tick.EXIT_REFUSED,
                          done.stderr[-600:])
