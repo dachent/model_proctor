@@ -233,8 +233,9 @@ class Absence(unittest.TestCase):
             world.number, HEAD, approval.WITHDRAWN), out)
         self.assertNotEqual(str(out["read_back"]), str(out["body_hash"]),
                             "the read-back claims a content read")
-        self.assertIn("state", str(out["read_back"]).lower(), out)
-        self.assertIn("no object", str(out["read_back"]).lower(), out)
+        # r22: the row carries the platform's own answer to the DELETE
+        self.assertIn("delete", str(out["read_back"]).lower(), out)
+        self.assertIn("204", str(out["read_back"]), out)
         self.assertTrue(rows[0]["remote_id"],
                         "the approval's own object was dropped: %s" % (rows[0],))
 
@@ -470,6 +471,53 @@ class LongList(unittest.TestCase):
         self.assertEqual(len(world.state.statuses[HEAD]), 1,
                          "the missing status was not written exactly once")
 
+    def test_the_same_findings_in_another_order_are_one_object(self):
+        """r23 (6): the digest is over the sorted lines; the text keeps the order."""
+        world = World(self, "github")
+        pr = world.host.pr_state(world.number)
+        first = approval.post_findings(world.gated(), pr,
+                                       ["B: second finding", "A: first finding"],
+                                       writer=world.writer, settle=30)
+        self.assertEqual(first.state, "approved", first.as_dict())
+        again = approval.post_findings(world.gated(), pr,
+                                       ["A: first finding", "B: second finding"],
+                                       writer=world.writer, settle=30)
+        self.assertEqual(again.state, "already",
+                         "the same set in another order is a second object: %s"
+                         % (again.as_dict(),))
+        self.assertEqual(len([one for one in world.state.checks.get(HEAD, ())
+                              if one.get("name") == approval.FINDINGS_CHECK]), 1,
+                         "two lists stand for one set")
+
+    def test_a_list_that_becomes_empty_is_posted_once(self):
+        """r23 (5): an empty list is "no open findings" for that head, once, and
+        only when a list stood there before."""
+        world = World(self, "github")
+        pr = world.host.pr_state(world.number)
+        nothing = approval.post_findings(world.gated(), pr, [],
+                                         writer=world.writer, settle=30)
+        self.assertEqual(nothing.state, "already",
+                         "an empty list with nothing to retract wrote: %s"
+                         % (nothing.as_dict(),))
+        first = approval.post_findings(world.gated(), pr, ["F1: one finding"],
+                                       writer=world.writer, settle=30)
+        self.assertEqual(first.state, "approved", first.as_dict())
+        empty = approval.post_findings(world.gated(), pr, [],
+                                       writer=world.writer, settle=30)
+        self.assertEqual(empty.state, "approved",
+                         "the retracted list was not posted: %s"
+                         % (empty.as_dict(),))
+        texts = [str((one.get("output") or {}).get("summary") or "")
+                 for one in world.state.checks.get(HEAD, ())
+                 if one.get("name") == approval.FINDINGS_CHECK]
+        self.assertTrue(any(approval.NO_FINDINGS in one for one in texts),
+                        texts)
+        twice = approval.post_findings(world.gated(), pr, [],
+                                       writer=world.writer, settle=30)
+        self.assertEqual(twice.state, "already",
+                         "the empty list was posted twice: %s" % (twice.as_dict(),))
+
+
     def test_a_list_longer_than_the_platform_takes_ends_with_a_line(self):
         for dialect in ("github", "bitbucket"):
             with self.subTest(dialect=dialect):
@@ -650,6 +698,90 @@ class WithdrawalRow(unittest.TestCase):
         self.assertEqual(len(world.failure_checks()), 1,
                          "a second withdrawal was posted: %s"
                          % (world.failure_checks(),))
+
+
+class Answered(unittest.TestCase):
+    """r22 (5a): on Bitbucket a withdrawal is confirmed only when the platform
+    **answered** the DELETE and the absence is read after it.
+
+    A DELETE that failed, or whose answer never came back, is unknown: the row
+    stays open, and the next sweep sends it again (a repeated DELETE at one head
+    is safe). The reader's case 5a -- a failed DELETE with a 200 that shows no
+    approval -- is here: it used to print "revoked" with the approval live.
+    """
+
+    class Transport:
+        """Bitbucket with the DELETE failing and the request read stale."""
+
+        def __init__(self, inner, number):
+            self.inner = inner
+            self.number = int(number)
+            self.fail = True
+            self.stale = True
+
+        def __call__(self, method, url, headers, payload):
+            if method == "DELETE" and url.endswith("/approve") and self.fail:
+                return double.Answer(500, {"type": "error", "error": {}})
+            reply = self.inner(method, url, headers, payload)
+            if method == "GET" and url.split("?")[0].endswith(
+                    "/pullrequests/%d" % self.number) and self.stale:
+                body = json.loads(reply.body or b"{}")
+                body["participants"] = []
+                return double.Answer(200, body)
+            return reply
+
+    def test_a_failed_delete_is_not_a_withdrawal(self):
+        world = World(self, "bitbucket")
+        world.approve()
+        transport = self.Transport(double.bitbucket(world.state), world.number)
+        world.host = world.make_host(transport=transport)
+        one = world.withdraw()
+        transport.stale = False
+        self.assertNotEqual(one.state, "revoked",
+                            "a failed DELETE was called a withdrawal: %s"
+                            % (one.as_dict(),))
+        rows = world.rows()
+        out = rows[-1]
+        self.assertEqual(approval.parse_key(out["key"]).state,
+                         approval.WITHDRAWN, rows)
+        self.assertNotEqual(out["state"], "CONFIRMED",
+                            "the row confirmed without an answer: %s" % (out,))
+        self.assertTrue(world.host.pr_state(world.number).approvals,
+                        "the approval stands on the platform")
+
+    def test_an_answer_never_read_is_sent_again(self):
+        world = World(self, "bitbucket")
+        world.approve()
+        original = world.host.revoke_approval
+
+        def lost(number, key):
+            original(number, key)          # the DELETE landed ...
+            raise KeyboardInterrupt("killed before the answer")   # ... unread
+
+        world.host.revoke_approval = lost
+        with self.assertRaises(KeyboardInterrupt):
+            world.withdraw()
+        world.host.revoke_approval = original
+        rows = world.rows()
+        self.assertNotEqual(rows[-1]["state"], "CONFIRMED",
+                            "a withdrawal with no answer confirmed: %s" % (rows,))
+        # the window passes with the answer still missing: written again
+        world.conn.execute("UPDATE remote_write_results SET written_at=? WHERE "
+                           "intent_id=?", ("2000-01-01T00:00:00Z",
+                                           rows[-1]["intent_id"]))
+        world.conn.commit()
+        world.writer.reconcile(world.gated())
+        again = world.rows()
+        self.assertEqual(again[-1]["outcome"], "NOT_FOUND",
+                         "the unanswered write was not marked for a resend: %s"
+                         % (again,))
+        retry = world.withdraw()
+        self.assertEqual(retry.state, "revoked", retry.as_dict())
+        final = world.rows()[-1]
+        self.assertEqual(final["state"], "CONFIRMED", final)
+        self.assertIn("204", str(final["read_back"]),
+                      "the row does not carry the platform's answer: %s"
+                      % (final,))
 
 
 class OneAct(unittest.TestCase):
@@ -994,6 +1126,183 @@ class Slow(unittest.TestCase):
         self.assertEqual(writer.held, 0, "the lease was not released")
         self.assertEqual(len(writer.asked), 1,
                          "the act took a second lease: %s" % (writer.asked,))
+
+
+class Renamed(unittest.TestCase):
+    """r23 (1): a rename names **two** paths, and the old one is in the diff."""
+
+    class OneRename:
+        """GitHub's documented shape: one entry, `previous_filename` the old path."""
+
+        def __init__(self, inner, old=".github/workflows/ci.yml",
+                     new="pipelines/old.yml", many=0):
+            self.inner = inner
+            self.old, self.new, self.many = old, new, many
+
+        def __call__(self, method, url, headers, payload):
+            if "/compare/" in url:
+                files = [{"filename": "src/f%04d.py" % number}
+                         for number in range(self.many)]
+                files.append({"status": "renamed", "filename": self.new,
+                              "previous_filename": self.old})
+                return double.Answer(200, {"files": files})
+            if "/pulls/" in url and "/files" in url:
+                hit = re.search(r"[?&]page=(\d+)", url)
+                page = int(hit.group(1)) if hit else 1
+                rows = [{"filename": "src/f%04d.py" % number}
+                        for number in range((page - 1) * 100, min(
+                            page * 100, self.many))]
+                if page == 1:
+                    rows.append({"status": "renamed", "filename": self.new,
+                                 "previous_filename": self.old})
+                links = (("Link", '<https://api.github.com/repos/example/repo/'
+                          'pulls/1/files?per_page=100&page=%d>; rel="next"'
+                          % (page + 1)),) if page * 100 < self.many else ()
+                return double.Answer(200, rows, links)
+            return self.inner(method, url, headers, payload)
+
+    def test_a_rename_states_both_paths(self):
+        world = World(self, "github")
+        host = world.make_host(transport=self.OneRename(
+            double.github(world.state)))
+        got = host.changed_paths(BASE, HEAD)
+        self.assertEqual(got, (".github/workflows/ci.yml", "pipelines/old.yml"),
+                         "the old path of a rename is not in the diff")
+
+    def test_a_rename_at_the_cap_states_both_paths_too(self):
+        world = World(self, "github")
+        host = world.make_host(transport=self.OneRename(
+            double.github(world.state), many=300))
+        got = host.changed_paths(BASE, HEAD, number=world.number)
+        self.assertIn(".github/workflows/ci.yml", got,
+                      "the old path of a rename is lost by the files list")
+        self.assertIn("pipelines/old.yml", got)
+        self.assertEqual(len(got), 302, len(got))
+
+    def test_the_governor_s_own_diff_names_the_old_t3_path(self):
+        """`decision.from_host`'s diff -> the evaluator's T3 rule: a renamed
+        pipeline file needs the owner's ruling, and is named."""
+        import decision
+        import bar_evaluator as evaluator
+        world = World(self, "github")
+        host = world.make_host(transport=self.OneRename(
+            double.github(world.state)))
+        pr = host.pr_state(world.number)
+        diff = decision.from_host(host, pr)["diff"](BASE, HEAD)
+        self.assertIn(".github/workflows/ci.yml", diff, diff)
+        unruled = evaluator._ruled(list(diff), ())
+        self.assertIn(".github/workflows/ci.yml", unruled,
+                      "the renamed pipeline file needs no owner's ruling: %s"
+                      % (unruled,))
+        self.assertIn("T3", str(evaluator.tier_of(
+            list(diff), "T1", {"T3": [".github/workflows/"]})).upper(),
+                      "the renamed pipeline file is not a T3 path")
+
+
+class MovedAfterTheList(unittest.TestCase):
+    """r23 (2): the head is read again after the request's own files list."""
+
+    def test_a_head_that_moves_under_the_files_list_is_refused(self):
+        world = World(self, "github")
+        names = ["src/f%04d.py" % number for number in range(301)]
+        host = world.make_host(transport=Narrow(double.github(world.state),
+                                                names))
+        moved = "c" * 40
+        original = host.pr_state
+
+        def pr_state(number):
+            import dataclasses
+            view = original(number)
+            return dataclasses.replace(view, head_sha=moved)
+
+        host.pr_state = pr_state
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            host.changed_paths(BASE, HEAD, number=world.number)
+        self.assertEqual(caught.exception.code, ifc.HEAD_MOVED,
+                         caught.exception)
+
+
+class Losing(unittest.TestCase):
+    """r23 (3): a lease lost in the middle stops the act."""
+
+    def test_a_write_with_no_live_lease_is_not_made(self):
+        world = World(self, "github")
+        original = world.host.pr_state
+
+        def expire_on_the_read(number):
+            # the act's clock moves past the lease's end while it is in flight,
+            # before the write
+            world.writer._clock = lambda: time.time() + 10 ** 6
+            return original(number)
+
+        world.host.pr_state = expire_on_the_read
+        one = world.approve()
+        self.assertNotEqual(one.state, "approved", one.as_dict())
+        self.assertEqual(world.runs(), [],
+                         "a write with no live lease reached the host")
+        self.assertEqual(world.rows(), [],
+                         "an act with no live lease wrote a row: %s"
+                         % (world.rows(),))
+
+
+class Lapsed(unittest.TestCase):
+    """r24: a lease that ends between the host's answer and the landing says what
+    is known -- the write was sent and is not confirmed; the next sweep reads it
+    back -- and the row stays in doubt. Never "nothing is sent" on that path."""
+
+    def test_a_lease_lost_after_the_answer_says_the_write_was_sent(self):
+        for name in ("approve", "withdraw", "findings"):
+            with self.subTest(call=name):
+                world = World(self, "github")
+                if name == "withdraw":
+                    world.approve()          # something to withdraw
+                original = getattr(world.host,
+                                   "approve" if name == "approve"
+                                   else "revoke_approval"
+                                   if name == "withdraw" else "post_check")
+
+                def expire_after(*args):
+                    answer = original(*args)
+                    # the lease ends once the host has answered
+                    world.writer._clock = lambda: time.time() + 10 ** 6
+                    return answer
+
+                setattr(world.host, "approve" if name == "approve"
+                        else "revoke_approval" if name == "withdraw"
+                        else "post_check", expire_after)
+                if name == "approve":
+                    one = world.approve()
+                elif name == "withdraw":
+                    one = world.withdraw()
+                else:
+                    one = approval.post_findings(
+                        world.gated(), world.host.pr_state(world.number),
+                        ["F1: one finding"], writer=world.writer, settle=30)
+                self.assertNotEqual(one.state, "approved", one.as_dict())
+                said = " ".join(str(getattr(reason, "detail", ""))
+                                for reason in one.reasons).lower()
+                self.assertIn("sent and is not confirmed", said,
+                              "the act does not say the write went out: %s"
+                              % (one.as_dict(),))
+                self.assertNotIn("nothing is sent", said, one.as_dict())
+                if one.key:
+                    rows = [row for row in world.rows() if row["key"] == one.key]
+                    if rows:
+                        self.assertEqual(rows[-1]["state"], "OUTCOME_UNKNOWN",
+                                         rows[-1])
+
+
+class Names(unittest.TestCase):
+    """r23 (9): only a lease failure is called a lease failure."""
+
+    def test_a_failure_that_is_not_a_lease_is_named_as_itself(self):
+        import remote_writes
+        lease = approval._act_refusal(
+            remote_writes.RemoteWriteRefused("send", ifc.LEASE_NOT_HELD, "x"))
+        self.assertIn("lease", lease.detail.lower(), lease)
+        other = approval._act_refusal(ValueError("boom"))
+        self.assertNotIn("lease was not taken", other.detail.lower(), other)
+        self.assertIn("boom", other.detail, other)
 
 
 class TheOneText(unittest.TestCase):

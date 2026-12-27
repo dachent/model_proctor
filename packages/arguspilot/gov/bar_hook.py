@@ -285,19 +285,35 @@ class Hook:
             # stops being live here, and the drift call below revokes what relied
             # on it.
             out["expiry"] = self._expire_grants()
-            one = self.drift(reader, now=now, webhook=webhook,
-                             revokes=self.pending_revokes)
+            # r20 (2) / r23 (4): the queue is taken here, and it survives a raise
+            # inside drift; its own retries run below, whether the drift names
+            # them again or not -- a withdrawal whose reason has left drift (the
+            # PR closed, the reliance dropped) would otherwise be lost.
+            queued = list(self.pending_revokes)
+            one = self.drift(reader, now=now, webhook=webhook, revokes=queued)
             self._reader = reader
             out["drift"] = one.as_dict()
-            # r20 (2): the queue is cleared only once the drift's own list is in
-            # hand -- a raise inside drift keeps the previous failures queued --
-            # and every retry below re-queues itself when it fails again.
             self.pending_revokes = []
+            tried = set()
+            rest = list(queued)
+            while rest:
+                number, head, code = rest.pop(0)
+                tried.add((int(number), str(head or ""), str(code)))
+                try:
+                    self._revoke(number, code, out, head)
+                except BaseException:
+                    # r24: a raise inside one retry keeps it and every retry
+                    # after it queued -- the queue is the withdrawal's memory
+                    self.pending_revokes.append((int(number), str(head or ""),
+                                                 str(code)))
+                    self.pending_revokes.extend(rest)
+                    raise
             for reason in one.revokes:
-                # the drift's revoke names the PR and its intent key; the head
-                # is the key's own tail
                 hit = KEY_HEAD.search(str(reason.detail or reason.subject or ""))
                 head = hit.group(1) if hit else None
+                if (int(reason.subject), str(head or ""),
+                        str(reason.code)) in tried:
+                    continue
                 self._revoke(reason.subject, reason.code, out, head)
             for base in self.bases:
                 listed, why = self._open(base)

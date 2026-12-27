@@ -183,7 +183,7 @@ class Bed:
     def rows(self, kind):
         self.conn.commit()
         return [dict(one) for one in self.conn.execute(
-            "SELECT i.key, i.kind, i.state, i.body_hash, r.outcome, "
+            "SELECT i.intent_id, i.key, i.kind, i.state, i.body_hash, r.outcome, "
             "r.remote_id, r.read_back FROM remote_write_intents i LEFT JOIN "
             "remote_write_results r ON r.intent_id = i.intent_id "
             "WHERE i.kind=?", (kind,))]
@@ -225,20 +225,32 @@ class TheWithdrawalKill(unittest.TestCase):
         self.assertEqual(len(bed.objects(double.GOVERNOR_CHECK)), 1,
                          "the settle wrote the withdrawal a second time")
 
-    def test_bitbucket_completes_the_withdrawal_s_row_from_the_state(self):
+    def test_bitbucket_never_confirms_a_withdrawal_it_did_not_hear_back_from(self):
+        """r22: an absence is not an answer. The killed DELETE left no answer in
+        the row, so the sweep does not confirm it; past the window it is written
+        again, and the repeated DELETE's own answer confirms it."""
         bed = Bed(self, "bitbucket")
         killed = bed.kill_when_landed("withdraw", double.GOVERNOR_CHECK)
         self.assertTrue(killed["landed"], killed)
         self.assertEqual(len(bed.objects(double.GOVERNOR_CHECK)), 1, killed)
         body = bed.restart()
         rows = bed.rows("approval")
-        self.assertEqual(rows[0]["state"], "CONFIRMED",
-                         "the state's own answer did not end the row: %s"
-                         % (body,))
-        self.assertFalse(rows[0]["remote_id"],
-                         "the row claims an object that was never posted: %s"
-                         % (rows[0],))
-        self.assertIn("state", str(rows[0]["read_back"]).lower(), rows[0])
+        self.assertNotEqual(rows[0]["state"], "CONFIRMED",
+                            "a withdrawal with no answer confirmed: %s (%s)"
+                            % (rows[0], body))
+        self.assertIn("answer", str(body["settled"][0]["reason"]).lower(), body)
+        self.assertFalse(rows[0]["read_back"],
+                         "the row claims an answer nobody read: %s" % (rows[0],))
+        # the window passes with the answer still missing: written again
+        bed.conn.execute("UPDATE remote_write_results SET written_at=? WHERE "
+                         "intent_id=?",
+                         ("2000-01-01T00:00:00Z", rows[0]["intent_id"]))
+        bed.conn.commit()
+        bed.restart()
+        rows = bed.rows("approval")
+        self.assertEqual(rows[0]["outcome"], "NOT_FOUND",
+                         "the unanswered withdrawal was not marked for a resend: "
+                         "%s" % (rows,))
 
 
 class TheFindingsKill(unittest.TestCase):

@@ -309,6 +309,37 @@ def body_with_key(body, key, placement="comment:last-line"):
     return body.rstrip("\n") + ("\n" if body.strip() else "") + key
 
 
+def _answer_of(answered):
+    """The platform's own answer to a write, from what the call returned.
+
+    A call that returns a delivery with a `read_back` answered; one that raised,
+    or returned nothing, did not. The host builds the words from the reply it
+    read (r22); nothing is copied from the intent.
+    """
+    text = getattr(answered, "read_back", None)
+    if not isinstance(text, str):
+        return None
+    return text.strip() or None
+
+
+def _answer_required(adapter, intent):
+    """Does this write need the platform's own answer before it may confirm?
+
+    The host says so, for the intent at hand (`answer_required`): Bitbucket's
+    **withdrawal** is an absence, and an absence read without the DELETE's answer
+    proves nothing -- a replica that never saw the approval looks the same as a
+    DELETE that landed (r22). An approval is a positive fact at its head, so it
+    needs no answer; GitHub declares nothing and is not touched.
+    """
+    ask = getattr(adapter, "answer_required", None)
+    if not callable(ask):
+        return False
+    try:
+        return bool(ask(intent))
+    except Exception:                              # noqa: BLE001 - no claim made
+        return False
+
+
 def _field_name(intent):
     """The field a field write wrote: `key_placement` is `field:<name>` for it."""
     placement = str(getattr(intent, "key_placement", "") or "")
@@ -1050,6 +1081,9 @@ class RemoteWriter:
             settled = self._field_settle(adapter, stored, current)
             if settled is not None:
                 return settled
+        if _answer_required(adapter, stored) and not str(
+                getattr(current, "read_back", "") or "").strip():
+            return self._unanswered(stored, lease, current)
         attempted = self._attempted(stored)
         # the state the write meant to set comes from the row, so a reconcile
         # decides exactly as the send did (review2 W4)
@@ -1087,6 +1121,51 @@ class RemoteWriter:
         return self._land(stored, reading.found, current,
                           None if reading.compared else NOT_COMPARED)
 
+    def _unanswered(self, stored, lease, current):
+        """The platform never answered this write: doubt, then written again.
+
+        The look-up may well find the object (a Bitbucket withdrawal's absence is
+        the same whether the DELETE landed or a replica never saw the approval),
+        so the absence is not read as the answer: inside the settle window the row
+        is doubt, and past it the row ends `NOT_FOUND` -- "may be written again",
+        which the next sweep's send does (a repeated DELETE at one head is safe).
+        """
+        why = ("the platform's own answer to this write was never read: "
+               "nothing is confirmed")
+        if current is None or current.written_at is None:
+            try:
+                self._returned(stored)
+            except Exception:                      # noqa: BLE001 - the doubt stands
+                pass
+            return self._doubt(stored, why, self.result(stored.intent_id))
+        age = self._clock() - _epoch(current.written_at)
+        if age < self.settle_seconds:
+            return self._doubt(stored, f"{why} ({age:.0f}s, under "
+                                       f"{self.settle_seconds:g}s)", current)
+        self._require_lease("settle")
+        with self._writing("not_found") as conn:
+            conn.execute("UPDATE remote_write_intents SET state='WRITTEN' "
+                         "WHERE intent_id=?", (stored.intent_id,))
+            present = conn.execute(
+                "SELECT 1 FROM remote_write_results WHERE intent_id=?",
+                (stored.intent_id,)).fetchone()
+            if present is None:
+                conn.execute(
+                    "INSERT INTO remote_write_results(intent_id, outcome, "
+                    "remote_id, read_back, body_hash, written_at, confirmed_at, "
+                    "reconcile_seq) VALUES(?, 'NOT_FOUND', NULL, ?, ?, ?, NULL, "
+                    "1)",
+                    (stored.intent_id, stored.read_back, self._now()))
+            else:
+                conn.execute("UPDATE remote_write_results SET "
+                             "outcome='NOT_FOUND' WHERE intent_id=?",
+                             (stored.intent_id,))
+            again = self._result(conn.execute(
+                "SELECT * FROM remote_write_results WHERE intent_id=?",
+                (stored.intent_id,)).fetchone())
+        return WriteOutcome(stored._replace(state="WRITTEN"), again, False,
+                            f"{why}: the write is done again")
+
     def _land(self, stored, found, current, note):
         """LANDED then CONFIRMED, in one transaction; a row is created when
         the attempt never wrote one, and no CONFIRMED exists without it.
@@ -1096,9 +1175,17 @@ class RemoteWriter:
         no object, and its read-back says in words what was read -- the state,
         no object, and nothing about whether the write was sent.
         """
+        # r23 (3): the act's own lease, lapsed before the landing, is not used to
+        # write a CONFIRMED row -- the doubt stands and the next sweep looks
+        # again. A settle outside any act (a close that holds none) is untouched.
+        if getattr(self, "_held_owner", None):
+            self._require_lease("settle")
         remote = getattr(found, "remote_id", None) or None
-        read_back = note or getattr(found, "body_hash", None)
-        if remote is None:
+        # the answer the platform gave the write stands in the row already (r22);
+        # the absence's words are for a row that carries no answer
+        answer = str(getattr(current, "read_back", "") or "").strip()
+        read_back = answer or note or getattr(found, "body_hash", None)
+        if remote is None and not answer:
             read_back = STATE_READ_BACK
         with self._writing("settle") as conn:
             row = conn.execute("SELECT state FROM remote_write_intents WHERE "
@@ -1471,6 +1558,9 @@ class RemoteWriter:
         with self.holding(ttl_seconds) as lease:
             outer, self._held_owner = self._held_owner, lease.owner_id
             try:
+                # r23 (3): the lease this act was opened under is checked before
+                # anything is begun -- a lease lost in the middle stops the act
+                self._require_lease("send")
                 intent, mode, result = self.begin(
                     adapter, kind, target, body=body, key=key,
                     ticket_key=ticket_key, run_id=run_id,
@@ -1493,10 +1583,19 @@ class RemoteWriter:
                     if looked is not None:
                         return looked
                 intent = self.claim(intent, lease)
+                try:
+                    # r23 (3): and once more before the host is asked; nothing
+                    # has gone out yet, so the claim is withdrawn and nothing is
+                    # claimed about the platform
+                    self._require_lease("send")
+                except RemoteWriteRefused:
+                    self._withdraw(intent)
+                    raise
                 watched, entered = self._watch(adapter, "send")
+                answered = None
                 try:
                     with _in_call(intent, lease):
-                        call(watched, intent.key)
+                        answered = call(watched, intent.key)
                 except BaseException as exc:
                     if isinstance(exc, outbound_gate.OutboundGateRefused) \
                             and not entered:
@@ -1517,8 +1616,8 @@ class RemoteWriter:
                         intent, "the call returned without entering the "
                                 "watched adapter: it may have used another, so "
                                 "this is in doubt")
-                return self._after(intent, lease, adapter,
-                                   state=intended)
+                return self._after(intent, lease, adapter, state=intended,
+                                   answered=answered)
             finally:
                 self._held_owner = outer
 
@@ -1530,8 +1629,13 @@ class RemoteWriter:
         surely absent = None, so the caller writes; everything else = in doubt,
         nothing sent, with the reason.
         """
-        reading = self.look_at(adapter, intent, demand_target=True)
         stored = self.result(intent.intent_id)
+        if _answer_required(adapter, intent) and not str(
+                getattr(stored, "read_back", "") or "").strip():
+            # r22: an unanswered write is sent again, never settled from a
+            # look-up that cannot tell a landed DELETE from a stale absence
+            return None
+        reading = self.look_at(adapter, intent, demand_target=True)
         if reading.verdict == "absent":
             return None
         if reading.verdict == "found":
@@ -1546,17 +1650,33 @@ class RemoteWriter:
         return self._doubt(intent, f"{reading.why} ({mode}): in doubt, nothing "
                                    f"is sent", stored)
 
-    def _after(self, intent, lease, adapter, raised=None, state=None):
+    def _after(self, intent, lease, adapter, raised=None, state=None,
+               answered=None):
         """The call returned: mark it, then the lookup decides — never raise."""
         note = f" (the call raised {raised})" if raised else ""
         try:
-            self._returned(intent)
+            # r22: the platform's own answer is kept in the row's `read_back` --
+            # no table, no second marker -- so a look-up that runs later can tell
+            # "the platform answered" from "nobody answered yet". Only a host
+            # that needs the answer writes it; GitHub's rows are untouched.
+            answer = (_answer_of(answered)
+                      if _answer_required(adapter, intent) else None)
+            self._returned(intent, read_back=answer)
         except RemoteWriteRefused as exc:
             return self._doubt(intent, f"the return mark could not be written "
                                        f"({exc.code}): in doubt")
         try:
             outcome = self.settle(adapter, intent, lease, state=state)
         except Exception as exc:
+            code = getattr(exc, "code", None)
+            if code in (ifc.LEASE_HELD, ifc.LEASE_NOT_HELD, ifc.LEASE_INVALID,
+                        ifc.LOCK_HELD):
+                # r24: the host was already asked -- the write went out and a
+                # lease that ended before the landing cannot un-send it
+                return self._doubt(
+                    intent, "the lease ended before the landing: the write was "
+                            "sent and is not confirmed; the next sweep reads it "
+                            "back")
             return self._doubt(intent, f"settling failed "
                                        f"({type(exc).__name__}): in doubt")
         return outcome._replace(sent=True, why=outcome.why + note)
