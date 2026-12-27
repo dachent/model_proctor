@@ -353,10 +353,9 @@ class Hooks(unittest.TestCase):
                              body["fingerprint"])
 
     def test_a_hook_that_lets_everything_pass_does_not_start_a_run(self):
-        """Red first: the shipped launch started a run over a `exit 0` hook.
-
-        The launch now makes the record itself, so the refusal is the probe's own
-        answer (`hook_did_not_refuse`), not a missing record the owner must make.
+        """41: a hook that is not the shipped one is refused by name, whatever
+        it does — an inert hook and an honest foreign one alike. A project's own
+        checks belong in its CI.
         """
         with tempfile.TemporaryDirectory(prefix="launch-permissive-") as tmp:
             state = Path(tmp) / "state"
@@ -369,13 +368,7 @@ class Hooks(unittest.TestCase):
             with self.assertRaises(launch_gate.LaunchRefused) as caught:
                 launch_gate.require_launch(config, observed=OK, repo=str(tree))
             self.assertEqual(caught.exception.code, "hooks_refused")
-            self.assertIn("hook_did_not_refuse",
-                          " ".join(caught.exception.problems))
-            # and the record it wrote says what the probe saw
-            import hooks_check
-            body, code, _detail = hooks_check.record_problem(str(tree))
-            self.assertIsNone(body)
-            self.assertEqual(code, "probe_record_stale")
+            self.assertIn("hook_not_shipped", " ".join(caught.exception.problems))
 
     def test_a_first_launch_makes_the_record_without_a_manual_step(self):
         """The owner types nothing: a fresh project's first launch probes once."""
@@ -490,10 +483,8 @@ class Hooks(unittest.TestCase):
                 self.PERMISSIVE, encoding="utf-8", newline="")
             with self.assertRaises(launch_gate.LaunchRefused) as caught:
                 launch_gate.require_launch(config, observed=OK, repo=str(tree))
-            # the launch probed again (the record was stale) and the probe is
-            # what refused: a changed hook is not the old record's answer
-            self.assertIn("hook_did_not_refuse",
-                          " ".join(caught.exception.problems))
+            # 41: a changed hook is a hook that is not the shipped one
+            self.assertIn("hook_not_shipped", " ".join(caught.exception.problems))
 
     def test_a_tree_that_is_not_a_repository_is_recorded(self):
         # 22e: the rule changed on purpose — a folder that is not a repository

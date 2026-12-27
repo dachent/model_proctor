@@ -244,12 +244,16 @@ def _hooks(repo, report):
         raise LaunchRefused("hooks_refused", str(repo),
                             ["%s: %s" % (hook.code, hook.detail or hook.code)],
                             report)
-    # 22c/40: a record counts only when the hook in force is the harness's own
-    # shipped hook, known by its digest in hooks_check (a project's copy of the
-    # module must not compare its hook with itself); any other hook (a
-    # delegating script, a project's own) is probed at every launch.
-    shipped = hooks_check.HARNESS_HOOK_SHA256
-    body, code, detail = hooks_check.record_problem(str(repo), shipped=shipped)
+    # 41: only the harness's own hook is accepted. The plan asks that the
+    # REQUIRED hook is installed and shown refusing; a project's own hook is
+    # not ours to prove at every start, and a delegating one proved nothing.
+    if not hooks_check.hook_is_shipped(str(repo)):
+        raise LaunchRefused(
+            "hooks_refused", str(repo),
+            ["hook_not_shipped: the hook in force is not the harness's own. Set "
+             "core.hooksPath to the harness's .githooks, or copy its pre-push "
+             "into yours; a project's own checks belong in its CI"], report)
+    body, code, detail = hooks_check.record_problem(str(repo))
     made = None
     if body is None:
         try:
@@ -260,8 +264,7 @@ def _hooks(repo, report):
                 ["%s: the probe could not be made (%s: %s)"
                  % (code, exc.code, exc.detail or exc.code)], report) from None
         if made.get("code") is not None:
-            # 22c: a hook that is not the harness's own can never hold a
-            # counting record; the probe's own answer is what decides.
+            # the shipped hook, probed on this tree: its own answer decides
             raise LaunchRefused(
                 "hooks_refused", str(repo),
                 ["%s: the probe made at this launch did not show the hook "
