@@ -618,6 +618,8 @@ class GitHubHost(RestHost):
     #: A check run's summary takes 65535 characters; the bar fits a list to
     #: 65000 and this host refuses a longer one rather than cutting it (r18).
     SUMMARY_MAX = 65535
+    #: GitHub's compare answer stops at this many files and states no count.
+    COMPARE_FILE_CAP = 300
     TEXT_LIMIT = 65000
 
     @property
@@ -695,6 +697,14 @@ class GitHubHost(RestHost):
                            ahead=ahead, behind=behind)
 
     def changed_paths(self, base, head):
+        """The changed files, or a refusal when the answer is only its first page.
+
+        GitHub's compare answer lists at most 300 files and states no count, so
+        an answer of exactly 300 is "there may be more", never the whole diff
+        (finding 16). The pull request's own files list could prove the number,
+        but this call is given two refs and no request, so the proof is not
+        reachable here: the cap is a refusal by name.
+        """
         base = _text(base, "changed_paths", "base")
         head = _text(head, "changed_paths", "head")
         body = self.json("GET", self._path("/compare/%s...%s?per_page=300"
@@ -704,9 +714,10 @@ class GitHubHost(RestHost):
         if files is None:
             raise NotAllShown("changed_paths",
                               "the compare answer carries no file list")
-        total = body.get("ahead_by")
-        if isinstance(total, int) and len(files) < body.get("files_count", len(files)):
-            raise NotAllShown("changed_paths", "the file list is not the whole diff")
+        if len(files) >= self.COMPARE_FILE_CAP:
+            raise NotAllShown("changed_paths",
+                              "the answer stops at %d files and states no count: "
+                              "it is not the whole diff" % self.COMPARE_FILE_CAP)
         return tuple(str(one.get("filename")) for one in files
                      if isinstance(one, dict) and one.get("filename"))
 
