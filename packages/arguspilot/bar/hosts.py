@@ -1587,6 +1587,14 @@ class BitbucketHost(RestHost):
     API = "https://api.bitbucket.org"
     HOSTS = ("api.bitbucket.org",)
     ROOT = "https://api.bitbucket.org/2.0/repositories"
+    #: The writes this host must **answer** before a look-up may confirm them
+    #: (r22): a withdrawal is an absence, and an absence read without the DELETE's
+    #: answer is not evidence. GitHub declares nothing and is untouched.
+    def answer_required(self, intent):
+        """Is this intent the withdrawal? Only an absence needs an answer."""
+        bar = approval.parse_key(getattr(intent, "key", ""))
+        return bar is not None and bar.state == approval.WITHDRAWN
+
     #: A status takes 255 characters; a commit comment takes 65535. The bar fits
     #: a list to 65000 before it is hashed, and a longer one is refused here
     #: rather than cut (r18).
@@ -2070,16 +2078,19 @@ class BitbucketHost(RestHost):
         if not _same_head(state.head_sha, head):
             _refuse("approve", ifc.HEAD_MOVED,
                     "the head is %s, not %s" % (state.head_sha[:12], head[:12]))
-        self.json("POST", "%s/pullrequests/%d/approve" % (self.api, int(number)),
-                  {}, call="approve")
+        reply = self.call("POST", "%s/pullrequests/%d/approve"
+                          % (self.api, int(number)), {}, call="approve")
         again = self.pr_state(int(number))
         if not _same_head(again.head_sha, head):
             self.revoke_approval(int(number), intent_key)
             _refuse("approve", ifc.HEAD_MOVED,
                     "the head moved to %s after the approval" % again.head_sha[:12])
         self._approved_head[int(number)] = state.head_sha
-        return self._delivery("approved", intent_key, state.head_sha,
-                              again.head_sha)
+        # the platform's own answer, kept in the row's `read_back` (r22)
+        return self._delivery(
+            "approved", intent_key, state.head_sha,
+            "the platform answered the POST with %d: the approval stands at %s"
+            % (int(getattr(reply, "status", 0) or 0), state.head_sha[:12]))
 
     def revoke_approval(self, number, intent_key):
         """The withdrawal, at the head the key names and never on another.
@@ -2090,6 +2101,13 @@ class BitbucketHost(RestHost):
         moved head is settled by this act's own blocking status there -- "not in
         force any more", which is the fact (finding 5). The status is written
         before the DELETE so a kill between the two leaves the intent findable.
+
+        The answer is the delivery's `read_back` (r22): an absence on Bitbucket is
+        the whole evidence of a withdrawal, so it is confirmed only when the
+        platform *answered* the DELETE. A DELETE that failed, or one whose answer
+        never came back, raises or returns no answer -- the write stays open and
+        the next sweep sends it again (a repeated DELETE at one head is safe). A
+        head the request has left makes no DELETE, and says so as its answer.
         """
         if not intent_key:
             _refuse("revoke_approval", ifc.INTENT_KEY_REQUIRED)
@@ -2100,10 +2118,30 @@ class BitbucketHost(RestHost):
         self.post_check(head, CHECK_NAME, BLOCKING,
                         "the bar withdrew its verdict %s" % (intent_key or ""),
                         intent_key)
-        if at_head:
-            self.json("DELETE", "%s/pullrequests/%d/approve"
-                      % (self.api, int(number)), None, call="revoke_approval")
-        return self._delivery("revoked", intent_key, number, head)
+        if not at_head:
+            return self._delivery(
+                "revoked", intent_key, number,
+                "the request has left %s: the withdrawal stands by its status, "
+                "and no DELETE was made" % (head[:12],))
+        try:
+            reply = self.call("DELETE", "%s/pullrequests/%d/approve"
+                              % (self.api, int(number)), None,
+                              call="revoke_approval")
+        except NotThere:
+            # the platform's own answer for "there was no approval to end"
+            return self._delivery(
+                "revoked", intent_key, number,
+                "the platform stated there was no approval to delete at %s"
+                % (head[:12],))
+        status = int(getattr(reply, "status", 0) or 0)
+        if status < 200 or status >= 300:
+            _refuse("revoke_approval", ifc.CHECK_REFUSED,
+                    "the platform answered the DELETE with %d: the approval may "
+                    "still stand, so nothing is confirmed" % status)
+        return self._delivery(
+            "revoked", intent_key, number,
+            "the platform answered the DELETE with %d: the approval is gone at %s"
+            % (status, head[:12]))
 
     def lookup_by_key(self, intent_key):
         key = _text(intent_key, "lookup_by_key", "intent_key")

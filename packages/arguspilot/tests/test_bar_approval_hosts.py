@@ -233,8 +233,9 @@ class Absence(unittest.TestCase):
             world.number, HEAD, approval.WITHDRAWN), out)
         self.assertNotEqual(str(out["read_back"]), str(out["body_hash"]),
                             "the read-back claims a content read")
-        self.assertIn("state", str(out["read_back"]).lower(), out)
-        self.assertIn("no object", str(out["read_back"]).lower(), out)
+        # r22: the row carries the platform's own answer to the DELETE
+        self.assertIn("delete", str(out["read_back"]).lower(), out)
+        self.assertIn("204", str(out["read_back"]), out)
         self.assertTrue(rows[0]["remote_id"],
                         "the approval's own object was dropped: %s" % (rows[0],))
 
@@ -650,6 +651,90 @@ class WithdrawalRow(unittest.TestCase):
         self.assertEqual(len(world.failure_checks()), 1,
                          "a second withdrawal was posted: %s"
                          % (world.failure_checks(),))
+
+
+class Answered(unittest.TestCase):
+    """r22 (5a): on Bitbucket a withdrawal is confirmed only when the platform
+    **answered** the DELETE and the absence is read after it.
+
+    A DELETE that failed, or whose answer never came back, is unknown: the row
+    stays open, and the next sweep sends it again (a repeated DELETE at one head
+    is safe). The reader's case 5a -- a failed DELETE with a 200 that shows no
+    approval -- is here: it used to print "revoked" with the approval live.
+    """
+
+    class Transport:
+        """Bitbucket with the DELETE failing and the request read stale."""
+
+        def __init__(self, inner, number):
+            self.inner = inner
+            self.number = int(number)
+            self.fail = True
+            self.stale = True
+
+        def __call__(self, method, url, headers, payload):
+            if method == "DELETE" and url.endswith("/approve") and self.fail:
+                return double.Answer(500, {"type": "error", "error": {}})
+            reply = self.inner(method, url, headers, payload)
+            if method == "GET" and url.split("?")[0].endswith(
+                    "/pullrequests/%d" % self.number) and self.stale:
+                body = json.loads(reply.body or b"{}")
+                body["participants"] = []
+                return double.Answer(200, body)
+            return reply
+
+    def test_a_failed_delete_is_not_a_withdrawal(self):
+        world = World(self, "bitbucket")
+        world.approve()
+        transport = self.Transport(double.bitbucket(world.state), world.number)
+        world.host = world.make_host(transport=transport)
+        one = world.withdraw()
+        transport.stale = False
+        self.assertNotEqual(one.state, "revoked",
+                            "a failed DELETE was called a withdrawal: %s"
+                            % (one.as_dict(),))
+        rows = world.rows()
+        out = rows[-1]
+        self.assertEqual(approval.parse_key(out["key"]).state,
+                         approval.WITHDRAWN, rows)
+        self.assertNotEqual(out["state"], "CONFIRMED",
+                            "the row confirmed without an answer: %s" % (out,))
+        self.assertTrue(world.host.pr_state(world.number).approvals,
+                        "the approval stands on the platform")
+
+    def test_an_answer_never_read_is_sent_again(self):
+        world = World(self, "bitbucket")
+        world.approve()
+        original = world.host.revoke_approval
+
+        def lost(number, key):
+            original(number, key)          # the DELETE landed ...
+            raise KeyboardInterrupt("killed before the answer")   # ... unread
+
+        world.host.revoke_approval = lost
+        with self.assertRaises(KeyboardInterrupt):
+            world.withdraw()
+        world.host.revoke_approval = original
+        rows = world.rows()
+        self.assertNotEqual(rows[-1]["state"], "CONFIRMED",
+                            "a withdrawal with no answer confirmed: %s" % (rows,))
+        # the window passes with the answer still missing: written again
+        world.conn.execute("UPDATE remote_write_results SET written_at=? WHERE "
+                           "intent_id=?", ("2000-01-01T00:00:00Z",
+                                           rows[-1]["intent_id"]))
+        world.conn.commit()
+        world.writer.reconcile(world.gated())
+        again = world.rows()
+        self.assertEqual(again[-1]["outcome"], "NOT_FOUND",
+                         "the unanswered write was not marked for a resend: %s"
+                         % (again,))
+        retry = world.withdraw()
+        self.assertEqual(retry.state, "revoked", retry.as_dict())
+        final = world.rows()[-1]
+        self.assertEqual(final["state"], "CONFIRMED", final)
+        self.assertIn("204", str(final["read_back"]),
+                      "the row does not carry the platform's answer: %s"
+                      % (final,))
 
 
 class OneAct(unittest.TestCase):
