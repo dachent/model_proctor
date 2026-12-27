@@ -166,6 +166,15 @@ def _after_view(view, read):
             "mergeable": view.mergeable}
 
 
+#: How long one act's lease is asked for (r21 (4)). The act's own worst case is
+#: its host calls -- a withdrawal asks the request's head, writes the status and
+#: deletes, then reads the object back, and the settle beside it does the same:
+#: eight calls at a sixty-second transport budget is 480 s. A lease that ended
+#: inside the act would be finding 8 again, so the ask is above that sum and the
+#: act's own `settle` (a settle window, never a lease length) does not shorten it.
+ACT_LEASE_SECONDS = 600
+
+
 @contextlib.contextmanager
 def _act(writer, settle):
     """One act of one pull request, under the writer's own held lease (r20 (8)).
@@ -179,7 +188,7 @@ def _act(writer, settle):
     if not callable(holding):
         yield
         return
-    with holding(settle or 60):
+    with holding(max(int(settle or 60), ACT_LEASE_SECONDS)):
         yield
 
 
@@ -653,17 +662,17 @@ def post_findings(host, pr, findings, *, writer, settle=None):
             % (getattr(exc, "code", None) or type(exc).__name__)),))
 
 
-def findings_key(number, head, text=None):
-    """One findings list per pull request and head.
+def findings_key(number, head, text):
+    """The key of one findings list: its head and a digest of its own content.
 
-    r20 (7d) wants the list's **content** in this key, so a changed list is a new
-    object (the old one stays, the newest counts). That needs the host's own
-    key grammar to take the digest -- `hosts.FINDINGS_KEY` is another lane's file
-    this round (E2E-B owns `bar/hosts.py`), so the line is in the report and this
-    key stays as it was until it lands.
+    A changed list is another object, never a silent "already" (r20 (7d)): the
+    old list stays where it was posted, and the newest is the one posted last.
+    The digest is 16 hex; the host's grammar takes it as optional, so a key
+    written before it is still read.
     """
-    del text
-    return "%s:findings:%s:%s" % (KEY_PREFIX, int(number), head_of(head))
+    digest = hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()[:16]
+    return "%s:findings:%s:%s:%s" % (KEY_PREFIX, int(number), head_of(head),
+                                     digest)
 
 
 def _list(host, pr, summary, key, writer, settle):

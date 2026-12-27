@@ -64,7 +64,11 @@ MAX_PAGES = 50
 SHORT_SHA = re.compile(r"^[0-9a-f]{12,39}$")
 #: The bar's findings key: an approval's key and its grammar live in
 #: `approval.KEY_SHAPE` (one shape, minted there and parsed here).
-FINDINGS_KEY = re.compile(r"^bvh:bar-approve:findings:(\d+):([0-9a-f]{40})$")
+#: A findings list's key: the pull request, the head, and -- since r20 (7d) --
+#: a digest of the list's own content, so a changed list is another object.
+#: The digest is optional: keys written before it are still read (the hash
+#: that decides is rebuilt from the text the host states, with the key).
+FINDINGS_KEY = re.compile(r"^bvh:bar-approve:findings:(\d+):([0-9a-f]{40})(?::([0-9a-f]{16}))?$")
 
 
 class Reply(NamedTuple):
@@ -400,6 +404,17 @@ def _latest(objects, *, call, what):
     return max(ranked, key=lambda pair: pair[0])[1]
 
 
+def _list_digest(text):
+    """The content digest a findings key carries for one list (r20 (7d))."""
+    return hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()[:16]
+
+
+def _key_digest(key):
+    """The digest in a findings key, or None for a key written before it."""
+    hit = FINDINGS_KEY.match(str(key or ""))
+    return hit.group(3) if hit else None
+
+
 def _carries(text, key):
     """Does this text carry the key as a whole token, never as a prefix?
 
@@ -653,6 +668,9 @@ class GitHubHost(RestHost):
     #: A check run's summary takes 65535 characters; the bar fits a list to
     #: 65000 and this host refuses a longer one rather than cutting it (r18).
     SUMMARY_MAX = 65535
+    #: The compare answer's own cap, and the pull request's files list's (finding
+    #: 16, r21): the first is "there may be more", the second is the proof.
+    FILES_FILE_CAP = 3000
     #: GitHub's compare answer stops at this many files and states no count.
     COMPARE_FILE_CAP = 300
     TEXT_LIMIT = 65000
@@ -731,14 +749,15 @@ class GitHubHost(RestHost):
         return ifc.Compare(base_ref, head_ref, up_to_date=behind == 0,
                            ahead=ahead, behind=behind)
 
-    def changed_paths(self, base, head):
-        """The changed files, or a refusal when the answer is only its first page.
+    def changed_paths(self, base, head, number=None):
+        """The changed files; a compare answer at the cap asks the request itself.
 
-        GitHub's compare answer lists at most 300 files and states no count, so
-        an answer of exactly 300 is "there may be more", never the whole diff
-        (finding 16). The pull request's own files list could prove the number,
-        but this call is given two refs and no request, so the proof is not
-        reachable here: the cap is a refusal by name.
+        GitHub's compare answer lists at most 300 files and states no count, so an
+        answer of exactly 300 is "there may be more", never the whole diff
+        (finding 16). A caller that knows the pull request's number (`decision`'s
+        diff, from the hook) hands it in: the request's own files list proves the
+        count, paged to GitHub's own 3,000 (r21). Without a number, and past
+        3,000, the cap is a refusal by name -- the limit that remains.
         """
         base = _text(base, "changed_paths", "base")
         head = _text(head, "changed_paths", "head")
@@ -750,10 +769,29 @@ class GitHubHost(RestHost):
             raise NotAllShown("changed_paths",
                               "the compare answer carries no file list")
         if len(files) >= self.COMPARE_FILE_CAP:
-            raise NotAllShown("changed_paths",
-                              "the answer stops at %d files and states no count: "
-                              "it is not the whole diff" % self.COMPARE_FILE_CAP)
+            if number is None:
+                raise NotAllShown("changed_paths",
+                                  "the answer stops at %d files and states no "
+                                  "count: it is not the whole diff -- a caller "
+                                  "that knows the request's number reads its file "
+                                  "list instead" % self.COMPARE_FILE_CAP)
+            return self.pr_files(int(number))
         return tuple(str(one.get("filename")) for one in files
+                     if isinstance(one, dict) and one.get("filename"))
+
+    def pr_files(self, number):
+        """Every file the pull request changes, paged to GitHub's 3,000 cap."""
+        if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+            _refuse("changed_paths", ifc.ARGUMENT_MISSING, "number")
+        listed = self.pages(self._path("/pulls/%d/files?per_page=100"
+                                       % int(number)),
+                            call="changed_paths")
+        if len(listed) >= self.FILES_FILE_CAP:
+            raise NotAllShown(
+                "changed_paths",
+                "the request's file list stops at %d files: which files are "
+                "beyond it cannot be read here" % self.FILES_FILE_CAP)
+        return tuple(str(one.get("filename")) for one in listed
                      if isinstance(one, dict) and one.get("filename"))
 
     def commit_message(self, sha):
@@ -1177,6 +1215,19 @@ class GitHubHost(RestHost):
             if str(((one.get("app") or {}).get("slug")) or "") != mine:
                 continue
             found.append(one)
+        digest = _key_digest(key)
+        if digest is not None:
+            # r20 (7d): a changed list is another object -- a run whose own text
+            # is not this key's content is not this key's answer
+            found = [one for one in found
+                     if _list_digest(((one.get("output") or {}).get("summary"))
+                                     or "") == digest]
+        if len(found) > 1:
+            # r20 (9): two objects for one key is doubt, named -- never the
+            # newest of them as if the write had landed once
+            _refuse("lookup_by_key", ifc.ADAPTER_UNKNOWN,
+                    "%r: %d findings lists carry this key: duplicate, so delete "
+                    "all but one on the host, then reconcile" % (key, len(found)))
         latest = _latest(found, call="lookup_by_key",
                          what=approval.FINDINGS_CHECK)
         if latest is None:
@@ -2215,9 +2266,18 @@ class BitbucketHost(RestHost):
                         "no creator, so whose it is cannot be told" % key)
             if creator.id != mine:
                 continue
+            digest = _key_digest(key)
+            if digest is not None:
+                # the summary alone is what the key digests; the comment carries
+                # the summary and the key line after it
+                tail = chr(10) + key
+                summary = str(raw)[:-len(tail)] if str(raw).endswith(tail)                     else str(raw)
+                if _list_digest(summary) != digest:
+                    continue
             comment = one
             break
         status = None
+        matches = 0
         for one in self.pages("%s/commit/%s/statuses?pagelen=100"
                               % (self.api, quote(head)), call="lookup_by_key"):
             if not isinstance(one, dict):
@@ -2233,8 +2293,20 @@ class BitbucketHost(RestHost):
                         "so whose it is cannot be told" % key)
             if creator.id != mine:
                 continue
-            status = one
-            break
+            digest = _key_digest(key)
+            if digest is not None                     and not str(one.get("description") or "").startswith(
+                        self.LIST_IN_COMMENT)                     and _list_digest(one.get("description")) != digest:
+                # r20 (7d): a status carrying another list is not this key's
+                # answer (the pointer of a long list is checked on its comment)
+                continue
+            matches += 1
+            if status is None:
+                status = one
+        if matches > 1:
+            _refuse("lookup_by_key", ifc.ADAPTER_UNKNOWN,
+                    "%r: %d findings statuses carry this key: duplicate, so "
+                    "delete all but one on the host, then reconcile"
+                    % (key, matches))
         if status is None:
             _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
                     "%r: no findings status of ours stands at that head" % key)

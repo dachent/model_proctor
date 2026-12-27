@@ -310,7 +310,9 @@ def decide(host, number, stores=None, *, cfg=None, waivers=None):
 def from_host(host, pr):
     """The four host readers a decision needs, in one place (the governor's hook)."""
     def diff(base, head):
-        return host.changed_paths(base, head)
+        # the request's number is known here, so a compare answer at its 300-file
+        # cap is proved by the request's own file list (finding 16, r21)
+        return host.changed_paths(base, head, number=getattr(pr, "number", None))
 
     def texts(pr_one):
         out = [("commit %s" % pr_one.head_sha[:12],
