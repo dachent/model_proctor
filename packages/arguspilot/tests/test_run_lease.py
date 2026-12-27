@@ -194,6 +194,18 @@ class Harness:
         self.skills_root = self.root / "kimi" / "skills"
         self._pins = None
 
+    def ready(self):
+        """Make the tree's hook record now, so a wait below carries no probe.
+
+        22c/22e: a launch reads a record for a *proven* hook; a fresh tree has
+        none, so the first launch makes a real probe (~45 s) inside the call.
+        A test that bounds the child's start with a wait calls this first, and
+        the launch then reads the record in 0.35 s.
+        """
+        body = hooks_check.record(str(self.tree))
+        assert body.get("code") is None, body
+        return body
+
     def environ(self):
         """The run's environment: this fixture's skills root, and nothing of the login."""
         return dict(os.environ, PYTHONIOENCODING="utf-8",
@@ -327,6 +339,9 @@ class Launcher(unittest.TestCase):
         with _temp(prefix="lease-two-") as tmp:
             work = Harness(tmp)
             stop = work.root / "stop"
+            # 22c/22e: the record is made here, so the wait below for the
+            # child's marker does not carry a ~45 s first-launch probe
+            work.ready()
             first = work.cli(work.start_args(child=work.child(wait=stop)))
             self.assertTrue(wait_for(work.tree / "marker.json"),
                             "the first run never started")
@@ -365,6 +380,9 @@ class Launcher(unittest.TestCase):
         with _temp(prefix="lease-target-") as tmp:
             work = Harness(tmp)
             stop = work.root / "stop"
+            # 22c/22e: the record is made here, so the wait below for the
+            # child's marker does not carry a ~45 s first-launch probe
+            work.ready()
             full = work.cli(work.start_args(extra=["--target", "core/tests"],
                                             child=work.child(wait=stop)))
             self.assertTrue(wait_for(work.tree / "marker.json"))
@@ -394,6 +412,9 @@ class Launcher(unittest.TestCase):
         with _temp(prefix="lease-dead-") as tmp:
             work = Harness(tmp)
             stop = work.root / "stop"
+            # 22c/22e: the record is made here, so the wait below for the
+            # child's marker does not carry a ~45 s first-launch probe
+            work.ready()
             launcher = work.cli(work.start_args(ttl="1", child=work.child(wait=stop)))
             self.assertTrue(wait_for(work.tree / "marker.json"))
             launcher.kill()
@@ -822,6 +843,9 @@ class Overlap(unittest.TestCase):
     def test_an_overlapping_tree_is_found_and_named(self):
         with _temp(prefix="lease-overlap-") as tmp:
             work = Harness(tmp)
+            # 22c/22e: the record is made here, so the wait below for the
+            # child's marker does not carry a ~45 s first-launch probe
+            work.ready()
             sub = work.tree / "core"
             sub.mkdir()
             stop = work.root / "stop"
@@ -1001,6 +1025,9 @@ class Record(unittest.TestCase):
     def test_a_reused_number_does_not_hold_the_lease(self):
         with _temp(prefix="lease-pid-") as tmp:
             work = Harness(tmp)
+            # 22c/22e: the record is made here, not by the launch below, so the
+            # 60 s wait for the child's marker does not carry a ~45 s probe
+            work.ready()
             stop = work.root / "stop"
             running = work.cli(work.start_args(child=work.child(wait=stop)))
             self.assertTrue(wait_for(work.tree / "marker.json"))
@@ -1048,6 +1075,10 @@ class Record(unittest.TestCase):
     def test_an_unrecordable_child_is_killed_with_its_tree(self):
         with _temp(prefix="lease-record-") as tmp:
             work = Harness(tmp)
+            # 22c/22e: a launch reads a record for this tree; make it here, or
+            # the clock below includes a first-launch probe (~45 s) and this
+            # case would measure the probe instead of the kill
+            work.ready()
             real = lease_store.LeaseStore(work.db, create=True)
             stop = work.root / "stop"          # never written: only a kill ends it
             started_at = time.monotonic()
@@ -1509,6 +1540,9 @@ class Overdue(unittest.TestCase):
         with _temp(prefix="lease-page-") as tmp:
             work = Harness(tmp)
             stop = work.root / "stop"
+            # 22c/22e: the record is made here, so the wait below for the
+            # child's marker does not carry a ~45 s first-launch probe
+            work.ready()
             launcher = work.cli(work.start_args(ttl="1", child=work.child(wait=stop)))
             self.assertTrue(wait_for(work.tree / "marker.json"))
             try:
