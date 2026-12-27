@@ -589,7 +589,13 @@ class NoScan(Generated):
 
 class Refused(Generated):
     def test_a_draft_with_a_secret_in_it_is_refused(self):
-        planner = self.scripts(draft=DRAFT + "\napi_key = aaaaaaaaaaaaaaaaaaaaaa\n")
+        # a **value**-shaped secret: the scan's identifier rule (E2E-B's
+        # fix, `core/scan_engine._identifier_value`) exempts an unquoted
+        # value of letters and underscores alone as a name --
+        # `api_key = config_provider_...` is a name, not a secret -- so a
+        # fixture of letters only is never a hit
+        planner = self.scripts(
+            draft=DRAFT + "\napi_key = a1b2c3d4e5f6a7b8c9d0e1\n")
         governor = self.governor(planner=planner)
         report = self.run_until(governor, "refused")
         self.assertEqual(self.facts()[-1]["code"], "planner_draft_refused")
