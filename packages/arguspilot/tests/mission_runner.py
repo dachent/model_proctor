@@ -532,6 +532,25 @@ def state_plan_publish(world, ctx):
                       "detail": str(exc)[:300]}
     finally:
         store.close()
+    # the ledger's current plan moved and the home's text did not: the locator no
+    # longer names it, so the gate must refuse -- the half a digest alone cannot
+    # see
+    store = world.ledger()
+    try:
+        plan_home.record_current(
+            store, store.connection(), row["key"],
+            digest=str(dispatched.get("digest") or ""),
+            locator="comment:moved-%s" % world.mission["mission_id"][-8:],
+            version="v-moved", author_source="acct-owner",
+            cause="owner_plan_consumed", at="2026-12-24T12:00:00Z")
+        again = plan_publish.dispatchable(store.connection(), tracker,
+                                          row["key"], store=store)
+        locator_moved = {"digest": getattr(again, "digest", None)}
+    except Exception as exc:                       # noqa: BLE001 - the reading
+        locator_moved = {"code": getattr(exc, "code", None),
+                         "detail": str(exc)[:300]}
+    finally:
+        store.close()
     rounds = world.rows("SELECT artifact_hash, verdict FROM plan_rounds "
                         "ORDER BY rowid")
     reading = {"owner_resolution": getattr(resolution, "status", None),
@@ -550,12 +569,15 @@ def state_plan_publish(world, ctx):
                "challenged_dispatch": challenged,
                "pass_rc": passed["rc"],
                "pass_verdict": (passed["json"] or {}).get("verdict"),
-               "rounds": rounds, "dispatchable": dispatched}
+               "rounds": rounds, "dispatchable": dispatched,
+               "locator_moved": locator_moved}
     sent_back = any(one["verdict"] != "PASS" for one in rounds)
     approved = any(one["verdict"] == "PASS"
                    and one["artifact_hash"] == dispatched.get("digest")
                    for one in rounds)
     landed = ("LANDED", "PUBLISHED")
+    moved_refused = (locator_moved.get("code") == "plan_publish_refused"
+                     and "has moved" in str(locator_moved.get("detail")))
     ok = (str(reading["owner_resolution"]).upper() == "EXISTING"
           and reading["owner_same_digest"]
           and str(reading["owner_publish"]).upper() == "CONFLICT"
@@ -563,9 +585,18 @@ def state_plan_publish(world, ctx):
           and str(reading["first"]).upper() in landed
           and str(reading["second"]).upper() in landed
           and reading["challenge_verdict"] in ("FAIL", "NOT CONVERGED")
-          and sent_back and reading["pass_verdict"] == "PASS" and approved)
-    return {"ok": ok, "reading": reading,
-            "code": None if ok else "plan_publish_or_council_short"}
+          and sent_back and reading["pass_verdict"] == "PASS" and approved
+          and moved_refused)
+    if not ok:
+        rest = (str(reading["owner_resolution"]).upper() == "EXISTING"
+                and reading["owner_same_digest"]
+                and str(reading["first"]).upper() in landed
+                and str(reading["second"]).upper() in landed
+                and reading["pass_verdict"] == "PASS" and approved)
+        return {"ok": False, "reading": reading,
+                "code": "plan_locator_not_compared" if rest
+                else "plan_publish_or_council_short"}
+    return {"ok": True, "reading": reading, "code": None}
 
 
 def state_plan_gate_dispatch(world, ctx):
@@ -618,13 +649,23 @@ def state_blocked_readiness(world, ctx):
                     encoding="utf-8")
     cli = run_python([READINESS, "--graph", path], world.tmp)
     blocked = world.mission["tickets"]["blocked"]
+    cyclic = [world.mission["tickets"][one] for one in ("cyclic_a", "cyclic_b")]
+    cycle_keys = {one["key"] for one in cyclic}
     rows = answer.as_dict().get("blocked") or ()
+    cycle_rows = [one for one in rows if one.get("key") in cycle_keys]
     reading = {"status": answer.status, "exit": cli["rc"],
                "blocked": [one for one in rows if blocked["key"] == one.get("key")],
+               "cycle": cycle_rows,
                "cli": cli["json"]}
     named = json.dumps(reading["blocked"]) if reading["blocked"] else ""
+    # a cycle is a block too: both members named, each with the chain
+    cycle_named = json.dumps(cycle_rows)
+    in_cycle = (len(cycle_rows) == 2
+                and all(one.get("reason") == "cycle" for one in cycle_rows)
+                and all(key in cycle_named for key in cycle_keys))
     ok = (bool(reading["blocked"]) and cli["rc"] == 0
-          and blocked["key"] in named and blocked["blocked_by"] in named)
+          and blocked["key"] in named and blocked["blocked_by"] in named
+          and in_cycle)
     return {"ok": ok, "reading": reading,
             "code": None if ok else "blocked_ticket_read_as_ready"}
 
@@ -941,6 +982,9 @@ def state_closure_done(world, ctx):
 
 
 def state_renderers(world, ctx):
+    # the words below are read against a store that has ticked: a tick of its own
+    # makes the state the same alone as in the order
+    first = world.tick()
     status = run_python([OPS, "status", "--state", world.roots.state,
                          "--db", world.db], world.tmp)
     imported = world.rows("SELECT sid AS id FROM sessions ORDER BY rowid")
@@ -949,14 +993,37 @@ def state_renderers(world, ctx):
                       world.db, "--sid", sid, "--tickets",
                       ",".join(world.mission["tickets"][one]["key"]
                                for one in ("owner", "generated"))], world.tmp)
+    # the words, not only the exit: a store with no tick must be told so, and
+    # the mission's own store (which has ticked) must read OK -- a status that
+    # says OK for a tick that was never written is a false statement to the owner
+    empty_db = world.tmp / "renderers-empty.db"
+    if empty_db.exists():
+        empty_db.unlink()
+    ledger_module.Ledger.create(str(empty_db),
+                                at="2026-01-01T00:00:00Z").close()
+    empty = run_python([OPS, "status", "--state", world.roots.state,
+                        "--db", empty_db], world.tmp)
     body = status["json"] or {}
+    live = {one.get("name"): one.get("state")
+            for one in (body.get("rows") or ())}
+    blank = {one.get("name"): one.get("state")
+             for one in ((empty["json"] or {}).get("rows") or ())}
     reading = {"status_rc": status["rc"], "status_ok": body.get("ok"),
                "status_keys": sorted(body)[:12], "next_rc": nxt["rc"],
-               "sid": sid, "next": nxt["json"]}
+               "sid": sid, "next": nxt["json"],
+               "last_tick": live.get("last_tick"),
+               "empty_rc": empty["rc"],
+               "empty_last_tick": blank.get("last_tick")}
     ok = (status["rc"] == 0 and body.get("ok") is True and nxt["rc"] == 0
-          and (nxt["json"] or {}).get("ok") is True)
-    return {"ok": ok, "reading": reading,
-            "code": None if ok else "renderers_did_not_answer"}
+          and (nxt["json"] or {}).get("ok") is True
+          and reading["last_tick"] == "OK"
+          and reading["empty_last_tick"] == "NOT_RECORDED")
+    if not ok:
+        words = (status["rc"] == 0 and body.get("ok") is True and nxt["rc"] == 0)
+        return {"ok": False, "reading": reading,
+                "code": "status_word_wrong" if words
+                else "renderers_did_not_answer"}
+    return {"ok": True, "reading": reading, "code": None}
 
 
 def _bar_world(world, dialect):

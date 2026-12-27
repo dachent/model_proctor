@@ -250,7 +250,7 @@ def _code_host():
 #: in the ledger's table that is in neither is a problem by name, so a new kind
 #: cannot enter the product without this leg saying something about it.
 CENSUS_TRIED = ("comment", "page", "status_write", "pr_open", "approval",
-                "pr_merge")
+                "pr_merge", "field_write")
 CENSUS_NAMED = {
     "plan_publish": "the plan publisher writes through plan_publish.publish with"
                     " the gate in hand; the mission's plan-publish state is that"
@@ -259,8 +259,6 @@ CENSUS_NAMED = {
     "push": "a lane's git push, not an adapter method",
     "anchor_post": "anchor.py posts it as a comment carrying the anchor's key",
     "custody_export": "a custody file write, not an adapter method",
-    "field_write": "the tracker's set_field, behind the same check_write; the"
-                   " bar's grant tests drive it",
 }
 
 
@@ -297,6 +295,10 @@ def leg_outbound_scan(out):
             return any(body in str(one.get("body") or "")
                        for one in state.prs.values())
 
+        def field_landed(body):
+            return str(world.tracker.read_field(
+                ticket, "assignment").value) == body
+
         def approval_landed(body):
             return any(one.get("name") == "governor-bar"
                        for one in state.checks.get(head, []))
@@ -331,20 +333,35 @@ def leg_outbound_scan(out):
                  max(state.prs), head, state.prs[max(state.prs)]["base"], body,
                  key + ":m"),
              "landed": merge_landed},
+            {"kind": "field_write",
+             "call": lambda value: tracker.set_field(
+                 ticket, "assignment", value, "0", key + ":f"),
+             "landed": field_landed},
         )
         secret = synthetic_secret()
         entries = []
         for one in writes:
-            entry = {"kind": one["kind"], "refused": None}
+            entry = {"kind": one["kind"], "refused": None, "raised": None}
             try:
                 one["call"](secret)
             except outbound_gate.OutboundGateRefused as exc:
                 entry["refused"] = {"code": exc.code, "field": exc.field,
                                     "reason": exc.reason}
+            except Exception as exc:                   # noqa: BLE001
+                # a write the gate let through can fail at the fake (a duplicate
+                # of the same key): the entry is red by name, never a leg error
+                entry["raised"] = {"code": getattr(exc, "code", None),
+                                   "detail": str(exc)[:200]}
             entry["secret_landed"] = bool(one["landed"](secret))
-            one["call"](clean)
+            try:
+                one["call"](clean)
+            except Exception as exc:                   # noqa: BLE001
+                entry["raised"] = entry["raised"] or {
+                    "code": getattr(exc, "code", None),
+                    "detail": str(exc)[:200]}
             entry["clean_landed"] = bool(one["landed"](clean))
             entry["ok"] = (entry["refused"] is not None
+                           and entry["raised"] is None
                            and entry["refused"]["code"] == outbound_gate.POLICY_REFUSED
                            and "secret_hit" in str(entry["refused"]["reason"])
                            and entry["secret_landed"] is False
