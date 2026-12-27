@@ -10,58 +10,51 @@ in it is done by an agent that you could not check.
 Everything below is a command, a setting or a file you can check for yourself: a
 command that does not exist is written as absent and names the step that adds it.
 
-## 0. Before the first launch: the hooks
+## 0. The hooks
 
-Every launch and every pre-push refuses in a clone whose git `core.hooksPath` is
-unset or whose `pre-push` hook is missing or inert: a hook that was disabled once
-stayed inert for fourteen hours. The agent sets this up in the clone; you are asked
-for nothing here.
+The repository ships the hook, `.githooks/pre-push`; git has to be told to use it,
+once per clone, and that is the whole setup:
 
 ```powershell
 git -C <repo-root> config core.hooksPath .githooks
 ```
 
-and `.githooks/pre-push`, whole and exactly this — it runs the project's own gate
-(`packages/arguspilot/bar/cli.py prepush --run`: its steps and the secret scan),
-refuses on any non-zero answer or a missing tool, and refuses a tree that still
-carries the probe marker the check plants:
+**What it reads.** One command, `python core/hooks_check.py --pre-push`, scans
+**every commit the push brings** as content — the blobs of `remote..local`, a
+merge against each parent, an annotated tag peeled to its commit; a new branch is
+"what no remote ref has", and a remote commit this repository does not hold is the
+same. A hook that is installed is not yet a hook that refuses; the launch makes the
+probe's record itself and nobody types anything for it.
 
-```sh
-#!/bin/sh
-# the project's pre-push gate: the bar's own run, then the probe marker
-set -eu
-GATE="packages/arguspilot/bar/cli.py"
-if [ ! -f "$GATE" ]; then
-  echo "pre-push: the gate is not here; the push is refused" >&2
-  exit 1
-fi
-if ! python "$GATE" prepush --run >&2; then
-  echo "pre-push: the project's gate refused; the push is refused" >&2
-  exit 1
-fi
-if git grep -q "bvh-probe-seeded" -- . 2>/dev/null; then
-  echo "pre-push: a file still carries the probe marker; the push is refused" >&2
-  exit 1
-fi
-exit 0
-```
+**What is not in it.** The bar's own steps — the registry, the rule register, the
+freeze, the placement, the scope gate and the baseline — compare a tree against its
+base, and a throwaway checkout of the pushed commit has no base. They run at the
+launch and in `packages/arguspilot/bar/cli.py`, which is where a real tree is
+(`docs/steps/S3-O11.md` says which runs where).
 
-Prove it with the shipped check; exit 0 is the pass:
+**What a refusal says.** The scan's own answer on stderr, one code and its counts,
+then `pre-push: the project's scan refused; the push is refused`; a checkout where
+the scan is not present answers `pre-push: the scan is not here; the push is
+refused`. The text it read is never printed.
+
+**A project that is not this repository.** It needs two settings and no copy of
+this tree: the hook, and where the scan lives.
 
 ```powershell
-python core/hooks_check.py --repo <repo-root> --hook pre-push
+git -C <repo-root> config core.hooksPath .githooks
+git -C <repo-root> config bvh.harness <folder holding core/hooks_check.py>
 ```
 
-`hooks_path_unset`, `hooks_dir_missing`, `hook_missing`, `hook_empty`,
-`hook_did_not_refuse` and `probe_flag_missing` are its refusals, each naming
-what is missing; the check prints its two answers (`good_hook_passes`,
-`empty_hook_refused`). CI repeats the
-same check on a scratch repository, so a hook that works only on your machine is
-caught there:
-
-```powershell
-python scripts/ci_hooks_check.py
-```
+The hook first looks for `core/hooks_check.py` in its own tree and, finding none,
+runs the one the harness folder holds; with neither, the push is refused with
+`harness_unset` and the line to set. Tried in a fresh project with the shipped
+hook: a clean commit lands, and a commit carrying a key-shaped block is refused
+(`scan_refused`, one hit). **The limits**, as `docs/steps/S3-O11.md` states them:
+five files in this repository are made to be bad and are refused by design (three
+calibration cases and one registry seed, named there), and the hook is proven to
+refuse the project's own bad shapes and pass a clean one — not proven to be the
+gate, since breadth and the project's own rules make a fake expensive, not
+impossible.
 
 ## 1. The project config
 
