@@ -173,6 +173,13 @@ def gov_root(value):
     return root
 
 
+def _state(value, root):
+    """The one state root: the one named, or `<gov-root>/state` (never a second)."""
+    if value is None:
+        return Path(root) / "state"
+    return Path(_absolute(str(value), "state_root", "the state root"))
+
+
 # -- 1. the export -----------------------------------------------------------
 def resolve_revision(repo, revision):
     """The commit a revision names; a tag resolves, a path or a number never."""
@@ -372,14 +379,30 @@ SETTINGS = ("targets", "page_ticket", "heartbeat_ticket", "roster", "cap",
             "anchor_author", "repo_checkout")
 
 
-def write_config(root, folder, at=None, family="kimi-code", target=None,
+def config_path(root):
+    """The governor's configuration: `<gov-root>/config.json`, beside the releases.
+
+    STO-1 R9/R21 lock the release files (code, interpreter, venv) against write,
+    delete and rename; the configuration is not one of them — the owner edits it
+    after the install, and a file inside the release could be neither edited nor
+    changed without breaking the manifest. So it stands one level up, in the
+    governor's root, and the task's `--config` names it there.
+    """
+    return Path(root) / CONFIG_NAME
+
+
+def write_config(root, folder, at=None, family="kimi-code",
                  project=None, credentials=None, transports=None,
-                 settings=None):
+                 settings=None, state_root=None):
     """The governor's configuration; `folder` is the release it names.
 
-    With `target` the file is written there but still names `folder`: a partial
-    folder becomes the release under another name, and its config must already
-    name the release it will live in (P2).
+    The file is written at `config_path(root)` — the governor's root, beside the
+    release folder and outside its lock — and names the release it was built for.
+
+    `state_root` is where the init record, the store, the spool and the session
+    records live: **one** state root, the one `arguspilot init --state` was run
+    on, so `db` is `<state-root>/control.db` in the install as in the document
+    and in `init`. Absent, it is `<gov-root>/state`.
 
     `project` is the project's own config file (CFG-1): the block names it **and**
     the SHA-256 of the bytes that were accepted, so a later lane-written file is
@@ -408,9 +431,11 @@ def write_config(root, folder, at=None, family="kimi-code", target=None,
         block.update(_credential_block(credentials))
         block.update(_transport_block(transports))
         adapters = block
-    body = {"db": str(root / "control.db"), "spool": str(root / "spool"),
-            "state": str(root / "state"), "custody": str(root / "custody"),
-            "gov": str(root), "sessions": str(root / "sessions"),
+    body = {"db": str(_state(state_root, root) / "control.db"),
+            "spool": str(_state(state_root, root) / "spool"),
+            "state": str(_state(state_root, root)),
+            "custody": str(root / "custody"),
+            "gov": str(root), "sessions": str(_state(state_root, root) / "sessions"),
             "manifest": str(Path(folder) / MANIFEST_NAME),
             "authorized": str(root / AUTHORIZED_NAME),
             # the host adapter family the tick wires; the release's own config
@@ -418,8 +443,10 @@ def write_config(root, folder, at=None, family="kimi-code", target=None,
     body.update(_settings_block(settings))
     if family != "fake" and project is not None:
         body["project"], body["project_sha256"] = body_project
-    for key in ("spool", "state", "custody", "sessions"):
-        Path(body[key]).mkdir(parents=True, exist_ok=True)
+    for key in ("db", "spool", "state", "custody", "sessions"):
+        Path(body[key]).parent.mkdir(parents=True, exist_ok=True)
+        if key != "db":
+            Path(body[key]).mkdir(parents=True, exist_ok=True)
     import state_schema
     store = state_schema.open_control(body["db"], create=True)
     # A fresh store is "unmigrated" and the gate refuses every outbound write
@@ -447,9 +474,9 @@ def write_config(root, folder, at=None, family="kimi-code", target=None,
                 "absent" % (type(exc).__name__, str(exc)[:300])) from None
     finally:
         store.close()
-    where = Path(target or folder)
-    where.mkdir(parents=True, exist_ok=True)
-    path = where / CONFIG_NAME
+    where = config_path(root)
+    where.parent.mkdir(parents=True, exist_ok=True)
+    path = where
     temporal = path.with_suffix(".json.tmp")
     temporal.write_text(json.dumps(body, indent=2, sort_keys=True) + chr(10),
                         encoding="utf-8")
@@ -557,13 +584,24 @@ def _transport_block(value):
     return dict(body)
 
 
-def task_definition(folder, principal=None, interval="PT1M", count=999):
+def _task_config(folder):
+    """The config a release's task names: the root's own, else the legacy inside."""
+    folder = Path(folder)
+    beside = config_path(folder.parent.parent)
+    inside = folder / CONFIG_NAME
+    return beside if beside.is_file() or not inside.is_file() else inside
+
+
+def task_definition(folder, principal=None, interval="PT1M", count=999,
+                    config=None):
     """The task that starts the release's own interpreter on its own entry point.
 
     Absolute, quoted, and no interpreter outside the release: the command is
     `"<release>/runtime/python.exe" -X pycache_prefix="<release>/<NO_BYTECODE>"
-    -B "<release>/packages/.../tick.py" --config "<release>/config.json"`, with
-    the release as the working folder.
+    -B "<release>/packages/.../tick.py" --config "<gov-root>/config.json"`, with
+    the release as the working folder. The config is the owner's file beside the
+    release (STO-1: the release folder is locked, the config is not), and `config`
+    names another one for a fixture that builds the pair itself.
 
     The pycache prefix is STO-1[4]'s half of the start: `-B` stops the
     interpreter *writing* bytecode, not reading it, and a `__pycache__` entry
@@ -576,13 +614,16 @@ def task_definition(folder, principal=None, interval="PT1M", count=999):
     folder = Path(_absolute(str(folder), "task_definition", "the release folder"))
     python = folder / RUNTIME_DIR / "python.exe"
     entry = folder / ENTRY
-    config = folder / CONFIG_NAME
+    config = Path(_absolute(str(config), "task_definition",
+                            "the release's configuration")) \
+        if config is not None else _task_config(folder)
     for path, what in ((python, "the release's interpreter"),
                        (entry, "the release's entry point"),
-                       (config, "the release's configuration")):
+                       (config, "the release's configuration, which the owner "
+                                "edits and no lock holds")):
         if not path.is_file():
             raise InstallRefused("task_definition", ifc.ARGUMENT_MISSING,
-                                 "%s is not in the release: %s" % (what, path))
+                                 "%s is not there: %s" % (what, path))
     prefix = folder / NO_BYTECODE
     import py_start
     argv = py_start.start(python, entry, ["--config", config, "--once"],
@@ -609,7 +650,7 @@ def task_definition(folder, principal=None, interval="PT1M", count=999):
                        "left; no bytecode is written or read (STO-1)")}
 
 
-def deadman_definition(folder, principal=None, interval="PT5M"):
+def deadman_definition(folder, principal=None, interval="PT5M", config=None):
     """The task that starts the off-machine dead-man from the release.
 
     The command is the same shape as the tick's (`deadman.py --config …`), built
@@ -622,13 +663,16 @@ def deadman_definition(folder, principal=None, interval="PT5M"):
                             "the release folder"))
     python = folder / RUNTIME_DIR / "python.exe"
     entry = folder / DEADMAN_ENTRY
-    config = folder / CONFIG_NAME
+    config = Path(_absolute(str(config), "deadman_definition",
+                            "the release's configuration")) \
+        if config is not None else _task_config(folder)
     for path, what in ((python, "the release's interpreter"),
                        (entry, "the dead-man's entry point"),
-                       (config, "the release's configuration")):
+                       (config, "the release's configuration, which the owner "
+                                "edits and no lock holds")):
         if not path.is_file():
             raise InstallRefused("deadman_definition", ifc.ARGUMENT_MISSING,
-                                 "%s is not in the release: %s" % (what, path))
+                                 "%s is not there: %s" % (what, path))
     import py_start
     argv = py_start.start(python, entry, ["--config", config], root=folder)
     arguments = '-X pycache_prefix="%s" -B "%s" --config "%s"' % (
@@ -885,7 +929,7 @@ def readiness(root, revision):
         runtime = folder / RUNTIME_DIR / "python.exe"
         if not runtime.is_file():
             why.append("no interpreter under %s/" % (RUNTIME_DIR,))
-        if not (folder / CONFIG_NAME).is_file():
+        if not (config_path(root).is_file() or (folder / CONFIG_NAME).is_file()):
             why.append("no %s" % (CONFIG_NAME,))
     state = lock_state(root, revision)
     if state is None:
@@ -932,14 +976,27 @@ def _write_manifest(folder, sha, source, files=None, at=None):
     return release_module.read_manifest(str(manifest))
 def install_release(repo, revision, root, *, principal=None, runtime_source=None,
                     first_tick=True, family="kimi-code", at=None, project=None,
-                    credentials=None, transports=None, settings=None):
+                    credentials=None, transports=None, settings=None,
+                    state_root=None):
     """Export, check, lock, check again, authorize (or point), then one tick.
 
     A repeat is not a failure: a complete and locked release says "installed". A
     folder whose manifest and content are right but whose lock was never proven
     goes on at the lock step (P2); a folder that is neither is refused.
+
+    The arguments the first tick needs are refused **by name, before the export**
+    (a refusal that arrives after 3,400 files were copied costs a lock and a
+    rollback for a question the caller could have answered): the project's config,
+    because the `kimi-code` family's first tick is built from it (CFG-1).
     """
     root = gov_root(root)
+    state_home = _state(state_root, root)
+    if first_tick and family != "fake" and project is None:
+        raise InstallRefused(
+            "install_release", ifc.ARGUMENT_MISSING,
+            "the %s family's first tick is built from the project's config (CFG-1) "
+            "and none is named: pass --project <config-file>; nothing was copied"
+            % (family,))
     sha = resolve_revision(repo, revision)
     releases = root / RELEASES_DIR
     releases.mkdir(parents=True, exist_ok=True)
@@ -949,6 +1006,13 @@ def install_release(repo, revision, root, *, principal=None, runtime_source=None
               "at": _stamp(at)}
     state = readiness(root, sha)
     if state["ready"]:
+        # a repeat converges: the config is the owner's file and is rewritten
+        # from the arguments this run was given, so a second run of the same
+        # command leaves the same file (and a changed --state-root is honoured)
+        record["config"] = write_config(root, final, at=at, family=family,
+                                        project=project, credentials=credentials,
+                                        transports=transports, settings=settings,
+                                        state_root=state_home)
         return _finish_ready(record, root, sha, principal, first_tick, at)
     if final.is_dir():
         if all("lock" in why for why in state["why"]):
@@ -986,16 +1050,18 @@ def install_release(repo, revision, root, *, principal=None, runtime_source=None
                comparison["changed"][:5]), record=record)
 
     # everything the release writes itself goes into the partial folder, which is
-    # renamed last (P2); the config already names the release it will live in
+    # renamed last (P2). The config is the one exception: it is the owner's file,
+    # written beside the releases at config_path(root) and outside the manifest,
+    # so it can be edited after the lock without breaking the release (STO-1 R21).
     runtime = copy_runtime(runtime_source or sys.base_prefix, partial)
     record["runtime"] = {key: runtime[key]
                          for key in ("runtime", "files", "source")}
-    write_config(root, final, at=at, family=family, target=partial,
-                 project=project, credentials=credentials,
-                 transports=transports, settings=settings)
+    record["config"] = write_config(root, final, at=at, family=family,
+                                    project=project, credentials=credentials,
+                                    transports=transports, settings=settings,
+                                    state_root=state_home)
     hashes = dict(landed)              # the commit's files, hashed as they landed
     hashes.update(runtime["hashes"])
-    hashes[CONFIG_NAME] = _sha256(partial / CONFIG_NAME)
     _write_manifest(partial, sha, "%s@%s" % (Path(repo).name, sha), files=hashes,
                     at=at)
     if final.is_dir():
@@ -1347,6 +1413,14 @@ def main(argv=None):
     parser.add_argument("--settings", default=None,
                         help="a JSON file of the governor settings an owner "
                              "sets (targets, page_ticket, roster, cap, ...)")
+    parser.add_argument("--state-root", default=None,
+                        help="the state root the init record, the store and the "
+                             "spool live in (the one `arguspilot init --state` "
+                             "was run on; default <gov-root>/state)")
+    parser.add_argument("--family", default="kimi-code",
+                        choices=("kimi-code", "fake"),
+                        help="the adapter family the first tick wires; `fake` is "
+                             "a fixture's governor and needs no transports")
     parser.add_argument("--no-first-tick", action="store_true",
                         help="build and authorize the release, do not run its "
                              "first tick (a fixture's path; the shipped path "
@@ -1360,7 +1434,9 @@ def main(argv=None):
                                  project=args.project,
                                  credentials=args.credentials,
                                  transports=args.transports,
-                                 settings=args.settings)
+                                 settings=args.settings,
+                                 state_root=args.state_root,
+                                 family=args.family)
     except InstallRefused as exc:
         print(json.dumps({"state": "refused", "code": exc.code,
                           "detail": exc.detail}, sort_keys=True))

@@ -34,27 +34,35 @@ launch and in `packages/arguspilot/bar/cli.py`, which is where a real tree is
 
 **What a refusal says.** The scan's own answer on stderr, one code and its counts,
 then `pre-push: the project's scan refused; the push is refused`; a checkout where
-the scan is not present answers `pre-push: the scan is not here; the push is
-refused`. The text it read is never printed.
+the scan is not present answers `pre-push: harness_unset: this project has no
+core/hooks_check.py and names no installed harness` and the line to set one. The
+text it read is never printed.
 
-**A project that is not this repository.** It needs two settings and no copy of
-this tree: the hook, and where the scan lives.
+**A project that is not this repository.** One command puts the hook and both
+settings into it, and ends with the hook's own check:
 
 ```powershell
-git -C <repo-root> config core.hooksPath .githooks
-git -C <repo-root> config bvh.harness <folder holding core/hooks_check.py>
+python scripts/install.py --hooks <repo-root>
 ```
 
-The hook first looks for `core/hooks_check.py` in its own tree and, finding none,
-runs the one the harness folder holds; with neither, the push is refused with
-`harness_unset` and the line to set. Tried in a fresh project with the shipped
-hook: a clean commit lands, and a commit carrying a key-shaped block is refused
-(`scan_refused`, one hit). **The limits**, as `docs/steps/S3-O11.md` states them:
-five files in this repository are made to be bad and are refused by design (three
-calibration cases and one registry seed, named there), and the hook is proven to
-refuse the project's own bad shapes and pass a clean one — not proven to be the
-gate, since breadth and the project's own rules make a fake expensive, not
-impossible.
+Run from a checkout of this repository (`--harness <folder>` names another copy
+of it). It writes `<repo-root>/.githooks/pre-push` with the shipped hook's bytes,
+sets `core.hooksPath = .githooks` and `bvh.harness = <harness>`, then runs
+`core/hooks_check.py --repo <repo-root>` and prints its answer; exit 0 means the
+hook is in force, 3 means it refused and printed why, 1 means the check failed.
+**It never overwrites a hook the project already has**: a `core.hooksPath` naming
+another folder, a `.git/hooks/pre-push` the project relies on, or a
+`.githooks/pre-push` holding other bytes is refused by name, before anything is
+written. The hook first looks for `core/hooks_check.py` in its own tree and,
+finding none, runs the one the harness folder holds; with neither, the push is
+refused with `harness_unset` and the line to set. Tried in a fresh project with
+the shipped hook: a clean commit lands, and a commit carrying a key-shaped block
+is refused (`scan_refused`, one hit). **The limits**, as `docs/steps/S3-O11.md`
+states them: five files in this repository are made to be bad and are refused by
+design (three calibration cases and one registry seed, named there), and the hook
+is proven to refuse the project's own bad shapes and pass a clean one — not
+proven to be the gate, since breadth and the project's own rules make a fake
+expensive, not impossible.
 
 ## 1. The project config
 
@@ -189,16 +197,22 @@ ticket the tracker does not have.
 ## 2. The governor's own config
 
 The governor is one process the scheduled task starts. Its configuration is one
-JSON file: the installer writes it, and you edit the keys it leaves to you. Every
-path in it is absolute, and the installer creates the folders.
+JSON file, `<gov-root>/config.json` — the installer writes it there, beside the
+release folders and not inside one, and you edit the keys it leaves to you. The
+release folder is the locked half (STO-1 R21: code, interpreter and venv, denied to
+write, delete and rename for the login); the config is the owner's half, and it is
+not in the release's manifest, so editing it breaks nothing. Every path in it is
+absolute, and the installer creates the folders. One state root, one store:
+`state` and `db` name the same root and the same file `arguspilot init --state`
+made.
 
 | key | required | what it is |
 |---|---|---|
-| `db` | yes | The store: `<state-root>/control.db`. |
-| `spool` | yes | Where requests wait for the next tick (`pause`, `resume`, `cancel`). |
-| `state` | yes | The state root: the init record, probes and the planner's own folders. |
-| `custody` | yes | Where quarantined artifacts are held. |
-| `gov` | yes | The governor's root: releases, the lock record, `bin\`. |
+| `db` | yes | The store: `<state-root>/control.db` — the file `arguspilot init --state <state-root>` made, never a second one beside the governor. |
+| `spool` | yes | Where requests wait for the next tick (`pause`, `resume`, `cancel`): `<state-root>/spool`. |
+| `state` | yes | The state root: the init record, probes and the planner's own folders — the same `<state-root>` init was run on. |
+| `custody` | yes | Where quarantined artifacts are held: `<gov-root>/custody`. |
+| `gov` | yes | The governor's root: releases, the lock record, `bin\`, and this config beside them. |
 | `manifest` | yes | The installed release's manifest. |
 | `authorized` | yes | The revision the governor is authorized to run. |
 | `adapters` | yes | The family, as a name or as the block below. |
@@ -224,10 +238,34 @@ path in it is absolute, and the installer creates the folders.
 | `lock` | no | The file that keeps one governor on one state root. |
 | `sessions` | no | Where the host's session records are kept. |
 | `instance_id`, `host_pages`, `host_ttl_seconds` | no | The session host's instance name, its page channel and the lease a start takes. |
-| `fake_host`, `fake_tracker` | no | The test family's stand-ins. Never set on a real project. |
+| `fake_host`, `fake_tracker`, `fake_code_host` | no | The test family's stand-ins. Never set on a real project. |
 | `bar` | no | A bar hook registered by name, for tests. |
 
 An unknown key is refused at start by name, never ignored.
+
+### The `adapters` block
+
+`adapters` is a family name — `fake`, `kimi-code` — or a block the installer writes
+and you may edit, with these keys (the installer's `--credentials` and
+`--transports` files fill it, `--project` fills `project`):
+
+```json
+"adapters": {
+  "family": "kimi-code",
+  "credential_profile": "acme-governor",
+  "profiles": {"acme-governor": ["pwsh", "-File", "C:/Tools/acme-cred.ps1", "governor"]},
+  "tracker_transport": "acme_hosts:tracker_from_profile",
+  "code_transport": "acme_hosts:code_from_profile"
+}
+```
+
+`family` is the adapter family the tick wires. `credential_profile` names a profile
+and `profiles` maps that name to the **argv that prints the credential at the call**
+— never a value, and nothing stores, logs or prints it. `tracker_transport`,
+`code_transport` and `session_transport` name this machine's transports as
+`module:attr`; a name that holds no colon, or a key outside those three, is
+refused. A family that is not `fake` needs a transport for each host it calls; the
+`fake` family takes the test stand-ins above instead.
 
 ### The project it governs
 
@@ -281,12 +319,73 @@ brackets.
 | The store exists and records the config it was onboarded with. | `arguspilot init --state <state-root> --config <config-file>` | exit 0, and `<state-root>/init.json` names the config's sha256 | agent |
 | The seven settings the project relies on are the settings it has. | `python core/settings_preflight.py --input <read-file>` | exit 0 | agent |
 | The adapters pass the frozen conformance suite, once, before the first dispatch. | `python core/conformance.py --interface <name> --adapter <path.py:Class>` | exit 0 on the project's own adapter; a red suite refuses the first dispatch | agent |
-| The project's A/B settings tighten the gate and do not disable it. | `python packages/arguspilot/ab_spec.py --check-policy <policy-file>` | exit 0 | agent |
-| The local channels are probed from the monitor's own context. | `arguspilot probes --state <state-root> --out <record-file>` | exit 0, and no channel reads `unknown` | agent |
+| The project's A/B settings tighten the gate and do not disable it. | `python packages/arguspilot/ab_spec.py --check-policy <policy-file>` | exit 0; the file is a `bvh.ab.policy/1` document — `packages/arguspilot/ab_policy.json` is the shipped one and an example of every key | agent |
+| The local channels are probed from the monitor's own context. | `arguspilot probes --state <state-root>` | exit 0, and no channel reads `unknown`; the record lands at `<state-root>/probes.json`, which is the file `doctor` reads (`--out <record-file>` keeps a copy elsewhere) | agent |
 | The doctor is clean. | `arguspilot doctor --state <state-root>` | exit 0 | agent |
-| A governor release is installed and authorized. | `python scripts/install.py --governor-release <revision> --gov-root <gov-root>` | exit 0 installed and authorized; 2 refused; 3 installed but the lock unproven; 4 the new release's first tick did not complete | agent |
+| A governor release is installed and authorized. | `python scripts/install.py --governor-release <revision> --gov-root <gov-root> --state-root <state-root> --project <config-file>` | exit 0 installed and authorized; 2 refused; 3 installed but the lock unproven; 4 the new release's first tick did not complete | agent |
 | The governor starts by itself. | none: the scheduled task is registered by you | the governor's task exists and has restarted it at least once | owner |
 | Gate before general delivery is passed. | none | you have recorded it | owner |
+
+`<gov-root>` is the governor's own root: `C:\Dev\scratch\bvharness\gov` on this
+workstation, or the folder `BVH_PATH_GOV` names when it is set. A release is only
+written there — the installer refuses any other folder with `policy_refused` and
+names the root. `--state-root` is the §1 state root, so the install and `init`
+write one store and one init record. `--project` is refused by name before
+anything is copied: the `kimi-code` family's first tick is built from the project's
+config, and an install without it would copy the release and then roll back
+(`argument_missing`, exit 2, nothing written). A fixture's governor — CI and the
+smoke legs — adds `--family fake`, which builds the test stand-ins and needs no
+transport or credential; never on a project.
+
+**The read-file the settings preflight judges.** `settings_preflight.py --input`
+takes a recorded read of the platform — schema `bvh.settings-preflight/v1`, the
+refs the config governs, one object per setting and the ref it was read on:
+
+```json
+{
+  "schema": "bvh.settings-preflight/v1",
+  "project_id": "acme-widgets",
+  "refs": {"main": "refs/heads/main", "integration": [], "release": []},
+  "read": {"refs/heads/main": [
+    {"name": "no_direct_push", "state": "present", "value": "a pull request rule"},
+    {"name": "owner_only_merge", "state": "present", "value": "an update rule"},
+    {"name": "pr_only", "state": "present", "value": "the same pull request rule"},
+    {"name": "required_checks", "state": "present", "value": "strict"},
+    {"name": "no_force_push", "state": "present", "value": "a non-fast-forward rule"},
+    {"name": "no_deletion", "state": "present", "value": "a deletion rule"},
+    {"name": "governor_approval", "state": "present", "value": "the governor-bar check"}
+  ]},
+  "tracker": [
+    {"name": "done_statuses", "state": "present", "value": "Done"},
+    {"name": "transition_automations_off", "state": "present", "value": "none"},
+    {"name": "smart_commits_off", "state": "present", "value": "none"},
+    {"name": "owner_only:Done", "state": "present", "value": "the owner's account"}
+  ],
+  "not_wanted": [],
+  "baseline": {}
+}
+```
+
+Each row is `{"name", "state", "value"}`, the state one of `present`, `absent`,
+`unknown`; `value` is the platform's own words, or null. Every mandatory setting
+must appear: seven on `main`, and on the tracker `done_statuses`,
+`transition_automations_off`, `smart_commits_off` and one `owner_only:<status>`
+for each done status. Nothing in this build exports such a file yet, and no row
+in the plan adds an exporter: the governor reads the platform itself on every
+start and on the MRG-4 cadence
+(`core/settings_preflight.py::refuse_or_run`) and records its own verdict, which
+the doctor reads as `restriction_read`; the `--input` form is the recorded-read
+form a fixture carries, and this example is the file it takes.
+
+**The conformance row.** `--interface` is `CodeHost` or `TrackerAdapter` (the two
+frozen interfaces in `core/interfaces.py`). `--adapter` is `<path.py>:<Class>`, a
+class that constructs with no arguments and implements the interface; the suite
+runs in `implemented` mode and counts a skip as a failure. The shipped
+`core/tests/fakes/fake_tracker.py:FakeTracker` is one example. The two real hosts
+are built from a transport rather than from no arguments, so they are not that
+form: the same frozen suite runs them through the bar's own test
+(`packages/arguspilot/tests/test_gov_bar_real.py`) over a recorded transport, and
+that is the run a project's own host is judged by.
 
 `doctor`'s exit code is the answer: 0 only when every row is `OK` — read, fresh,
 of the shape it should have. `UNREADABLE`, `STALE`, `UNKNOWN` and `NOT_RECORDED`

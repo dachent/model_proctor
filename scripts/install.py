@@ -271,6 +271,130 @@ def _governor():
     return module
 
 
+# -- the pre-push hook into a project that is not this repository (CTL-4) -----
+HOOK_NAME = "pre-push"
+HOOK_REFUSED = 3
+
+
+class HooksRefused(Exception):
+    """A hook that would be overwritten, or a project this command cannot serve."""
+
+    def __init__(self, code, detail, **extra):
+        self.code = code
+        self.detail = detail
+        self.extra = extra
+        super().__init__("%s: %s" % (code, detail))
+
+
+def _git(project, *args):
+    return subprocess.run(["git", "-C", str(project)] + list(args),
+                          capture_output=True, text=True)
+
+
+def install_hooks(project, harness=None):
+    """The hook and both settings into one project, and the hook checked at the end.
+
+    The project is any clone, this repository or another; the harness is the
+    folder that holds `core/hooks_check.py` and `.githooks/pre-push` (this
+    checkout by default). The command writes the hook once, sets
+    `core.hooksPath` and `bvh.harness`, and finishes with `hooks_check`'s own
+    answer — the check is the last thing it runs, so a hook that is not in force
+    is a refusal and not a line in a log.
+
+    A hook the project already has is never overwritten: a `core.hooksPath` that
+    names another folder, a `.git/hooks/pre-push` the project relies on, and a
+    `.githooks/pre-push` holding other bytes are each refused by name, before
+    anything is written.
+    """
+    project = Path(project).absolute()
+    harness = Path(harness).absolute() if harness is not None else ROOT
+    source = harness / ".githooks" / HOOK_NAME
+    scan = harness / "core" / "hooks_check.py"
+    missing = [str(one) for one in (source, scan) if not one.is_file()]
+    if missing:
+        raise HooksRefused(
+            "harness_incomplete",
+            "the harness folder %s holds no %s" % (harness, ", ".join(missing)))
+    if not project.is_dir():
+        raise HooksRefused("not_a_project",
+                           "%s is not a folder" % (project,))
+    inside = _git(project, "rev-parse", "--git-dir")
+    if inside.returncode != 0:
+        raise HooksRefused("not_a_project",
+                           "%s is not a git checkout: %s"
+                           % (project, (inside.stderr or "").strip()[:200]))
+    git_dir = Path(inside.stdout.strip())
+    if not git_dir.is_absolute():
+        git_dir = project / git_dir
+    target = project / ".githooks" / HOOK_NAME
+    wanted = source.read_bytes()
+    value = _git(project, "config", "--get", "core.hooksPath")
+    configured = (value.stdout or "").strip() if value.returncode == 0 else ""
+    if configured and configured not in (".githooks",
+                                        str(project / ".githooks")):
+        raise HooksRefused(
+            "hooks_path_in_use",
+            "%s sets core.hooksPath to %r; this hook would shadow the project's "
+            "own hooks, so nothing was written" % (project, configured),
+            setting="core.hooksPath", value=configured)
+    default_hook = git_dir / "hooks" / HOOK_NAME
+    if not configured and default_hook.is_file():
+        raise HooksRefused(
+            "hook_already_installed",
+            "%s holds a %s of the project's own; setting core.hooksPath would "
+            "stop it running, so nothing was written"
+            % (default_hook, HOOK_NAME), hook=str(default_hook))
+    if target.is_file() and target.read_bytes() != wanted:
+        raise HooksRefused(
+            "hook_present_other",
+            "%s holds another hook; this command does not overwrite a hook a "
+            "project already has" % (target,), hook=str(target))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if not target.is_file():
+        target.write_bytes(wanted)
+        try:
+            os.chmod(str(target), 0o755)
+        except OSError:
+            pass                       # Windows has no executable bit
+    settings = {}
+    if configured != ".githooks":
+        wrote = _git(project, "config", "core.hooksPath", ".githooks")
+        if wrote.returncode != 0:
+            raise HooksRefused("setting_refused", "core.hooksPath cannot be set: "
+                               "%s" % (wrote.stderr or "").strip()[:200])
+        settings["core.hooksPath"] = ".githooks"
+    wrote = _git(project, "config", "bvh.harness", str(harness))
+    if wrote.returncode != 0:
+        raise HooksRefused("setting_refused", "bvh.harness cannot be set: %s"
+                           % (wrote.stderr or "").strip()[:200])
+    settings["bvh.harness"] = str(harness)
+    check = subprocess.run([sys.executable, str(scan), "--repo", str(project),
+                            "--hook", HOOK_NAME],
+                           capture_output=True, text=True)
+    try:
+        report = json.loads(check.stdout)
+    except ValueError:
+        report = {"ok": False,
+                  "code": "check_unreadable",
+                  "detail": (check.stdout + check.stderr)[-400:]}
+    return {"verb": "hooks", "project": str(project), "harness": str(harness),
+            "hook": str(target), "settings": settings, "check": report,
+            "ok": bool(report.get("ok"))}
+
+
+def _hooks_command(project, harness):
+    """One JSON document, one exit code: 0 in force, 1 not, 3 refused."""
+    try:
+        body = install_hooks(project, harness)
+    except HooksRefused as exc:
+        print(json.dumps({"verb": "hooks", "ok": False, "code": exc.code,
+                          "detail": exc.detail, **exc.extra},
+                         indent=2, sort_keys=True))
+        return HOOK_REFUSED
+    print(json.dumps(body, indent=2, sort_keys=True))
+    return 0 if body["ok"] else 1
+
+
 def main(argv=()):
     """Install. `argv` holds the flag list only (see `__main__`); the default
     keeps `main()` callers — the test suites — from inheriting unittest's own
@@ -324,10 +448,30 @@ def main(argv=()):
         help="with --governor-release: a JSON file of the governor settings an "
              "owner sets (targets, page_ticket, roster, cap, ...)")
     parser.add_argument(
+        "--state-root", type=Path, default=None,
+        help="with --governor-release: the state root the init record, the store "
+             "and the spool live in — the one `arguspilot init --state` was run "
+             "on (default: <gov-root>/state)")
+    parser.add_argument(
+        "--family", default=None, choices=("kimi-code", "fake"),
+        help="with --governor-release: the adapter family the first tick wires; "
+             "`fake` is a fixture's governor and needs no transports")
+    parser.add_argument(
+        "--hooks", type=Path, default=None, metavar="PROJECT",
+        help="put the pre-push hook and both settings into this project, then "
+             "check the hook; nothing else is written (a hook the project "
+             "already has is refused, never overwritten)")
+    parser.add_argument(
+        "--harness", type=Path, default=None, metavar="FOLDER",
+        help="with --hooks: the folder holding core/hooks_check.py and "
+             ".githooks/pre-push (default: this checkout)")
+    parser.add_argument(
         "--no-first-tick", action="store_true",
         help="with --governor-release: build and authorize the release, do not "
              "run its first tick (a fixture's path; the shipped path runs it)")
     args = parser.parse_args(list(argv))
+    if args.hooks is not None:
+        return _hooks_command(args.hooks, args.harness)
     if args.governor_release:
         if args.gov_root is None:
             parser.error("--governor-release needs --gov-root")
@@ -348,6 +492,10 @@ def main(argv=()):
             forwarded += ["--transports", str(args.transports)]
         if args.settings is not None:
             forwarded += ["--settings", str(args.settings)]
+        if args.state_root is not None:
+            forwarded += ["--state-root", str(args.state_root)]
+        if args.family is not None:
+            forwarded += ["--family", args.family]
         if args.no_first_tick:
             forwarded += ["--no-first-tick"]
         return governor.main(forwarded)
