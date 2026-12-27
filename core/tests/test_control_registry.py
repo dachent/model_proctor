@@ -208,12 +208,20 @@ class EntryPoint(Base):
         self.assertEqual(report["code"], "entry_point_not_shipped")
 
     def test_a_module_argument_is_not_a_shipped_entry_point(self):
+        """A seed enters through the shipped CLI: the reason says so, not only the code."""
         self.write_registry([entry(entry_point=["python", "-m", "core.tool"])])
-        self.assertEqual(self.check()["code"], "entry_point_not_shipped")
+        report = self.check()
+        self.assertEqual(report["code"], "entry_point_not_shipped")
+        self.assertIn("a seed enters through the shipped CLI",
+                      report["problems"][0]["detail"], report["problems"][0])
 
     def test_an_entry_point_under_the_seed_tree_is_refused(self):
+        """A path under the seed's own tree is repository code: the reason says so."""
         self.write_registry([entry(entry_point=["python", "{tree}/tool.py"])])
-        self.assertEqual(self.check()["code"], "entry_point_not_shipped")
+        report = self.check()
+        self.assertEqual(report["code"], "entry_point_not_shipped")
+        self.assertIn("a path under the seed's own tree is not it",
+                      report["problems"][0]["detail"], report["problems"][0])
 
     def test_the_entry_point_must_be_the_declared_module(self):
         self.module("other.py", 'CONTROLS = ()\n\n\nif __name__ == "__main__":\n'
