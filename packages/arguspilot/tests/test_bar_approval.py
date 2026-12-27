@@ -340,14 +340,38 @@ class Findings(unittest.TestCase):
         self.assertIn(approval.FINDINGS_CHECK, names)
 
     def test_a_council_pass_on_a_red_pr_gives_nothing(self):
-        # There is no input a council verdict could arrive through: the verdict
-        # is computed from the read alone, and the read is red.
+        """The council's PASS is recorded evidence beside the run; the read decides.
+
+        The bed differs from an approved one in nothing but the run — its status
+        and its jobs — so the refusal's own code is the rule tried, never a
+        neighbouring failure. With `run_not_success` and `job_not_success` both
+        off the verdict is approved and this node goes red.
+        """
         bed = Bed(self)
+        twin = bed.verdict()
+        self.assertTrue(twin.approved, twin.text())
+        import ledger as ledger_module
+        round_id = "round:plan-red:1:%s" % HEAD[:8]
+        engine = ledger_module.Ledger(conn=bed.conn)
+        ticket = "OPS-1"
+        engine.create_ticket(bed.conn, ticket, "the red read's ticket")
+        engine.record_plan(bed.conn, "plan-red", ticket, "comment:red",
+                           "d" * 64)
+        engine.record_plan_round(bed.conn, round_id, "plan-red", 1, HEAD,
+                                 "PASS", 1)
+        row = bed.conn.execute(
+            "SELECT verdict FROM plan_rounds WHERE id=?", (round_id,)).fetchone()
+        self.assertIsNotNone(row, "the council's PASS is not recorded")
+        self.assertEqual(row[0], "PASS", row)
         bed.host.runs = {"run-b": ifc.RunView(
-            "run-b", HEAD, "failure", jobs=("suites:failure",),
+            "run-b", HEAD, "failure",
+            jobs=("suites:failure", "registry:failure"),
             started_at="2026-12-24T11:00:00Z")}
         verdict = bed.verdict()
-        self.assertFalse(verdict.approved)
+        self.assertFalse(verdict.approved, verdict.text())
+        codes = sorted({one.code for one in verdict.reasons})
+        self.assertEqual(codes, ["job_not_success", "run_not_success"],
+                         "the refusal is not the red run's own: %r" % (codes,))
         one = approval.approve_one(bed.gated, bed.read(), verdict,
                                    writer=bed.writer, outcome_path=bed.outcome,
                                    settle=30)

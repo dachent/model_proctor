@@ -1266,16 +1266,7 @@
             "packages/arguspilot/tests/test_bar_approval.py::Findings.test_a_finding_is_listed_and_holds_nothing",
             "packages/arguspilot/tests/test_bar_approval.py::Findings.test_a_council_pass_on_a_red_pr_gives_nothing"
           ],
-          "note": "read (second-s3m.md, row COU-4#1): (a) `_list`'s success return → `already`; (b) `approve_one` refuses everything; the vacuous `assertTrue(one.state, \"approved\")` is `assertEqual` now, and the reader's (b) cut (approve_one refuses everything) reds the node, so \"holds nothing\" is shown. Repository-wide sweep: `assertTrue(x, <string literal>)` with a value-like second argument (no space) found exactly this one; repaired; named again at the S3-train11 join: the carrier rule changed in the merge -- packages/arguspilot/bar/approval.py (the finding's Attempt); the mutation must be run again on the new rule (J-c or J-a), and the test is in lanes/s1/judge/reread-list.md; mutation red (audit-1): the returned `Attempt(\"approved\", …)` → `\"refused\"`; two of the three bar cases; the third is the import scan (COU-4#2) and \"in the S5 row\" is a placement, not a testable word; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
-          "checked_by": {
-            "review": "second-s3m.md",
-            "row": "row COU-4#1",
-            "words": "(a) `_list`'s success return → `already`; (b) `approve_one` refuses everything",
-            "test_hash": [
-              "d5a2db78f6a6d7f4e88f7289a58df299b0064b2d5c40d512d874ed2c52914ab5",
-              "d5a2db78f6a6d7f4e88f7289a58df299b0064b2d5c40d512d874ed2c52914ab5"
-            ]
-          }
+          "note": "n35, back to named: J-a3 held the first node and refused the second (`test_a_council_pass_on_a_red_pr_gives_nothing`) -- with the red-read rules off it stayed green because the bed failed on other reasons too. Repaired: the bed differs from an approved twin in nothing but the run (its status and its two jobs), the node asserts the refusal's own codes (`run_not_success`, `job_not_success`), and the council's PASS is recorded evidence beside the run (a plan round read back). With both carriers off the node reds (Ran 1, FAILED 1); with either one off alone it also reds. Named for J-a's fresh reading; read (second-s3m.md, row COU-4#1): (a) `_list`'s success return → `already`; (b) `approve_one` refuses everything; the vacuous `assertTrue(one.state, \"approved\")` is `assertEqual` now, and the reader's (b) cut (approve_one refuses everything) reds the node, so \"holds nothing\" is shown. Repository-wide sweep: `assertTrue(x, <string literal>)` with a value-like second argument (no space) found exactly this one; repaired; named again at the S3-train11 join: the carrier rule changed in the merge -- packages/arguspilot/bar/approval.py (the finding's Attempt); the mutation must be run again on the new rule (J-c or J-a), and the test is in lanes/s1/judge/reread-list.md; mutation red (audit-1): the returned `Attempt(\"approved\", …)` → `\"refused\"`; two of the three bar cases; the third is the import scan (COU-4#2) and \"in the S5 row\" is a placement, not a testable word; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "bar cases in S5 row; import scan",
@@ -1650,7 +1641,15 @@
           "test": [
             "core/tests/test_quarantine.py::Serial.test_a_test_that_also_fails_alone_stays_a_failure"
           ],
-          "note": "n26 (neon audit-2 row 10): the cited class tests `both_runs_failed`, not the alone run; the right node is Serial's, and `if alone[\"outcome\"] == \"failed\":` -> `if False:` reds it (Ran 1, FAILED 1). Named: the reader's words name the other class"
+          "note": "J read it at 3c86c63f (reread-J-a3.md, row CTL-5#5): half 1 \"fails alone is seen\": `alone[\"outcome\"] == \"failed\"` → `== \"load-failed\"`; half 2 \"stays a failure\": the record's `\"action\": \"failed\"` → `\"quarantine\"`; n26 (neon audit-2 row 10): the cited class tests `both_runs_failed`, not the alone run; the right node is Serial's, and `if alone[\"outcome\"] == \"failed\":` -> `if False:` reds it (Ran 1, FAILED 1). Named: the reader's words name the other class",
+          "checked_by": {
+            "review": "reread-J-a3.md",
+            "row": "row CTL-5#5",
+            "words": "half 1 \"fails alone is seen\": `alone[\"outcome\"] == \"failed\"` → `== \"load-failed\"`; half 2 \"stays a failure\": the record's `\"action\": \"failed\"` → `\"quarantine\"`",
+            "test_hash": [
+              "3afda99249c4b64b0fabcf6990c51c0b1d4c180061eb0b697bfe322ac2d7cc33"
+            ]
+          }
         },
         {
           "text": "any other same-tree flip quarantines the gate",
@@ -2374,11 +2373,20 @@
         },
         {
           "text": "the governor is killed after each kind of remote write",
-          "note": "named again at the S3-N1 r24 merge: the carrier rule changed -- core/remote_writes.py (r24: what is known when the lease ends after the host was asked -- the settle path the kill-of-each-kind node rests on); the mutation must be run again (lanes/s1/judge/reread-list.md); re-read at the S3-train11 join: the named node is unchanged (only added nodes beside it, or a hashed core module the test imports); re-hashed; S3-O6: the writer's own table, every kind killed as a process or named with its owner; the tick kinds measured; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
+          "note": "J read it at 3c86c63f (reread-J-a3.md, row LED-2#5): half 1 \"each kind\": one kind renamed in `KIND_TABLE` (`\"comment\"` → `\"comment_x\"`); half 2 \"killed … one object and one row\": the lookup-found settle → `_doubt` instead of `_land`; named again at the S3-N1 r24 merge: the carrier rule changed -- core/remote_writes.py (r24: what is known when the lease ends after the host was asked -- the settle path the kill-of-each-kind node rests on); the mutation must be run again (lanes/s1/judge/reread-list.md); re-read at the S3-train11 join: the named node is unchanged (only added nodes beside it, or a hashed core module the test imports); re-hashed; S3-O6: the writer's own table, every kind killed as a process or named with its owner; the tick kinds measured; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
           "test": [
             "packages/arguspilot/tests/test_gov_smoke_legs.py::Legs.test_every_writer_kind_is_killed_as_a_process_or_named",
             "core/tests/test_remote_writes.py::KillAfterTheWrite.test_each_kind_killed_after_its_write_leaves_one_object_and_one_row"
-          ]
+          ],
+          "checked_by": {
+            "review": "reread-J-a3.md",
+            "row": "row LED-2#5",
+            "words": "half 1 \"each kind\": one kind renamed in `KIND_TABLE` (`\"comment\"` → `\"comment_x\"`); half 2 \"killed … one object and one row\": the lookup-found settle → `_doubt` instead of `_land`",
+            "test_hash": [
+              "e8ab1fce57eaff5a154e33fba1e57559c941555e0208fc7c4b74770847ac2cfb",
+              "ce6b40d867ebb303e41c042110add04b2229ce84075d218d6c192d37af80d2b7"
+            ]
+          }
         },
         {
           "text": "after each kind of remote write",
@@ -2473,7 +2481,15 @@
           "test": [
             "core/tests/test_remote_writes.py::Drift.test_a_keyless_persons_comment_is_ordinary_and_the_bots_is_drift"
           ],
-          "note": "n33: the citation was wrong (the stub node is the drift's no-key case; `test_an_unattributed_write_is_flagged` is #2's); re-cited and red under the reader's cut (the no-key finding removed: Ran 1, FAILED 1). Named for a reading of the new node; named again at the S3-train11 join: the carrier rule changed in the merge -- core/remote_writes.py (drift: a raw-tool write flagged); the mutation must be run again on the new rule (J-c or J-a), and the test is in lanes/s1/judge/reread-list.md; a raw-tool write is flagged, the writer's own is not (the M07 stub); re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
+          "note": "J read it at 3c86c63f (reread-J-a3.md, row LED-4#1): half 1 \"a person's keyless comment is ordinary\": the account comparison dropped (`self.bot_account is not None` alone) — a person's comment flagged too; half 2 \"the bot's is drift\": the whole condition → `if False:` — never flagged; n33: the citation was wrong (the stub node is the drift's no-key case; `test_an_unattributed_write_is_flagged` is #2's); re-cited and red under the reader's cut (the no-key finding removed: Ran 1, FAILED 1). Named for a reading of the new node; named again at the S3-train11 join: the carrier rule changed in the merge -- core/remote_writes.py (drift: a raw-tool write flagged); the mutation must be run again on the new rule (J-c or J-a), and the test is in lanes/s1/judge/reread-list.md; a raw-tool write is flagged, the writer's own is not (the M07 stub); re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
+          "checked_by": {
+            "review": "reread-J-a3.md",
+            "row": "row LED-4#1",
+            "words": "half 1 \"a person's keyless comment is ordinary\": the account comparison dropped (`self.bot_account is not None` alone) — a person's comment flagged too; half 2 \"the bot's is drift\": the whole condition → `if False:` — never flagged",
+            "test_hash": [
+              "ce6b40d867ebb303e41c042110add04b2229ce84075d218d6c192d37af80d2b7"
+            ]
+          }
         },
         {
           "text": "raw-tool drift flagged",
@@ -2543,7 +2559,16 @@
             "core/tests/test_remote_writes.py::KillAfterTheWrite.test_each_kind_killed_after_its_write_leaves_one_object_and_one_row",
             "packages/arguspilot/tests/test_wire_d.py::MergedSide.test_a_landed_merge_is_never_paged_outside_across_batches_and_restarts"
           ],
-          "note": "n33: the attribution half is cited too (the batch record's landed merges); red under `start = self._merged_from.get(base)` -> `None` (Ran 1, FAILED 1). Named for a reading of the two nodes; named again at the S3-train11 join: the carrier rule changed in the merge -- core/remote_writes.py (`begin`: the intent's target); the mutation must be run again on the new rule (J-c or J-a), and the test is in lanes/s1/judge/reread-list.md; n26 (neon audit-2 row 47, the audit's not-measured): the mutation that reaches the attribution is the intent's own target -- `target=target` -> `target=\"0\"` in `begin`'s row, past its validation -- and `KillAfterTheWrite` reds at `kind='pr_merge'` on `intents[0].target == str(number)` (Ran 1, FAILED 1); the merge's row and its remote object both name the batch's PR; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
+          "note": "J read it at 3c86c63f (reread-J-a3.md, row LED-4#6): half 1 \"a landed batch is attributed\": `landed = {\"landed\": [sorted(self._landed)] …}` → `{\"landed\": []}` (nothing attributed); half 2 \"a hand merge is not attributed\": the page callback → `None` (an outside merge never paged); n33: the attribution half is cited too (the batch record's landed merges); red under `start = self._merged_from.get(base)` -> `None` (Ran 1, FAILED 1). Named for a reading of the two nodes; named again at the S3-train11 join: the carrier rule changed in the merge -- core/remote_writes.py (`begin`: the intent's target); the mutation must be run again on the new rule (J-c or J-a), and the test is in lanes/s1/judge/reread-list.md; n26 (neon audit-2 row 47, the audit's not-measured): the mutation that reaches the attribution is the intent's own target -- `target=target` -> `target=\"0\"` in `begin`'s row, past its validation -- and `KillAfterTheWrite` reds at `kind='pr_merge'` on `intents[0].target == str(number)` (Ran 1, FAILED 1); the merge's row and its remote object both name the batch's PR; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
+          "checked_by": {
+            "review": "reread-J-a3.md",
+            "row": "row LED-4#6",
+            "words": "half 1 \"a landed batch is attributed\": `landed = {\"landed\": [sorted(self._landed)] …}` → `{\"landed\": []}` (nothing attributed); half 2 \"a hand merge is not attributed\": the page callback → `None` (an outside merge never paged)",
+            "test_hash": [
+              "ce6b40d867ebb303e41c042110add04b2229ce84075d218d6c192d37af80d2b7",
+              "01f0574021684ed6ac6c65cdea8ad3ccedab3872a87b31fe9573c2bf0724954b"
+            ]
+          }
         },
         {
           "text": "the governor is killed after each kind of remote write",
