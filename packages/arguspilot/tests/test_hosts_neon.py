@@ -275,17 +275,17 @@ class TimesAsTimes(unittest.TestCase):
         self.assertEqual(host.pr_state(1).approvals, ())
 
     def test_ids_compare_as_numbers(self):
-        state = double.platform()
-        a_pr(state)
-        state.next_check = 8
-        state.stamps = ["2026-12-27T10:00:00Z", "2026-12-27T10:00:00Z"]
-        host = gh(state)
-        host.post_check(HEAD, FINDINGS, "success", "F1", findings_key())
-        host.post_check(HEAD, FINDINGS, "success", "F1 and F2", findings_key())
-        found = host.lookup_by_key(findings_key())
-        self.assertEqual(found.body_hash,
-                         remote_writes.body_hash(
-                             hosts._keyed("F1 and F2", findings_key())))
+        """An id is a number, never text ('9' > '10' read as text).
+
+        The listing that picks one object ranks by it; a *keyed* look-up that
+        finds two objects is doubt by name (r20 (9), and
+        `test_bar_approval_hosts.Doubles` shows it), so the ranking is asserted
+        here on the objects themselves.
+        """
+        rows = [{"id": 9, "started_at": "2026-12-27T10:00:00Z"},
+                {"id": 10, "started_at": "2026-12-27T10:00:00Z"}]
+        latest = hosts._latest(rows, call="test", what="a run")
+        self.assertEqual(latest["id"], 10, latest)
 
 
 class NewestFirst(unittest.TestCase):
