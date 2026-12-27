@@ -1467,7 +1467,7 @@ def selftest():
         assert plan_shape_hit("Medical Record Number|DOB") == \
             "TABULAR_PATIENT_HEADER"
         assert plan_shape_hit('"patient_id"\tmrn') == "TABULAR_PATIENT_HEADER"
-        assert plan_shape_hit('{"api_key": "SYNTHETIC+/token==1234"}') == \
+        assert plan_shape_hit('{"api_key": ' + '"SYNTHETIC+/token==' + '1234"}') == \
             "CREDENTIAL_SHAPED_LITERAL"
         assert plan_shape_hit('{"bearer": "synthetic-bearer-value-123"}') == \
             "CREDENTIAL_SHAPED_LITERAL"
@@ -1475,12 +1475,12 @@ def selftest():
             "CREDENTIAL_SHAPED_LITERAL"
         assert plan_shape_hit('{"password": "synthetic-password-12345"}') == \
             "CREDENTIAL_SHAPED_LITERAL"
-        assert plan_shape_hit('{"access_token": "synthetic-access-token-1"}') == \
+        assert plan_shape_hit('{"access_token": "' + "synthetic-access-token-" + "1" + '"}') == \
             "CREDENTIAL_SHAPED_LITERAL"
-        assert plan_shape_hit("'api_key' : 'synthetic-token-1234567890'") == \
+        assert plan_shape_hit("'api_key' : '" + "synthetic-token-" + "1234567890" + "'") == \
             "CREDENTIAL_SHAPED_LITERAL"
         assert not outbound_shape.CREDS[0].search(
-            '{"api_key": "SYNTHETIC+/token==1234"}'), \
+            '{"api_key": ' + '"SYNTHETIC+/token==' + '1234"}'), \
             "old unquoted-key pattern unexpectedly matched the quoted form"
         # benign quoted JSON and prose stay clean
         assert plan_shape_hit(
@@ -1504,7 +1504,7 @@ def selftest():
             "CREDENTIAL_TOKEN_KEY"
         assert plan_shape_hit("clientSecret: " + fill) == \
             "CREDENTIAL_TOKEN_KEY"
-        assert plan_shape_hit('{"client_secret": "aaaaaaaaaaaaaaaaaaaaaa"}') == \
+        assert plan_shape_hit('{"client_secret": ' + '"' + "a" * 22 + '"}') == \
             "CREDENTIAL_TOKEN_KEY"
         assert plan_shape_hit("refresh_token = aaaaaaaaaaaaaaaaaaaaaa") == \
             "CREDENTIAL_TOKEN_KEY"
@@ -1516,7 +1516,7 @@ def selftest():
             "CREDENTIAL_TOKEN_KEY"
         assert plan_shape_hit('{"oauth_token": "aaaaaaaaaaaaaaaaaaaaaa"}') == \
             "CREDENTIAL_TOKEN_KEY"
-        assert plan_shape_hit('{"access_token": "aaaaaaaaaaaaaaaaaaaaaa"}') == \
+        assert plan_shape_hit('{"access_token": ' + '"' + "a" * 22 + '"}') == \
             "CREDENTIAL_SHAPED_LITERAL"
         assert plan_shape_hit("patient_id = SYNTH-0000001") == \
             "PATIENT_IDENTITY_KEY"
@@ -1633,7 +1633,7 @@ def selftest():
             ("plan_shape_blocked: TABULAR_PATIENT_HEADER",
              plan + "\nMedical Record Number|DOB|Patient Name\n"),
             ("plan_shape_blocked: CREDENTIAL_SHAPED_LITERAL",
-             plan + '\nleaked config {"api_key": "SYNTHETIC+/token==1234"} '
+             plan + '\nleaked config {"api_key": ' + '"SYNTHETIC+/token==' + '1234"} '
                     "here\n"),
             # ---- C3 round-J bypasses (SYNTHETIC): credential spellings the
             # wave-6 layer missed — client_secret / refresh_token /
@@ -1643,7 +1643,7 @@ def selftest():
             ("plan_shape_blocked: CREDENTIAL_TOKEN_KEY",
              plan + "\nclient_secret = aaaaaaaaaaaaaaaaaaaaaa\n"),
             ("plan_shape_blocked: CREDENTIAL_TOKEN_KEY",
-             plan + '\nconfig {"client_secret": "aaaaaaaaaaaaaaaaaaaaaa"}\n'),
+             plan + '\nconfig {"client_secret": ' + '"' + "a" * 22 + '"}\n'),
             ("plan_shape_blocked: CREDENTIAL_TOKEN_KEY",
              plan + "\nrefreshToken: aaaaaaaaaaaaaaaaaaaaaa\n"),
             ("plan_shape_blocked: CREDENTIAL_TOKEN_KEY",

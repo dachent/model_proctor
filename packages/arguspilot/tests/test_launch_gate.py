@@ -25,6 +25,43 @@ MISMATCH = json.loads(
     (FIXTURES / "observed.mismatch.json").read_text(encoding="utf-8"))
 
 
+def proven(tmp):
+    """A repository whose shipped hook has a passing record.
+
+    22c/22e: a launch needs a proven hook, so a test about the config's surfaces
+    or credentials names this tree; its hook is the harness's own file and its
+    record is made by hooks_check.record under BVH_PATH_STATE.
+    """
+    import shutil
+    import hooks_check
+    tree = Path(tmp) / "proven"
+    if (tree / ".githooks" / "pre-push").is_file():
+        os.environ["BVH_PATH_STATE"] = str(Path(tmp) / "state")
+        return tree
+    tree.mkdir()
+    state = Path(tmp) / "state"
+    state.mkdir(exist_ok=True)
+    os.environ["BVH_PATH_STATE"] = str(state)
+
+    def git(*argv):
+        done = subprocess.run(["git", *argv], cwd=str(tree),
+                              capture_output=True, text=True, timeout=120)
+        assert done.returncode == 0, done.stderr
+    git("init", "-q")
+    (tree / ".githooks").mkdir()
+    shutil.copy2(REPO_ROOT / ".githooks" / "pre-push",
+                 tree / ".githooks" / "pre-push")
+    (tree / "README.md").write_text("a fixture" + chr(10), encoding="utf-8")
+    git("add", "-A")
+    git("-c", "user.name=t", "-c", "user.email=t@example.invalid",
+        "commit", "-qm", "the base")
+    git("config", "core.hooksPath", ".githooks")
+    git("config", "bvh.harness", str(REPO_ROOT))
+    body = hooks_check.record(str(tree))
+    assert body.get("code") is None, body
+    return tree
+
+
 def readings_from_lock(lock):
     """Readings that match a lock exactly — the positive control's input."""
     out = {}
@@ -58,6 +95,12 @@ def cli(*args, env=None):
             timeout=120)
 
 
+def with_proven(what):
+    """A proven repository for a CLI call: handed to it as the tree."""
+    with tempfile.TemporaryDirectory(prefix="launch-proven-") as scratch:
+        return what(proven(scratch))
+
+
 class Surfaces(unittest.TestCase):
     # 5 #57 / RQ1-46: an enabled surface with no producer stops the launch.
     # No docstring: core/seed_runner.py reads the verdict from the "... ok" after
@@ -69,7 +112,7 @@ class Surfaces(unittest.TestCase):
                                               "producer": "producer.py"}}})
             looked_for = str(Path(tmp).resolve() / "producer.py")
             with self.assertRaises(launch_gate.LaunchRefused) as caught:
-                launch_gate.require_launch(config, observed=OK, repo=tmp)
+                launch_gate.require_launch(config, observed=OK, repo=str(proven(tmp)))
             self.assertEqual(caught.exception.code, "surface_without_producer")
             text = " ".join(caught.exception.problems)
             self.assertIn("runner", text, "the surface is not named")
@@ -79,7 +122,7 @@ class Surfaces(unittest.TestCase):
             # The clean twin: the same surface with its producer on disk passes.
             (Path(tmp) / "producer.py").write_text("# producer\n",
                                                    encoding="utf-8")
-            report = launch_gate.require_launch(config, observed=OK, repo=tmp)
+            report = launch_gate.require_launch(config, observed=OK, repo=str(proven(tmp)))
             self.assertTrue(report["ok"])
             self.assertTrue(report["surfaces"]["runner"]["exists"])
 
@@ -87,7 +130,7 @@ class Surfaces(unittest.TestCase):
             config = write_config(
                 tmp, {"surfaces": {"runner": {"enabled": False}}})
             self.assertTrue(launch_gate.require_launch(
-                config, observed=OK, repo=tmp)["ok"])
+                config, observed=OK, repo=str(proven(tmp)))["ok"])
 
 
 class Credential(unittest.TestCase):
@@ -98,7 +141,7 @@ class Credential(unittest.TestCase):
                 tmp, {"credentials": {"agent_key": "BVH_TEST_AGENT_KEY"}})
             with self.assertRaises(launch_gate.LaunchRefused) as caught:
                 launch_gate.require_launch(config, observed=OK, environ={},
-                                           repo=tmp)
+                                           repo=str(proven(tmp)))
             self.assertEqual(caught.exception.code, "credential_missing")
             text = " ".join(caught.exception.problems)
             self.assertIn("agent_key", text)
@@ -107,14 +150,14 @@ class Credential(unittest.TestCase):
             # The clean twin: the variable set (to any non-blank value) passes,
             # and the value never reaches the report.
             report = launch_gate.require_launch(
-                config, observed=OK, repo=tmp,
+                config, observed=OK, repo=str(proven(tmp)),
                 environ={"BVH_TEST_AGENT_KEY": "value-1234-not-a-real-key"})
             self.assertTrue(report["ok"])
             self.assertNotIn("value-1234", json.dumps(report))
 
             # An empty variable is not a credential either.
             with self.assertRaises(launch_gate.LaunchRefused) as caught:
-                launch_gate.require_launch(config, observed=OK, repo=tmp,
+                launch_gate.require_launch(config, observed=OK, repo=str(proven(tmp)),
                                            environ={"BVH_TEST_AGENT_KEY": "  "})
             self.assertEqual(caught.exception.code, "credential_missing")
 
@@ -155,10 +198,13 @@ class Refusal(unittest.TestCase):
                              done.stdout + done.stderr)
             self.assertEqual(json.loads(done.stdout)["code"], "preflight_refused")
 
-            # The clean twin: matching readings pass, exit 0.
+            # The clean twin: matching readings pass, exit 0 — in a repository whose
+            # shipped hook has a proven record (22c/22e).
             config = write_config(tmp, {})
-            done = cli("--config", str(config), "--observed",
-                       str(FIXTURES / "observed.ok.json"), "--json")
+            done = with_proven(lambda tree: cli(
+                "--config", str(config), "--observed",
+                str(FIXTURES / "observed.ok.json"), "--repo", str(tree),
+                "--json"))
             self.assertEqual(done.returncode, launch_gate.EXIT_OK,
                              done.stdout + done.stderr)
 
@@ -246,7 +292,8 @@ class Hooks(unittest.TestCase):
 
     #: The rule in shell, over every commit a push brings (the module's own
     #: fixture text); the shipped hook calls the verb instead.
-    HONEST = hooks_check.GATE_HOOK_SH
+    # 22c: the hook a record counts for is the harness's own shipped one
+    HONEST = (REPO_ROOT / ".githooks" / "pre-push").read_text(encoding="utf-8")
     PERMISSIVE = "#!/bin/sh\n# a hook that is there and lets everything pass\nexit 0\n"
 
     def repo(self, folder, hooks_path=None, hook=None, text=None):
@@ -449,15 +496,18 @@ class Hooks(unittest.TestCase):
                           " ".join(caught.exception.problems))
 
     def test_a_tree_that_is_not_a_repository_is_recorded(self):
+        # 22e: the rule changed on purpose — a folder that is not a repository
+        # has no hook to prove, so the launch refuses with that code.
         with tempfile.TemporaryDirectory(prefix="launch-norepo-") as tmp:
             config = write_config(tmp, {})
             plain = Path(tmp) / "plain"
             plain.mkdir()
-            report = launch_gate.require_launch(config, observed=OK,
-                                                repo=str(plain))
-            self.assertTrue(report["ok"], report)
-            self.assertEqual(report["hooks"]["code"], "repo_not_a_repository")
-            self.assertFalse(report["hooks"]["ok"])
+            with self.assertRaises(launch_gate.LaunchRefused) as caught:
+                launch_gate.require_launch(config, observed=OK,
+                                           repo=str(plain))
+            self.assertEqual(caught.exception.code, "hooks_refused")
+            self.assertIn("repo_not_a_repository",
+                          " ".join(caught.exception.problems))
 
     def test_no_repository_named_is_recorded_and_not_a_pass(self):
         # 22e: the rule changed on purpose — no repository named is a refusal
@@ -479,7 +529,8 @@ class Shipped(unittest.TestCase):
                           .read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory(prefix="launch-shipped-") as tree:
             report = launch_gate.require_launch(
-                config, observed=readings_from_lock(lock), repo=tree)
+                config, observed=readings_from_lock(lock),
+                repo=str(proven(tree)))
         self.assertTrue(report["ok"], report)
         self.assertTrue(report["surfaces"], "the shipped config enables nothing")
         for name, surface in report["surfaces"].items():

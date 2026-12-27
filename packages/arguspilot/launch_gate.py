@@ -239,13 +239,15 @@ def _hooks(repo, report):
                             ["%s: %s" % (hook.code, hook.detail or hook.code)],
                             report)
     if hook.code in hooks_check.NO_REPOSITORY:
-        return hook.as_dict()
-    # 22c: a record counts only for the shipped hook, byte for byte; any other
-    # hook is probed at every launch.
-    shipped = None
-    shipped_path = Path(str(repo)) / ".githooks" / "pre-push"
-    if shipped_path.is_file():
-        shipped = shipped_path.read_bytes()
+        # 22e: a folder that is not a repository has no hook that could be
+        # proven; a launch there is refused with the code, never passed.
+        raise LaunchRefused("hooks_refused", str(repo),
+                            ["%s: %s" % (hook.code, hook.detail or hook.code)],
+                            report)
+    # 22c: a record counts only when the hook in force IS the harness's own
+    # shipped hook, byte for byte; any other hook (a delegating script, a
+    # project's own copy) is probed at every launch.
+    shipped = hooks_check.harness_hook()
     body, code, detail = hooks_check.record_problem(str(repo), shipped=shipped)
     made = None
     if body is None:
@@ -256,13 +258,16 @@ def _hooks(repo, report):
                 "hooks_refused", str(repo),
                 ["%s: the probe could not be made (%s: %s)"
                  % (code, exc.code, exc.detail or exc.code)], report) from None
-        body, code, detail = hooks_check.record_problem(str(repo), shipped=shipped)
-    if body is None:
-        raise LaunchRefused(
-            "hooks_refused", str(repo),
-            ["%s: the pre-push hook is installed and the probe made at this "
-             "launch did not show it refusing this tree's gate (%s)"
-             % (code, detail)], report)
+        if made.get("code") is not None:
+            # 22c: a hook that is not the harness's own can never hold a
+            # counting record; the probe's own answer is what decides.
+            raise LaunchRefused(
+                "hooks_refused", str(repo),
+                ["%s: the probe made at this launch did not show the hook "
+                 "refusing this tree's gate (%s)"
+                 % (made.get("code"), made.get("detail") or "no detail")],
+                report)
+        body = made
     report_body = hook.as_dict()
     report_body["probe"] = {"fingerprint": body.get("fingerprint"),
                             "at": body.get("at"),
@@ -327,6 +332,13 @@ def require_launch(config=None, lock=None, observed=None, environ=None,
                             problems=[detail for _, detail in missing_credentials],
                             report=report)
     report["hooks"] = _hooks(repo, report)
+    if report["hooks"].get("ok") is not True:
+        # 22e: nothing downstream may read a launch as a pass when its hook was
+        # not proven — the hooks answer must be an explicit True.
+        raise LaunchRefused(
+            "hooks_refused", str(repo),
+            ["%s: the hook was not proven ok at this launch"
+             % (report["hooks"].get("code") or "hooks_not_ok",)], report)
     report["ok"] = True
     report["code"] = None
     return report

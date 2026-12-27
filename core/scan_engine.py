@@ -63,17 +63,19 @@ RULES = (
     ("google-api-key", r"\bAIza[0-9A-Za-z_-]{35}\b"),
     ("private-key-block",
      r"-----BEGIN [A-Z ]*(?:RSA |EC |OPENSSH |DSA |ENCRYPTED )*PRIVATE KEY-----"),
+    # the SSH Communications / SecureCRT shape: four dashes, spaces, a digit
+    ("ssh2-private-key", r"---- BEGIN SSH2 (?:ENCRYPTED )?PRIVATE " + "KEY ----"),
     # assembled: this module must not carry the shape its own rule names
     ("pgp-private-key", r"-----BEGIN PGP PRIVATE " + "KEY BLOCK-----"),
     ("bearer-token", r"(?i)\bbearer\s+(?P<value>[A-Za-z0-9._~+/=-]{20,})"),
     # A closing quote or bracket between the name and the sign is part of the
-    # name's form (JSON, a dict, a subscript), so the sign may follow it.
+    # name's form (JSON, a dict, a subscript), and a space may sit before it.
     ("aws-secret-access-key",
-     r"(?i)aws_?secret_?access_?key\b[\"'\]\)}]*\s*[=:]\s*[\"']?"
+     r"(?i)aws_?secret_?access_?key\b\s*[\"'\]\)}]*\s*[=:]\s*[\"']?"
      r"(?P<value>[A-Za-z0-9/+=]{40})"),
     ("provider-key-assignment",
      r"(?i)\b(?:api[_-]?key|apikey|access[_-]?token|client[_-]?secret)"
-     r"\b[\"'\]\)}]*\s*[=:]\s*[\"']?"
+     r"\b\s*[\"'\]\)}]*\s*[=:]\s*[\"']?"
      r"(?P<value>[A-Za-z0-9_\-/+=]{20,})"),
 )
 
@@ -223,8 +225,7 @@ def scan_text(text, allow=None, allow_markers=None, path="", reviewed=None):
     return ScanResult(findings, found=1, read=1)
 
 
-IDENTIFIER_RULES = ("provider-key-assignment", "aws-secret-access-key",
-                    "bearer-token")
+IDENTIFIER_RULES = ("provider-key-assignment", "aws-secret-access-key")
 
 
 def _whole_token_marker(value, markers):
@@ -232,20 +233,43 @@ def _whole_token_marker(value, markers):
     return (value or "").strip("\"'").lower() in markers
 
 
-def _identifier_value(match, text):
-    """True for an unquoted value of letters and underscores only (no digits).
+_DEFINES = (
+    r"(?m)^[ \t]*%s[ \t]*=(?!=)",            # an assignment at a line's start
+    r"(?m)^[ \t]*%s[ \t]*:(?!:)",            # a mapping key or an annotation there
+    r"\b(?:def|class)[ \t]+%s\b",
+    r"\bimport[ \t]+[\w., \t]*\b%s\b",
+    r"\bas[ \t]+%s\b",
+    r"\bfor[ \t]+%s\b",
+    r"\bdef[ \t]+\w+[ \t]*\([^)]*\b%s\b",    # a parameter of a def line
+)
 
-    `api_key = config_provider_default_key_name` is a name, not a secret; a
-    quoted value or one bearing a digit is a value and stays a hit.
+
+def _identifier_value(match, text, rule):
+    """True for an unquoted letters-only value that reads as a name here.
+
+    Narrower than before (r38/21b): free only when the value has an underscore
+    (`config_provider_default_key_name`) or, elsewhere in the same text, it is
+    **defined** as a name — assigned at a line's start, a mapping key or
+    annotation there, a def/class/import/as/for name, or a def's parameter.
+    Merely appearing a second time is not a definition (r39): a made-up secret
+    written twice, as a value and in a comment, is a hit. After `Bearer` nothing
+    is free for being letters only.
     """
-    value = match.groupdict().get("value")
-    if not value:
+    if rule not in IDENTIFIER_RULES:
         return False
-    if any(char.isdigit() for char in value):
+    value = match.groupdict().get("value")
+    if not value or any(char.isdigit() for char in value):
         return False
     start = match.start("value")
-    quoted = start > 0 and text[start - 1] in "\"'"
-    return not quoted and value.replace("_", "").isalpha()
+    if start > 0 and text[start - 1] in "\"'":
+        return False
+    if not value.replace("_", "").isalpha():
+        return False
+    if "_" in value:
+        return True
+    elsewhere = text[:match.start()] + " " + text[match.end():]
+    name = re.escape(value)
+    return any(re.search(pattern % name, elsewhere) for pattern in _DEFINES)
 
 
 def _scan_one(text, allow, allow_markers, path, reviewed=None):
@@ -264,7 +288,7 @@ def _scan_one(text, allow, allow_markers, path, reviewed=None):
             if value is not None:
                 if _whole_token_marker(value, markers):
                     continue
-                if rule in IDENTIFIER_RULES and _identifier_value(match, text):
+                if _identifier_value(match, text, rule):
                     continue
             else:
                 window = text[start:end].lower()
@@ -296,17 +320,35 @@ def reviewed_entries(document):
     return out
 
 
+def reviewed_path(path):
+    """The one spelling of a reviewed path, or None when it names no file inside.
+
+    `./a` and `a` are one path; an absolute path or one carrying `..` is
+    refused — an entry cannot name a file outside the repository it covers.
+    """
+    text = (path or "").replace("\\", "/")
+    while text.startswith("./"):
+        text = text[2:]
+    if not text or text.startswith("/") or ":" in text[:3]:
+        return None
+    if ".." in text.split("/"):
+        return None
+    return text
+
+
 def _reviewed(reviewed, path, rule, matched):
     """A finding a reviewed entry covers: same path, same rule, same bytes."""
     if not reviewed:
         return False
     import hashlib
     digest = hashlib.sha256(matched.encode("utf-8", "replace")).hexdigest()
-    here = (path or "").replace("\\", "/").lstrip("./")
+    here = reviewed_path(path)
+    if here is None:
+        return False
     for entry in reviewed:
         if entry["rule"] != rule or entry["digest"] != digest:
             continue
-        if entry["path"].replace("\\", "/").lstrip("./") == here:
+        if reviewed_path(entry["path"]) == here:
             return True
     return False
 

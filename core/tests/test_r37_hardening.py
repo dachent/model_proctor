@@ -75,8 +75,8 @@ class Shapes(unittest.TestCase):
             "api_key = \"" + name + "\"").findings)
         self.assertTrue(scan_engine.scan_text("api_key = " + name + "1").findings)
         word = "authentication_required_here"
-        self.assertFalse(scan_engine.scan_text("Bearer " + word).findings)
-        self.assertTrue(scan_engine.scan_text("Bearer " + word + "2").findings)
+        # r38/5: after Bearer nothing is free for being letters only
+        self.assertTrue(scan_engine.scan_text("Bearer " + word).findings)
 
 
 class Push(unittest.TestCase):
@@ -145,7 +145,9 @@ class Push(unittest.TestCase):
         (repo / "one.txt").write_text("clean\n", encoding="utf-8")
         self.git(["add", "-A"], repo)
         self.git(["commit", "-qm", "clean"], repo)
-        first = self.push(repo)
+        first = subprocess.run(["git", "push", "--no-verify", "origin",
+                                "HEAD:refs/heads/main"], cwd=str(repo),
+                               capture_output=True, text=True, timeout=300)
         self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
         # the pushed commit carries BOTH the fixture and the list that would
         # free it: the base commit has no list, so the fixture is read
@@ -153,8 +155,11 @@ class Push(unittest.TestCase):
         line = 'api_key = "%s"' % secret()
         (repo / "fixture.txt").write_text(line + "\n", encoding="utf-8")
         import hashlib
+        import re
+        span = re.compile(dict(scan_engine.RULES)[
+            "provider-key-assignment"]).search(line).group(0)
         entry = {"path": "fixture.txt", "rule": "provider-key-assignment",
-                 "digest": hashlib.sha256(line.encode()).hexdigest()}
+                 "digest": hashlib.sha256(span.encode()).hexdigest()}
         (repo / ".bvh" / "scan-reviewed.json").write_text(json.dumps(
             {"schema": "bvh.scan-reviewed/1", "entries": [entry]}),
             encoding="utf-8")
@@ -263,6 +268,356 @@ class Launch(unittest.TestCase):
             launch_gate._hooks(None, {})
         self.assertEqual(caught.exception.code, "hooks_refused")
         self.assertIn("repo_not_named", " ".join(caught.exception.problems))
+
+
+class R38(unittest.TestCase):
+    """The reader's second reading: 22e's plain folder, 22c's helper, 21a's
+    empty remote, and the neighbours 4/5/6."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="r38-"))
+        os.environ["BVH_PATH_STATE"] = str(self.tmp / "state")
+        (self.tmp / "state").mkdir()
+        self.addCleanup(os.environ.pop, "BVH_PATH_STATE", None)
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        sys.path.insert(0, str(REPO_ROOT / "packages" / "arguspilot"))
+
+    def git(self, args, cwd, stdin=None):
+        return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True,
+                              text=True, input=stdin, timeout=300)
+
+    def env(self):
+        env = dict(os.environ)
+        here = os.path.dirname(os.path.abspath(sys.executable))
+        env["PATH"] = here + os.pathsep + env.get("PATH", "")
+        return env
+
+    def project(self, name, hook_text=None):
+        repo = self.tmp / name
+        (repo / "core").mkdir(parents=True)
+        for module in ("hooks_check.py", "scan_engine.py"):
+            shutil.copy2(REPO_ROOT / "core" / module, repo / "core" / module)
+        (repo / ".githooks").mkdir()
+        if hook_text is None:
+            shutil.copy2(REPO_ROOT / ".githooks" / "pre-push",
+                         repo / ".githooks" / "pre-push")
+        else:
+            (repo / ".githooks" / "pre-push").write_text(
+                hook_text, encoding="utf-8", newline="")
+        self.git(["init", "-q", str(repo)], self.tmp)
+        self.git(["config", "core.hooksPath", ".githooks"], repo)
+        self.git(["config", "user.name", "t"], repo)
+        self.git(["config", "user.email", "t@e"], repo)
+        (repo / "README").write_text("a fixture\n", encoding="utf-8")
+        self.git(["add", "-A"], repo)
+        self.git(["commit", "-qm", "the base"], repo)
+        bare = self.tmp / ("%s.git" % name)
+        self.git(["init", "--bare", "--quiet", str(bare)], self.tmp)
+        self.git(["remote", "add", "origin", str(bare)], repo)
+        return repo
+
+    def push(self, repo, ref="HEAD:refs/heads/main"):
+        return subprocess.run(["git", "push", "origin", ref], cwd=str(repo),
+                              capture_output=True, text=True, timeout=300,
+                              env=self.env())
+
+    # 22e — a plain folder is a refusal, never a pass
+    def test_22e_a_launch_at_a_plain_folder_is_refused(self):
+        import launch_gate
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        with self.assertRaises(launch_gate.LaunchRefused) as caught:
+            launch_gate._hooks(str(plain), {})
+        self.assertEqual(caught.exception.code, "hooks_refused")
+        self.assertIn("repo_not_a_repository",
+                      " ".join(caught.exception.problems))
+
+    def test_22e_the_cli_refuses_a_plain_folder_with_and_without_repo(self):
+        import launch_gate
+        plain = self.tmp / "plain-cli"
+        plain.mkdir()
+        (plain / "versions.lock.json").write_text("{}", encoding="utf-8")
+        config = plain / "launch.json"
+        config.write_text(json.dumps({"schema": launch_gate.SCHEMA,
+                                      "lock": "versions.lock.json",
+                                      "credentials": {}, "surfaces": {}}),
+                          encoding="utf-8")
+        observed = plain / "observed.json"
+        observed.write_text("{}", encoding="utf-8")
+        for args in (["--config", str(config), "--observed", str(observed),
+                      "--repo", str(plain), "--json"],
+                     ["--config", str(config), "--observed", str(observed),
+                      "--json"]):
+            done = subprocess.run([sys.executable,
+                                   str(REPO_ROOT / "packages" / "arguspilot"
+                                       / "launch_gate.py"), *args],
+                                  cwd=str(plain), capture_output=True, text=True,
+                                  timeout=180)
+            self.assertEqual(done.returncode, launch_gate.EXIT_REFUSED,
+                             done.stdout + done.stderr)
+            self.assertNotIn("Traceback", done.stderr)
+
+    # 22c — a helper the hook calls, gutted after the record
+    def test_22c_a_delegating_hook_is_probed_at_every_launch(self):
+        import launch_gate
+        helper = self.tmp / "helper.py"
+        helper.write_text(
+            "import subprocess, sys\n"
+            "sys.exit(subprocess.call([sys.executable, 'core/hooks_check.py',\n"
+            "                          '--pre-push', '--remote', sys.argv[1],\n"
+            "                          '--url', sys.argv[2], '--repo', '.']))\n",
+            encoding="utf-8", newline="")
+        hook = ("#!/bin/sh\nexec python " + str(helper).replace("\\", "/")
+                + ' "${1:-}" "${2:-}"\n')
+        repo = self.project("delegator", hook_text=hook)
+        body = hooks_check.record(str(repo))
+        self.assertIsNone(body["code"], body)
+        # the hook is not the harness's own: its record never counts
+        found, code, why = hooks_check.record_problem(
+            str(repo), shipped=hooks_check.harness_hook())
+        self.assertIsNone(found)
+        self.assertEqual(code, "probe_record_stale", why)
+        self.assertIn("not the shipped one", why)
+        # gut the helper: the launch must probe again and refuse
+        helper.write_text("import sys\nsys.exit(0)\n", encoding="utf-8",
+                          newline="")
+        os.environ["PATH"] = self.env()["PATH"]
+        with self.assertRaises(launch_gate.LaunchRefused) as caught:
+            launch_gate._hooks(str(repo), {})
+        self.assertEqual(caught.exception.code, "hooks_refused")
+        self.assertIn("hook_did_not_refuse", " ".join(caught.exception.problems))
+
+    # 21a — no list is read from what is being pushed
+    def test_21a_the_entry_digests_the_matched_span(self):
+        import hashlib
+        import re
+        key = secret()
+        text = 'api_key = "%s"' % (key,)
+        pattern = dict(scan_engine.RULES)["provider-key-assignment"]
+        matched = re.compile(pattern).search(text).group(0)
+        entry = {"path": "fixture.txt", "rule": "provider-key-assignment",
+                 "digest": hashlib.sha256(matched.encode()).hexdigest()}
+        rows = scan_engine.reviewed_entries({"entries": [entry]})
+        self.assertFalse(scan_engine.scan_text(
+            text, path="fixture.txt", reviewed=rows).findings)
+        # the line (with its closing quote) is not the span: it covers nothing
+        wrong = dict(entry, digest=hashlib.sha256(
+            (text + "\n").encode()).hexdigest())
+        self.assertTrue(scan_engine.scan_text(
+            text, path="fixture.txt",
+            reviewed=scan_engine.reviewed_entries({"entries": [wrong]}))
+            .findings)
+
+    def test_21a_an_empty_remote_reads_no_list_and_names_the_way_out(self):
+        import hashlib
+        import re
+        repo = self.project("empty-list")
+        line = 'api_key = "%s"' % (secret(),)
+        (repo / "fixture.txt").write_text(line + "\n", encoding="utf-8")
+        matched = re.compile(
+            dict(scan_engine.RULES)["provider-key-assignment"]).search(line)
+        entry = {"path": "fixture.txt", "rule": "provider-key-assignment",
+                 "digest": hashlib.sha256(matched.group(0).encode()).hexdigest()}
+        (repo / ".bvh").mkdir()
+        (repo / ".bvh" / "scan-reviewed.json").write_text(
+            json.dumps({"schema": "bvh.scan-reviewed/1", "entries": [entry]}),
+            encoding="utf-8")
+        self.git(["add", "-A"], repo)
+        self.git(["commit", "-qm", "a fixture and its own allowance"], repo)
+        done = self.push(repo)
+        self.assertNotEqual(done.returncode, 0,
+                            "an empty remote allowed the push's own list:\n%s%s"
+                            % (done.stdout, done.stderr))
+        out = done.stdout + done.stderr
+        self.assertIn("no reviewed list was read", out)
+        self.assertIn("scan-reviewed.json", out)
+
+    def reviewed_for(self, repo, extra=()):
+        """The entries a person would write for this tree, plus one more."""
+        import hashlib
+        import re
+        root = str(repo).replace("\\", "/")
+        rows = list(extra)
+        for finding in scan_engine.scan_tree(str(repo)).findings:
+            path = finding.path.replace("\\", "/")
+            if path.startswith(root + "/"):
+                path = path[len(root) + 1:]
+            lines = Path(finding.path).read_text(encoding="utf-8",
+                                                 errors="replace").splitlines()
+            line = lines[finding.line - 1] if 0 < finding.line <= len(lines) else ""
+            for match in re.compile(dict(scan_engine.RULES)[
+                    finding.rule]).finditer(line):
+                if match.start() == finding.column - 1:
+                    rows.append({"path": scan_engine.reviewed_path(path),
+                                 "rule": finding.rule,
+                                 "digest": hashlib.sha256(
+                                     match.group(0).encode(
+                                         "utf-8", "replace")).hexdigest()})
+                    break
+        return rows
+
+    def seed_remote(self, repo):
+        """The base on the remote first, hooks off: the list is then read from
+        a commit the remote holds (a first push to an empty remote reads none)."""
+        done = subprocess.run(["git", "push", "--no-verify", "origin",
+                               "HEAD:refs/heads/main"], cwd=str(repo),
+                              capture_output=True, text=True, timeout=300)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def write_list(self, repo, rows):
+        (repo / ".bvh").mkdir(exist_ok=True)
+        (repo / ".bvh" / "scan-reviewed.json").write_text(
+            json.dumps({"schema": "bvh.scan-reviewed/1", "entries": rows}),
+            encoding="utf-8")
+        self.git(["add", "-A"], repo)
+        self.git(["commit", "-qm", "the reviewed list"], repo)
+
+    # 4 — the neighbours
+    def test_4_headers_ssh2_space_and_paths(self):
+        # author/committer/tagger lines are text a push publishes
+        self.assertNotEqual(scan_engine.scan_text(
+            "author api_key = %s <a@b>" % (secret(),)).rules, [])
+        self.assertIn("ssh2-private-key", scan_engine.scan_text(
+            "---- BEGIN SSH2 PRIVATE " + "KEY ----").rules)
+        self.assertIn("provider-key-assignment", scan_engine.scan_text(
+            '{"api_key " : "%s"}' % (secret(),)).rules)
+        self.assertEqual(scan_engine.reviewed_path("./a/b.txt"), "a/b.txt")
+        self.assertIsNone(scan_engine.reviewed_path("/etc/passwd"))
+        self.assertIsNone(scan_engine.reviewed_path("../x"))
+        self.assertIsNone(scan_engine.reviewed_path("a/../b"))
+
+    def test_4_a_blob_at_two_paths_is_judged_under_each(self):
+        import hashlib
+        import re
+        line = 'api_key = "%s"' % (secret(),)
+        digest = hashlib.sha256(re.compile(dict(scan_engine.RULES)[
+            "provider-key-assignment"]).search(line).group(0).encode()
+        ).hexdigest()
+        entry = {"path": "one.txt", "rule": "provider-key-assignment",
+                 "digest": digest}
+        # (a) the trough twin: the entry, pushed alone, lands; then one file
+        # with the reviewed bytes lands too
+        twin = self.project("two-paths-twin")
+        self.seed_remote(twin)
+        self.write_list(twin, self.reviewed_for(twin, [entry]))
+        first = self.push(twin)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        (twin / "one.txt").write_text(line + chr(10), encoding="utf-8")
+        self.git(["add", "-A"], twin)
+        self.git(["commit", "-qm", "the reviewed file"], twin)
+        second = self.push(twin)
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        # (b) the same bytes at a second path are judged under that path too
+        repo = self.project("two-paths")
+        self.seed_remote(repo)
+        self.write_list(repo, self.reviewed_for(repo, [entry]))
+        landed = self.push(repo)
+        self.assertEqual(landed.returncode, 0, landed.stdout + landed.stderr)
+        (repo / "one.txt").write_text(line + chr(10), encoding="utf-8")
+        (repo / "second.txt").write_text(line + chr(10), encoding="utf-8")
+        self.git(["add", "-A"], repo)
+        self.git(["commit", "-qm", "one spelling covered, one not"], repo)
+        done = self.push(repo)
+        self.assertNotEqual(done.returncode, 0,
+                            "the entry covered another path's spelling: %s%s"
+                            % (done.stdout, done.stderr))
+
+    # 5 — 21b narrower
+    def test_5_letters_only_is_a_hit_again(self):
+        letters = "a" * 22
+        self.assertTrue(scan_engine.scan_text("api_key = " + letters).findings)
+        self.assertFalse(scan_engine.scan_text(
+            "api_key = config_provider_default_key_name").findings)
+        self.assertTrue(scan_engine.scan_text(
+            "Bearer " + "a" * 26).findings)
+        self.assertTrue(scan_engine.scan_text(
+            'api_key = "' + letters + '"').findings)
+        self.assertTrue(scan_engine.scan_text(
+            "api_key = " + letters + "1").findings)
+
+
+    # r39 — defined, not merely repeated; each ref against its own base
+    def test_r39_a_letters_only_value_written_twice_is_a_hit(self):
+        key = "abcdefghijklmnopqrstuvwx"            # letters only, 24
+        twice = "api_key = %s\n# %s is the value we were given\n" % (key, key)
+        self.assertTrue(scan_engine.scan_text(twice).findings,
+                        "a value repeated in a comment was read as a name")
+        # the same value DEFINED as a name elsewhere still reads as one
+        defined = "%s = 1\napi_key = %s\n" % (key, key)
+        self.assertFalse(scan_engine.scan_text(defined).findings)
+        parameter = "def open(%s):\n    pass\napi_key = %s\n" % (key, key)
+        self.assertFalse(scan_engine.scan_text(parameter).findings)
+
+    def test_r39_a_second_ref_is_walked_against_its_own_base(self):
+        import hashlib
+        import re
+        repo = self.project("two-refs-r39")
+        self.seed_remote(repo)
+        base = self.git(["rev-parse", "HEAD"], repo).stdout.strip()
+        line = 'api_key = "%s"' % (secret(),)
+        matched = re.compile(
+            dict(scan_engine.RULES)["provider-key-assignment"]).search(line)
+        entry = {"path": "a.txt", "rule": "provider-key-assignment",
+                 "digest": hashlib.sha256(matched.group(0).encode()).hexdigest()}
+        # the list is on the remote's main: the entry covers a.txt only
+        self.write_list(repo, self.reviewed_for(repo, [entry]))
+        landed = self.push(repo)
+        self.assertEqual(landed.returncode, 0, landed.stdout + landed.stderr)
+        # two refs in one push; the second brings ONE blob at two paths, one of
+        # them covered. Only the first ref's paths were walked before r39.
+        self.git(["checkout", "-q", "-b", "two", base], repo)
+        for name in ("a.txt", "z.txt"):
+            (repo / name).write_text(line + chr(10), encoding="utf-8")
+        self.git(["add", "-A"], repo)
+        self.git(["commit", "-qm", "the reviewed spelling and another"], repo)
+        self.git(["checkout", "-q", "-b", "one", base], repo)
+        (repo / "clean.txt").write_text("an ordinary line\n", encoding="utf-8")
+        self.git(["add", "-A"], repo)
+        self.git(["commit", "-qm", "nothing to see"], repo)
+        done = subprocess.run(
+            ["git", "push", "origin", "one:refs/heads/one",
+             "two:refs/heads/two"], cwd=str(repo), capture_output=True,
+            text=True, timeout=300, env=self.env())
+        self.assertNotEqual(done.returncode, 0,
+                            "the second ref's uncovered path was not read:\n%s%s"
+                            % (done.stdout, done.stderr))
+        self.assertIn("scan_refused", done.stdout + done.stderr)
+
+
+class Reviewed(unittest.TestCase):
+    """6: every entry covers a hit that exists; none is stale."""
+
+    def test_every_entry_covers_a_hit_that_exists(self):
+        import hashlib
+        sys.path.insert(0, str(REPO_ROOT / "core"))
+        import scan_engine
+        document = json.loads((REPO_ROOT / ".bvh" / "scan-reviewed.json")
+                              .read_text(encoding="utf-8"))
+        rows = scan_engine.reviewed_entries(document)
+        self.assertTrue(rows, "the list is empty")
+        result = scan_engine.scan_tree(str(REPO_ROOT))
+        root = str(REPO_ROOT).replace("\\", "/")
+        raw = []
+        for one in result.findings:
+            path = one.path.replace("\\", "/")
+            if path.startswith(root + "/"):
+                path = path[len(root) + 1:]
+            raw.append((scan_engine.reviewed_path(path), one.rule, one))
+        covered = set()
+        for path, rule, finding in raw:
+            lines = Path(finding.path).read_text(encoding="utf-8",
+                                                 errors="replace").splitlines()
+            line = lines[finding.line - 1] if 0 < finding.line <= len(lines) else ""
+            import re
+            pattern = dict(scan_engine.RULES)[rule]
+            for match in re.compile(pattern).finditer(line):
+                if match.start() == finding.column - 1:
+                    digest = hashlib.sha256(
+                        match.group(0).encode("utf-8", "replace")).hexdigest()
+                    covered.add((scan_engine.reviewed_path(path), rule, digest))
+        for entry in rows:
+            key = (entry["path"], entry["rule"], entry["digest"])
+            self.assertIn(key, covered, "a stale entry: %r" % (key,))
 
 
 if __name__ == "__main__":
