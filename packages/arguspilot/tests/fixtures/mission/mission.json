@@ -10,7 +10,8 @@
       "title": "the ticket with the owner's plan",
       "lane": "mission/owner",
       "plan": "plans/owner-plan.txt",
-      "plan_author": "owner-account-1"
+      "plan_author": "owner-account-1",
+      "body": "## Acceptance\n- the check is green\n"
     },
     "generated": {
       "key": "DEMO-12",
@@ -31,7 +32,8 @@
       "key": "DEMO-14",
       "state": "To Do",
       "title": "the ticket that stays open",
-      "lane": "mission/blocker"
+      "lane": "mission/blocker",
+      "body": "## Acceptance\n- the blocker's own words\n"
     },
     "asking": {
       "key": "DEMO-15",
