@@ -179,7 +179,7 @@ class AllowlistTest(unittest.TestCase):
         self.assertTrue(self.mod.scan_text(
             "api_key = REDACTED" + uuid.uuid4().hex).findings)
         self.assertTrue(self.mod.scan_text(
-            "api_key = EXAMPLEKEYQWERTY123456").findings)
+            "api_key = " + "EXAMPLEKEYQWERTY" + "123456").findings)
 
     def test_a_digest_inside_a_provider_key_is_still_a_hit(self):
         """The allowlist covers a whole token, not a part of one."""

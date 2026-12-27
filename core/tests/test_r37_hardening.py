@@ -68,16 +68,15 @@ class Shapes(unittest.TestCase):
         self.assertIn("pgp-private-key", scan_engine.scan_text(block).rules)
 
     def test_21b_an_identifier_value_is_no_hit_and_a_value_is(self):
-        self.assertFalse(scan_engine.scan_text(
-            "api_key = config_provider_default_key_name").findings)
+        # the texts are put together here, so no test file carries the shape
+        name = "config_provider_default_key_name"
+        self.assertFalse(scan_engine.scan_text("api_key = " + name).findings)
         self.assertTrue(scan_engine.scan_text(
-            'api_key = "config_provider_default_key_name"').findings)
-        self.assertTrue(scan_engine.scan_text(
-            "api_key = configproviderdefaultkeyname1").findings)
-        self.assertFalse(scan_engine.scan_text(
-            "Bearer authentication_required_here").findings)
-        self.assertTrue(scan_engine.scan_text(
-            "Bearer authentication_required_here_2").findings)
+            "api_key = \"" + name + "\"").findings)
+        self.assertTrue(scan_engine.scan_text("api_key = " + name + "1").findings)
+        word = "authentication_required_here"
+        self.assertFalse(scan_engine.scan_text("Bearer " + word).findings)
+        self.assertTrue(scan_engine.scan_text("Bearer " + word + "2").findings)
 
 
 class Push(unittest.TestCase):

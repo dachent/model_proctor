@@ -6,6 +6,26 @@
       "rule": "private-key-block"
     },
     {
+      "digest": "c58221824b0eae4926163858134c24a3bcfc460c1721449a06dc09fc0b4f49ef",
+      "path": "core/tests/test_r37_hardening.py",
+      "rule": "bearer-token"
+    },
+    {
+      "digest": "41b4496c1583fd26a8f2b3f46ad3a02182ac8048464dddb5455df4930e193345",
+      "path": "core/tests/test_r37_hardening.py",
+      "rule": "provider-key-assignment"
+    },
+    {
+      "digest": "6a02f8abac74b06fe52e700bec716a8559c816e2da38c8fe22271ea5d4f5d46b",
+      "path": "core/tests/test_r37_hardening.py",
+      "rule": "provider-key-assignment"
+    },
+    {
+      "digest": "fb5117266a4b875a9d660a1a9bcbb70f5146687094ab8643868c9f144d4b7986",
+      "path": "core/tests/test_scan_engine.py",
+      "rule": "provider-key-assignment"
+    },
+    {
       "digest": "09e2763f9d50caba033b1d5c6df758544a23504f33d92dd1e7ebd6dc16cfa2f3",
       "path": "docs/controls/calibration-corpus/cases/secret-assignment.txt",
       "rule": "provider-key-assignment"
