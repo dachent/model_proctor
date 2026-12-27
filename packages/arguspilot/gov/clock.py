@@ -100,5 +100,3 @@ class Clock:
     def set(self, at):
         self.at = at
         return self
-
-# written into the release by the probe
