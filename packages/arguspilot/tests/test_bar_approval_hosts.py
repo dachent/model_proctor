@@ -144,8 +144,8 @@ class World:
     def rows(self, kind="approval"):
         return [dict(one) for one in self.conn.execute(
             "SELECT i.intent_id, i.key, i.kind, i.state, i.body_hash, "
-            "r.outcome FROM remote_write_intents i LEFT JOIN "
-            "remote_write_results r ON r.intent_id = i.intent_id "
+            "r.outcome, r.remote_id, r.read_back FROM remote_write_intents i "
+            "LEFT JOIN remote_write_results r ON r.intent_id = i.intent_id "
             "WHERE i.kind=? ORDER BY i.rowid", (kind,))]
 
     def confirmed(self):
@@ -162,12 +162,13 @@ class World:
         return out
 
 
-def post_run(state, sha, summary, app=double.APP, conclusion="success"):
+def post_run(state, sha, summary, app=double.APP, conclusion="success",
+             status="completed"):
     """One governor-bar check, in the platform's own shape."""
     state.next_check += 1
     state.checks.setdefault(sha, []).append({
         "id": state.next_check, "name": double.GOVERNOR_CHECK,
-        "head_sha": sha, "status": "completed", "conclusion": conclusion,
+        "head_sha": sha, "status": status, "conclusion": conclusion,
         "output": {"title": double.GOVERNOR_CHECK, "summary": summary},
         "app": {"slug": app, "id": state.app_ids.get(app, 0)},
         "started_at": "2026-12-24T10:00:00Z"})
@@ -188,6 +189,319 @@ class DropField:
             body.pop(self.field, None)
             return double.Answer(200, body)
         return answer
+
+
+class Absence(unittest.TestCase):
+    """r17 (1): the state may settle a withdrawal; the row claims no object.
+
+    Bitbucket shows no object for a withdrawal -- what it shows is the *absence*
+    of our approval -- so the state may end the row, but the ledger must not
+    claim an act or an object: `remote_id` stays empty and the read-back says in
+    words what was read. GitHub's withdrawal is its own check and stays as it is.
+    """
+
+    def test_a_bitbucket_withdrawal_claims_no_object_and_says_what_it_read(self):
+        world = World(self, "bitbucket")
+        world.approve()
+        world.withdraw()
+        rows = world.rows()
+        self.assertEqual([one["state"] for one in rows],
+                         ["CONFIRMED", "CONFIRMED"], rows)
+        out = rows[-1]
+        self.assertFalse(out["remote_id"],
+                         "the row claims an object that was never posted: %s"
+                         % (out,))
+        self.assertEqual(out["body_hash"], approval.fact_hash(
+            world.number, HEAD, approval.WITHDRAWN), out)
+        self.assertNotEqual(str(out["read_back"]), str(out["body_hash"]),
+                            "the read-back claims a content read")
+        self.assertIn("state", str(out["read_back"]).lower(), out)
+        self.assertIn("no object", str(out["read_back"]).lower(), out)
+        self.assertTrue(rows[0]["remote_id"],
+                        "the approval's own object was dropped: %s" % (rows[0],))
+
+    def test_a_github_withdrawal_still_carries_its_own_object(self):
+        world = World(self, "github")
+        world.approve()
+        world.withdraw()
+        out = world.rows()[-1]
+        self.assertTrue(out["remote_id"], out)
+        self.assertEqual(str(out["read_back"]), str(out["body_hash"]), out)
+
+
+class Order(unittest.TestCase):
+    """r17 (2): the withdrawal settles the approval it supersedes, first."""
+
+    def killed(self, world, name):
+        """The host's own act lands, and the process dies before its result row."""
+        original = getattr(world.host, name)
+
+        def lost(*args):
+            original(*args)
+            raise KeyboardInterrupt("killed before the result row")
+
+        setattr(world.host, name, lost)
+        return original
+
+    def test_a_withdrawal_settles_the_open_approval_it_ends(self):
+        for dialect in ("github", "bitbucket"):
+            with self.subTest(dialect=dialect):
+                world = World(self, dialect)
+                original = self.killed(world, "approve")
+                with self.assertRaises(KeyboardInterrupt):
+                    world.approve()
+                world.host.approve = original
+                self.assertEqual([one["state"] for one in world.rows()],
+                                 ["OUTCOME_UNKNOWN"], world.rows())
+                out = world.withdraw()
+                self.assertEqual(out.state, "revoked", out.as_dict())
+                rows = world.rows()
+                self.assertEqual([one["state"] for one in rows],
+                                 ["CONFIRMED", "CONFIRMED"],
+                                 "the approval it ends was left open: %s" % (rows,))
+                self.assertEqual([one["outcome"] for one in rows],
+                                 ["LANDED", "LANDED"], rows)
+
+    def test_an_approval_older_than_a_withdrawal_is_refused_by_name(self):
+        for dialect in ("github", "bitbucket"):
+            with self.subTest(dialect=dialect):
+                world = World(self, dialect)
+                world.approve()                       # act 1, confirmed
+                original = self.killed(world, "revoke_approval")
+                with self.assertRaises(KeyboardInterrupt):
+                    world.withdraw()                  # act 2, sent, row open
+                world.host.revoke_approval = original
+                again = world.approve()
+                self.assertEqual(again.state, "refused", again.as_dict())
+                self.assertEqual(again.codes, ["approval_superseded"],
+                                 again.as_dict())
+                self.assertFalse(again.wrote, again.as_dict())
+                if dialect == "bitbucket":
+                    self.assertEqual(world.approvals(), [],
+                                     "the withdrawn approval was posted again")
+                else:
+                    self.assertEqual(len(world.runs()), 2,
+                                     "a third check was posted: %s"
+                                     % (world.runs(),))
+
+
+class Findings(unittest.TestCase):
+    """r17 (4): the findings check is found where the bar posts it.
+
+    `post_findings` writes the list as the `governor-bar-findings` check on the
+    **code host**; the look-up read comments, so a findings row could never
+    settle on either adapter, and a second post wrote a second check.
+    """
+
+    def test_the_findings_check_is_found_on_every_host(self):
+        for dialect in ("github", "bitbucket"):
+            with self.subTest(dialect=dialect):
+                world = World(self, dialect)
+                pr = world.host.pr_state(world.number)
+                one = approval.post_findings(
+                    world.gated(), pr, ["one open finding, no failing test"],
+                    writer=world.writer, settle=30)
+                self.assertEqual(one.state, "approved", one.as_dict())
+                row = world.rows("status_write")[-1]
+                self.assertEqual(row["state"], "CONFIRMED", row)
+                self.assertEqual(row["outcome"], "LANDED", row)
+                found = world.host.lookup_by_key(one.key)
+                self.assertEqual(found.kind, "check", found)
+                self.assertEqual(found.body_hash, row["body_hash"], found)
+                again = approval.post_findings(
+                    world.gated(), pr, ["one open finding, no failing test"],
+                    writer=world.writer, settle=30)
+                self.assertEqual(again.state, "already", again.as_dict())
+                if dialect == "github":
+                    self.assertEqual(
+                        len([one for one in world.state.checks.get(HEAD, ())
+                             if one["name"] == approval.FINDINGS_CHECK]), 1,
+                        "the list was posted twice")
+                else:
+                    self.assertEqual(
+                        len([one for one in world.state.statuses.get(HEAD, ())
+                             if one.get("key") == approval.FINDINGS_CHECK]), 1,
+                        "the list was posted twice")
+
+    def test_the_findings_key_is_the_code_host_s_whatever_its_kind(self):
+        """One function answers the side, from the intent's own key."""
+        intent = namedtuple("Intent", "key kind")(
+            "%s:findings:3:%s" % (approval.KEY_PREFIX, HEAD), "status_write")
+        self.assertEqual(remote_writes.adapter_of(intent), "code_host")
+        self.assertEqual(
+            remote_writes.adapter_of(namedtuple("Intent", "key kind")(
+                "bvh:page:release_changed:abc", "page")), "tracker")
+        self.assertEqual(
+            remote_writes.adapter_of(namedtuple("Intent", "key kind")(
+                "bvh:s6-done:PROJ-1:1", "status_write")), "tracker")
+        self.assertEqual(
+            remote_writes.adapter_of(namedtuple("Intent", "key kind")(
+                "bvh:bar-approve:3:%s:1" % HEAD, "approval")), "code_host")
+
+
+class LongList(unittest.TestCase):
+    """r18 (1): a findings list longer than one text is never cut silently.
+
+    Bitbucket's status takes 255 characters and a check run 65535: a list over
+    the status's limit went whole into a **comment on the commit** (with its key
+    line, so the look-up reads it there), the status saying how many characters
+    stand in it; a list over the platform's one text at all ends with a line that
+    states how much is not shown, and that fitted text is the intent's body --
+    what is hashed is exactly what is sent.
+    """
+
+    def findings(self, count=2, size=200):
+        return ["finding %d: %s" % (number, "x" * size)
+                for number in range(count)]
+
+    def sent(self, world):
+        """The platform's own copy of the list: (text, where)."""
+        if world.dialect == "bitbucket":
+            comments = world.state.commit_comments.get(HEAD, [])
+            if comments:
+                return comments[-1]["content"]["raw"], "comment"
+            for one in world.state.statuses.get(HEAD, ()):
+                if one.get("key") == approval.FINDINGS_CHECK:
+                    return str(one.get("description") or ""), "status"
+            return "", "none"
+        for one in reversed(world.state.checks.get(HEAD, ())):
+            if one.get("name") == approval.FINDINGS_CHECK:
+                return str(((one.get("output") or {}).get("summary")) or ""), "check"
+        return "", "none"
+
+    def test_a_list_over_the_status_limit_goes_whole_into_a_comment(self):
+        world = World(self, "bitbucket")
+        pr = world.host.pr_state(world.number)
+        one = approval.post_findings(world.gated(), pr, self.findings(),
+                                     writer=world.writer, settle=30)
+        self.assertEqual(one.state, "approved", one.as_dict())
+        row = world.rows("status_write")[-1]
+        self.assertEqual(row["state"], "CONFIRMED", row)
+        comments = world.state.commit_comments.get(HEAD, [])
+        self.assertEqual(len(comments), 1, comments)
+        raw = comments[0]["content"]["raw"]
+        self.assertIn(row["key"], raw, "the comment does not carry its key line")
+        self.assertEqual(row["body_hash"],
+                         remote_writes.body_hash(raw),
+                         "the row's content is not what stands in the comment")
+        status = [one for one in world.state.statuses.get(HEAD, ())
+                  if one.get("key") == approval.FINDINGS_CHECK][-1]
+        description = str(status.get("description") or "")
+        self.assertLessEqual(len(description), 255, description)
+        self.assertIn("comment", description.lower(), description)
+        self.assertIn(str(len(raw)), description,
+                      "the status does not say how much stands in the comment")
+        again = approval.post_findings(world.gated(), pr, self.findings(),
+                                       writer=world.writer, settle=30)
+        self.assertEqual(again.state, "already", again.as_dict())
+        self.assertEqual(len(world.state.commit_comments.get(HEAD, [])), 1,
+                         "a second comment was written")
+
+    def test_a_list_over_the_status_limit_fits_a_github_check(self):
+        world = World(self, "github")
+        pr = world.host.pr_state(world.number)
+        one = approval.post_findings(world.gated(), pr, self.findings(),
+                                     writer=world.writer, settle=30)
+        self.assertEqual(one.state, "approved", one.as_dict())
+        row = world.rows("status_write")[-1]
+        self.assertEqual(row["state"], "CONFIRMED", row)
+        text, where = self.sent(world)
+        self.assertEqual(where, "check", text[:40])
+        self.assertGreater(len(text), 255, "the list was cut to the status's size")
+        self.assertEqual(row["body_hash"],
+                         remote_writes.body_hash(
+                             remote_writes.body_with_key(text, row["key"])),
+                         "the check's text is not the intent's content")
+
+    def test_the_comment_is_written_before_the_status(self):
+        world = World(self, "bitbucket")
+        pr = world.host.pr_state(world.number)
+        approval.post_findings(world.gated(), pr, self.findings(),
+                               writer=world.writer, settle=30)
+        posts = [one[1] for one in world.state.calls
+                 if one[0] == "POST" and ("comments" in one[1]
+                                          or "statuses" in one[1])]
+        self.assertEqual(len(posts), 2, posts)
+        self.assertIn("comments", posts[0], posts)
+        self.assertIn("statuses", posts[1], posts)
+
+    def test_a_kill_between_the_two_writes_is_settled_by_the_comment(self):
+        world = World(self, "bitbucket")
+        pr = world.host.pr_state(world.number)
+        approval.post_findings(world.gated(), pr, self.findings(),
+                               writer=world.writer, settle=30)
+        # the kill landed between the comment and the status: the status is gone
+        world.state.statuses[HEAD] = [
+            one for one in world.state.statuses.get(HEAD, ())
+            if one.get("key") != approval.FINDINGS_CHECK]
+        row = world.rows("status_write")[-1]
+        found = world.host.lookup_by_key(row["key"])
+        self.assertEqual(found.body_hash, row["body_hash"], found)
+        self.assertEqual(len(world.state.commit_comments.get(HEAD, [])), 1,
+                         "the look-up wrote a second comment")
+
+    def test_a_list_longer_than_the_platform_takes_ends_with_a_line(self):
+        for dialect in ("github", "bitbucket"):
+            with self.subTest(dialect=dialect):
+                world = World(self, dialect)
+                pr = world.host.pr_state(world.number)
+                one = approval.post_findings(world.gated(), pr, ["y" * 70000],
+                                             writer=world.writer, settle=30)
+                self.assertEqual(one.state, "approved", one.as_dict())
+                row = world.rows("status_write")[-1]
+                self.assertEqual(row["state"], "CONFIRMED", row)
+                text, where = self.sent(world)
+                self.assertIn(where, ("comment", "check"), where)
+                self.assertIn("do not fit", text,
+                              "the text was cut without a word")
+                self.assertLessEqual(len(text), 65535, len(text))
+                self.assertEqual(row["body_hash"],
+                                 remote_writes.body_hash(text)
+                                 if where == "comment" else
+                                 remote_writes.body_hash(
+                                     remote_writes.body_with_key(
+                                         text, row["key"])),
+                                 "the row's content is not the text sent")
+
+
+class NotKnown(unittest.TestCase):
+    """r18 (2): a findings status that states no creator is not ours."""
+
+    def test_a_status_with_no_creator_is_unknown_not_ours(self):
+        world = World(self, "bitbucket")
+        pr = world.host.pr_state(world.number)
+        one = approval.post_findings(world.gated(), pr, ["one finding"],
+                                     writer=world.writer, settle=30)
+        self.assertEqual(one.state, "approved", one.as_dict())
+        for row in world.state.statuses.get(HEAD, ()):
+            if row.get("key") == approval.FINDINGS_CHECK:
+                row.pop("creator", None)
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            world.host.lookup_by_key(one.key)
+        self.assertEqual(caught.exception.code, ifc.ADAPTER_UNKNOWN,
+                         caught.exception)
+
+
+class UnreadablePending(unittest.TestCase):
+    """r18 (3): a store that cannot list its open rows still withdraws."""
+
+    def test_a_failed_listing_never_withholds_the_withdrawal(self):
+        world = World(self, "github")
+        world.approve()
+        real = world.writer
+
+        class Blind:
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+            def pending(self):
+                raise RuntimeError("the store cannot be read")
+
+        out = approval.revoke(
+            world.gated(), world.number, world.head(),
+            reason=refusal.make("base_moved", world.number, "the test"),
+            writer=Blind(), settle=30)
+        self.assertEqual(out.state, "revoked", out.as_dict())
 
 
 class TheOneText(unittest.TestCase):
@@ -318,6 +632,27 @@ class NotOurs(unittest.TestCase):
             world.host.lookup_by_key(key)
         self.assertEqual(caught.exception.code, ifc.KEY_LOOKUP_MISSING,
                          caught.exception)
+
+    def test_a_run_of_ours_with_no_conclusion_is_not_yet(self):
+        """r17 (3): a run that has not concluded is `adapter_unknown`, not absent.
+
+        `key_lookup_missing` means "no such object"; a run of ours at the head,
+        carrying the key, that has not concluded is an object whose answer is not
+        ready. Read as absent, the settle would doubt and then declare NOT_FOUND
+        ("may be written again") for a check that is already there.
+        """
+        for status, conclusion in (("completed", ""), ("in_progress", "")):
+            with self.subTest(status=status):
+                world = World(self, "github")
+                key = approval.key_for(world.number, HEAD) + ":1"
+                post_run(world.state, HEAD, "the bar approved %s" % key,
+                         conclusion=conclusion, status=status)
+                with self.assertRaises(ifc.InterfaceRefused) as caught:
+                    world.host.lookup_by_key(key)
+                self.assertEqual(caught.exception.code, ifc.ADAPTER_UNKNOWN,
+                                 caught.exception)
+                self.assertIn("not yet", str(caught.exception.detail).lower(),
+                              caught.exception.detail)
 
     def test_a_conclusion_that_is_neither_is_no_verdict(self):
         world = World(self, "github")

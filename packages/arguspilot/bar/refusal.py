@@ -66,6 +66,10 @@ MEANINGS = {
                                       "the host states no head for one"),
     "revoke_failed": ("write", "the revoke was refused or did not answer: an "
                                "approval stands on a moved head until it does"),
+    "approval_superseded": ("write", "the ledger holds a withdrawal newer than "
+                                     "this approval: nothing is sent, and the "
+                                     "verdict the bar withdrew is not posted "
+                                     "again"),
     "ref_unknown": ("rule", "the ref is spelled in a way this bar cannot read"),
     "train_main_refused": ("rule", "the train's branch is main; the train merges "
                                    "into an integration branch only"),

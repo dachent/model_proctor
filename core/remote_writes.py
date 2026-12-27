@@ -75,6 +75,11 @@ SETTLE_MINIMUM = 30
 SETTLE_GAP_SECONDS = 10
 RELEASE_ATTEMPTS = 5
 NOT_COMPARED = "content not compared"
+#: What a row's read-back says when the answer carried no object: the state was
+#: read, no object of the key was, and the row does not claim the write was sent
+#: (Bitbucket's withdrawal is the absence of our approval, r17).
+STATE_READ_BACK = ("the state was read: no object of this key was read (this "
+                   "row does not say the write was sent)")
 
 # The one table: per write kind of the frozen vocabulary, the `Found.kind` the
 # remote reports and whether the comment listing decides (duplicates). A page, a
@@ -110,6 +115,28 @@ assert set(KIND_TABLE) == set(KINDS), "the table covers the frozen vocabulary"
 #: approval and for a comment.
 CODE_HOST_KINDS = frozenset({"pr_open", "pr_merge", "push", "approval"})
 assert CODE_HOST_KINDS < set(KIND_TABLE), "every kind it names is a write kind"
+
+#: The key families whose object stands on the **code host**: the bar's own keys
+#: (a pull request's approval, its withdrawal, and the findings check it posts
+#: there). A write whose key starts with one is settled there whatever its kind.
+CODE_HOST_KEY_PREFIXES = ("bvh:bar-approve",)
+
+
+def adapter_of(intent):
+    """Which side an intent's object stands on: `"code_host"` or `"tracker"`.
+
+    The intent's **own key** decides first, then its kind, because a kind alone
+    cannot tell: `status_write` is a check on a code host (the bar's findings) and
+    a transition on a tracker (r17). The intent row carries no adapter column (the
+    schema is frozen), so its key is the record of where it was written.
+    """
+    key = str(getattr(intent, "key", "") or "")
+    for prefix in CODE_HOST_KEY_PREFIXES:
+        if key == prefix or key.startswith(prefix + ":"):
+            return "code_host"
+    if str(getattr(intent, "kind", "")) in CODE_HOST_KINDS:
+        return "code_host"
+    return "tracker"
 
 
 REFUSALS = set(ifc.CODES) | set(outbound_gate.CODES)
@@ -1048,7 +1075,17 @@ class RemoteWriter:
 
     def _land(self, stored, found, current, note):
         """LANDED then CONFIRMED, in one transaction; a row is created when
-        the attempt never wrote one, and no CONFIRMED exists without it."""
+        the attempt never wrote one, and no CONFIRMED exists without it.
+
+        An answer with no remote object is an answer from the **state** (a
+        withdrawal on a host that shows no object for one, r17): the row claims
+        no object, and its read-back says in words what was read -- the state,
+        no object, and nothing about whether the write was sent.
+        """
+        remote = getattr(found, "remote_id", None) or None
+        read_back = note or getattr(found, "body_hash", None)
+        if remote is None:
+            read_back = STATE_READ_BACK
         with self._writing("settle") as conn:
             row = conn.execute("SELECT state FROM remote_write_intents WHERE "
                                "intent_id=?", (stored.intent_id,)).fetchone()
@@ -1069,8 +1106,7 @@ class RemoteWriter:
                         "remote_id, read_back, body_hash, written_at, "
                         "confirmed_at, reconcile_seq) VALUES(?, 'LANDED', ?, ?, "
                         "?, ?, ?, 0)",
-                        (stored.intent_id, getattr(found, "remote_id", None),
-                         note or getattr(found, "body_hash", None),
+                        (stored.intent_id, remote, read_back,
                          stored.body_hash, self._now(), self._now()))
                 except sqlite3.IntegrityError:
                     raise RemoteWriteRefused(
@@ -1082,8 +1118,7 @@ class RemoteWriter:
                     "remote_id=?, read_back=?, body_hash=?, "
                     "written_at=COALESCE(written_at, ?), confirmed_at=? WHERE "
                     "intent_id=?",
-                    (getattr(found, "remote_id", None),
-                     note or getattr(found, "body_hash", None),
+                    (remote, read_back,
                      stored.body_hash, self._now(), self._now(),
                      stored.intent_id))
                 if changed.rowcount != 1:

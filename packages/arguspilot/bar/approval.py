@@ -206,6 +206,20 @@ def approve_one(host, read, verdict, *, writer=None, outcome_path=None,
                          "no approved verdict was given"),)
         return record(outcome_path, Attempt("refused", key, head, reasons,
                                             host_says(read)))
+    try:
+        superseded = _earlier_withdrawal(writer, key)
+    except refusal.BarRefused as exc:
+        return record(outcome_path, Attempt(
+            "refused", key, head,
+            (refusal.make(exc.code, pr.number, exc.detail),), host_says(read)))
+    if superseded is not None:
+        return record(outcome_path, Attempt(
+            "refused", key, head,
+            (refusal.make("approval_superseded", pr.number,
+                          "the ledger holds the withdrawal at occasion %d, "
+                          "newer than this approval's %d: nothing is sent"
+                          % (superseded.occasion, parse_key(key).occasion)),),
+            host_says(read)))
 
     found = None
     try:
@@ -346,6 +360,68 @@ def revoke_key_for(number, head):
 REVOKE_BODY = "the bar withdrew its verdict %s"
 
 
+def _earlier_withdrawal(writer, key):
+    """The withdrawal the ledger holds that is **newer** than this approval.
+
+    The occasion counts the opposite acts before an act (A1, W2, A3 ...), so a
+    withdrawal at a later occasion means the bar has already taken this verdict
+    away. Sending the approval again would put back what the bar withdrew -- and
+    on a host whose withdrawal is an *absence*, it would post a new object for a
+    verdict that no longer stands (r17). A store that cannot be read refuses the
+    act by name, as `_occasion_key` does.
+    """
+    bar = parse_key(key)
+    listing = getattr(writer, "intents", None) if writer is not None else None
+    if bar is None or bar.state != APPROVED or not callable(listing):
+        return None
+    try:
+        rows = list(listing())
+    except Exception as exc:                       # noqa: BLE001 - a read, refused
+        raise refusal.BarRefused(
+            "occasion", "intent_unread",
+            "the intent store could not be read (%s: %s)"
+            % (getattr(exc, "code", None) or type(exc).__name__,
+               str(exc)[:200])) from None
+    for one in rows:
+        other = parse_key(getattr(one, "key", ""))
+        if other is None or other.state != WITHDRAWN:
+            continue
+        if other.number == bar.number and other.head == bar.head \
+                and other.occasion > bar.occasion:
+            return other
+    return None
+
+
+def _settle_open_approvals(writer, host, number, head):
+    """Settle the approvals of this PR and head that a kill left open -- now.
+
+    A withdrawal removes the approval the platform shows, and afterwards the open
+    row can only end `NOT_FOUND` ("may be written again") for a write that did
+    land: a retry of it would post the approval the bar has just withdrawn (r17).
+    So it is settled **before** the withdrawal is sent. A read that fails -- the
+    store's own listing of the open rows included -- is no reason to withhold the
+    withdrawal: it is the safe side, and the writer's own result stands as it is.
+    """
+    pending = getattr(writer, "pending", None) if writer is not None else None
+    reconcile = getattr(writer, "reconcile", None) if writer is not None else None
+    if not callable(pending) or not callable(reconcile):
+        return ()
+    try:
+        here = head_of(head)
+        keys = []
+        for one in pending():
+            bar = parse_key(getattr(one, "key", ""))
+            if bar is None or bar.state != APPROVED:
+                continue
+            if bar.number == int(number) and bar.head == here:
+                keys.append(one.key)
+        if not keys:
+            return ()
+        return tuple(reconcile(host, keys=keys) or ())
+    except Exception:                              # noqa: BLE001 - the safe side
+        return ()
+
+
 def _occasion_key(writer, base, opposite):
     """The key of **this act** at one PR and head: `base:<occasion>`.
 
@@ -405,6 +481,11 @@ def revoke(host, number, head, *, reason, writer=None, settle=None):
     def call(gated, intent_key):
         return gated.revoke_approval(int(number), intent_key)
 
+    # Act 1's own row, still open, is settled **before** the withdrawal lands:
+    # afterwards the platform no longer shows the approval, and the row could only
+    # end NOT_FOUND -- "may be written again" -- for a write that did land (r17).
+    _settle_open_approvals(writer, host, number, head)
+
     try:
         # An `approval` kind, not a status write: the withdrawal is the approval's
         # other state, so its content is the same fact text (r16) and the object
@@ -434,6 +515,41 @@ def revoke(host, number, head, *, reason, writer=None, settle=None):
 
 
 FINDINGS_CHECK = "governor-bar-findings"
+#: What a text that does not fit a platform's one object ends with (r18): the
+#: characters left out are counted, and nothing is cut without a word.
+MISSING_LINE = "\n[%d characters of this list do not fit here and are not shown]"
+
+
+def fit(text, limit):
+    """The text as one platform object takes it: whole, or with its missing line.
+
+    `post_findings` makes its body with this and the hosts must not cut: what is
+    hashed is exactly what is sent (r18). A limit of 0 (a host that states none)
+    leaves the text as it is.
+    """
+    text = str(text or "")
+    try:
+        limit = int(limit or 0)
+    except (TypeError, ValueError):
+        return text
+    if limit <= 0 or len(text) <= limit:
+        return text
+    keep = min(limit, len(text))
+    while keep > 0:
+        note = MISSING_LINE % (len(text) - keep)
+        if keep + len(note) <= limit:
+            return text[:keep].rstrip() + note
+        keep = limit - len(note)
+    return (MISSING_LINE % len(text)).strip()[:limit]
+
+
+def _text_limit(host):
+    """The longest body the host carries in one text; 0 when it states none."""
+    limit = getattr(host, "text_limit", 0)
+    try:
+        return int(limit or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def post_findings(host, pr, findings, *, writer, settle=None):
@@ -464,6 +580,11 @@ def post_findings(host, pr, findings, *, writer, settle=None):
         return Attempt("already", key, pr.head_sha, (), {}, False, found)
     summary = ("Findings, listed for the merge decision (COU-4): "
                + "; ".join("- %s" % line for line in lines))
+    # One function makes the text, for the write and the hash (r18): what a
+    # platform cannot take in one object ends with a line that counts what is
+    # missing, and that fitted text is the intent's body -- so the row confirms
+    # against exactly what was sent, never against a cut the host made.
+    summary = fit(summary, _text_limit(host))
 
     def call(gated, intent_key):
         return gated.post_check(pr.head_sha, FINDINGS_CHECK, "neutral",

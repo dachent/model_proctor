@@ -36,6 +36,12 @@ APP_ID = 4711
 OTHER_APP = "other-ci"
 OTHER_APP_ID = 4712
 PATTERN = "release/*"
+#: The platforms' own text limits, enforced so a silent cut cannot come back
+#: (r18): a Bitbucket status's description, a Bitbucket commit comment's raw
+#: text, and a GitHub check run's summary.
+BITBUCKET_STATUS_TEXT = 255
+BITBUCKET_COMMENT_TEXT = 65535
+GITHUB_SUMMARY_TEXT = 65535
 #: When the double's clock says a PR was created and merged (after a ticket
 #: opened on the fixtures' NOW), so a merge is never older than its ticket.
 CREATED_AT = "2026-12-25T00:00:00Z"
@@ -89,6 +95,7 @@ class Platform:
         self.prs = {}
         self.reviews = {}
         self.comments = {}
+        self.commit_comments = {}
         self.checks = {}
         self.statuses = {}
         # A rightly configured repository: every CFG-2 name present on main and
@@ -449,6 +456,14 @@ class GitHub:
             number = int(tail.split("/")[2])
             return Answer(200, s.reviews.get(number, []))
         if method == "POST" and tail == "/check-runs":
+            summary = str((body.get("output") or {}).get("summary") or "")
+            if len(summary) > GITHUB_SUMMARY_TEXT:
+                # the real limit, enforced here: a run's summary takes 65535
+                # characters, and a text that does not fit is fitted, never cut
+                # (r18)
+                return Answer(422, {"message": "summary is longer than %d "
+                                               "characters"
+                                               % GITHUB_SUMMARY_TEXT})
             sha = str(body.get("head_sha") or "")
             s.next_check += 1
             run = {"id": s.next_check, "name": body.get("name"),
@@ -755,16 +770,43 @@ class Bitbucket:
                 int(tail.split("/")[2]), [])})
         if method == "POST" and re.fullmatch(r"/commit/[^/]+/statuses", tail):
             sha = tail.split("/")[2]
+            description = str(body.get("description") or "")
+            if len(description) > BITBUCKET_STATUS_TEXT:
+                # the real limit, enforced here: a status takes 255 characters,
+                # and a longer text goes to a commit comment (r18)
+                return Answer(400, {"type": "error", "error": {
+                    "message": "description is longer than %d characters"
+                               % BITBUCKET_STATUS_TEXT}})
             s.next_comment += 1
             row = {"key": body.get("key"), "state": body.get("state"),
                    "name": body.get("name"),
-                   "description": body.get("description"),
+                   "description": description,
+                   "created_on": "2026-12-24T10:00:%02dZ"
+                                 % (s.next_comment % 60),
                    "creator": {"account_id": "acc-gov"}}
             s.statuses.setdefault(sha, []).append(row)
             return Answer(201, row)
         if method == "GET" and re.fullmatch(r"/commit/[^/]+/statuses", tail):
             sha = tail.split("/")[2]
             return Answer(200, {"values": list(s.statuses.get(sha, []))})
+        if method == "POST" and re.fullmatch(r"/commit/[^/]+/comments", tail):
+            sha = tail.split("/")[2]
+            content = body.get("content") or {}
+            raw = str(content.get("raw") or "")
+            if len(raw) > BITBUCKET_COMMENT_TEXT:
+                # the real limit, enforced here: a comment takes 65535 characters
+                return Answer(400, {"type": "error", "error": {
+                    "message": "content is longer than %d characters"
+                               % BITBUCKET_COMMENT_TEXT}})
+            s.next_comment += 1
+            row = {"id": s.next_comment, "content": {"raw": raw},
+                   "user": {"account_id": "acc-gov", "nickname": "gov"},
+                   "created_on": "2026-12-24T10:00:%02dZ" % (s.next_comment % 60)}
+            s.commit_comments.setdefault(sha, []).append(row)
+            return Answer(201, row)
+        if method == "GET" and re.fullmatch(r"/commit/[^/]+/comments", tail):
+            sha = tail.split("/")[2]
+            return Answer(200, {"values": list(s.commit_comments.get(sha, []))})
         if method == "GET" and tail == "/branch-restrictions":
             rows = []
             for ref in s.present:

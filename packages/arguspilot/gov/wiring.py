@@ -684,17 +684,21 @@ def settle_writes(governor, at=None):
     keys = [one.key for one in chosen if getattr(one, "key", None)]
     if not keys:
         return {"state": "nothing_open", "open": 0}
-    # Each intent's object stands where its kind writes: a pull request's
-    # approval, a branch and a check on the code host; a page, a prompt, a
-    # transition on the tracker. Asking the other adapter is a look-up that can
-    # never see the object, and the row would stay open for ever (r16).
-    tracker_kinds = set(remote_writes.KIND_TABLE) - remote_writes.CODE_HOST_KINDS
+    # Each intent's object stands where it was written: the bar's own keys (an
+    # approval, its withdrawal, the findings check) on the code host, the rest on
+    # the tracker. Asking the other adapter is a look-up that can never see the
+    # object, and the row would stay open for ever (r16, r17). `adapter_of` is
+    # the one place that decides, from the intent's own key before its kind.
+    groups = {}
+    for one in chosen:
+        if not getattr(one, "key", None):
+            continue
+        groups.setdefault(remote_writes.adapter_of(one), []).append(one.key)
     outcomes = []
     unanswered = []
-    for adapter, kinds in ((governor.code_host, remote_writes.CODE_HOST_KINDS),
-                           (governor.tracker, tracker_kinds)):
-        subset = [one.key for one in chosen
-                  if getattr(one, "key", None) and one.kind in kinds]
+    for side, adapter in (("code_host", governor.code_host),
+                          ("tracker", governor.tracker)):
+        subset = groups.get(side) or []
         if not subset:
             continue
         if adapter is None:
