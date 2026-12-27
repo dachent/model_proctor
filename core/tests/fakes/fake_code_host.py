@@ -361,11 +361,13 @@ class FakeCodeHost:
         view = self.pr_state(number)
         self.writes.append(("revoke", int(number), intent_key))
         self.approvals.pop(number, None)
-        # the real hosts post their withdrawal as a check under the intent key
-        # (hosts.py `revoke_approval`), so the key answers a look-up here too
+        # the real hosts post their withdrawal as the same object the approval
+        # is -- the bar's own verdict at that head -- under the caller's intent
+        # key (hosts.py `revoke_approval`), so the key answers a look-up here
+        # too, in the approval's own kind (r16)
         self.checks.append((view.head_sha, "bar-withdrawn", "failure"))
         self.keys[intent_key] = ifc.Found(intent_key, f"check-revoke-{number}",
-                                          "check")
+                                          "approval")
         return ifc.Delivery("read_back", key=intent_key,
                             remote_id=f"revoke-{number}")
 

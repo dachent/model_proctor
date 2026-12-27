@@ -1,34 +1,20 @@
 #!/usr/bin/env python3
-"""S-E2Eb: LED-2#4/LED-4#6 — the bar's approval killed as a real governor process.
+"""S-E2Eb + RECEIPT r16: the bar's approval killed as a real governor process.
 
 The world is the mission's bar world with its code host **in a file**
 (`fake_code_host`): every write is saved before its answer is returned and held
 for the delay a test arms, so a governor killed inside the write leaves the
 object on the platform and its intent open. What the restart then does is read
-here, and it is a product fault, not a missing fact:
+here:
 
 * the kill lands between the write and its answer: one `governor-bar` check on
   the repaired head, one intent, its result `OUTCOME_UNKNOWN` (one object, sent
   once);
-* the restart's lookup **finds** the object (`lookup_by_key` answers
-  `kind='approval'`), and the row still cannot be confirmed: `bar/hosts.py`'s
-  `_approval_found` returns `body_hash=None`, while `remote_writes` confirms only
-  when `(body_hash, kind, target)` equals what it wrote. The settle says "not
-  found" for an object the host states, for ever.
-
-So `approval` is **not** moved to measured: the process kill is shown, and what
-it shows is that no approval write can ever end CONFIRMED. The smallest repair is
-one of two, and it is the lead's to rule:
-
-  * the approval write's body is the text that lands ("the bar approved <key>"),
-    so the summary's digest is the write's hash; or
-  * `remote_writes`' compare for the `approval` kind does not read a content hash
-    (the key, the kind and the target are the identity).
-
-`status_write`, `comment` and `field_write` keep their own named fact (S3-O10
-section 1). Red without the fault: the second case turns the lookup off and the
-row cannot confirm either, which is what makes the first case's finding a
-finding.
+* the restart's lookup **finds** the object by its key and states the content
+  hash the intent carries (`approval.fact`: the PR, the head, the state), so the
+  settle ends the row `CONFIRMED` and sends nothing (`r16`). The control beside
+  it takes the key off the summary: the same settle then cannot confirm, which
+  is what makes the confirmation the read's own evidence.
 
 Run: python -m unittest discover -s packages/arguspilot/tests
      -p "test_e2eb_writer_kills.py" -v
@@ -127,7 +113,7 @@ class BarKill(unittest.TestCase):
 
     def rows(self):
         return self.world.rows(
-            "SELECT r.intent_id, r.outcome, i.key, i.state FROM "
+            "SELECT r.intent_id, r.outcome, i.key, i.state, i.body_hash FROM "
             "remote_write_results r JOIN remote_write_intents i "
             "ON i.intent_id = r.intent_id WHERE i.kind='approval'")
 
@@ -161,33 +147,34 @@ class BarKill(unittest.TestCase):
         found = host.lookup_by_key(str(rows[0]["key"]))
         self.assertEqual(found.kind, "approval")
 
-    def test_no_approval_write_can_end_confirmed_and_that_is_the_fault(self):
-        """The fault the kill found: the host states the object, the row cannot.
+    def test_the_restart_confirms_the_approval_the_host_states(self):
+        """r16: the kill leaves the object, and the restart's read confirms it.
 
-        `_approval_found` answers no content hash (`body_hash=None`), and the
-        writer confirms only on `(body_hash, kind, target)` equality; the settle
-        therefore says "not found" for an object `lookup_by_key` returns. Pinned
-        so the repair (either of the two in the module docstring) turns it green.
+        The restart's own read states the object and the content hash the intent
+        carries (`approval.fact`: the PR, the head, the state), so the settle
+        ends the row `CONFIRMED` and sends nothing. Before r16 the row stayed
+        `OUTCOME_UNKNOWN` for ever, because the key it looked up was one the
+        host could not parse and no hash was ever read.
         """
         killed = self.kill_inside_the_write()
         self.assertTrue(killed["landed"], killed)
         settled = self.settled()
         self.assertTrue(settled, "the settle never looked the row up")
-        reasons = [str(one.get("reason")) for one in settled]
-        self.assertTrue(any("not found" in one for one in reasons),
-                        "the lookup never answered: %s" % (reasons,))
-        for one in settled:
-            self.assertEqual(str(one.get("outcome")), "OUTCOME_UNKNOWN", one)
         rows = self.rows()
         self.assertEqual(len(rows), 1, rows)
-        self.assertEqual(str(rows[0]["state"]), "OUTCOME_UNKNOWN",
-                         "an approval write was confirmed after all: the fault "
-                         "is repaired and this case must be re-read")
+        self.assertEqual(str(rows[0]["state"]), "CONFIRMED",
+                         "the host states the object and the row stays open")
+        self.assertEqual(len(self.approval_checks()), 1,
+                         "the restart wrote a second approval")
+        self.assertTrue(all(one.get("sent") is False for one in settled),
+                        "a settle sent the write again: %s" % (settled,))
         state = platform_double.load(str(self.path))
         host = hosts.GitHubHost(platform_double.github(state),
                                 platform_double.REPO, principal=APP)
-        self.assertEqual(host.lookup_by_key(str(rows[0]["key"])).kind,
-                         "approval", "the host does state the object")
+        found = host.lookup_by_key(str(rows[0]["key"]))
+        self.assertEqual(found.kind, "approval")
+        self.assertEqual(found.body_hash, str(rows[0]["body_hash"]),
+                         "the host's own read states another content")
 
     def test_the_lookup_off_cannot_confirm_either(self):
         """The red control: with the key off the object, nothing can confirm it."""

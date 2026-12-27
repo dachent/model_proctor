@@ -562,7 +562,9 @@ class Bitbucket:
         path = unquote(parsed.path)
         s = self.state
         api = "/2.0/repositories/%s" % s.repo
-        if path == "/user":
+        if path == "/2.0/user":
+            # the account endpoint is the API's own root (documented path), not
+            # the repository's: `hosts.BitbucketHost.identity` reads it there
             return Answer(200, {"uuid": "{me}", "account_id": "acc-gov",
                                 "nickname": "gov"})
         if not path.startswith(api):

@@ -375,7 +375,10 @@ class Revoked(unittest.TestCase):
             "SELECT key, kind, state FROM remote_write_intents WHERE key=?",
             (key,)).fetchone()
         self.assertIsNotNone(row, "the revoke wrote no intent row")
-        self.assertEqual(row["kind"], "status_write", dict(row))
+        # r16: the withdrawal is the approval's **other state**, so its content is
+        # the same fact text and the object its key answers is the approval kind
+        # (a `status_write` would read back as a `check`, another object)
+        self.assertEqual(row["kind"], "approval", dict(row))
         self.assertEqual(row["state"], "CONFIRMED", dict(row))
         # the approval's own row is untouched: one key per write
         approval_row = bed.conn.execute(

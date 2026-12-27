@@ -39,6 +39,7 @@ for _path in (os.path.join(_REPO, "core"), _HERE):
         sys.path.insert(0, _path)
 
 import interfaces as ifc  # noqa: E402
+import remote_writes  # noqa: E402
 
 INTERFACE = "Wiring"
 #: One readiness answer per project, per distinct board (the entity a view reads).
@@ -679,16 +680,32 @@ def settle_writes(governor, at=None):
                 "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
     order = sorted(pending, key=lambda one: (str(getattr(one, "created_at", "")),
                                              str(getattr(one, "intent_id", ""))))
-    keys = [one.key for one in order[:SETTLE_PER_TICK]
-            if getattr(one, "key", None)]
+    chosen = order[:SETTLE_PER_TICK]
+    keys = [one.key for one in chosen if getattr(one, "key", None)]
     if not keys:
         return {"state": "nothing_open", "open": 0}
-    try:
-        outcomes = writer.reconcile(governor.tracker, keys=keys)
-    except Exception as exc:                   # noqa: BLE001 - one named refusal
-        return {"state": "refused", "keys": keys,
-                "code": getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN,
-                "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
+    # Each intent's object stands where its kind writes: a pull request's
+    # approval, a branch and a check on the code host; a page, a prompt, a
+    # transition on the tracker. Asking the other adapter is a look-up that can
+    # never see the object, and the row would stay open for ever (r16).
+    tracker_kinds = set(remote_writes.KIND_TABLE) - remote_writes.CODE_HOST_KINDS
+    outcomes = []
+    unanswered = []
+    for adapter, kinds in ((governor.code_host, remote_writes.CODE_HOST_KINDS),
+                           (governor.tracker, tracker_kinds)):
+        subset = [one.key for one in chosen
+                  if getattr(one, "key", None) and one.kind in kinds]
+        if not subset:
+            continue
+        if adapter is None:
+            unanswered.extend(subset)
+            continue
+        try:
+            outcomes.extend(writer.reconcile(adapter, keys=subset) or ())
+        except Exception as exc:               # noqa: BLE001 - one named refusal
+            return {"state": "refused", "keys": subset,
+                    "code": getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN,
+                    "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
     settled = []
     for one in outcomes or ():
         intent = getattr(one, "intent", None)
@@ -703,8 +720,13 @@ def settle_writes(governor, at=None):
                         "sent": bool(getattr(one, "sent", False)),
                         "outcome": getattr(result, "outcome", None),
                         "reason": str(getattr(one, "why", "") or "")[:200]})
-    return {"state": "swept", "open": len(pending), "tried": len(keys),
+    body = {"state": "swept", "open": len(pending), "tried": len(keys),
             "settled": settled}
+    if unanswered:
+        # an intent whose kind writes elsewhere and no such adapter is
+        # configured: named, never quietly left open
+        body["unanswered"] = unanswered
+    return body
 
 
 def no_ready_work(board):

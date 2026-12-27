@@ -102,6 +102,15 @@ KIND_TABLE = {
 }
 assert set(KIND_TABLE) == set(KINDS), "the table covers the frozen vocabulary"
 
+#: The kinds whose object stands on the **code host**, never on the tracker: a
+#: pull request, a merge, a branch and an approval. Every other kind's object is
+#: the tracker's. A settle asks the adapter its kind writes to, and this is the
+#: one place that says which (`gov/wiring.settle_writes`): the table above
+#: cannot tell, because both adapters report the same `Found.kind` word for an
+#: approval and for a comment.
+CODE_HOST_KINDS = frozenset({"pr_open", "pr_merge", "push", "approval"})
+assert CODE_HOST_KINDS < set(KIND_TABLE), "every kind it names is a write kind"
+
 
 REFUSALS = set(ifc.CODES) | set(outbound_gate.CODES)
 
@@ -567,8 +576,13 @@ class RemoteWriter:
         # A field write's body is the value alone: the key lives in a note
         # comment the tracker posts after the field, and the object the lookup
         # answers carries the hash of the field's current value — never of the
-        # value with the key line on it.
-        hashed = (body_hash(body) if kind == "field_write"
+        # value with the key line on it. An approval's body is the fact it
+        # states (bar/approval.fact: the PR, the head, the state): the key lives
+        # in the intent row and, on GitHub, in the object's own text, and the
+        # object the lookup answers carries the hash of that fact alone — a key
+        # no platform shows (Bitbucket's) would otherwise be unhashable by the
+        # host, and a confirm would never compare.
+        hashed = (body_hash(body) if kind in ("field_write", "approval")
                   else body_hash(body_with_key(body, key, key_placement)))
         # What the write stands on, stored with it (review2 W1): the version it
         # was read at, and the state (a status write) or value digest (a field
