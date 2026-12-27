@@ -1570,6 +1570,8 @@ class BitbucketHost(RestHost):
         kwargs.setdefault("base_url", "%s/%s" % (self.ROOT, repo))
         super().__init__(transport, repo, **kwargs)
         self.api = "%s/%s" % (self.ROOT, repo)
+        #: The commit each shortened stated hash names, read once (`finding 6`).
+        self._hashes = {}
 
     def read_head(self, ref):
         ref = _text(ref, "read_head", "ref")
@@ -1849,12 +1851,43 @@ class BitbucketHost(RestHost):
             out[name] = account.id or ""
         return out
 
+    def _full_hash(self, stated, call):
+        """The commit a stated hash names, in full: Bitbucket states twelve.
+
+        A pull request answer carries a shortened commit hash (12 characters),
+        and a key minted from it is not the grammar of an intent and cannot be
+        found again (finding 6). The platform's own commit resource states the
+        full hash, so it is asked once per short text and remembered. A text it
+        cannot resolve is `ADAPTER_UNKNOWN` -- never the short text passed on as
+        if it were the commit.
+        """
+        text = str(stated or "")
+        if not text or len(text) >= 40:
+            return text
+        if text in self._hashes:
+            return self._hashes[text]
+        try:
+            body = self.json("GET", "%s/commit/%s" % (self.api, quote(text)),
+                             call=call)
+        except NotThere:
+            _refuse(call, ifc.ADAPTER_UNKNOWN,
+                    "%s states %r and holds no commit of that name"
+                    % (self.FAMILY, text))
+        full = str(body.get("hash") or "")
+        if len(full) < 40:
+            _refuse(call, ifc.ADAPTER_UNKNOWN,
+                    "%s states %r and answers %r for it, which is not a commit"
+                    % (self.FAMILY, text, full))
+        self._hashes[text] = full
+        return full
+
     def pr_state(self, number):
         if not isinstance(number, int) or number <= 0:
             _refuse("pr_state", ifc.ARGUMENT_MISSING, "number")
         body = self.json("GET", "%s/pullrequests/%d" % (self.api, number),
                          call="pr_state")
-        head = (((body.get("source") or {}).get("commit") or {}).get("hash")) or ""
+        head = self._full_hash((((body.get("source") or {}).get("commit") or {})
+                                .get("hash")) or "", "pr_state")
         approvals = tuple(one.id for one, _head in self.approvals_at(number, head))
         mergeable = None
         try:
@@ -1868,11 +1901,15 @@ class BitbucketHost(RestHost):
             head_ref=((body.get("source") or {}).get("branch") or {}).get("name") or "",
             head_sha=head,
             base_ref=((body.get("destination") or {}).get("branch") or {}).get("name") or "",
-            base_sha=(((body.get("destination") or {}).get("commit") or {}).get("hash")) or "",
+            base_sha=self._full_hash(
+                (((body.get("destination") or {}).get("commit") or {})
+                 .get("hash")) or "", "pr_state"),
             author_id=self._account(body.get("author")).id,
             state=str(body.get("state") or ""),
             mergeable=None if mergeable is None else bool(mergeable),
-            merge_sha=(((body.get("merge_commit") or {}).get("hash"))),
+            merge_sha=self._full_hash(
+                (((body.get("merge_commit") or {}).get("hash")) or ""),
+                "pr_state") or None,
             approvals=tuple(approvals),
             checks=tuple("changes_requested:%s" % self._account(
                 one.get("user")).id for one in body.get("participants") or ()
@@ -1886,13 +1923,11 @@ class BitbucketHost(RestHost):
         if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
             _refuse("merge", ifc.ARGUMENT_MISSING, "number")
         state = self.pr_state(int(number))
-        if expected_base and state.base_sha != expected_base:
+        if expected_base and not _same_head(state.base_sha, expected_base):
             _refuse("merge", ifc.BASE_MOVED,
                     "the base is %s, not %s" % (state.base_sha[:12],
                                                 expected_base[:12]))
-        if expected_head and not (state.head_sha == expected_head
-                                  or _short_matches(expected_head, state.head_sha)
-                                  or _short_matches(state.head_sha, expected_head)):
+        if expected_head and not _same_head(state.head_sha, expected_head):
             _refuse("merge", ifc.HEAD_MOVED,
                     "the head is %s, not %s" % (state.head_sha[:12],
                                                 expected_head[:12]))
@@ -1943,13 +1978,13 @@ class BitbucketHost(RestHost):
             _refuse("approve", ifc.ARGUMENT_MISSING, "number")
         head = _text(expected_head, "approve", "expected_head")
         state = self.pr_state(int(number))
-        if not (state.head_sha == head or _short_matches(state.head_sha, head)):
+        if not _same_head(state.head_sha, head):
             _refuse("approve", ifc.HEAD_MOVED,
                     "the head is %s, not %s" % (state.head_sha[:12], head[:12]))
         self.json("POST", "%s/pullrequests/%d/approve" % (self.api, int(number)),
                   {}, call="approve")
         again = self.pr_state(int(number))
-        if not (again.head_sha == head or _short_matches(again.head_sha, head)):
+        if not _same_head(again.head_sha, head):
             self.revoke_approval(int(number), intent_key)
             _refuse("approve", ifc.HEAD_MOVED,
                     "the head moved to %s after the approval" % again.head_sha[:12])
