@@ -833,13 +833,15 @@ class RunAsWritten(unittest.TestCase):
                                      plain, "--once", expect=2))
         self.assertEqual(body["code"], "argument_missing")
         cache = self._governor("governor-3.json", adapters="fake")
-        # writing ON (the developer's own PYTHONDONTWRITEBYTECODE would hide the
-        # rule, and the prefix keeps whatever is written out of the tree): the
-        # refusal this case is about is "a prefix in force with writing on"
+        # writing ON, and pinned on: a caller's own PYTHONDONTWRITEBYTECODE would
+        # turn the rule off and the case would pass for the wrong reason. The
+        # refusal this case is about is "a prefix in force with writing on", and
+        # that is what it asks for -- it comes before the store is ever read.
         body = _last_json(self._here(
             PACKAGE / "gov" / "tick.py", "--config", cache, "--once", expect=2,
-            env_extra={"PYTHONPYCACHEPREFIX": self._slash(self.root / "pyc")}))
-        self.assertEqual(body["code"], "schema_refused")
+            env_extra={"PYTHONPYCACHEPREFIX": self._slash(self.root / "pyc"),
+                       "PYTHONDONTWRITEBYTECODE": ""}))
+        self.assertEqual(body["code"], "policy_refused")
         empty = self._governor("governor-4.json", adapters="fake")
         body = _last_json(self._here(PACKAGE / "gov" / "tick.py", "--config",
                                      empty, "--once", expect=2, governor=True))
