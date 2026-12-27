@@ -200,9 +200,23 @@ def _allow_patterns(allow, allow_markers):
 
 
 def scan_text(text, allow=None, allow_markers=None, path=""):
-    """Scan a string. Returns a ScanResult with one file read."""
-    text = decode(text)
-    text = text or ""
+    """Scan a string. Returns a ScanResult with one file read.
+
+    A body holding NUL bytes is scanned a second time without them, and the hits
+    of both count: UTF-16 without a byte order mark is valid UTF-8 with a NUL
+    between every letter, so no rule sees it in its own encoding — and such a
+    body is not "not text" either (a picture is bytes too).
+    """
+    text = decode(text) or ""
+    findings = _scan_one(text, allow, allow_markers, path)
+    if chr(0) in text:
+        findings = findings + _scan_one(text.replace(chr(0), ""),
+                                       allow, allow_markers, path)
+        findings.sort(key=lambda f: (f.line, f.column, f.rule))
+    return ScanResult(findings, found=1, read=1)
+
+
+def _scan_one(text, allow, allow_markers, path):
     allow_patterns, markers = _allow_patterns(allow, allow_markers)
     allow_spans = [match.span() for _name, allow_re in allow_patterns
                    for match in allow_re.finditer(text)]
@@ -221,7 +235,7 @@ def scan_text(text, allow=None, allow_markers=None, path=""):
             findings.append(Finding(rule, path=path, line=line, column=column,
                                    length=end - start))
     findings.sort(key=lambda f: (f.line, f.column, f.rule))
-    return ScanResult(findings, found=1, read=1)
+    return findings
 
 
 BOMS = (("\xff\xfe".encode("latin-1"), "utf-16-le"),

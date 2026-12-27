@@ -153,6 +153,9 @@ class Hooks(unittest.TestCase):
         import subprocess
         subprocess.run(["git", "init", "-q", str(folder)], check=True,
                        capture_output=True, timeout=120)
+        subprocess.run(["git", "config", "bvh.harness", str(REPO_ROOT)],
+                       cwd=str(folder), check=True, capture_output=True,
+                       timeout=120)
 
         def git(*argv):
             subprocess.run(["git", *argv], cwd=str(folder), check=True,
