@@ -2221,10 +2221,10 @@
       "requirement": "STO-3",
       "module": "core/paths.py",
       "owner_step": "S7a",
-      "acceptance_test": "core/tests/test_paths.py::PathResolveTest::test_custody_delete_and_overwrite_refused",
+      "acceptance_test": "core/tests/test_paths.py::CustodyManifestTest::test_a_governor_delete_without_a_manifest_diff_is_refused",
       "codes": [],
       "raises": "PathRefused",
-      "reason": "plan 4.3 S7a: custody writes are refused on the governor's and the state service's write path; a delete or overwrite is PathRefused"
+      "reason": "plan 4.3 S7a / plan row 12: custody holds the cited evidence with its manifest, so a governor delete or rename in custody without the manifest diff naming it is refused with the reason custody_manifest_no_diff (PathRefused, carried in the message like every code of this module, which the derivation walk cannot see); an agent write is refused earlier as gov_only"
     },
     {
       "id": "ctl-sto-4-child-home-credentials",

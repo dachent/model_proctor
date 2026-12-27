@@ -297,13 +297,102 @@ class FixtureOutputTest(unittest.TestCase):
 
     A fixture is hand-written evidence: a tool's raw output pasted into one
     hands the outbound gate text nobody reviewed on every tick (an endless
-    refusal). The rule is the closed header list above; this walks the trees.
+    refusal). The rule is the closed header list above.
+
+    The trees are **discovered from git**, never listed: every tracked file that
+    is not Python source and lies in a `fixtures` / `behaviour` / `corpus` tree,
+    under a `tests` or `evals` tree, or under `docs/steps` (the step records that
+    embed their cases) is a fixture body. A new fixture folder anywhere is read
+    without anyone adding it here — finding 30 was exactly a hand list that had
+    forgotten `harnesses/kimi-code/replay/behaviour/`.
+
+    One exception, by the tree's own declaration: an S-FX behaviour row
+    (`"class": "harness_session_behaviour"`) enumerates *shape names* — its
+    `"type": "tool_result"` field names an event kind and carries a provenance
+    hash, no text (its README and its verifier say so). The record-shaped
+    headers do not fire on such a row; a pasted block (`<function_results>` and
+    the rest) still does, in the row, in the README and anywhere else.
     """
 
+    CORPUS_CLASS = "harness_session_behaviour"
+    SHAPE_HEADERS = ("chat-tool-role", "tool-use-record", "tool-result-record")
+
+    @staticmethod
+    def tracked_paths():
+        """Every tracked path, from git; no walk of the machine."""
+        import subprocess
+        done = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"],
+                              capture_output=True, text=True)
+        if done.returncode != 0:
+            raise AssertionError("git ls-files refused: %s"
+                                 % done.stderr.strip()[:300])
+        return [one for one in done.stdout.split("\0") if one]
+
+    @classmethod
+    def fixture_roots(cls):
+        """The maximal directories that hold a tracked fixture body."""
+        from pathlib import PurePosixPath
+        holders = set()
+        for rel in cls.tracked_paths():
+            parts = PurePosixPath(rel).parts
+            if rel.endswith(".py") or len(parts) <= 1:
+                continue
+            at = None
+            for index, one in enumerate(parts[:-1]):
+                if one in ("fixtures", "behaviour", "corpus"):
+                    at = index
+                    break
+            if at is not None:
+                # the named tree itself, so a fixture folder added under it is
+                # walked without another entry anywhere
+                holders.add(str(ROOT.joinpath(*parts[:at + 1])))
+                continue
+            if "tests" in parts[:-1] or "evals" in parts[:-1] or \
+                    rel.startswith("docs/steps/"):
+                holders.add(str(ROOT.joinpath(*parts[:-1])))
+        roots = []
+        for one in sorted(holders):
+            if not any(Path(one).is_relative_to(Path(root))
+                       for root in roots):
+                roots.append(one)
+        return roots
+
+    @staticmethod
+    def covers(roots, folder):
+        """Is `folder` inside a root, or a root inside it (a tree above it)?"""
+        folder = Path(folder)
+        return any(folder == Path(one) or folder.is_relative_to(Path(one))
+                   or Path(one).is_relative_to(folder) for one in roots)
+
+    @staticmethod
+    def is_corpus_row(path):
+        try:
+            body = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return isinstance(body, dict) and \
+            body.get("class") == FixtureOutputTest.CORPUS_CLASS
+
     def test_no_fixture_carries_a_tool_output_block(self):
-        hits, seen = fixture_scan(FIXTURE_ROOTS)
+        roots = self.fixture_roots()
+        self.assertGreater(len(roots), 5, roots)
+        # the hand list this check used to walk is a floor, never the source
+        for old in FIXTURE_ROOTS:
+            self.assertTrue(self.covers(roots, old),
+                            "a listed root is no longer read: %s" % old)
+        hits, seen = fixture_scan(roots)
         self.assertGreater(seen, 20, "the walk read almost nothing: %d" % seen)
-        self.assertEqual(hits, [], "a fixture carries a pasted tool transcript")
+        kept = [(path, name) for path, name in hits
+                if not path.endswith(".py")
+                and not (name in self.SHAPE_HEADERS and self.is_corpus_row(path))]
+        self.assertEqual(kept, [], "a fixture carries a pasted tool transcript")
+
+    def test_the_discovery_reads_the_s_fx_behaviour_tree(self):
+        """Finding 30: the tree the hand list forgot is a fixture root now."""
+        roots = self.fixture_roots()
+        behaviour = ROOT / "harnesses" / "kimi-code" / "replay" / "behaviour"
+        self.assertTrue(self.covers(roots, behaviour), roots)
+        self.assertTrue(self.covers(roots, ROOT / "evals" / "fixtures"), roots)
 
     def test_a_planted_tool_output_block_is_named(self):
         """The rule is not vacuous: one planted block is found by its header."""

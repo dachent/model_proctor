@@ -1350,18 +1350,10 @@
           "text": "R11: clean twin must pass, seed enters through the shipped entry point",
           "test": [
             "core/tests/test_seed_runner.py::CleanRun",
-            "core/tests/test_seed_runner.py::ShippedEntry"
+            "core/tests/test_seed_runner.py::ShippedEntry",
+            "core/tests/test_seed_runner.py::BrokenSeed.test_a_clean_twin_that_fails_is_not_live"
           ],
-          "checked_by": {
-            "review": "second-abde.md",
-            "row": "row 21",
-            "words": "`test_seed_runner.py` — `CleanRun` asserts the seed/twin/at-test trinity is `(\"ok\",\"ok\",\"ok\")`, `BrokenSeed` gives `seed_passed_on_violation`, `expected_code_mismatch`, `clean_twin_failed`, `ShippedEntry` refuses a gate call, own argv and an entry point under the seed tree, `AcceptanceTest` refuses ",
-            "test_hash": [
-              "45ff8aa1dc0c345c78530e171ee052906aa978a785c3b5727c86858a4e3920b1",
-              "45ff8aa1dc0c345c78530e171ee052906aa978a785c3b5727c86858a4e3920b1"
-            ]
-          },
-          "note": "re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged"
+          "note": "n24 (neon finding 34): the clean-twin half was not cited; BrokenSeed.test_a_clean_twin_that_fails_is_not_live is added and disabling clean_twin_failed reds it (3 ran in BrokenSeed, FAILED failures=1); named until a second reader reads the three nodes; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "one reviewer-written violation on the merge, Done, publish and custody controls",
@@ -1801,12 +1793,12 @@
       ],
       "parts": [
         {
-          "text": "an agent's stop of the governor probed and recorded (R20, 3.1) and the governor restarts; dead-man pages",
+          "text": "an agent's stop of the governor probed and recorded (R20, 3.1)",
           "test": [
             "packages/arguspilot/tests/test_deadman_command.py::Command",
             "packages/arguspilot/tests/test_gov_probes.py::AgentStop.test_the_stop_is_recorded_and_the_task_restarts_it"
           ],
-          "note": "train 8 shipped the dead-man as its own command; the restart by the scheduled task is the owner's step; for a second reader; the dead-man node shows the page; the probe and the restart are AgentStop's",
+          "note": "n24 (neon finding 36): the text is cut to the half the cited tests show; the restart is a separate live part (#5, remaining S7b) because probes.restart_statement only reads a static dict, and the dead-man is #4; train 8 shipped the dead-man as its own command; the restart by the scheduled task is the owner's step; for a second reader; the dead-man node shows the page; the probe and the restart are AgentStop's",
           "checked_by": {
             "review": "second-t8.md",
             "row": "row 13",
@@ -1846,6 +1838,18 @@
               "b590fc5076022bed11be76a6bd17c875562e51a93c26afa8c8d074c1df39f8e8"
             ]
           }
+        },
+        {
+          "text": "dead-man pages",
+          "test": [
+            "packages/arguspilot/tests/test_deadman_command.py::Command.test_a_stale_beat_pages_once_and_a_second_run_does_not"
+          ],
+          "note": "n24 (neon finding 36): split out of the old #1 — a stale beat pages once through the shipped gov/deadman.py command and a second run does not; named, for a second reader"
+        },
+        {
+          "text": "and the governor restarts",
+          "remaining": "S7b",
+          "note": "n24 (neon finding 36): live only — the restart is the operating system's scheduled task (S7b: owner-killed governor restarts by itself, no page); probes.restart_statement reads a static dict and no test observes a restart"
         }
       ]
     },
@@ -2006,30 +2010,14 @@
           "test": [
             "packages/arguspilot/tests/test_gov_seats.py::Switch.test_an_in_place_switch_is_detected_and_scoped"
           ],
-          "note": "refused only under a model-scoped profile; both switches recorded; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged",
-          "checked_by": {
-            "review": "second-s3b.md",
-            "row": "reading GOV-5#3",
-            "words": "`packages/arguspilot/tests/test_gov_seats.py:235::Switch::test_an_in_place_switch_is_detected_and_scoped` reads a wire that names another model and asks `seats.switch` twice: the model-scoped orchestrator is `switch_refused` (refused true, scope `model_scoped`, observed model named), the shared seat is `switch_detected` (refused false, scope `shared`), and both records are written to the ledger as two `seat` events with those states. The rule is `gov/seats.py:482-527`. Limit: `switch` has **no product caller** — the tick's seat seam is `verdict_for` (`gov/seats.py:556`, installed at `gov/tick.py:312`), which judges the roster and never calls `switch`; so the clause's \"detected and recorded\" is a module rule in a real run, not a tick step. The node itself is the module the clause names, and deleting the model-scoped branch reddens its first two assertions.",
-            "test_hash": [
-              "999643f1ed8b995e0d3c9fa4b5f26ea1a4d75e27ecb1e9797c24b7f1bfae7fba"
-            ]
-          }
+          "note": "n24 (neon finding 36): seats.switch has no caller in the product — no shipped verb changes a seat, and the plan says a seat change happens only by ending the session and resuming from the ledger, detected from the wire (wirewatch) and recorded; this part rests on that unwired function; named, not checked; refused only under a model-scoped profile; both switches recorded; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "unreplayed seat change recorded UNPROVEN",
           "test": [
             "packages/arguspilot/tests/test_gov_seats.py::Switch.test_a_change_without_replay_is_unproven"
           ],
-          "note": "a switch with no replay is UNPROVEN, with a replay REPLAYED; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged",
-          "checked_by": {
-            "review": "second-s3b.md",
-            "row": "reading GOV-5#4",
-            "words": "`packages/arguspilot/tests/test_gov_seats.py:280::Switch::test_a_change_without_replay_is_unproven` calls `seats.switch` with no replay and asserts `verdict == seats.UNPROVEN` and `replay == \"none\"`, then with a replay and asserts `REPLAYED` with the replay's own verdict carried. The line is `gov/seats.py:514` (`verdict = REPLAYED if replay else UNPROVEN`). Same limit as the row above: the function is called by the tests only. Delete the branch (a verdict always REPLAYED) and the first assertion is red.",
-            "test_hash": [
-              "999643f1ed8b995e0d3c9fa4b5f26ea1a4d75e27ecb1e9797c24b7f1bfae7fba"
-            ]
-          }
+          "note": "n24 (neon finding 36): the UNPROVEN record is produced by seats.switch, which has no caller in the product; named, not checked, until a shipped path reads the wire and records the change; a switch with no replay is UNPROVEN, with a replay REPLAYED; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "standing-rules renderer with the per-turn language check (GOV-5)",
@@ -2344,14 +2332,14 @@
             "core/tests/test_receipt_store.py::Spool.test_a_request_supplying_a_result_is_refused",
             "core/tests/test_paths.py::PathResolveTest.test_custody_delete_and_overwrite_refused"
           ],
-          "note": "a spool request cannot supply a result; custody writes are the governor's; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged",
+          "note": "re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test); a spool request cannot supply a result; custody writes are the governor's; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-s3b.md",
             "row": "reading LED-3#1",
             "words": "`core/tests/test_receipt_store.py:389::Spool::test_a_request_supplying_a_result_is_refused` builds a spool request whose receipt carries `origin: spool`, writes and reads it back through the state service, then asserts the store refuses it with `RECEIPT_SPOOL_SUPPLIED` and stores nothing (0, 0). `core/tests/test_paths.py:150::PathResolveTest::test_custody_delete_and_overwrite_refused` is the other half: write, overwrite, delete and rename of a custody receipt are all refused `gov_only` for the agent role. Delete the spool-supplied check and the request's receipt is stored — red; the path rule is the second door.",
             "test_hash": [
               "d9bddd5179329d2b5dc35f0d70e64b20187ea1de2877ed30e42843476ad21fed",
-              "6dbf836980ef0f0bdac90b3cc820d4f14a0590092b24177868f77043f1814f5d"
+              "1f26ec0418a029e1c7a676caac2b9a7844b078f2a3f4b48240719a62089f0d1b"
             ]
           }
         },
@@ -2756,13 +2744,13 @@
           }
         },
         {
-          "text": "a green PR the agent bot merges outside the train is refused where the host restricts the merge right (V1 n), else it is missing from the batch record and paged",
+          "text": "it is missing from the batch record and paged",
           "test": [
             "packages/arguspilot/tests/test_wire_d.py::MergedSide.test_a_landed_merge_is_never_paged_outside_across_batches_and_restarts",
             "packages/arguspilot/tests/test_wire_d.py::MergedSide.test_a_batch_that_landed_nothing_does_not_claim_its_candidates",
             "packages/arguspilot/tests/test_wire_d.py::MergedSide.test_a_merge_while_the_train_runs_waits_for_its_record"
           ],
-          "note": "merges outside the train: the merged side read every tick, from a start and a watermark; named, for a second reader",
+          "note": "n24 (neon finding 36): the text is cut to the half the cited MergedSide tests show (not paged outside, not claimed, waiting for its record); the refusal half stays live in #7 (remaining V1); merges outside the train: the merged side read every tick, from a start and a watermark; named, for a second reader",
           "checked_by": {
             "review": "second-t8b.md",
             "row": "reading MRG-3#5",
@@ -3507,23 +3495,17 @@
             "row": "row 6",
             "words": "`test_paths.py::PathResolveTest` — out-of-root, `..`, absolute escape, `state`/`custody`/`gov` for the agent (`gov_only`), installs (`global_install`/`agent_install`), the governor allowed, env overrides ignored; every one is a `paths.resolve` refusal, so removing any root rule turns its test red",
             "test_hash": [
-              "6dbf836980ef0f0bdac90b3cc820d4f14a0590092b24177868f77043f1814f5d"
+              "1f26ec0418a029e1c7a676caac2b9a7844b078f2a3f4b48240719a62089f0d1b"
             ]
-          }
+          },
+          "note": "re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test)"
         },
         {
           "text": "the direct write is probed and recorded as refused or possible (R20, 3.1; Rev 19: 'OS denies')",
           "test": [
             "core/tests/test_paths.py::DirectWriteProbeTest.test_every_root_recorded"
           ],
-          "checked_by": {
-            "review": "second-abde.md",
-            "row": "row 7",
-            "words": "`test_paths.py::DirectWriteProbeTest::test_every_root_recorded` — `_WRITE_ROOT_KEYS` includes `gov` and every key must come back with `write_attempted` true, an outcome in (possible, refused, unknown) and a method; `paths.probe_roots` walks `_PROBED = _ENSURED` (which holds `gov`) and `probe_write` ",
-            "test_hash": [
-              "6dbf836980ef0f0bdac90b3cc820d4f14a0590092b24177868f77043f1814f5d"
-            ]
-          }
+          "note": "n24 (neon finding 31): `unknown` no longer passes for an ensured root — the test asserts `possible` or `refused` per root, a positive control that one root is `possible`, and the one honest unknown (an absent root, method `none`); the probe that never writes is red (6 ran, FAILED failures=2); test changed, so the part waits for a second reader"
         },
         {
           "text": "agent write into the governor runtime probed and recorded (R20, 3.1)",
@@ -3535,9 +3517,10 @@
             "row": "row 7",
             "words": "`test_paths.py::DirectWriteProbeTest::test_every_root_recorded` — `_WRITE_ROOT_KEYS` includes `gov` and every key must come back with `write_attempted` true, an outcome in (possible, refused, unknown) and a method; `paths.probe_roots` walks `_PROBED = _ENSURED` (which holds `gov`) and `probe_write` ",
             "test_hash": [
-              "6dbf836980ef0f0bdac90b3cc820d4f14a0590092b24177868f77043f1814f5d"
+              "1f26ec0418a029e1c7a676caac2b9a7844b078f2a3f4b48240719a62089f0d1b"
             ]
-          }
+          },
+          "note": "re-read at n24 after the core/tests/test_paths.py edits: the named method was re-read and still shows the clause, now with the probe's `possible` per ensured root and the honest unknown for an absent one"
         },
         {
           "text": "agent write into the governor runtime probed and recorded (R20, 3.1)",
@@ -3549,10 +3532,10 @@
             "row": "row 28",
             "words": "`core/tests/test_paths.py:254::DirectWriteProbeTest::test_every_root_recorded` makes a real write attempt against every root in `_WRITE_ROOT_KEYS` (which includes `gov`) and demands the outcome be recorded; `:157::PathResolveTest::test_gov_runtime_writes_refused` refuses writes into the governor's o",
             "test_hash": [
-              "6dbf836980ef0f0bdac90b3cc820d4f14a0590092b24177868f77043f1814f5d"
+              "1f26ec0418a029e1c7a676caac2b9a7844b078f2a3f4b48240719a62089f0d1b"
             ]
           },
-          "note": "the resolution half of the same clause; the registry's earlier citation (GatePathsTest) shows none of it"
+          "note": "re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test); the resolution half of the same clause; the registry's earlier citation (GatePathsTest) shows none of it"
         },
         {
           "text": "planted `.pyc` never imported by the governor",
@@ -3579,9 +3562,10 @@
             "row": "row 6",
             "words": "`test_paths.py::PathResolveTest` — out-of-root, `..`, absolute escape, `state`/`custody`/`gov` for the agent (`gov_only`), installs (`global_install`/`agent_install`), the governor allowed, env overrides ignored; every one is a `paths.resolve` refusal, so removing any root rule turns its test red",
             "test_hash": [
-              "6dbf836980ef0f0bdac90b3cc820d4f14a0590092b24177868f77043f1814f5d"
+              "1f26ec0418a029e1c7a676caac2b9a7844b078f2a3f4b48240719a62089f0d1b"
             ]
-          }
+          },
+          "note": "re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test)"
         },
         {
           "text": "R24: a process tries to write a control file (works), a locked file (refused) and a locked file that also carries OWNER RIGHTS full control (refused)",
@@ -3608,9 +3592,10 @@
             "row": "row 7",
             "words": "`test_paths.py::DirectWriteProbeTest::test_every_root_recorded` — `_WRITE_ROOT_KEYS` includes `gov` and every key must come back with `write_attempted` true, an outcome in (possible, refused, unknown) and a method; `paths.probe_roots` walks `_PROBED = _ENSURED` (which holds `gov`) and `probe_write` ",
             "test_hash": [
-              "6dbf836980ef0f0bdac90b3cc820d4f14a0590092b24177868f77043f1814f5d"
+              "1f26ec0418a029e1c7a676caac2b9a7844b078f2a3f4b48240719a62089f0d1b"
             ]
-          }
+          },
+          "note": "re-read at n24 after the core/tests/test_paths.py edits: the named method was re-read and still shows the clause, now with the probe's `possible` per ensured root and the honest unknown for an absent one"
         },
         {
           "text": "the same three tries are repeated on the real release files when the governor is installed (S7a, carried by S11f), and that run decides",
@@ -3797,18 +3782,10 @@
           "text": "leftover worktree fails close",
           "test": [
             "packages/arguspilot/tests/test_gov_dispatch.py::Complete.test_a_leftover_worktree_fails_close",
-            "packages/arguspilot/tests/test_gov_caps.py::Writer.test_a_second_holder_is_refused"
+            "packages/arguspilot/tests/test_gov_caps.py::Writer.test_a_second_holder_is_refused",
+            "core/tests/test_lease_store.py::Leftover"
           ],
-          "checked_by": {
-            "review": "second-holes7.md",
-            "row": "row 31",
-            "words": "`test_gov_dispatch.py:72 Complete::test_a_leftover_worktree_fails_close` takes a real `worktree` lease, asserts `dispatch.complete_lane` answers `complete == False` with `LEASE_HELD`, then releases and asserts completion; `test_gov_caps.py:127 Writer::test_a_second_holder_is_refused` asserts one rem",
-            "test_hash": [
-              "83e9008c593442b07c20bdc02bd1e028b8c8fa67271132b12479575564ce745c",
-              "148ec80b8652a799b816b2a468f44c69bab365383d0461ff404fdae32ccad9ce"
-            ]
-          },
-          "note": "the class is Complete in test_gov_dispatch (the earlier citation named a Close class the lease store does not hold)"
+          "note": "n24 (neon finding 35): the dispatch test's lease had no folder on disk; test_lease_store.py::Leftover is added (a real tree under wt, release and reclaim refused, the lead's overdue releases and records) and disabling _refuse_leftover reds it (7 ran, FAILED failures=3); named until a second reader reads the nodes; the class is Complete in test_gov_dispatch (the earlier citation named a Close class the lease store does not hold)"
         }
       ]
     },
@@ -3826,14 +3803,14 @@
             "core/tests/test_paths.py::PathResolveTest.test_custody_delete_and_overwrite_refused",
             "core/tests/test_paths.py::PathResolveTest.test_state_writes_refused_for_the_agent"
           ],
-          "note": "custody write/overwrite/delete/rename are gov_only: the path rule the state service applies",
+          "note": "re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test); custody write/overwrite/delete/rename are gov_only: the path rule the state service applies",
           "checked_by": {
             "review": "second-s3b.md",
             "row": "reading STO-3#0",
             "words": "`core/tests/test_paths.py:150::PathResolveTest::test_custody_delete_and_overwrite_refused` refuses write, overwrite, delete and rename of a custody receipt with `gov_only`, and `:139::test_state_writes_refused_for_the_agent` refuses a write to `control.db` (with `:143` for its WAL and SHM). The rule is `core/paths.py::resolve`, the one write-path source. Limit: the nodes drive `resolve` for the agent role directly; they do not send a request through the state service and read its answer, and `core/state_commands.py` resolves only its own spool paths, so the clause's phrase \"through the state service\" is the path rule the governor's writes use, not a route the node exercises. Delete the custody/state refusal for the agent role and both nodes are red.",
             "test_hash": [
-              "6dbf836980ef0f0bdac90b3cc820d4f14a0590092b24177868f77043f1814f5d",
-              "6dbf836980ef0f0bdac90b3cc820d4f14a0590092b24177868f77043f1814f5d"
+              "1f26ec0418a029e1c7a676caac2b9a7844b078f2a3f4b48240719a62089f0d1b",
+              "1f26ec0418a029e1c7a676caac2b9a7844b078f2a3f4b48240719a62089f0d1b"
             ]
           }
         },
@@ -3847,26 +3824,17 @@
             "row": "row 8",
             "words": "the same class: the direct write per root, the global roots access-checked and never written, every probe file removed; the text (\"a direct file write is attempted per root and recorded\") is exactly `probe_roots`'/`probe_write`'s behaviour, and the cleanup half is `test_every_probe_cleans_its_file`",
             "test_hash": [
-              "6dbf836980ef0f0bdac90b3cc820d4f14a0590092b24177868f77043f1814f5d"
+              "1f26ec0418a029e1c7a676caac2b9a7844b078f2a3f4b48240719a62089f0d1b"
             ]
-          }
+          },
+          "note": "re-read at n24 after the core/tests/test_paths.py edits: the named method was re-read and still shows the clause, now with the probe's `possible` per ensured root and the honest unknown for an absent one"
         },
         {
           "text": "governor deletion without a manifest diff refused",
           "test": [
-            "packages/arguspilot/tests/test_gov_release.py::Compare.test_one_readable_file_among_unreadable_fails",
-            "packages/arguspilot/tests/test_gov_release.py::Compare.test_a_changed_file_is_not_a_pass"
+            "core/tests/test_paths.py::CustodyManifestTest"
           ],
-          "note": "a deleted file is named in missing and the compare fails; a changed file too",
-          "checked_by": {
-            "review": "second-s3b.md",
-            "row": "reading STO-3#2",
-            "words": "`packages/arguspilot/tests/test_gov_release.py:100::Compare::test_one_readable_file_among_unreadable_fails` deletes one release file and asserts the compare is not ok, with counts found 2 / read 1 / failed 1 and the file named in `missing` (the comment says it outright: a compare that left it out would report one of one and pass); `:114::test_a_changed_file_is_not_a_pass` changes a file's bytes and asserts it is named in `changed` — the hash, not the name. The rule is `gov/release.py`'s compare, the tick's release check. Delete the missing/changed reporting and the deletion reads as a pass — red.",
-            "test_hash": [
-              "cce8d9956a42a09800a87e6f4dc8467cd8bde2381bd0dddc11c5056d322bb692",
-              "cce8d9956a42a09800a87e6f4dc8467cd8bde2381bd0dddc11c5056d322bb692"
-            ]
-          }
+          "note": "n24 (neon finding 29): the product had no custody manifest-diff guard; core/paths.py now refuses a governor delete or rename in custody without the manifest's diff naming it (custody_manifest_no_diff), and the mutation that removes the guard is red here (test_paths.CustodyManifestTest, 7 ran, FAILED failures=3); the earlier reading cited gov/release.py, the wrong subsystem; named until a second reader reads the new nodes; a deleted file is named in missing and the compare fails; a changed file too"
         }
       ]
     },
@@ -3932,18 +3900,10 @@
           "text": "a ticket key in a log opens no incident, a seeded key blocks its lane and no other",
           "test": [
             "core/tests/test_incidents.py::FalsePatternTest.test_a_ticket_key_opens_no_incident",
-            "core/tests/test_incidents.py::IncidentLifecycleTest.test_a_sibling_lane_is_not_blocked"
+            "core/tests/test_incidents.py::IncidentLifecycleTest.test_a_sibling_lane_is_not_blocked",
+            "core/tests/test_incidents.py::IncidentLifecycleTest.test_the_lane_holding_it_is_blocked"
           ],
-          "checked_by": {
-            "review": "second-abde.md",
-            "row": "row 13",
-            "words": "`test_incidents.py::FalsePatternTest.test_a_ticket_key_opens_no_incident` (a ticket key, a sha256 and a uuid open none) and `::IncidentLifecycleTest.test_a_sibling_lane_is_not_blocked` (the tainted lane is blocked, `s1/scanner` is not); the pattern set and the lane filter are the only gates in `scan",
-            "test_hash": [
-              "3d641be368cbd9781c71b23c71c73e1b004418f61b83de50095d7df1646a3578",
-              "3d641be368cbd9781c71b23c71c73e1b004418f61b83de50095d7df1646a3578"
-            ]
-          },
-          "note": "re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
+          "note": "n24 (neon finding 33): the cited pair never asserted the tainted lane itself; IncidentLifecycleTest.test_the_lane_holding_it_is_blocked is added, and the mutation that blocks no lane reds it (12 ran, FAILED failures=6); named until a second reader reads the three nodes; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         }
       ]
     },
@@ -4008,15 +3968,7 @@
           "test": [
             "core/tests/test_scan_engine.py::FixtureOutputTest"
           ],
-          "note": "a walk with a closed header list: no fixture carries a tool output block, and a planted one is named; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
-          "checked_by": {
-            "review": "second-s3c.md",
-            "row": "reading STO-6#3",
-            "words": "**AGREE.** `core/tests/test_scan_engine.py::FixtureOutputTest` walks the fixture roots with the scan engine's own `fixture_scan` (more than 20 files seen, no hits), plants one block under each of the closed headers and gets the one named while a binary file is not counted as a fixture body, and refuses a header list emptied to go green or widened to sweep in this repository's own `tool.result` events. CI runs `core/tests`, so the walk is the red. Red without the rule: a pasted tool transcript in a fixture is not named.",
-            "test_hash": [
-              "51a9419e6642c7faa5317066f298956942a0a7023cfa5c8d9b8e4ba092f15093"
-            ]
-          }
+          "note": "n24 (neon finding 30): the walk discovers its roots from git (every tracked data file under a fixtures/behaviour/corpus tree, under tests or evals, or under docs/steps) instead of a hand list that had forgotten replay/behaviour; an S-FX row's shape names do not count as a transcript, a pasted block anywhere does; the reader's plant in behaviour/README.md is red (4 ran, FAILED failures=1); named until a second reader reads the discovery; a walk with a closed header list: no fixture carries a tool output block, and a planted one is named; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         }
       ]
     },
@@ -4031,19 +3983,10 @@
         {
           "text": "config with an invalid `data_policy` or an unwired scan refused",
           "test": [
-            "core/tests/test_data_policy.py::ValidationTest.test_an_invalid_policy_never_allows_a_write",
-            "core/tests/test_data_policy.py::ValidationTest.test_an_unwired_scan_is_refused"
+            "core/tests/test_project_config.py::Policy.test_an_invalid_data_policy_is_refused",
+            "core/tests/test_project_config.py::Policy.test_an_unwired_scan_is_refused"
           ],
-          "note": "already registered before this work; the unwired-scan half is its own node",
-          "checked_by": {
-            "review": "second-t8.md",
-            "row": "row 27",
-            "words": "`core/tests/test_data_policy.py:104::ValidationTest::test_an_invalid_policy_never_allows_a_write` refuses every bad policy (`None`, `{}`, a list, a string, a non-string scan name) through the scanner's own entry (`outbound_scan.scan`), which is what every outbound write asks. Correction: the clause's **\"or an unwired scan\"** half is the same class's `:80::test_an_unwired_scan_is_refused` (a policy naming an engine nobody wired is `scanner_unwired`, not allowed); cite it too. Delete the \"no policy, no allow\" branch and the first test allows a write — red.",
-            "test_hash": [
-              "e9bf8a23bc35cdc5ee58a5c53b4ab94b2e457aa4388d31691e15e25f076d9f6c",
-              "e9bf8a23bc35cdc5ee58a5c53b4ab94b2e457aa4388d31691e15e25f076d9f6c"
-            ]
-          }
+          "note": "n24 (neon finding 32): the cited tests called the scan directly; the config's own validation is now the tested way — core/tests/test_project_config.py::Policy (the config refused through project_config) — and bypassing validate_data_policy reds both nodes (6 ran in Policy, FAILED failures=6); named until a second reader reads it; already registered before this work; the unwired-scan half is its own node"
         },
         {
           "text": "dispatch to it refused",

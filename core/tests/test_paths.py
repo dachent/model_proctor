@@ -250,8 +250,63 @@ class PathResolveTest(PathsEnv):
             self.paths.resolve("frobnicate", self.fixed()["scratch"] / "x")
 
 
+class CustodyManifestTest(PathsEnv):
+    """plan row 12 (STO-3): custody holds cited evidence with its manifest, so a
+    governor deletion needs the manifest's diff; without it the delete is
+    refused, never done beside the manifest.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.custody = self.paths.roots()["custody"]
+        self.gov = self.paths.ROLE_GOVERNOR
+
+    def test_a_governor_delete_without_a_manifest_diff_is_refused(self):
+        target = self.custody / "K" / "run" / "receipt.json"
+        exc = self.refused("delete", target, role=self.gov)
+        self.assertEqual(exc.reason, "custody_manifest_no_diff", exc)
+
+    def test_a_governor_rename_without_a_manifest_diff_is_refused(self):
+        target = self.custody / "K" / "run" / "transcript.jsonl"
+        exc = self.refused("rename", target, role=self.gov)
+        self.assertEqual(exc.reason, "custody_manifest_no_diff", exc)
+
+    def test_the_same_delete_named_by_the_manifest_diff_is_allowed(self):
+        target = self.custody / "K" / "run" / "receipt.json"
+        self.assertEqual(self.resolve("delete", target, role=self.gov,
+                                      manifest_diff=[target]), target)
+        # relative to the custody root, the same entry
+        self.assertEqual(self.resolve("delete", target, role=self.gov,
+                                      manifest_diff=["K/run/receipt.json"]),
+                         target)
+
+    def test_a_folder_the_manifest_lost_covers_its_files(self):
+        target = self.custody / "K" / "run" / "receipt.json"
+        self.assertEqual(self.resolve("delete", target, role=self.gov,
+                                      manifest_diff=[self.custody / "K" / "run"]),
+                         target)
+
+    def test_a_diff_for_another_entry_does_not_open_this_delete(self):
+        target = self.custody / "K" / "run" / "receipt.json"
+        exc = self.refused("delete", target, role=self.gov,
+                           manifest_diff=[self.custody / "K" / "other" / "x"])
+        self.assertEqual(exc.reason, "custody_manifest_no_diff", exc)
+
+    def test_an_agent_delete_is_still_the_governor_s(self):
+        target = self.fixed()["custody"] / "K" / "run" / "receipt.json"
+        exc = self.refused("delete", target, manifest_diff=[target])
+        self.assertEqual(exc.reason, "gov_only", exc)
+
+    def test_a_governor_write_is_not_a_deletion(self):
+        target = self.custody / "K" / "run" / "new.jsonl"
+        self.assertEqual(self.resolve("write", target, role=self.gov), target)
+
+
 class DirectWriteProbeTest(PathsEnv):
     def test_every_root_recorded(self):
+        """A healthy root is probed by an actual write: `possible` or `refused`,
+        never `unknown`. An inconclusive probe satisfies nothing (STO-1).
+        """
         self.paths.ensure_roots(role=self.paths.ROLE_OWNER)
         records = self.paths.probe_roots(include_global=False)
         by_key = {r["root"]: r for r in records}
@@ -259,8 +314,21 @@ class DirectWriteProbeTest(PathsEnv):
             self.assertIn(key, by_key, key)
             rec = by_key[key]
             self.assertTrue(rec["write_attempted"])
-            self.assertIn(rec["outcome"], ("possible", "refused", "unknown"))
+            self.assertIn(rec["outcome"], ("possible", "refused"),
+                          "an ensured root went unprobed (unknown): %r" % (rec,))
             self.assertIn(rec["method"], ("write+delete", "write"))
+        self.assertIn("possible", [rec["outcome"] for rec in records],
+                      "no root under the test's own table is recorded possible: "
+                      "the probe did not write")
+
+    def test_an_absent_root_is_unknown_and_says_why(self):
+        """The one honest unknown: nothing was attempted, because no root is there."""
+        missing = self.tmp / "no-such-root"
+        rec = self.paths.probe_write(missing)
+        self.assertEqual(rec["outcome"], "unknown", rec)
+        self.assertEqual(rec["method"], "none", rec)
+        self.assertIn("does not exist", rec["detail"])
+        self.assertTrue(rec["write_attempted"], rec)
 
     def test_global_probe_never_writes(self):
         records = self.paths.probe_roots(include_global=True)
