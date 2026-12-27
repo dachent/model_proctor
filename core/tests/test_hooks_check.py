@@ -1065,6 +1065,17 @@ class Use(unittest.TestCase):
         head = git(["rev-parse", "HEAD"], repo).stdout.strip()
         return ["refs/heads/main %s refs/heads/main %s" % (head, remote_sha)]
 
+    def test_a_bare_url_push_names_the_remote_without_its_token(self):
+        """git gives the URL as the remote's *name* when the push has no name."""
+        repo = self.project("token-name")
+        token = "t0ken-" + "s3cr3t" * 3
+        url = "https://user:%s@127.0.0.1:1/x.git" % token
+        import io
+        report = self.mod.prepush_command(str(repo), io.StringIO(""),
+                                             remote=url, url=url)
+        self.assertNotIn(token, json.dumps(report))
+        self.assertIn("127.0.0.1", report["remote"])
+
     def test_a_url_with_a_token_is_not_in_the_answer(self):
         """Red: the answer carried `url`, and a URL can hold a token."""
         repo = self.project("token")

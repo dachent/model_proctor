@@ -1003,7 +1003,7 @@ def prepush_command(repo, stream, remote=None, url=None):
     have, code, detail = remote_shas(repo, url)
     if code is not None:
         return {"schema": "bvh.hooks-scan/1", "ok": False, "code": code,
-                "detail": detail, "remote": remote or None}
+                "detail": detail, "remote": _no_userinfo(remote) or None}
     pushed = []
     for line in stream:
         line = line.strip()
@@ -1025,10 +1025,10 @@ def prepush_command(repo, stream, remote=None, url=None):
              if kinds.get(sha) not in (None, "missing")]
     if not pushed:
         return {"schema": "bvh.hooks-scan/1", "ok": True, "code": None,
-                "remote": remote or None, "objects": 0, "blobs": 0,
+                "remote": _no_userinfo(remote) or None, "objects": 0, "blobs": 0,
                 "commits": 0, "gitlinks": 0, "rules": [], "hits": 0,
                 "problems": problems}
-    feed = chr(10).join(pushed + (["--not"] + known if known else [])) + chr(10)
+    feed = chr(10).join(pushed + ["^" + sha for sha in known]) + chr(10)
     listing, why = _git_text(["rev-list", "--objects", "--stdin"], repo,
                              feed=feed)
     if listing is None:
@@ -1058,7 +1058,7 @@ def prepush_command(repo, stream, remote=None, url=None):
     else:
         code = None
     return {"schema": "bvh.hooks-scan/1", "ok": code is None, "code": code,
-            "remote": remote or None,
+            "remote": _no_userinfo(remote) or None,
             "asked": len(have), "excluded": len(known),
             "objects": len(shas), "blobs": blobs, "commits": commits,
             "gitlinks": 0, "rules": sorted(rules), "hits": hits,
