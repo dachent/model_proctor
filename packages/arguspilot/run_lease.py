@@ -681,7 +681,7 @@ def end_command(path, lease_id):
             "--lease %s --reason '<why>'" % (path, lease_id))
 
 
-def end_overdue(db, lease_id, *, reason, actor="lead", now=None):
+def end_overdue(db, lease_id, *, reason, actor="lead"):
     """End one overdue lease whose owner cannot come back (STO-2, RUN-1).
 
     One id, once, through the store's own writers and no sweep: a lease whose
@@ -820,7 +820,6 @@ def main(given=None):
     ender.add_argument("--reason", required=True,
                        help="why it is ended; the record carries it")
     ender.add_argument("--actor", default="lead")
-    ender.add_argument("--now", default=None)
     ender.add_argument("--json", action="store_true")
     viewer = verbs.add_parser("status", help="held leases and page rows")
     viewer.add_argument("--db", required=True)
@@ -851,7 +850,7 @@ def main(given=None):
     if args.verb == "end-overdue":
         try:
             answer = end_overdue(args.db, args.lease, reason=args.reason,
-                                 actor=args.actor, now=args.now)
+                                 actor=args.actor)
         except RunRefused as exc:
             return _print_refusal(exc)
         except BaseException as exc:        # noqa: BLE001 - always JSON

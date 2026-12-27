@@ -1637,5 +1637,16 @@ class EndOverdue(unittest.TestCase):
             self.assertEqual(json.loads(done.stdout)["state"], "released")
 
 
+    def test_the_verb_takes_no_clock_it_never_reads(self):
+        """r16: `--now` was parsed and never used; an option nobody reads is gone."""
+        done = subprocess.run(
+            [sys.executable, str(CLI), "end-overdue", "--db", "irrelevant.db",
+             "--lease", "irrelevant", "--reason", "x",
+             "--now", "2026-12-26T00:00:00Z"],
+            capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn("--now", done.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
