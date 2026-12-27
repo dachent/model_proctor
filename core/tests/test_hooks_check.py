@@ -630,6 +630,116 @@ class Push(Base):
         self.assertFalse(report["ok"], report)
         self.assertEqual(report["code"], "scan_missing", report)
 
+    def test_history_on_another_remote_is_read_for_this_one(self):
+        """Red: a new ref excluded ALL remotes, so a public first push went out."""
+        repo = self.project("two-remotes")
+        private = self.tmp / "private.git"
+        public = self.tmp / "public.git"
+        git(["init", "--bare", "--quiet", str(private)], self.tmp)
+        git(["init", "--bare", "--quiet", str(public)], self.tmp)
+        git(["remote", "add", "private", str(private)], repo)
+        git(["remote", "add", "public", str(public)], repo)
+        (repo / "leak.txt").write_text(self.SECRET, encoding="utf-8")
+        self.commit(repo, "a secret")
+        # the history already sits on the private remote (no hook: a setup push)
+        done = subprocess.run(["git", "push", "--no-verify", "private",
+                               "HEAD:refs/heads/main"], cwd=str(repo),
+                              capture_output=True, text=True, timeout=300)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        out = subprocess.run(["git", "push", "public", "HEAD:refs/heads/main"],
+                             cwd=str(repo), capture_output=True, text=True,
+                             timeout=300)
+        self.assertNotEqual(out.returncode, 0,
+                            "the first push to the public remote landed:\n%s%s"
+                            % (out.stdout, out.stderr))
+        self.assertIn("scan_refused", out.stdout + out.stderr)
+
+    def test_a_branch_the_remote_already_has_is_not_read_again(self):
+        """Red: a known remote_sha scanned remote..local, so a merge re-read it."""
+        repo = self.project("merged-known")
+        git(["checkout", "-q", "-b", "side"], repo)
+        (repo / "side.txt").write_text(self.SECRET, encoding="utf-8")
+        self.commit(repo, "the side branch, with a secret")
+        done = subprocess.run(["git", "push", "--no-verify", "origin",
+                               "side:refs/heads/side"], cwd=str(repo),
+                              capture_output=True, text=True, timeout=300)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        git(["fetch", "-q", "origin"], repo)
+        git(["checkout", "-q", "-"], repo)
+        (repo / "main.txt").write_text("main\n", encoding="utf-8")
+        self.commit(repo, "main's own work")
+        git(["merge", "-q", "--no-ff", "-m", "the merge", "side"], repo)
+        push = self.push(repo)
+        self.assertEqual(push.returncode, 0,
+                         "a branch the remote already has was read again:\n%s%s"
+                         % (push.stdout, push.stderr))
+
+    def test_a_branch_only_local_is_read_whole(self):
+        repo = self.project("merged-local")
+        git(["checkout", "-q", "-b", "side"], repo)
+        (repo / "side.txt").write_text(self.SECRET, encoding="utf-8")
+        self.commit(repo, "the side branch, only here")
+        git(["checkout", "-q", "-"], repo)
+        (repo / "main.txt").write_text("main\n", encoding="utf-8")
+        self.commit(repo, "main's own work")
+        git(["merge", "-q", "--no-ff", "-m", "the merge", "side"], repo)
+        push = self.push(repo)
+        self.assertNotEqual(push.returncode, 0,
+                            "a local branch's secret was not read:\n%s%s"
+                            % (push.stdout, push.stderr))
+
+    def test_a_project_without_core_uses_the_named_harness(self):
+        """A target project has no core/: the hook names the installed harness."""
+        repo = self.project("target")
+        shutil.rmtree(repo / "core")
+        git(["add", "-A"], repo)
+        git(["commit", "-qm", "a target project: no core/ of its own"], repo)
+        git(["config", "bvh.harness", str(ROOT)], repo)
+        (repo / "fine.txt").write_text("an ordinary line\n", encoding="utf-8")
+        self.commit(repo, "nothing to see")
+        push = self.push(repo)
+        self.assertEqual(push.returncode, 0, push.stdout + push.stderr)
+        (repo / "bad.txt").write_text(self.SECRET, encoding="utf-8")
+        self.commit(repo, "a secret")
+        push = self.push(repo)
+        self.assertNotEqual(push.returncode, 0,
+                            "the bad push landed in a project without core/:\n%s%s"
+                            % (push.stdout, push.stderr))
+        self.assertIn("scan_refused", push.stdout + push.stderr)
+
+    def test_a_project_with_no_engine_refuses_by_name(self):
+        repo = self.project("no-engine")
+        shutil.rmtree(repo / "core")
+        git(["add", "-A"], repo)
+        git(["commit", "-qm", "no core/, no harness"], repo)
+        (repo / "fine.txt").write_text("an ordinary line\n", encoding="utf-8")
+        self.commit(repo, "nothing to see")
+        push = self.push(repo)
+        self.assertNotEqual(push.returncode, 0, push.stdout + push.stderr)
+        self.assertIn("harness_unset", push.stdout + push.stderr)
+        self.assertIn("git config bvh.harness", push.stdout + push.stderr)
+
+    def test_a_gitlink_is_counted_and_not_read(self):
+        repo = self.project("gitlink")
+        head = git(["rev-parse", "HEAD"], repo).stdout.strip()
+        done = git(["update-index", "--add", "--cacheinfo",
+                    "160000,%s,sub" % head], repo)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        # no `git add -A` here: it would drop the entry (nothing is on disk)
+        done = git(["commit", "-qm", "a submodule entry"], repo)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        (repo / "fine.txt").write_text("an ordinary line\n", encoding="utf-8")
+        self.commit(repo, "nothing to see")
+        push = self.push(repo)
+        self.assertEqual(push.returncode, 0, push.stdout + push.stderr)
+        # read as a first push to a remote this repository knows nothing of
+        report = self.mod.prepush_command(
+            str(repo), ["refs/heads/main %s refs/heads/main %s"
+                        % (git(["rev-parse", "HEAD"], repo).stdout.strip(),
+                           "0" * 40)], remote="nowhere")
+        self.assertTrue(report["ok"], report)
+        self.assertGreaterEqual(report["gitlinks"], 1, report)
+
 
 class Record(Base):
     """One record per project, bound to the engine, and only the probe's trees."""

@@ -201,8 +201,7 @@ def _allow_patterns(allow, allow_markers):
 
 def scan_text(text, allow=None, allow_markers=None, path=""):
     """Scan a string. Returns a ScanResult with one file read."""
-    if isinstance(text, bytes):
-        text = text.decode("utf-8", errors="replace")
+    text = decode(text)
     text = text or ""
     allow_patterns, markers = _allow_patterns(allow, allow_markers)
     allow_spans = [match.span() for _name, allow_re in allow_patterns
@@ -225,9 +224,41 @@ def scan_text(text, allow=None, allow_markers=None, path=""):
     return ScanResult(findings, found=1, read=1)
 
 
+BOMS = (("\xff\xfe".encode("latin-1"), "utf-16-le"),
+        ("\xfe\xff".encode("latin-1"), "utf-16-be"),
+        ("\xef\xbb\xbf".encode("latin-1"), "utf-8"))
+
+
+def decode(body):
+    """Text by its byte order mark, else UTF-8.
+
+    PowerShell's older default is UTF-16 with a BOM; decoded as UTF-8 it is one
+    long run of replacement characters and every rule misses. One function, used
+    wherever the engine reads bytes.
+    """
+    if isinstance(body, str):
+        return body
+    for bom, codec in BOMS:
+        if body.startswith(bom):
+            return body[len(bom):].decode(codec, errors="replace")
+    return body.decode("utf-8", errors="replace")
+
+
 def _open_blocks(path, block_bytes=_BLOCK_BYTES):
     """Yield the file's decoded content in blocks that end on a line boundary."""
     with open(path, "rb") as handle:
+        head = handle.read(3)
+        handle.seek(0)
+        for bom, _codec in BOMS:
+            if head.startswith(bom):
+                if bom != BOMS[2][0]:
+                    # UTF-16: its newline is two bytes, so the file is read
+                    # whole and decoded once, by its BOM
+                    yield decode(handle.read())
+                    return
+                handle.seek(len(bom))
+                head = b""
+                break
         pending = []
         size = 0
         for line in handle:
@@ -235,11 +266,11 @@ def _open_blocks(path, block_bytes=_BLOCK_BYTES):
             size += len(line)
             if size >= block_bytes:
                 block = b"".join(pending)
-                yield block.decode("utf-8", errors="replace")
+                yield decode(block)
                 pending = []
                 size = 0
         if pending:
-            yield b"".join(pending).decode("utf-8", errors="replace")
+            yield decode(b"".join(pending))
 
 
 def scan_file(path, allow=None, allow_markers=None):

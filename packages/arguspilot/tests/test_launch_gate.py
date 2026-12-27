@@ -374,6 +374,49 @@ class Hooks(unittest.TestCase):
             self.assertEqual([one[0] for one in answers], ["ok", "ok"], answers)
             self.assertEqual(len(list(state.glob("hooks-probe-*.json"))), 1)
 
+    def test_a_project_without_core_is_launched_through_the_named_harness(self):
+        """A target project has no core/: the launch names the installed harness.
+
+        The record is made by the launch, and the shipped hook resolves its verb
+        the same way the probe does — so the probe must pass on it.
+        """
+        with tempfile.TemporaryDirectory(prefix="launch-target-") as tmp:
+            state = Path(tmp) / "state"
+            state.mkdir()
+            os.environ["BVH_PATH_STATE"] = str(state)
+            self.addCleanup(os.environ.pop, "BVH_PATH_STATE", None)
+            config = write_config(tmp, {})
+            tree = self.repo(Path(tmp) / "target", hooks_path=".githooks")
+            (Path(tree) / ".githooks").mkdir()
+            (Path(tree) / ".githooks" / "pre-push").write_text(
+                (REPO_ROOT / ".githooks" / "pre-push").read_text(
+                    encoding="utf-8"), encoding="utf-8", newline="")
+            subprocess.run(["git", "config", "bvh.harness", str(REPO_ROOT)],
+                           cwd=str(tree), check=True, capture_output=True,
+                           timeout=120)
+            report = launch_gate.require_launch(config, observed=OK,
+                                                repo=str(tree))
+            self.assertTrue(report["ok"], report)
+            self.assertEqual(report["hooks"]["probe"]["made_by"], "this launch")
+
+    def test_a_project_with_no_engine_refuses_by_name(self):
+        with tempfile.TemporaryDirectory(prefix="launch-noengine-") as tmp:
+            state = Path(tmp) / "state"
+            state.mkdir()
+            os.environ["BVH_PATH_STATE"] = str(state)
+            self.addCleanup(os.environ.pop, "BVH_PATH_STATE", None)
+            config = write_config(tmp, {})
+            tree = self.repo(Path(tmp) / "target", hooks_path=".githooks")
+            (Path(tree) / ".githooks").mkdir()
+            (Path(tree) / ".githooks" / "pre-push").write_text(
+                (REPO_ROOT / ".githooks" / "pre-push").read_text(
+                    encoding="utf-8"), encoding="utf-8", newline="")
+            with self.assertRaises(launch_gate.LaunchRefused) as caught:
+                launch_gate.require_launch(config, observed=OK, repo=str(tree))
+            self.assertIn("harness_unset", " ".join(caught.exception.problems))
+            self.assertIn("bvh.harness",
+                          " ".join(caught.exception.problems))
+
     def test_a_changed_hook_makes_the_record_stale_and_refuses(self):
         with tempfile.TemporaryDirectory(prefix="launch-stale-") as tmp:
             import hooks_check
