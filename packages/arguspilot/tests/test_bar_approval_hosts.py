@@ -285,6 +285,60 @@ class Order(unittest.TestCase):
                                      % (world.runs(),))
 
 
+class Findings(unittest.TestCase):
+    """r17 (4): the findings check is found where the bar posts it.
+
+    `post_findings` writes the list as the `governor-bar-findings` check on the
+    **code host**; the look-up read comments, so a findings row could never
+    settle on either adapter, and a second post wrote a second check.
+    """
+
+    def test_the_findings_check_is_found_on_every_host(self):
+        for dialect in ("github", "bitbucket"):
+            with self.subTest(dialect=dialect):
+                world = World(self, dialect)
+                pr = world.host.pr_state(world.number)
+                one = approval.post_findings(
+                    world.gated(), pr, ["one open finding, no failing test"],
+                    writer=world.writer, settle=30)
+                self.assertEqual(one.state, "approved", one.as_dict())
+                row = world.rows("status_write")[-1]
+                self.assertEqual(row["state"], "CONFIRMED", row)
+                self.assertEqual(row["outcome"], "LANDED", row)
+                found = world.host.lookup_by_key(one.key)
+                self.assertEqual(found.kind, "check", found)
+                self.assertEqual(found.body_hash, row["body_hash"], found)
+                again = approval.post_findings(
+                    world.gated(), pr, ["one open finding, no failing test"],
+                    writer=world.writer, settle=30)
+                self.assertEqual(again.state, "already", again.as_dict())
+                if dialect == "github":
+                    self.assertEqual(
+                        len([one for one in world.state.checks.get(HEAD, ())
+                             if one["name"] == approval.FINDINGS_CHECK]), 1,
+                        "the list was posted twice")
+                else:
+                    self.assertEqual(
+                        len([one for one in world.state.statuses.get(HEAD, ())
+                             if one.get("key") == approval.FINDINGS_CHECK]), 1,
+                        "the list was posted twice")
+
+    def test_the_findings_key_is_the_code_host_s_whatever_its_kind(self):
+        """One function answers the side, from the intent's own key."""
+        intent = namedtuple("Intent", "key kind")(
+            "%s:findings:3:%s" % (approval.KEY_PREFIX, HEAD), "status_write")
+        self.assertEqual(remote_writes.adapter_of(intent), "code_host")
+        self.assertEqual(
+            remote_writes.adapter_of(namedtuple("Intent", "key kind")(
+                "bvh:page:release_changed:abc", "page")), "tracker")
+        self.assertEqual(
+            remote_writes.adapter_of(namedtuple("Intent", "key kind")(
+                "bvh:s6-done:PROJ-1:1", "status_write")), "tracker")
+        self.assertEqual(
+            remote_writes.adapter_of(namedtuple("Intent", "key kind")(
+                "bvh:bar-approve:3:%s:1" % HEAD, "approval")), "code_host")
+
+
 class TheOneText(unittest.TestCase):
     """`approval.fact`: one text, one hash, minted here and rebuilt there."""
 

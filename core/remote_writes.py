@@ -116,6 +116,28 @@ assert set(KIND_TABLE) == set(KINDS), "the table covers the frozen vocabulary"
 CODE_HOST_KINDS = frozenset({"pr_open", "pr_merge", "push", "approval"})
 assert CODE_HOST_KINDS < set(KIND_TABLE), "every kind it names is a write kind"
 
+#: The key families whose object stands on the **code host**: the bar's own keys
+#: (a pull request's approval, its withdrawal, and the findings check it posts
+#: there). A write whose key starts with one is settled there whatever its kind.
+CODE_HOST_KEY_PREFIXES = ("bvh:bar-approve",)
+
+
+def adapter_of(intent):
+    """Which side an intent's object stands on: `"code_host"` or `"tracker"`.
+
+    The intent's **own key** decides first, then its kind, because a kind alone
+    cannot tell: `status_write` is a check on a code host (the bar's findings) and
+    a transition on a tracker (r17). The intent row carries no adapter column (the
+    schema is frozen), so its key is the record of where it was written.
+    """
+    key = str(getattr(intent, "key", "") or "")
+    for prefix in CODE_HOST_KEY_PREFIXES:
+        if key == prefix or key.startswith(prefix + ":"):
+            return "code_host"
+    if str(getattr(intent, "kind", "")) in CODE_HOST_KINDS:
+        return "code_host"
+    return "tracker"
+
 
 REFUSALS = set(ifc.CODES) | set(outbound_gate.CODES)
 

@@ -345,6 +345,30 @@ def _same_head(stated, head):
             or _short_matches(stated, head))
 
 
+def _latest(objects, *, call, what):
+    """The one object of a listing, or the latest of several by its stated time.
+
+    One object needs no time. Several: the latest by its stated time decides, and
+    one that states none is "which is latest cannot be told" (ADAPTER_UNKNOWN),
+    never a pick.
+    """
+    rows = [one for one in objects or () if isinstance(one, dict)]
+    if not rows:
+        return None
+    if len(rows) == 1:
+        return rows[0]
+    ranked = []
+    for one in rows:
+        when = str(one.get("started_at") or one.get("completed_at")
+                   or one.get("created_on") or one.get("updated_on") or "")
+        if not when:
+            _refuse(call, ifc.ADAPTER_UNKNOWN,
+                    "several %s objects stand here and one states no time, so "
+                    "which is latest cannot be told" % what)
+        ranked.append(((when, str(one.get("id") or one.get("key") or "")), one))
+    return max(ranked, key=lambda pair: pair[0])[1]
+
+
 def _carries(text, key):
     """Does this text carry the key as a whole token, never as a prefix?
 
@@ -911,7 +935,8 @@ class GitHubHost(RestHost):
         key = _text(intent_key, "lookup_by_key", "intent_key")
         findings = FINDINGS_KEY.match(key)
         if findings:
-            return self._findings_found(key, int(findings.group(1)))
+            return self._findings_found(key, int(findings.group(1)),
+                                        findings.group(2))
         bar = approval.parse_key(key)
         if bar is not None:
             return self._approval_found(key, bar)
@@ -1007,14 +1032,46 @@ class GitHubHost(RestHost):
             body_hash=remote_writes.body_hash(
                 approval.fact(bar.number, bar.head, stated)))
 
-    def _findings_found(self, key, number):
-        """The findings comment carrying this key on this pull request."""
-        for one in self.read_pr_comments(number):
-            if key in str(one.body or ""):
-                return ifc.Found(key=key, remote_id=str(one.comment_id),
-                                 kind="comment")
-        _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
-                "%r: no comment on PR %d carries the key" % (key, number))
+    def _findings_found(self, key, number, head):
+        """The findings check the bar posted at this head, its key line hashed.
+
+        `post_findings` writes the list as the `governor-bar-findings` check's
+        summary on this host (`approval.FINDINGS_CHECK`), and its intent's content
+        is that text with its key line (`remote_writes.body_with_key`): the object
+        answers the same hash, rebuilt from the summary this read states (r17).
+        Several lists with no stated time are "which is latest cannot be told",
+        never a pick.
+        """
+        import remote_writes
+        mine = str(self.principal or "").strip()
+        if not mine:
+            _refuse("lookup_by_key", ifc.ADAPTER_UNKNOWN,
+                    "%r: the host states no App identity, so whose list this is "
+                    "cannot be told" % key)
+        runs = self.pages(self._path("/commits/%s/check-runs?check_name=%s"
+                                     "&per_page=100"
+                                     % (quote(head),
+                                        quote(approval.FINDINGS_CHECK))),
+                          call="lookup_by_key", key="check_runs")
+        found = []
+        for one in runs:
+            if not isinstance(one, dict) \
+                    or str(one.get("name") or "") != approval.FINDINGS_CHECK:
+                continue
+            if not _same_head(str(one.get("head_sha") or ""), head):
+                continue
+            if str(((one.get("app") or {}).get("slug")) or "") != mine:
+                continue
+            found.append(one)
+        latest = _latest(found, call="lookup_by_key",
+                         what=approval.FINDINGS_CHECK)
+        if latest is None:
+            _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                    "%r: no findings list of ours stands at that head" % key)
+        summary = ((latest.get("output") or {}).get("summary")) or ""
+        return ifc.Found(key=key, remote_id=str(latest.get("id")), kind="check",
+                         body_hash=remote_writes.body_hash(
+                             _keyed(summary, key)))
 
     def list_prs(self, base_ref):
         base_ref = _text(base_ref, "list_prs", "base_ref")
@@ -1769,7 +1826,8 @@ class BitbucketHost(RestHost):
         key = _text(intent_key, "lookup_by_key", "intent_key")
         findings = FINDINGS_KEY.match(key)
         if findings:
-            return self._findings_found(key, int(findings.group(1)))
+            return self._findings_found(key, int(findings.group(1)),
+                                        findings.group(2))
         bar = approval.parse_key(key)
         if bar is not None:
             return self._approval_found(key, bar)
@@ -1848,14 +1906,43 @@ class BitbucketHost(RestHost):
             body_hash=remote_writes.body_hash(
                 approval.fact(bar.number, bar.head, seen)))
 
-    def _findings_found(self, key, number):
-        """The findings comment carrying this key on this pull request."""
-        for one in self.read_pr_comments(number):
-            if key in str(one.body or ""):
-                return ifc.Found(key=key, remote_id=str(one.comment_id),
-                                 kind="comment")
-        _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
-                "%r: no comment on PR %d carries the key" % (key, number))
+    def _findings_found(self, key, number, head):
+        """The findings status the bar posted at this head, its key line hashed.
+
+        Bitbucket states a check as a commit status: `post_check` writes the list
+        into `description` under `key = governor-bar-findings`, and the intent's
+        content is that text with its key line, so the hash is rebuilt from what
+        this read states (r17). Ours is the status whose creator is this host (or
+        one that states no creator); several with no stated time are not told
+        apart.
+        """
+        import remote_writes
+        mine = self.identity("lookup_by_key")
+        statuses = self.pages("%s/commit/%s/statuses?pagelen=100"
+                              % (self.api, quote(head)), call="lookup_by_key")
+        found = []
+        for one in statuses:
+            if not isinstance(one, dict):
+                continue
+            if str(one.get("key") or one.get("name") or "") \
+                    != approval.FINDINGS_CHECK:
+                continue
+            creator = self._account(one.get("creator") or one.get("created_by")
+                                    or one.get("user"))
+            if creator.id and creator.id != mine:
+                continue
+            found.append(one)
+        latest = _latest(found, call="lookup_by_key",
+                         what=approval.FINDINGS_CHECK)
+        if latest is None:
+            _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                    "%r: no findings list of ours stands at that head" % key)
+        text = str(latest.get("description") or latest.get("summary") or "")
+        return ifc.Found(key=key,
+                         remote_id=str(latest.get("uuid") or latest.get("key")
+                                       or approval.FINDINGS_CHECK),
+                         kind="check",
+                         body_hash=remote_writes.body_hash(_keyed(text, key)))
 
     def list_prs(self, base_ref):
         base_ref = _text(base_ref, "list_prs", "base_ref")
