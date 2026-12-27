@@ -672,21 +672,38 @@ def state_blocked_readiness(world, ctx):
 
 
 def state_blocked_dispatch(world, ctx):
-    """The governor must start nothing for a ticket readiness calls BLOCKED."""
+    """The governor must start nothing for a ticket readiness calls BLOCKED.
+
+    The reading now also carries the tick's own answer for the target (its
+    refusal code or no-start reason): "no session appeared" alone passed while
+    six dispatch gates were switched off, because a pause that starts nothing
+    looks the same as a refusal (audit-2's E2E-1#0). The state is green only
+    when nothing started *and* the answer names readiness; a tick that refused
+    for another reason, or did not answer at all, is not this state's green.
+    """
     blocked = world.mission["tickets"]["blocked"]
     world.config(targets=[world.target("blocked")])
     run = world.tick()
     dispatch = (run["json"] or {}).get("dispatch") or {}
     lanes = world.lanes_on_host()
     dispatched = any(blocked["lane"] in one for one in lanes)
+    answers = [one for one in (dispatch.get("refused") or [])
+               + (dispatch.get("no_start") or [])
+               if isinstance(one, dict) and one.get("target") == "t-blocked"]
+    answer = answers[0] if answers else None
+    code = (answer or {}).get("code") or ""
     reading = {"rc": run["rc"], "lanes": lanes, "blocked_lane": blocked["lane"],
                "dispatch_state": dispatch.get("state"),
                "started": [one for one in (dispatch.get("started") or ())
                            if one.get("target") == "t-blocked"],
+               "answer": answer,
                "readiness": "BLOCKED (state blocked-readiness)"}
     if dispatched:
         return {"ok": False, "reading": reading, "owed_by": OWED_BY["readiness"],
                 "code": "session_started_for_blocked"}
+    if not code.startswith("readiness_"):
+        return {"ok": False, "reading": reading, "owed_by": OWED_BY["readiness"],
+                "code": "blocked_answer_missing"}
     return {"ok": True, "reading": reading, "code": None}
 
 

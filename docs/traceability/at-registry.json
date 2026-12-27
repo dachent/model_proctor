@@ -1347,7 +1347,17 @@
             "core/tests/test_seed_runner.py::ShippedEntry",
             "core/tests/test_seed_runner.py::BrokenSeed.test_a_clean_twin_that_fails_is_not_live"
           ],
-          "note": "n24 (neon finding 34): the clean-twin half was not cited; BrokenSeed.test_a_clean_twin_that_fails_is_not_live is added and disabling clean_twin_failed reds it (3 ran in BrokenSeed, FAILED failures=1); named until a second reader reads the three nodes; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged"
+          "note": "J-c read it (second-s3j, reading CTL-1#4): the twin never run reds `test_a_clean_twin_that_fails_is_not_live` (Ran 1, FAILED 1); a seed-tree entry accepted reds `test_an_entry_point_under_the_seed_tree_is_refused` (Ran 3, FAILED 1) -- the limit: the node bites when such an entry is accepted; n24 (neon finding 34): the clean-twin half was not cited; BrokenSeed.test_a_clean_twin_that_fails_is_not_live is added and disabling clean_twin_failed reds it (3 ran in BrokenSeed, FAILED failures=1); named until a second reader reads the three nodes; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged",
+          "checked_by": {
+            "review": "second-s3j.md",
+            "row": "reading CTL-1#4",
+            "words": "`core/tests/test_seed_runner.py::CleanRun` (1), `::ShippedEntry` (3),",
+            "test_hash": [
+              "45ff8aa1dc0c345c78530e171ee052906aa978a785c3b5727c86858a4e3920b1",
+              "45ff8aa1dc0c345c78530e171ee052906aa978a785c3b5727c86858a4e3920b1",
+              "45ff8aa1dc0c345c78530e171ee052906aa978a785c3b5727c86858a4e3920b1"
+            ]
+          }
         },
         {
           "text": "one reviewer-written violation on the merge, Done, publish and custody controls",
@@ -1393,11 +1403,12 @@
             "test_hash": [
               "f4e2f0553e44c2228582122e84258e5ea599331649aa09fca858f9a4c03bea32"
             ]
-          }
+          },
+          "note": "n26, the lead's ruling: R11 (a module reached with its result unused) is enforced by the CI suite, which is the plan's place for it; the walker reds under its mutation (audit-2 row 5, Ran 1, FAILED 1) but no product line refuses it. Held, with that limit"
         },
         {
           "text": "test-only module",
-          "note": "the reader's limit, recorded: the walker is a test the CI runs, not a product verb (the lead's ruling, WIRE-B); the two entry-point nodes are a facet of the clause, not the reach measurement",
+          "note": "n26, the lead's ruling: the walker half is the CI suite's guard (the plan's place; no product caller), the entry-point half is a product rule (`control_registry.entry_point_problem`); all three mutations red (audit-2 row 6). Held, with the CI-only limit on the walker half; the reader's limit, recorded: the walker is a test the CI runs, not a product verb (the lead's ruling, WIRE-B); the two entry-point nodes are a facet of the clause, not the reach measurement",
           "test": [
             "core/tests/test_shipped_callers.py::Walker.test_a_live_registry_row_is_not_a_caller",
             "core/tests/test_shipped_callers.py::TheTree.test_a_new_module_with_no_caller_is_red",
@@ -1591,16 +1602,9 @@
         {
           "text": "a test that fails alone stays a failure",
           "test": [
-            "core/tests/test_quarantine.py::Failures"
+            "core/tests/test_quarantine.py::Serial.test_a_test_that_also_fails_alone_stays_a_failure"
           ],
-          "checked_by": {
-            "review": "second-abde.md",
-            "row": "row 20",
-            "words": "`test_quarantine.py` — `Flip` (same tree → `quarantine`/`same_tree_flip`; another tree → `allow`/`repaired_on_another_tree`; exact case compare; one commit on two trees → `run_inconsistent`), `Retrigger`, `Failures`, `Serial` (the alone-run rules), `List`, `History`, `Cli` all exist, and every code ",
-            "test_hash": [
-              "3afda99249c4b64b0fabcf6990c51c0b1d4c180061eb0b697bfe322ac2d7cc33"
-            ]
-          }
+          "note": "n26 (neon audit-2 row 10): the cited class tests `both_runs_failed`, not the alone run; the right node is Serial's, and `if alone[\"outcome\"] == \"failed\":` -> `if False:` reds it (Ran 1, FAILED 1). Named: the reader's words name the other class"
         },
         {
           "text": "any other same-tree flip quarantines the gate",
@@ -1838,7 +1842,15 @@
           "test": [
             "packages/arguspilot/tests/test_deadman_command.py::Command.test_a_stale_beat_pages_once_and_a_second_run_does_not"
           ],
-          "note": "n24 (neon finding 36): split out of the old #1 — a stale beat pages once through the shipped gov/deadman.py command and a second run does not; named, for a second reader"
+          "note": "J-c read it (second-s3j, reading GOV-1#4): `deliver` not called reds the page (Ran 1, FAILED 1); the tracker's key lookup off reds the once (Ran 1, FAILED 1); n24 (neon finding 36): split out of the old #1 — a stale beat pages once through the shipped gov/deadman.py command and a second run does not; named, for a second reader",
+          "checked_by": {
+            "review": "second-s3j.md",
+            "row": "reading GOV-1#4",
+            "words": "`packages/arguspilot/tests/test_deadman_command.py::Command::test_a_stale_beat_pages_once_and_a_second_run_does_not`",
+            "test_hash": [
+              "72674e3aa61ea72e17107efe7bf44f4308b59ac84dd5f2ed726a90c6fd6fd090"
+            ]
+          }
         },
         {
           "text": "and the governor restarts",
@@ -2004,14 +2016,14 @@
           "test": [
             "packages/arguspilot/tests/test_gov_seats.py::Switch.test_an_in_place_switch_is_detected_and_scoped"
           ],
-          "note": "n24 (neon finding 36): seats.switch has no caller in the product — no shipped verb changes a seat, and the plan says a seat change happens only by ending the session and resuming from the ledger, detected from the wire (wirewatch) and recorded; this part rests on that unwired function; named, not checked; refused only under a model-scoped profile; both switches recorded; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged"
+          "note": "n26: S5 wires the seat change into the product (step/S3-N4); stays named here, gov/seats.py untouched by this lane; n24 (neon finding 36): seats.switch has no caller in the product — no shipped verb changes a seat, and the plan says a seat change happens only by ending the session and resuming from the ledger, detected from the wire (wirewatch) and recorded; this part rests on that unwired function; named, not checked; refused only under a model-scoped profile; both switches recorded; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "unreplayed seat change recorded UNPROVEN",
           "test": [
             "packages/arguspilot/tests/test_gov_seats.py::Switch.test_a_change_without_replay_is_unproven"
           ],
-          "note": "n24 (neon finding 36): the UNPROVEN record is produced by seats.switch, which has no caller in the product; named, not checked, until a shipped path reads the wire and records the change; a switch with no replay is UNPROVEN, with a replay REPLAYED; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged"
+          "note": "n26: S5 wires the seat change into the product (step/S3-N4); this part stays named on this branch and gov/seats.py is untouched by this lane; n24 (neon finding 36): the UNPROVEN record is produced by seats.switch, which has no caller in the product; named, not checked, until a shipped path reads the wire and records the change; a switch with no replay is UNPROVEN, with a replay REPLAYED; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "standing-rules renderer with the per-turn language check (GOV-5)",
@@ -2434,7 +2446,7 @@
           "test": [
             "core/tests/test_remote_writes.py::KillAfterTheWrite.test_each_kind_killed_after_its_write_leaves_one_object_and_one_row"
           ],
-          "note": "the merge's row and its remote object both name the batch's PR; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
+          "note": "n26 (neon audit-2 row 47, the audit's not-measured): the mutation that reaches the attribution is the intent's own target -- `target=target` -> `target=\"0\"` in `begin`'s row, past its validation -- and `KillAfterTheWrite` reds at `kind='pr_merge'` on `intents[0].target == str(number)` (Ran 1, FAILED 1); the merge's row and its remote object both name the batch's PR; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
           "checked_by": {
             "review": "second-t8b.md",
             "row": "reading LED-4#5",
@@ -3504,7 +3516,7 @@
           "test": [
             "core/tests/test_paths.py::DirectWriteProbeTest.test_every_root_recorded"
           ],
-          "note": "n24 (neon finding 31): `unknown` no longer passes for an ensured root — the test asserts `possible` or `refused` per root, a positive control that one root is `possible`, and the one honest unknown (an absent root, method `none`); the probe that never writes is red (6 ran, FAILED failures=2); test changed, so the part waits for a second reader"
+          "note": "n26: J-c's mutation 1 (probe_write's write replaced by `pass`) run literally against the n25 node `test_a_refused_write_is_recorded_as_refused`: red (Ran 7, FAILED 1), so the write-attempt half is shown; the part waits for a second reader of that node; n24 (neon finding 31): `unknown` no longer passes for an ensured root — the test asserts `possible` or `refused` per root, a positive control that one root is `possible`, and the one honest unknown (an absent root, method `none`); the probe that never writes is red (6 ran, FAILED failures=2); test changed, so the part waits for a second reader"
         },
         {
           "text": "agent write into the governor runtime probed and recorded (R20, 3.1)",
@@ -3755,7 +3767,17 @@
             "packages/arguspilot/tests/test_gov_caps.py::Writer.test_a_second_holder_is_refused",
             "core/tests/test_lease_store.py::Leftover"
           ],
-          "note": "n24 (neon finding 35): the dispatch test's lease had no folder on disk; test_lease_store.py::Leftover is added (a real tree under wt, release and reclaim refused, the lead's overdue releases and records) and disabling _refuse_leftover reds it (7 ran, FAILED failures=3); named until a second reader reads the nodes; the class is Complete in test_gov_dispatch (the earlier citation named a Close class the lease store does not hold)"
+          "note": "J-c read it (second-s3j, reading STO-2#8): `_leftover` never naming the tree reds three (Ran 7, FAILED 3); the lead's release deleting the tree reds its node (Ran 1, FAILED 1); n24 (neon finding 35): the dispatch test's lease had no folder on disk; test_lease_store.py::Leftover is added (a real tree under wt, release and reclaim refused, the lead's overdue releases and records) and disabling _refuse_leftover reds it (7 ran, FAILED failures=3); named until a second reader reads the nodes; the class is Complete in test_gov_dispatch (the earlier citation named a Close class the lease store does not hold)",
+          "checked_by": {
+            "review": "second-s3j.md",
+            "row": "reading STO-2#8",
+            "words": "`core/tests/test_lease_store.py::Leftover` (7 tests; baseline `Ran 7 tests OK`).",
+            "test_hash": [
+              "83e9008c593442b07c20bdc02bd1e028b8c8fa67271132b12479575564ce745c",
+              "148ec80b8652a799b816b2a468f44c69bab365383d0461ff404fdae32ccad9ce",
+              "e813219766da9028f9500bf0a05f3c56eaffb0f8da3c6fee5891005b31de3b90"
+            ]
+          }
         }
       ]
     },
@@ -3797,7 +3819,15 @@
           "test": [
             "core/tests/test_paths.py::CustodyManifestTest"
           ],
-          "note": "n24 (neon finding 29): the product had no custody manifest-diff guard; core/paths.py now refuses a governor delete or rename in custody without the manifest's diff naming it (custody_manifest_no_diff), and the mutation that removes the guard is red here (test_paths.CustodyManifestTest, 7 ran, FAILED failures=3); the earlier reading cited gov/release.py, the wrong subsystem; named until a second reader reads the new nodes; a deleted file is named in missing and the compare fails; a changed file too"
+          "note": "n26, J-c's two findings beside the part: the custody branch has no shipped caller --  the resolver has one product call site, and it passes one argument -- so the guard protects a future caller, not a command that ships today; and an overwrite of cited evidence has no diff check (the plan's word is deletion), which is a limit of the clause, not a broken rule; J-c read it (second-s3j, reading STO-3#3): any diff opens any entry reds the named test (Ran 7, FAILED 1), and so does a diffed folder no longer covering its files (Ran 7, ERROR 1); n24 (neon finding 29): the product had no custody manifest-diff guard; core/paths.py now refuses a governor delete or rename in custody without the manifest's diff naming it (custody_manifest_no_diff), and the mutation that removes the guard is red here (test_paths.CustodyManifestTest, 7 ran, FAILED failures=3); the earlier reading cited gov/release.py, the wrong subsystem; named until a second reader reads the new nodes; a deleted file is named in missing and the compare fails; a changed file too",
+          "checked_by": {
+            "review": "second-s3j.md",
+            "row": "reading STO-3#3",
+            "words": "`core/tests/test_paths.py::CustodyManifestTest` (7 tests; baseline `Ran 7 tests OK`,",
+            "test_hash": [
+              "bf43b28786ebeeda7996ee48c33ae78d2274b4530c8a74f387d5247750b3d782"
+            ]
+          }
         }
       ]
     },
@@ -3847,19 +3877,21 @@
             "row": "row 9",
             "words": "`test_incidents.py::IncidentLifecycleTest.test_still_blocked_until_the_owner_record` — `incidents.close` raises `OwnerOnly` for agent and governor and `RecordRequired` for an owner close with no record, and `lane_blocked` is still true after each; `close` (`incidents.py:728-739`) is the only place t",
             "test_hash": [
-              "3d641be368cbd9781c71b23c71c73e1b004418f61b83de50095d7df1646a3578"
+              "6eda55a68c758b109988e764f35cc4984ef4e4a830a4d912fa9c15f9aed8a2fd"
             ]
           },
-          "note": "mutation red (audit-3): `if role != ROLE_OWNER:` → `if False:`; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at n26 after test_incidents gained two nodes (the named method is unchanged); mutation red (audit-3): `if role != ROLE_OWNER:` → `if False:`; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "a ticket key in a log opens no incident, a seeded key blocks its lane and no other",
           "test": [
             "core/tests/test_incidents.py::FalsePatternTest.test_a_ticket_key_opens_no_incident",
             "core/tests/test_incidents.py::IncidentLifecycleTest.test_a_sibling_lane_is_not_blocked",
-            "core/tests/test_incidents.py::IncidentLifecycleTest.test_the_lane_holding_it_is_blocked"
+            "core/tests/test_incidents.py::IncidentLifecycleTest.test_the_lane_holding_it_is_blocked",
+            "core/tests/test_incidents.py::FalsePatternTest.test_the_cited_sample_matches_no_rule_even_with_the_allow_rules_off",
+            "core/tests/test_incidents.py::FalsePatternTest.test_a_ticket_key_inside_a_secret_shaped_value_is_an_incident_unless_the_allow_covers_it"
           ],
-          "note": "n24 (neon finding 33): the cited pair never asserted the tainted lane itself; IncidentLifecycleTest.test_the_lane_holding_it_is_blocked is added, and the mutation that blocks no lane reds it (12 ran, FAILED failures=6); named until a second reader reads the three nodes; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
+          "note": "n26: J-c's second refusal, taken. The cited sample is vacuous -- no secret rule matches a bare ticket key, and with `ALLOW_RULES` off the same scan is clean -- so a node pins that (test_the_cited_sample_matches_no_rule_even_with_the_allow_rules_off), and the real side is the allow covering a finding's whole span: a key inside a provider-key assignment opens an incident unless the policy's allow names the assignment, and the span check removed reds it (FalsePatternTest Ran 5, FAILED 1). The built-in issue-key rule cannot be the carrier (a key is at most 17 characters; the token rules need 20 and no hyphen); named; n24 (neon finding 33): the cited pair never asserted the tainted lane itself; IncidentLifecycleTest.test_the_lane_holding_it_is_blocked is added, and the mutation that blocks no lane reds it (12 ran, FAILED failures=6); named until a second reader reads the three nodes; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
         }
       ]
     },
@@ -3926,7 +3958,15 @@
           "test": [
             "core/tests/test_scan_engine.py::FixtureOutputTest"
           ],
-          "note": "n24 (neon finding 30): the walk discovers its roots from git (every tracked data file under a fixtures/behaviour/corpus tree, under tests or evals, or under docs/steps) instead of a hand list that had forgotten replay/behaviour; an S-FX row's shape names do not count as a transcript, a pasted block anywhere does; the reader's plant in behaviour/README.md is red (4 ran, FAILED failures=1); named until a second reader reads the discovery; a walk with a closed header list: no fixture carries a tool output block, and a planted one is named; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
+          "note": "J-c read it (second-s3j, reading STO-6#4): the discovery reduced to the old list reds two nodes (Ran 4, FAILED 2), and a removed header reds two (Ran 4, FAILED 2); n24 (neon finding 30): the walk discovers its roots from git (every tracked data file under a fixtures/behaviour/corpus tree, under tests or evals, or under docs/steps) instead of a hand list that had forgotten replay/behaviour; an S-FX row's shape names do not count as a transcript, a pasted block anywhere does; the reader's plant in behaviour/README.md is red (4 ran, FAILED failures=1); named until a second reader reads the discovery; a walk with a closed header list: no fixture carries a tool output block, and a planted one is named; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
+          "checked_by": {
+            "review": "second-s3j.md",
+            "row": "reading STO-6#4",
+            "words": "`core/tests/test_scan_engine.py::FixtureOutputTest` (baseline `Ran 4 tests OK`).",
+            "test_hash": [
+              "21e8f8292a3f07b1738b3858f0217c04293fab5e7e3b4ba8b1839640c92c431a"
+            ]
+          }
         }
       ]
     },
@@ -3944,7 +3984,16 @@
             "core/tests/test_project_config.py::Policy.test_an_invalid_data_policy_is_refused",
             "core/tests/test_project_config.py::Policy.test_an_unwired_scan_is_refused"
           ],
-          "note": "n24 (neon finding 32): the cited tests called the scan directly; the config's own validation is now the tested way — core/tests/test_project_config.py::Policy (the config refused through project_config) — and bypassing validate_data_policy reds both nodes (6 ran in Policy, FAILED failures=6); named until a second reader reads it; already registered before this work; the unwired-scan half is its own node"
+          "note": "J-c read it (second-s3j, reading STO-7#1): the `fail_closed` rule taken out of interfaces and the engine reds the node (Ran 6, FAILED 1); the unwired-scan guard off reds its node (Ran 6, FAILED 1); n24 (neon finding 32): the cited tests called the scan directly; the config's own validation is now the tested way — core/tests/test_project_config.py::Policy (the config refused through project_config) — and bypassing validate_data_policy reds both nodes (6 ran in Policy, FAILED failures=6); named until a second reader reads it; already registered before this work; the unwired-scan half is its own node",
+          "checked_by": {
+            "review": "second-s3j.md",
+            "row": "reading STO-7#1",
+            "words": "`core/tests/test_project_config.py::Policy::test_an_invalid_data_policy_is_refused`",
+            "test_hash": [
+              "41529a0edad5b04abcc274d21bf9c814bb00674486425cd1f697b06e6f09c0dd",
+              "41529a0edad5b04abcc274d21bf9c814bb00674486425cd1f697b06e6f09c0dd"
+            ]
+          }
         },
         {
           "text": "dispatch to it refused",
@@ -4061,7 +4110,7 @@
               "354592198627171652e2c791c5730836f09f603ea0eb248d1613bdec080e5482"
             ]
           },
-          "note": "the fixture mission's states and its seeded faults; the mission's live legs are the deferral the cell names; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
+          "note": "n26 (neon audit-2 row 61, the audit's hole): every gate that stops the blocked start, switched off together -- the incident reading, the preflight verdict, the settings gate, hold gating, standing rules, the board's target verdict, the scope gate and the plan gate -- and the mission's blocked state turns red (`blocked_answer_missing`; the tick's own answer then names the plan gate). The state itself was repaired to measure: it now requires the dispatch's answer to name readiness, not merely that no session appeared (a pause that starts nothing looked the same); its green run reads `readiness_blocker_not_complete`; the fixture mission's states and its seeded faults; the mission's live legs are the deferral the cell names; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         }
       ]
     },

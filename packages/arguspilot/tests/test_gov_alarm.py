@@ -18,6 +18,7 @@ rows with an offset, a host stamp and a type), read by the shipped S11-inc runne
 Run: python -m unittest discover -s packages/arguspilot/tests -p "test_gov_alarm.py" -v
 """
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -282,6 +283,37 @@ class Shapes(GovCase):
         self.assertEqual(len(broken), 1, record["fires"])
         self.assertEqual(broken[0]["state"], "unreadable")
         self.assertIn("fixture_row", broken[0]["why"])
+
+
+class Workspaces(GovCase):
+    """The claim list reads the declared worktree root (n26, finding beside 29).
+
+    `_workspaces` called `paths.resolve` with one argument; the TypeError was
+    swallowed by a bare `except Exception: pass`, so the worktree root was
+    silently missing and a session under it was claimed as foreign.
+    """
+
+    @staticmethod
+    def _session(folder):
+        from types import SimpleNamespace
+        return SimpleNamespace(title="a session",
+                               metadata={"cwd": str(folder)})
+
+    def test_a_session_under_the_declared_worktree_root_is_ours(self):
+        import paths
+        governor = self.governor()
+        root = Path(paths.get("wt"))
+        folder = root / "lane-a"
+        folder.mkdir(parents=True, exist_ok=True)
+        self.assertIn(os.path.realpath(str(root)),
+                      [os.path.realpath(str(one)) for one in
+                       alarm._workspaces(governor)],
+                      "the declared worktree root is missing from the claims")
+        self.assertEqual(alarm._ours(governor, self._session(folder), set(),
+                                     self.conn), "ours")
+        # the root itself is not a lane folder
+        self.assertEqual(alarm._ours(governor, self._session(root), set(),
+                                     self.conn), "foreign")
 
 
 if __name__ == "__main__":
