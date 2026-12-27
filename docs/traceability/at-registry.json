@@ -1966,11 +1966,11 @@
             "row": "row 27",
             "words": "`test_gov_seats.py::Route.test_a_dead_route_fails_preflight` raises `SeatRefused` with `CHECK_REFUSED` and a `refused` record while the twin is `ok`; `Orchestrator`, `Token` exist with their claims; `test_gov_rules.py::SeatsWire` installs the configured table through `gov.hook(\"seats\")` and the tick",
             "test_hash": [
-              "999643f1ed8b995e0d3c9fa4b5f26ea1a4d75e27ecb1e9797c24b7f1bfae7fba",
+              "b1fdca16088ec2e031d7026f072643b34697a2aecede59c1bd1a8ede58608154",
               "2d4bc9beee123deeca78a6284488bac1f07ead60011a8d0dcb5dd2e9bcd3168e"
             ]
           },
-          "note": "re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at the S3-N4 merge: test_gov_seats.py replaced its Switch class with Change beside this node; the named node and its carrier (preflight / clear_inherited, unchanged) hold; re-hashed; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "orchestrator seat with a dead leg or unrecorded model fails preflight",
@@ -1982,10 +1982,10 @@
             "row": "row 27",
             "words": "`test_gov_seats.py::Route.test_a_dead_route_fails_preflight` raises `SeatRefused` with `CHECK_REFUSED` and a `refused` record while the twin is `ok`; `Orchestrator`, `Token` exist with their claims; `test_gov_rules.py::SeatsWire` installs the configured table through `gov.hook(\"seats\")` and the tick",
             "test_hash": [
-              "999643f1ed8b995e0d3c9fa4b5f26ea1a4d75e27ecb1e9797c24b7f1bfae7fba"
+              "b1fdca16088ec2e031d7026f072643b34697a2aecede59c1bd1a8ede58608154"
             ]
           },
-          "note": "re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at the S3-N4 merge: test_gov_seats.py replaced its Switch class with Change beside this node; the named node and its carrier (preflight / clear_inherited, unchanged) hold; re-hashed; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "stale inherited token cleared",
@@ -1997,24 +1997,28 @@
             "row": "row 27",
             "words": "`test_gov_seats.py::Route.test_a_dead_route_fails_preflight` raises `SeatRefused` with `CHECK_REFUSED` and a `refused` record while the twin is `ok`; `Orchestrator`, `Token` exist with their claims; `test_gov_rules.py::SeatsWire` installs the configured table through `gov.hook(\"seats\")` and the tick",
             "test_hash": [
-              "999643f1ed8b995e0d3c9fa4b5f26ea1a4d75e27ecb1e9797c24b7f1bfae7fba"
+              "b1fdca16088ec2e031d7026f072643b34697a2aecede59c1bd1a8ede58608154"
             ]
           },
-          "note": "re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at the S3-N4 merge: test_gov_seats.py replaced its Switch class with Change beside this node; the named node and its carrier (preflight / clear_inherited, unchanged) hold; re-hashed; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "in-place seat change detected and recorded (refused only under a model-scoped profile, R20)",
           "test": [
-            "packages/arguspilot/tests/test_gov_seats.py::Switch.test_an_in_place_switch_is_detected_and_scoped"
+            "packages/arguspilot/tests/test_gov_seat_change.py::Shared.test_the_change_is_recorded_unproven_and_once",
+            "packages/arguspilot/tests/test_gov_seat_change.py::ModelScoped.test_the_change_is_refused_and_recorded_once",
+            "packages/arguspilot/tests/test_gov_seat_change.py::Shared.test_a_start_with_no_change_records_no_switch"
           ],
-          "note": "n26: S5 wires the seat change into the product (step/S3-N4); stays named here, gov/seats.py untouched by this lane; n24 (neon finding 36): seats.switch has no caller in the product — no shipped verb changes a seat, and the plan says a seat change happens only by ending the session and resuming from the ledger, detected from the wire (wirewatch) and recorded; this part rests on that unwired function; named, not checked; refused only under a model-scoped profile; both switches recorded; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged"
+          "note": "n29: S3-N4 wired the seat change into the seat's own start (seats.change, gov/seats.py:479-498); switch() is gone. The new nodes are test_gov_seat_change: the change is recorded once as switch_detected/UNPROVEN under a shared profile and as switch_refused under a model-scoped one, with clean twins. Named: no reader has switched this rule off yet; n26: S5 wires the seat change into the product (step/S3-N4); stays named here, gov/seats.py untouched by this lane; n24 (neon finding 36): seats.switch has no caller in the product — no shipped verb changes a seat, and the plan says a seat change happens only by ending the session and resuming from the ledger, detected from the wire (wirewatch) and recorded; this part rests on that unwired function; named, not checked; refused only under a model-scoped profile; both switches recorded; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "unreplayed seat change recorded UNPROVEN",
           "test": [
-            "packages/arguspilot/tests/test_gov_seats.py::Switch.test_a_change_without_replay_is_unproven"
+            "packages/arguspilot/tests/test_gov_seat_change.py::Shared.test_the_change_is_recorded_unproven_and_once",
+            "packages/arguspilot/tests/test_gov_seat_change.py::ModelScoped.test_the_change_is_refused_and_recorded_once",
+            "packages/arguspilot/tests/test_gov_seat_change.py::ModelScoped.test_a_model_recorded_once_is_not_a_change"
           ],
-          "note": "n26: S5 wires the seat change into the product (step/S3-N4); this part stays named on this branch and gov/seats.py is untouched by this lane; n24 (neon finding 36): the UNPROVEN record is produced by seats.switch, which has no caller in the product; named, not checked, until a shipped path reads the wire and records the change; a switch with no replay is UNPROVEN, with a replay REPLAYED; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged"
+          "note": "n29: S3-N4 wired the seat change into the seat's own start (seats.change, gov/seats.py:479-498); switch() is gone. The new nodes are test_gov_seat_change: the change is recorded once as switch_detected/UNPROVEN under a shared profile and as switch_refused under a model-scoped one, with clean twins. Named: no reader has switched this rule off yet; n26: S5 wires the seat change into the product (step/S3-N4); this part stays named on this branch and gov/seats.py is untouched by this lane; n24 (neon finding 36): the UNPROVEN record is produced by seats.switch, which has no caller in the product; named, not checked, until a shipped path reads the wire and records the change; a switch with no replay is UNPROVEN, with a replay REPLAYED; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "standing-rules renderer with the per-turn language check (GOV-5)",
