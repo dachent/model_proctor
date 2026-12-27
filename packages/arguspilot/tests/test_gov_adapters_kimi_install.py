@@ -190,7 +190,8 @@ class Installed(unittest.TestCase):
         return done
 
     def config(self):
-        path = self.root / "releases" / REVISION / "config.json"
+        # the owner's file beside the releases, not inside the locked release
+        path = self.root / "config.json"
         self.assertTrue(path.is_file(), "the installer wrote no config")
         return json.loads(path.read_text(encoding="utf-8")), path
 
@@ -278,14 +279,22 @@ class Upgrade(unittest.TestCase):
 
     def test_a_second_release_over_one_store_records_its_import_once(self):
         import incidents_store
+        import install_release
         import state_schema
         root = self.tmp / "gov1"
         root.mkdir()
         first = self.write(root, "aaa")
         second = self.write(root, "bbb")
-        self.assertTrue(Path(first).is_file() and Path(second).is_file(),
-                        "an upgrade installs: %s" % ([first, second],))
-        conn = state_schema.open_control(root / "control.db", create=False)
+        # one config, the owner's file beside the releases: the second release
+        # rewrites it rather than leaving a copy inside the first's locked folder
+        self.assertEqual(first, second, "an upgrade keeps one config: %s"
+                         % ([first, second],))
+        self.assertEqual(Path(first), install_release.config_path(root))
+        body = json.loads(Path(second).read_text(encoding="utf-8"))
+        self.assertEqual(body["manifest"], str(root / "releases" / "bbb"
+                                               / "release-manifest.json"))
+        conn = state_schema.open_control(root / "state" / "control.db",
+                                        create=False)
         try:
             self.assertEqual(incidents_store.source(conn), "control.db",
                              "one store, one import record")
@@ -300,7 +309,9 @@ class Upgrade(unittest.TestCase):
         import state_schema
         root = self.tmp / "gov2"
         root.mkdir()
-        store = state_schema.open_control(root / "control.db", create=True)
+        (root / "state").mkdir()
+        store = state_schema.open_control(root / "state" / "control.db",
+                                         create=True)
         try:
             where = incidents_migrate.store_path(store)
         finally:

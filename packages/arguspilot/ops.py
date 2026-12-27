@@ -476,8 +476,10 @@ def probes(state_root, *, roots=None, out=None, now=None, stop="auto"):
     each, recorded as refused or possible, with what a one-word verdict hides:
     refused / deviation observable / attributable. The remote channels are
     `remote_statements()`: UNKNOWN, "needs the test repository", never healthy.
-    The record is written to `<state>/probes.json` (or `out`), and `status` and
-    `doctor` show what it holds.
+    The record is written where `doctor` reads it: `<state>/probes.json`, always,
+    so the doctor's four local rows and this verb cannot disagree about a file.
+    `out` keeps a second copy at the path the caller asked for; it never replaces
+    the state root's own record. `status` and `doctor` show what the record holds.
     """
     root = _state(state_root)
     table = dict(roots or {})
@@ -494,16 +496,21 @@ def probes(state_root, *, roots=None, out=None, now=None, stop="auto"):
     except (probes_module.ProbeRefused, ifc.InterfaceRefused) as exc:
         raise OpsRefused("probes", getattr(exc, "code", "probe_refused"),
                          getattr(exc, "detail", str(exc))) from None
-    target = Path(out) if out else root / "probes.json"
+    target = root / "probes.json"
     try:
         written = probes_module.write_record(channels, str(target.absolute()),
                                              at=now)
+        copy = None
+        if out:
+            asked = Path(out).absolute()
+            if asked != Path(written):
+                copy = probes_module.write_record(channels, str(asked), at=now)
     except (probes_module.ProbeRefused, ifc.InterfaceRefused) as exc:
         raise OpsRefused("probes", getattr(exc, "code", "spool_unreadable"),
                          getattr(exc, "detail", str(exc))) from None
-    rows = views.probe_rows(root, path=target)
+    rows = views.probe_rows(root)
     return {"schema": SCHEMA, "verb": "probes", "path": written,
-            "at": answer.get("at"), "rows": rows,
+            "copy": copy, "at": answer.get("at"), "rows": rows,
             "clean": all(one["state"] != views.UNREADABLE for one in rows)}
 
 

@@ -433,7 +433,7 @@ class Upgrade(Installed):
         self.install(self.rev2)
         # the definition of the new release cannot start (the stub interpreter),
         # so the first tick fails and the verb rolls back
-        record = self.install(self.rev2, first_tick=True)
+        record = self.install(self.rev2, first_tick=True, family="fake")
         self.assertEqual(record["state"], "rolled_back", record)
         self.assertFalse(record["first_tick"]["completed"])
         self.assertEqual(install.authorized(str(self.gov_root)), self.rev1,
@@ -560,7 +560,7 @@ class FirstTick(Installed):
     def test_a_first_install_whose_tick_fails_authorizes_nothing(self):
         """Red when the first install skips its tick: an interpreter that cannot
         start would still leave a release authorized and exit 0."""
-        record = self.install(first_tick=True)
+        record = self.install(first_tick=True, family="fake")
         self.assertEqual(record["state"], "rolled_back", record)
         self.assertEqual(record["exit_code"], 4)
         self.assertFalse(record["first_tick"]["completed"])
