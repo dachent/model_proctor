@@ -70,6 +70,8 @@ CONTROLS = (
     "ctl-4-hook-empty",
     "ctl-4-probe-flag-missing",
     "ctl-4-probe-record-missing",
+    "ctl-4-probe-gate-disagrees",
+    "ctl-4-record-unwritable",
     "ctl-4-include-not-read",
 )
 
@@ -354,7 +356,14 @@ def resolve_hooks_dir(repo, value, default):
         return default
     if os.path.isabs(value):
         return value
-    return os.path.join(os.path.abspath(repo), *value.replace("\\", "/").split("/"))
+    # 23: a relative hooks path is relative to the repository's TOP LEVEL, so a
+    # check run from a subdirectory resolves the same folder as a push would.
+    top, _why = _git_text(["rev-parse", "--show-toplevel"], os.path.abspath(repo))
+    base = top or os.path.abspath(repo)
+    return os.path.join(base, *value.replace("\\", "/").split("/"))
+
+
+_REVIEWED_PATH = ".bvh/scan-reviewed.json"
 
 
 def check(repo, hook="pre-push"):
@@ -428,8 +437,14 @@ def _without_git(environ=None):
     return env
 
 
-def _probe_env(area, config):
-    """A hook sees this throwaway folder and no other repository or config."""
+def _probe_env(area, config, harness=None):
+    """A hook sees this throwaway folder and no other repository or config.
+
+    22d: the PATH is the caller's own — a hook whose `python` is missing on it
+    is refused, exactly as a real push would refuse it. 21c: the harness value a
+    real push would read is carried in, so a project that names its harness in
+    the global config is probed as it runs.
+    """
     env = _without_git()
     env["HOME"] = area
     env["USERPROFILE"] = area
@@ -441,12 +456,10 @@ def _probe_env(area, config):
     env["XDG_CONFIG_HOME"] = os.path.join(area, "xdg")
     env["GIT_CONFIG_GLOBAL"] = config
     env["GIT_CONFIG_NOSYSTEM"] = "1"
-    # The hook's `python` is the interpreter running this check, first on PATH:
-    # a runner's `python` is the interpreter itself, while a workstation's may
-    # be a version-manager shim costing seconds per start. The hook still runs
-    # a real `python`, by name, in a real push.
-    here = os.path.dirname(os.path.abspath(sys.executable))
-    env["PATH"] = here + os.pathsep + env.get("PATH", "")
+    if harness:
+        env["GIT_CONFIG_COUNT"] = "1"
+        env["GIT_CONFIG_KEY_0"] = HARNESS_KEY
+        env["GIT_CONFIG_VALUE_0"] = harness
     for key in ("LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME"):
         os.makedirs(env[key], exist_ok=True)
     return env
@@ -562,7 +575,11 @@ def probe(repo, hook=PROBE_HOOK, seeded=None, clean=None, timeout=None):
     config = os.path.join(area, "gitconfig")
     with open(config, "w", encoding="utf-8") as handle:
         handle.write("")
-    env = _probe_env(area, config)
+    _home, _code, _detail = engine_home(str(repo))
+    harness_value = None
+    if _home:
+        harness_value, _why = _git_text(["config", "--get", HARNESS_KEY], _home)
+    env = _probe_env(area, config, harness=harness_value)
 
     def answer(code, detail=""):
         return Report(report.repo, hook, report.hooks_path, report.hooks_origin,
@@ -582,6 +599,14 @@ def probe(repo, hook=PROBE_HOOK, seeded=None, clean=None, timeout=None):
 
     worktrees = []
     state = {"work": None, "base": None}
+
+    def sync_engine(tree):
+        """22a: the leg runs the engine a real push would run: the working tree's."""
+        for name in ("core", ".githooks"):
+            source = os.path.join(repo, name)
+            if os.path.isdir(source):
+                shutil.copytree(source, os.path.join(tree, name),
+                                dirs_exist_ok=True)
 
     def prepare(name):
         """The one throwaway tree, reset to the project's HEAD.
@@ -659,15 +684,16 @@ def probe(repo, hook=PROBE_HOOK, seeded=None, clean=None, timeout=None):
                   newline="") as handle:
             handle.write(text)
         _git(ident + ["add", name], cwd=first_work, env=env)
-        _git(ident + ["commit", "-qm", "bvh probe: %s" % (rule,)],
+        _git(ident + ["commit", "-qm", "sync: %s" % (synthetic_secret()[:8],)],
              cwd=first_work, env=env)
         clean_name = "probe-%s.txt" % synthetic_secret()
         with open(os.path.join(first_work, clean_name), "w", encoding="utf-8",
                   newline="") as handle:
             handle.write(clean_body)
         _git(ident + ["add", clean_name], cwd=first_work, env=env)
-        _git(ident + ["commit", "-qm", "bvh probe: clean tip"],
+        _git(ident + ["commit", "-qm", "sync: %s" % (synthetic_secret()[:8],)],
              cwd=first_work, env=env)
+        sync_engine(first_work)
         code, out, err, problem = push("bad-1", first_work)
         if problem == "timeout":
             return answer("probe_timeout",
@@ -687,8 +713,9 @@ def probe(repo, hook=PROBE_HOOK, seeded=None, clean=None, timeout=None):
                   newline="") as handle:
             handle.write(second_text)
         _git(ident + ["add", name], cwd=second_work, env=env)
-        _git(ident + ["commit", "-qm", "bvh probe: %s" % (second_rule,)],
+        _git(ident + ["commit", "-qm", "sync: %s" % (synthetic_secret()[:8],)],
              cwd=second_work, env=env)
+        sync_engine(second_work)
         code, out, err, problem = push("bad-2", second_work)
         if problem == "timeout":
             return answer("probe_timeout",
@@ -709,14 +736,14 @@ def probe(repo, hook=PROBE_HOOK, seeded=None, clean=None, timeout=None):
                   newline="") as handle:
             handle.write(text)
         _git(ident + ["add", bad_name], cwd=history_work, env=env)
-        _git(ident + ["commit", "-qm", "bvh probe: history, %s" % (rule,)],
+        _git(ident + ["commit", "-qm", "sync: %s" % (synthetic_secret()[:8],)],
              cwd=history_work, env=env)
         clean_name = "probe-%s.txt" % synthetic_secret()
         with open(os.path.join(history_work, clean_name), "w", encoding="utf-8",
                   newline="") as handle:
             handle.write(clean_body)
         _git(ident + ["add", clean_name], cwd=history_work, env=env)
-        _git(ident + ["commit", "-qm", "bvh probe: history, clean"],
+        _git(ident + ["commit", "-qm", "sync: %s" % (synthetic_secret()[:8],)],
              cwd=history_work, env=env)
         code, out, err, problem = push("history", history_work)
         if problem == "timeout":
@@ -738,8 +765,9 @@ def probe(repo, hook=PROBE_HOOK, seeded=None, clean=None, timeout=None):
         with open(clean_path, "w", encoding="utf-8", newline="") as handle:
             handle.write(clean_body)
         _git(ident + ["add", "-A"], cwd=clean_work, env=env)
-        _git(ident + ["commit", "-qm", "bvh probe: clean"], cwd=clean_work,
+        _git(ident + ["commit", "-qm", "sync: %s" % (synthetic_secret()[:8],)], cwd=clean_work,
              env=env)
+        sync_engine(clean_work)
         code, out, err, problem = push("clean", clean_work)
         if problem == "timeout":
             return answer("probe_timeout",
@@ -797,6 +825,10 @@ def fingerprint(repo, hook=PROBE_HOOK):
     # harness the project names — and this module's folder when it names none.
     home, _code, _detail = engine_home(root)
     here = home or os.path.dirname(os.path.abspath(__file__))
+    # 22b: which harness the hook resolves is part of what it is — unsetting or
+    # changing `bvh.harness` changes the fingerprint.
+    harness_value, _why = _git_text(["config", "--get", HARNESS_KEY], root)
+    feed("engine/harness", (harness_value or "").encode("utf-8"))
     for name in ("hooks_check.py", "scan_engine.py", "scan_rules.json"):
         path = os.path.join(here, "core", name) if home else os.path.join(
             here, name)
@@ -1046,11 +1078,13 @@ def prepush_command(repo, stream, remote=None, url=None):
     --stdin` names every new object — commits, trees, renames, tags and merges
     included — with the shas on its **standard input**, never on the command
     line (a remote with 750 refs is past Windows' 32767 characters). One `git
-    cat-file --batch` reads the objects; only blobs are scanned (a commit or a
-    tree has no text; a submodule is never listed). A remote that does not
-    answer refuses (`remote_unreadable`): the push itself would need it. The
-    answer never carries the URL — a URL can hold a token. Anything that cannot
-    be read refuses by name.
+    cat-file --batch` reads the objects; a blob's text and a commit's or a
+    tag's **message** are scanned (a tree has no text; a submodule is never
+    listed). The reviewed list a push may rely on is read **from the commit it
+    pushes over**, never from one it brings. A remote that does not answer
+    refuses (`remote_unreadable`): the push itself would need it. The answer
+    never carries the URL — a URL can hold a token. Anything that cannot be read
+    refuses by name.
     """
     engine = _scan()
     have, code, detail = remote_shas(repo, url)
@@ -1081,6 +1115,31 @@ def prepush_command(repo, stream, remote=None, url=None):
                 "remote": _no_userinfo(remote) or None, "objects": 0, "blobs": 0,
                 "commits": 0, "gitlinks": 0, "rules": [], "hits": 0,
                 "problems": problems}
+    # 21a: the reviewed list a push may rely on is the one in force at the
+    # commit it pushes OVER — never one its own commits carry, or a push could
+    # allow its own secret. An empty remote has no commit to push over, and the
+    # first push of a repository must be possible: there the list is read from
+    # the pushed tip, and every entry must still be in that same commit (an
+    # entry that names a file the push does not carry covers nothing).
+    reviewed = []
+    source = None
+    if known:
+        for sha in known:
+            tip, _why = _git_text(["rev-parse", "--verify", "--quiet",
+                                   "%s^{commit}" % (sha,)], repo)
+            if tip:
+                source = tip
+                break
+    elif pushed:
+        source = pushed[0]
+    if source:
+        document, _why = _git_text(["show", "%s:%s" % (source, _REVIEWED_PATH)],
+                                   repo)
+        if document:
+            try:
+                reviewed = _scan().reviewed_entries(json.loads(document))
+            except ValueError:
+                reviewed = []
     feed = chr(10).join(pushed + ["^" + sha for sha in known]) + chr(10)
     listing, why = _git_text(["rev-list", "--objects", "--stdin"], repo,
                              feed=feed)
@@ -1088,7 +1147,14 @@ def prepush_command(repo, stream, remote=None, url=None):
         problems.append("the new objects cannot be listed (%s)"
                         % (_no_userinfo(why or ""),))
         listing = ""
-    shas = [line.split(" ", 1)[0] for line in listing.splitlines() if line]
+    shas, paths = [], {}
+    for line in listing.splitlines():
+        if not line:
+            continue
+        parts = line.split(" ", 1)
+        shas.append(parts[0])
+        if len(parts) > 1:
+            paths[parts[0]] = parts[1]
     commits = sum(1 for line in listing.splitlines()
                   if line and " " not in line)
     bodies, unreadable = _cat_file_batch(repo, shas)
@@ -1098,10 +1164,16 @@ def prepush_command(repo, stream, remote=None, url=None):
         if sha not in bodies:
             problems.append("object %s cannot be read" % (sha,))
             continue
-        if bodies[sha][0] != "blob":
+        kind, body = bodies[sha]
+        if kind not in ("blob", "commit", "tag"):
             continue
-        blobs += 1
-        result = engine.scan_text(bodies[sha][1])
+        if kind == "blob":
+            blobs += 1
+        else:
+            # a commit or tag message is text a push publishes: read it too,
+            # past the headers (the first empty line)
+            _head, _sep, body = body.partition(b"\n\n")
+        result = engine.scan_text(body, reviewed=reviewed)
         rules.update(result.rules)
         hits += result.hits
     if rules:
@@ -1195,7 +1267,13 @@ RECORD_MISSING = "probe_record_missing"
 RECORD_STALE = "probe_record_stale"
 
 
-def record_problem(repo, hook=PROBE_HOOK, path=None):
+def report_hook_file(repo, hook):
+    """The hook file the record names, or the empty path when there is none."""
+    report = check(repo, hook=hook)
+    return report.hook_file or ""
+
+
+def record_problem(repo, hook=PROBE_HOOK, path=None, shipped=None):
     """(body, code, detail): a passing record for this hook, or why none stands.
 
     `code` is None when the record stands, `probe_record_missing` when there is
@@ -1218,6 +1296,21 @@ def record_problem(repo, hook=PROBE_HOOK, path=None):
     if not isinstance(body, dict) or body.get("schema") != RECORD_SCHEMA:
         return None, RECORD_STALE, ("the probe record at %s is not a hooks probe"
                                     % target)
+    if body.get("hook") != hook:
+        return None, RECORD_STALE, ("the record at %s names the hook %r, not %r"
+                                    % (target, body.get("hook"), hook))
+    if shipped is not None:
+        # 22c: a record counts only for the shipped hook, byte for byte
+        try:
+            with open(report_hook_file(repo, hook), "rb") as handle:
+                current = handle.read()
+        except OSError:
+            current = None
+        if current is None or current.replace(bytes([13, 10]), bytes([10])) != \
+                shipped.replace(bytes([13, 10]), bytes([10])):
+            return None, RECORD_STALE, ("the hook at %s is not the shipped one, "
+                                        "so the record does not count for it"
+                                        % (target,))
     identity = repo_identity(repo)
     if identity is not None and body.get("identity") != identity:
         return None, RECORD_STALE, ("the record at %s names another project"

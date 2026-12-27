@@ -84,7 +84,8 @@ def run(folder=None, good_hook=None):
     here = Path(tempfile.mkdtemp(prefix="ctl4-ci-", dir=folder))
     try:
         seeded = here / "seeded.txt"
-        seeded.write_text("api_key = bvh%s\n" % ("a" * 36), encoding="utf-8",
+        # a digit in the value: an all-letters value is a name, not a secret
+        seeded.write_text("api_key = bvh%s1\n" % ("a" * 36), encoding="utf-8",
                           newline="")
         clean = here / "clean.txt"
         clean.write_text("nothing to see\n", encoding="utf-8", newline="")

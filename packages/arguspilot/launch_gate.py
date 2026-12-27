@@ -223,8 +223,11 @@ def _hooks(repo, report):
     refuses when the probe itself fails, naming the probe's own code.
     """
     if repo is None:
-        return {"ok": None, "code": None, "repo": None,
-                "why": "no repository was named to check"}
+        # 22e: no repository named is a refusal with its own code, never a pass.
+        raise LaunchRefused("hooks_refused", "no repository",
+                            ["repo_not_named: the launch was given no repository "
+                             "to check the hook in; name it (--repo, or the "
+                             "folder the command stands in)"], report)
     try:
         hook = hooks_check.check(str(repo), hook="pre-push")
     except hooks_check.HookRefused as exc:
@@ -237,7 +240,13 @@ def _hooks(repo, report):
                             report)
     if hook.code in hooks_check.NO_REPOSITORY:
         return hook.as_dict()
-    body, code, detail = hooks_check.record_problem(str(repo))
+    # 22c: a record counts only for the shipped hook, byte for byte; any other
+    # hook is probed at every launch.
+    shipped = None
+    shipped_path = Path(str(repo)) / ".githooks" / "pre-push"
+    if shipped_path.is_file():
+        shipped = shipped_path.read_bytes()
+    body, code, detail = hooks_check.record_problem(str(repo), shipped=shipped)
     made = None
     if body is None:
         try:
@@ -247,7 +256,7 @@ def _hooks(repo, report):
                 "hooks_refused", str(repo),
                 ["%s: the probe could not be made (%s: %s)"
                  % (code, exc.code, exc.detail or exc.code)], report) from None
-        body, code, detail = hooks_check.record_problem(str(repo))
+        body, code, detail = hooks_check.record_problem(str(repo), shipped=shipped)
     if body is None:
         raise LaunchRefused(
             "hooks_refused", str(repo),
@@ -338,7 +347,7 @@ def main(argv=None):
     parser.add_argument("--lock", default=None, help="versions.lock.json to check")
     parser.add_argument("--observed", default=None,
                         help="a JSON file of readings instead of probing this machine")
-    parser.add_argument("--repo", default=None,
+    parser.add_argument("--repo", default=os.getcwd(),
                         help="the tree whose git hooks are checked (CTL-4)")
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))

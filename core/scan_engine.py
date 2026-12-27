@@ -61,13 +61,20 @@ RULES = (
     ("openai-style-key", r"\bsk-[A-Za-z0-9_-]{20,}\b"),
     ("slack-token", r"\bxox[abposr]-[A-Za-z0-9-]{10,}\b"),
     ("google-api-key", r"\bAIza[0-9A-Za-z_-]{35}\b"),
-    ("private-key-block", r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-    ("bearer-token", r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{20,}"),
+    ("private-key-block",
+     r"-----BEGIN [A-Z ]*(?:RSA |EC |OPENSSH |DSA |ENCRYPTED )*PRIVATE KEY-----"),
+    # assembled: this module must not carry the shape its own rule names
+    ("pgp-private-key", r"-----BEGIN PGP PRIVATE " + "KEY BLOCK-----"),
+    ("bearer-token", r"(?i)\bbearer\s+(?P<value>[A-Za-z0-9._~+/=-]{20,})"),
+    # A closing quote or bracket between the name and the sign is part of the
+    # name's form (JSON, a dict, a subscript), so the sign may follow it.
     ("aws-secret-access-key",
-     r"(?i)aws_?secret_?access_?key\s*[=:]\s*[\"']?[A-Za-z0-9/+=]{40}"),
+     r"(?i)aws_?secret_?access_?key\b[\"'\]\)}]*\s*[=:]\s*[\"']?"
+     r"(?P<value>[A-Za-z0-9/+=]{40})"),
     ("provider-key-assignment",
      r"(?i)\b(?:api[_-]?key|apikey|access[_-]?token|client[_-]?secret)"
-     r"\s*[=:]\s*[\"']?[A-Za-z0-9_\-/+=]{20,}"),
+     r"\b[\"'\]\)}]*\s*[=:]\s*[\"']?"
+     r"(?P<value>[A-Za-z0-9_\-/+=]{20,})"),
 )
 
 # Reviewed, whole-token false patterns (R24: a ticket key or another known
@@ -199,7 +206,7 @@ def _allow_patterns(allow, allow_markers):
     return patterns, markers
 
 
-def scan_text(text, allow=None, allow_markers=None, path=""):
+def scan_text(text, allow=None, allow_markers=None, path="", reviewed=None):
     """Scan a string. Returns a ScanResult with one file read.
 
     A body holding NUL bytes is scanned a second time without them, and the hits
@@ -208,15 +215,40 @@ def scan_text(text, allow=None, allow_markers=None, path=""):
     body is not "not text" either (a picture is bytes too).
     """
     text = decode(text) or ""
-    findings = _scan_one(text, allow, allow_markers, path)
+    findings = _scan_one(text, allow, allow_markers, path, reviewed)
     if chr(0) in text:
         findings = findings + _scan_one(text.replace(chr(0), ""),
-                                       allow, allow_markers, path)
+                                       allow, allow_markers, path, reviewed)
         findings.sort(key=lambda f: (f.line, f.column, f.rule))
     return ScanResult(findings, found=1, read=1)
 
 
-def _scan_one(text, allow, allow_markers, path):
+IDENTIFIER_RULES = ("provider-key-assignment", "aws-secret-access-key",
+                    "bearer-token")
+
+
+def _whole_token_marker(value, markers):
+    """A marker frees a value only when the WHOLE value is a known fixture."""
+    return (value or "").strip("\"'").lower() in markers
+
+
+def _identifier_value(match, text):
+    """True for an unquoted value of letters and underscores only (no digits).
+
+    `api_key = config_provider_default_key_name` is a name, not a secret; a
+    quoted value or one bearing a digit is a value and stays a hit.
+    """
+    value = match.groupdict().get("value")
+    if not value:
+        return False
+    if any(char.isdigit() for char in value):
+        return False
+    start = match.start("value")
+    quoted = start > 0 and text[start - 1] in "\"'"
+    return not quoted and value.replace("_", "").isalpha()
+
+
+def _scan_one(text, allow, allow_markers, path, reviewed=None):
     allow_patterns, markers = _allow_patterns(allow, allow_markers)
     allow_spans = [match.span() for _name, allow_re in allow_patterns
                    for match in allow_re.finditer(text)]
@@ -228,14 +260,55 @@ def _scan_one(text, allow, allow_markers, path):
             if any(a_start <= start and a_end >= end
                    for a_start, a_end in allow_spans):
                 continue
-            window = text[start:end].lower()
-            if any(marker in window for marker in markers):
+            value = match.groupdict().get("value")
+            if value is not None:
+                if _whole_token_marker(value, markers):
+                    continue
+                if rule in IDENTIFIER_RULES and _identifier_value(match, text):
+                    continue
+            else:
+                window = text[start:end].lower()
+                if any(marker in window for marker in markers):
+                    continue
+            if _reviewed(reviewed, path, rule, text[start:end]):
                 continue
             line, column = _position(starts, start)
             findings.append(Finding(rule, path=path, line=line, column=column,
                                    length=end - start))
     findings.sort(key=lambda f: (f.line, f.column, f.rule))
     return findings
+
+
+REVIEWED_PATH = ".bvh/scan-reviewed.json"
+
+
+def reviewed_entries(document):
+    """[{path, rule, digest}] from a reviewed list, or [] for none/malformed."""
+    rows = (document or {}).get("entries") if isinstance(document, dict) else None
+    out = []
+    for row in rows or ():
+        if not isinstance(row, dict):
+            continue
+        path, rule, digest = row.get("path"), row.get("rule"), row.get("digest")
+        if isinstance(path, str) and isinstance(rule, str) and \
+                isinstance(digest, str):
+            out.append({"path": path, "rule": rule, "digest": digest})
+    return out
+
+
+def _reviewed(reviewed, path, rule, matched):
+    """A finding a reviewed entry covers: same path, same rule, same bytes."""
+    if not reviewed:
+        return False
+    import hashlib
+    digest = hashlib.sha256(matched.encode("utf-8", "replace")).hexdigest()
+    here = (path or "").replace("\\", "/").lstrip("./")
+    for entry in reviewed:
+        if entry["rule"] != rule or entry["digest"] != digest:
+            continue
+        if entry["path"].replace("\\", "/").lstrip("./") == here:
+            return True
+    return False
 
 
 BOMS = (("\xff\xfe".encode("latin-1"), "utf-16-le"),
@@ -287,14 +360,14 @@ def _open_blocks(path, block_bytes=_BLOCK_BYTES):
             yield decode(b"".join(pending))
 
 
-def scan_file(path, allow=None, allow_markers=None):
+def scan_file(path, allow=None, allow_markers=None, reviewed=None):
     """Scan a whole file. An unreadable file is a failure, never 'clean'."""
     findings = []
     base_line = 1
     try:
         for block in _open_blocks(path):
             result = scan_text(block, allow=allow, allow_markers=allow_markers,
-                               path=str(path))
+                               path=str(path), reviewed=reviewed)
             for finding in result.findings:
                 findings.append(Finding(finding.rule, path=str(path),
                                         line=finding.line + base_line - 1,
@@ -337,13 +410,17 @@ def scan_tree(root, allow=None, allow_markers=None, skip=()):
 
 
 def scan_env(environ, allow=None, allow_markers=None):
-    """Scan an environment: names the variable and the rule, never the value."""
+    """Scan an environment: names the variable and the rule, never the value.
+
+    A secret's name can be in the variable's NAME (), so the pair is
+    scanned as ; the answer still carries the name and the rule only.
+    """
     hits = []
     for name in sorted(environ):
         value = environ[name]
         if not isinstance(value, str):
             continue
-        for finding in scan_text(value, allow=allow,
+        for finding in scan_text("%s=%s" % (name, value), allow=allow,
                                  allow_markers=allow_markers).findings:
             hits.append({"name": name, "rule": finding.rule})
     return hits

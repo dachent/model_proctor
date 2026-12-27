@@ -69,7 +69,7 @@ class Surfaces(unittest.TestCase):
                                               "producer": "producer.py"}}})
             looked_for = str(Path(tmp).resolve() / "producer.py")
             with self.assertRaises(launch_gate.LaunchRefused) as caught:
-                launch_gate.require_launch(config, observed=OK)
+                launch_gate.require_launch(config, observed=OK, repo=tmp)
             self.assertEqual(caught.exception.code, "surface_without_producer")
             text = " ".join(caught.exception.problems)
             self.assertIn("runner", text, "the surface is not named")
@@ -79,14 +79,15 @@ class Surfaces(unittest.TestCase):
             # The clean twin: the same surface with its producer on disk passes.
             (Path(tmp) / "producer.py").write_text("# producer\n",
                                                    encoding="utf-8")
-            report = launch_gate.require_launch(config, observed=OK)
+            report = launch_gate.require_launch(config, observed=OK, repo=tmp)
             self.assertTrue(report["ok"])
             self.assertTrue(report["surfaces"]["runner"]["exists"])
 
             # A disabled surface needs no producer.
             config = write_config(
                 tmp, {"surfaces": {"runner": {"enabled": False}}})
-            self.assertTrue(launch_gate.require_launch(config, observed=OK)["ok"])
+            self.assertTrue(launch_gate.require_launch(
+                config, observed=OK, repo=tmp)["ok"])
 
 
 class Credential(unittest.TestCase):
@@ -96,7 +97,8 @@ class Credential(unittest.TestCase):
             config = write_config(
                 tmp, {"credentials": {"agent_key": "BVH_TEST_AGENT_KEY"}})
             with self.assertRaises(launch_gate.LaunchRefused) as caught:
-                launch_gate.require_launch(config, observed=OK, environ={})
+                launch_gate.require_launch(config, observed=OK, environ={},
+                                           repo=tmp)
             self.assertEqual(caught.exception.code, "credential_missing")
             text = " ".join(caught.exception.problems)
             self.assertIn("agent_key", text)
@@ -105,14 +107,14 @@ class Credential(unittest.TestCase):
             # The clean twin: the variable set (to any non-blank value) passes,
             # and the value never reaches the report.
             report = launch_gate.require_launch(
-                config, observed=OK,
+                config, observed=OK, repo=tmp,
                 environ={"BVH_TEST_AGENT_KEY": "value-1234-not-a-real-key"})
             self.assertTrue(report["ok"])
             self.assertNotIn("value-1234", json.dumps(report))
 
             # An empty variable is not a credential either.
             with self.assertRaises(launch_gate.LaunchRefused) as caught:
-                launch_gate.require_launch(config, observed=OK,
+                launch_gate.require_launch(config, observed=OK, repo=tmp,
                                            environ={"BVH_TEST_AGENT_KEY": "  "})
             self.assertEqual(caught.exception.code, "credential_missing")
 
@@ -458,12 +460,15 @@ class Hooks(unittest.TestCase):
             self.assertFalse(report["hooks"]["ok"])
 
     def test_no_repository_named_is_recorded_and_not_a_pass(self):
+        # 22e: the rule changed on purpose — no repository named is a refusal
+        # with its own code, never a pass with a recorded blank.
         with tempfile.TemporaryDirectory(prefix="launch-noname-") as tmp:
             config = write_config(tmp, {})
-            report = launch_gate.require_launch(config, observed=OK)
-            self.assertTrue(report["ok"])
-            self.assertIsNone(report["hooks"]["ok"])
-            self.assertIn("no repository was named", report["hooks"]["why"])
+            with self.assertRaises(launch_gate.LaunchRefused) as caught:
+                launch_gate.require_launch(config, observed=OK)
+            self.assertEqual(caught.exception.code, "hooks_refused")
+            self.assertIn("repo_not_named",
+                          " ".join(caught.exception.problems))
 
 
 class Shipped(unittest.TestCase):
@@ -472,8 +477,9 @@ class Shipped(unittest.TestCase):
         config = launch_gate.load_config(PKG / "launch.json")
         lock = json.loads((REPO_ROOT / "versions.lock.json")
                           .read_text(encoding="utf-8"))
-        report = launch_gate.require_launch(
-            config, observed=readings_from_lock(lock))
+        with tempfile.TemporaryDirectory(prefix="launch-shipped-") as tree:
+            report = launch_gate.require_launch(
+                config, observed=readings_from_lock(lock), repo=tree)
         self.assertTrue(report["ok"], report)
         self.assertTrue(report["surfaces"], "the shipped config enables nothing")
         for name, surface in report["surfaces"].items():
@@ -497,10 +503,16 @@ class Shipped(unittest.TestCase):
             self.assertEqual(report["ok"], done.returncode == launch_gate.EXIT_OK)
             self.assertTrue(report["lock"].endswith("versions.lock.json"))
             if done.returncode == launch_gate.EXIT_REFUSED:
-                self.assertEqual(report["code"], "preflight_refused")
-                # Every problem names the component it is about.
-                for problem in report["problems"]:
-                    self.assertRegex(problem, r"^(kimi_code|superpowers|gitleaks|python)")
+                # 22e: the folder the command stands in is named, and this
+                # checkout has no core.hooksPath — a named hook refusal, not a
+                # crash; a readings refusal keeps its own code.
+                self.assertIn(report["code"], ("preflight_refused",
+                                                "hooks_refused"))
+                if report["code"] == "preflight_refused":
+                    for problem in report["problems"]:
+                        self.assertRegex(
+                            problem,
+                            r"^(kimi_code|superpowers|gitleaks|python)")
             else:
                 self.assertTrue(report["components"])
 
