@@ -37,13 +37,24 @@ then `pre-push: the project's scan refused; the push is refused`; a checkout whe
 the scan is not present answers `pre-push: the scan is not here; the push is
 refused`. The text it read is never printed.
 
-**A project that is not this repository.** The hook is three lines of `sh` and it
-calls `core/hooks_check.py` from the tree it runs in; a fresh project without that
-file gets `the scan is not here` and the push is refused (tried, not reasoned).
-Until the scan is installable into a project, a target uses the hook only by
-copying this repository's `core/` into it — that is the gap: the smallest repair is
-one installed copy of the scan plus a line in the hook that finds it (an absolute
-path or a config key), and until then section 0 is for this repository alone.
+**A project that is not this repository.** It needs two settings and no copy of
+this tree: the hook, and where the scan lives.
+
+```powershell
+git -C <repo-root> config core.hooksPath .githooks
+git -C <repo-root> config bvh.harness <folder holding core/hooks_check.py>
+```
+
+The hook first looks for `core/hooks_check.py` in its own tree and, finding none,
+runs the one the harness folder holds; with neither, the push is refused with
+`harness_unset` and the line to set. Tried in a fresh project with the shipped
+hook: a clean commit lands, and a commit carrying a key-shaped block is refused
+(`scan_refused`, one hit). **The limits**, as `docs/steps/S3-O11.md` states them:
+five files in this repository are made to be bad and are refused by design (three
+calibration cases and one registry seed, named there), and the hook is proven to
+refuse the project's own bad shapes and pass a clean one — not proven to be the
+gate, since breadth and the project's own rules make a fake expensive, not
+impossible.
 
 ## 1. The project config
 

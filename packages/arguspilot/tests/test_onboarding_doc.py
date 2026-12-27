@@ -501,12 +501,13 @@ class OnboardingDocument(unittest.TestCase):
                                 "%r is proved by %s, which is not here"
                                 % (phrase, proof))
 
-    def test_the_shipped_hook_refuses_a_fresh_project_and_names_why(self):
-        """The section walked: the shipped file, a real push, its own words."""
+    def test_the_sections_two_commands_work_in_a_fresh_project(self):
+        """Section 0 walked: the hook and `bvh.harness`, clean lands, bad refused."""
         shipped = REPO_ROOT / ".githooks" / "pre-push"
         self.assertTrue(shipped.is_file(), "the repository ships the hook")
-        self.assertIn("--pre-push", shipped.read_text(encoding="utf-8"))
-        self.assertIn("hooks_check.py", shipped.read_text(encoding="utf-8"))
+        text = shipped.read_text(encoding="utf-8")
+        self.assertIn("bvh.harness", text)
+        self.assertIn("hooks_check.py", text)
         import tempfile
         with tempfile.TemporaryDirectory(prefix="bvh-hook-") as scratch:
             base = Path(scratch)
@@ -514,20 +515,28 @@ class OnboardingDocument(unittest.TestCase):
             _git(["init", "-q", "--bare", str(bare)], expect=0)
             work = base / "work"
             _git(["init", "-q", str(work)], expect=0)
-            _git(["-C", work, "config", "user.email", "probe@example.test"],
-                 expect=0)
-            _git(["-C", work, "config", "user.name", "probe"], expect=0)
-            _git(["-C", work, "config", "core.hooksPath", ".githooks"], expect=0)
+            for name, value in (("user.email", "probe@example.test"),
+                                ("user.name", "probe"),
+                                ("core.hooksPath", ".githooks")):
+                _git(["-C", work, "config", name, value], expect=0)
+            # the two commands section 0 prints, verbatim in effect
             hook = work / ".githooks" / "pre-push"
             hook.parent.mkdir()
             hook.write_bytes(shipped.read_bytes())
+            _git(["-C", work, "config", "bvh.harness", str(REPO_ROOT)], expect=0)
             (work / "README.md").write_text("clean" + NL, encoding="utf-8")
             _git(["-C", work, "add", "-A"], expect=0)
             _git(["-C", work, "commit", "-q", "-m", "one"], expect=0)
-            answer = _git(["-C", work, "push", "-q", str(bare),
-                           "HEAD:refs/heads/main"])
-            self.assertNotEqual(answer.returncode, 0)
-            self.assertIn("the scan is not here", answer.stderr)
+            _git(["-C", work, "push", "-q", str(bare), "HEAD:refs/heads/main"],
+                 expect=0)                     # the clean twin lands
+            key = "-----BEGIN RSA " + "PRIVATE" + " KEY-----" + NL
+            (work / "bad.txt").write_text(key, encoding="utf-8")
+            _git(["-C", work, "add", "-A"], expect=0)
+            _git(["-C", work, "commit", "-q", "-m", "bad"], expect=0)
+            refused = _git(["-C", work, "push", "-q", str(bare),
+                            "HEAD:refs/heads/two"])
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("scan_refused", refused.stderr + refused.stdout)
 
     def test_it_carries_no_machine_specific_text(self):
         text = document()
