@@ -398,25 +398,25 @@ def _settle_open_approvals(writer, host, number, head):
     A withdrawal removes the approval the platform shows, and afterwards the open
     row can only end `NOT_FOUND` ("may be written again") for a write that did
     land: a retry of it would post the approval the bar has just withdrawn (r17).
-    So it is settled **before** the withdrawal is sent. A read that fails is no
-    reason to withhold the withdrawal: it is the safe side, and the writer's own
-    result stands as it is.
+    So it is settled **before** the withdrawal is sent. A read that fails -- the
+    store's own listing of the open rows included -- is no reason to withhold the
+    withdrawal: it is the safe side, and the writer's own result stands as it is.
     """
     pending = getattr(writer, "pending", None) if writer is not None else None
     reconcile = getattr(writer, "reconcile", None) if writer is not None else None
     if not callable(pending) or not callable(reconcile):
         return ()
-    here = head_of(head)
-    keys = []
-    for one in pending():
-        bar = parse_key(getattr(one, "key", ""))
-        if bar is None or bar.state != APPROVED:
-            continue
-        if bar.number == int(number) and bar.head == here:
-            keys.append(one.key)
-    if not keys:
-        return ()
     try:
+        here = head_of(head)
+        keys = []
+        for one in pending():
+            bar = parse_key(getattr(one, "key", ""))
+            if bar is None or bar.state != APPROVED:
+                continue
+            if bar.number == int(number) and bar.head == here:
+                keys.append(one.key)
+        if not keys:
+            return ()
         return tuple(reconcile(host, keys=keys) or ())
     except Exception:                              # noqa: BLE001 - the safe side
         return ()
@@ -515,6 +515,41 @@ def revoke(host, number, head, *, reason, writer=None, settle=None):
 
 
 FINDINGS_CHECK = "governor-bar-findings"
+#: What a text that does not fit a platform's one object ends with (r18): the
+#: characters left out are counted, and nothing is cut without a word.
+MISSING_LINE = "\n[%d characters of this list do not fit here and are not shown]"
+
+
+def fit(text, limit):
+    """The text as one platform object takes it: whole, or with its missing line.
+
+    `post_findings` makes its body with this and the hosts must not cut: what is
+    hashed is exactly what is sent (r18). A limit of 0 (a host that states none)
+    leaves the text as it is.
+    """
+    text = str(text or "")
+    try:
+        limit = int(limit or 0)
+    except (TypeError, ValueError):
+        return text
+    if limit <= 0 or len(text) <= limit:
+        return text
+    keep = min(limit, len(text))
+    while keep > 0:
+        note = MISSING_LINE % (len(text) - keep)
+        if keep + len(note) <= limit:
+            return text[:keep].rstrip() + note
+        keep = limit - len(note)
+    return (MISSING_LINE % len(text)).strip()[:limit]
+
+
+def _text_limit(host):
+    """The longest body the host carries in one text; 0 when it states none."""
+    limit = getattr(host, "text_limit", 0)
+    try:
+        return int(limit or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def post_findings(host, pr, findings, *, writer, settle=None):
@@ -545,6 +580,11 @@ def post_findings(host, pr, findings, *, writer, settle=None):
         return Attempt("already", key, pr.head_sha, (), {}, False, found)
     summary = ("Findings, listed for the merge decision (COU-4): "
                + "; ".join("- %s" % line for line in lines))
+    # One function makes the text, for the write and the hash (r18): what a
+    # platform cannot take in one object ends with a line that counts what is
+    # missing, and that fitted text is the intent's body -- so the row confirms
+    # against exactly what was sent, never against a cut the host made.
+    summary = fit(summary, _text_limit(host))
 
     def call(gated, intent_key):
         return gated.post_check(pr.head_sha, FINDINGS_CHECK, "neutral",

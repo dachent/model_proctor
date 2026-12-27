@@ -510,6 +510,13 @@ class RestHost:
         raise NotImplementedRefusal("same_tree")
 
     # -- what a caller needs beside the interface --------------------------
+    #: The longest **body** this host carries in one text object; the bar fits a
+    #: list to it before writing, so nothing is cut silently (r18). 0 = no limit
+    #: stated (a stand-in), and then the caller leaves the text as it is.
+    @property
+    def text_limit(self):
+        return 0
+
     def changed_paths(self, base, head):
         raise NotImplementedRefusal("changed_paths")
 
@@ -577,6 +584,14 @@ class GitHubHost(RestHost):
     FAMILY = "GitHub"
     API = "https://api.github.com"
     HOSTS = ("api.github.com",)
+    #: A check run's summary takes 65535 characters; the bar fits a list to
+    #: 65000 and this host refuses a longer one rather than cutting it (r18).
+    SUMMARY_MAX = 65535
+    TEXT_LIMIT = 65000
+
+    @property
+    def text_limit(self):
+        return self.TEXT_LIMIT
     #: What a classic protection answer maps to.
     SCALARS = {"no_direct_push": "enforce_admins"}
 
@@ -895,11 +910,19 @@ class GitHubHost(RestHost):
         _text(sha, "post_check", "sha")
         if state not in CHECK_STATES:
             _refuse("post_check", ifc.CHECK_REFUSED, "state %r" % (state,))
+        text = str(summary or "")
+        if len(text) > self.SUMMARY_MAX:
+            # Nothing is cut silently (r18): the caller fits its text with
+            # `approval.fit` before it is hashed, and a longer one is refused
+            # here by name rather than shortened behind its back.
+            _refuse("post_check", ifc.REQUEST_INVALID,
+                    "the summary is %d characters and a check run takes %d: it "
+                    "is fitted before it is sent, never cut here"
+                    % (len(text), self.SUMMARY_MAX))
         answer = self.json("POST", self._path("/check-runs"),
                            {"name": name, "head_sha": _text(sha, "post_check", "sha"),
                             "status": "completed", "conclusion": state,
-                            "output": {"title": name,
-                                       "summary": (summary or "")[:65000]}},
+                            "output": {"title": name, "summary": text}},
                            call="post_check")
         return self._delivery("posted", intent_key, answer.get("id"), name)
 
@@ -1422,6 +1445,17 @@ class BitbucketHost(RestHost):
     API = "https://api.bitbucket.org"
     HOSTS = ("api.bitbucket.org",)
     ROOT = "https://api.bitbucket.org/2.0/repositories"
+    #: A status takes 255 characters; a commit comment takes 65535. The bar fits
+    #: a list to 65000 before it is hashed, and a longer one is refused here
+    #: rather than cut (r18).
+    STATUS_TEXT_MAX = 255
+    COMMENT_TEXT_MAX = 65535
+    TEXT_LIMIT = 65000
+
+    @property
+    def text_limit(self):
+        return self.TEXT_LIMIT
+
     #: The closed table of restriction kinds this host reads (`H6`).
     KINDS = {
         "push": "no_direct_push",
@@ -1777,14 +1811,33 @@ class BitbucketHost(RestHost):
     def post_check(self, sha, name, state, summary, intent_key):
         if not intent_key:
             _refuse("post_check", ifc.INTENT_KEY_REQUIRED)
-        _text(sha, "post_check", "sha")
+        sha = _text(sha, "post_check", "sha")
         if state not in CHECK_STATES:
             _refuse("post_check", ifc.CHECK_REFUSED, "state %r" % (state,))
         kept = {"success": "SUCCESSFUL", "failure": "FAILED",
                 "pending": "INPROGRESS", "neutral": "STOPPED"}[state]
+        text = str(summary or "")
+        if len(text) > self.STATUS_TEXT_MAX:
+            # A status takes 255 characters; the rest would be cut without a
+            # word. The list goes **whole**, with its key line, into a comment on
+            # this commit -- the interface gives the sha -- and the status says
+            # how much stands there (r18). The comment is written first, so a
+            # kill between the two is settled by the look-up on the comment and
+            # no second one is written.
+            whole = _keyed(text, intent_key)
+            if len(whole) > self.COMMENT_TEXT_MAX:
+                _refuse("post_check", ifc.REQUEST_INVALID,
+                        "the text is %d characters and a commit comment takes "
+                        "%d: it is fitted before it is sent, never cut here"
+                        % (len(whole), self.COMMENT_TEXT_MAX))
+            self.json("POST", "%s/commit/%s/comments"
+                      % (self.api, quote(sha)),
+                      {"content": {"raw": whole}}, call="post_check")
+            text = ("the list is in the comment on this commit (%d characters)"
+                    % len(whole))
         self.json("POST", "%s/commit/%s/statuses" % (self.api, quote(sha)),
                   {"key": name or CHECK_NAME, "state": kept,
-                   "name": name or CHECK_NAME, "description": (summary or "")[:255]},
+                   "name": name or CHECK_NAME, "description": text},
                   call="post_check")
         return self._delivery("posted", intent_key, sha, name)
 
@@ -1907,17 +1960,37 @@ class BitbucketHost(RestHost):
                 approval.fact(bar.number, bar.head, seen)))
 
     def _findings_found(self, key, number, head):
-        """The findings status the bar posted at this head, its key line hashed.
+        """The findings list the bar posted at this head, its key line hashed.
 
-        Bitbucket states a check as a commit status: `post_check` writes the list
-        into `description` under `key = governor-bar-findings`, and the intent's
-        content is that text with its key line, so the hash is rebuilt from what
-        this read states (r17). Ours is the status whose creator is this host (or
-        one that states no creator); several with no stated time are not told
-        apart.
+        Two shapes, one order (r18): a list longer than a status takes (255
+        characters) stands **whole** in a comment on this commit, and that comment
+        carries the key line, so it *is* the intent's content -- read first with
+        this hash; otherwise the list is the status's `description`, hashed with
+        its key line. Whoever wrote either must be stated: a comment or a status
+        that states no creator is not known to be ours (`ADAPTER_UNKNOWN`), never
+        taken on trust.
         """
         import remote_writes
         mine = self.identity("lookup_by_key")
+        comments = self.pages("%s/commit/%s/comments?pagelen=100"
+                              % (self.api, quote(head)), call="lookup_by_key")
+        for one in comments:
+            if not isinstance(one, dict):
+                continue
+            content = one.get("content")
+            raw = content.get("raw") if isinstance(content, dict) else None
+            if not raw or not _carries(str(raw), key):
+                continue
+            creator = self._account(one.get("user") or one.get("created_by"))
+            if not creator.id:
+                _refuse("lookup_by_key", ifc.ADAPTER_UNKNOWN,
+                        "%r: a comment on this commit carries the key and states "
+                        "no creator, so whose it is cannot be told" % key)
+            if creator.id != mine:
+                continue
+            return ifc.Found(key=key, remote_id=str(one.get("id") or ""),
+                             kind="check",
+                             body_hash=remote_writes.body_hash(str(raw)))
         statuses = self.pages("%s/commit/%s/statuses?pagelen=100"
                               % (self.api, quote(head)), call="lookup_by_key")
         found = []
@@ -1929,7 +2002,11 @@ class BitbucketHost(RestHost):
                 continue
             creator = self._account(one.get("creator") or one.get("created_by")
                                     or one.get("user"))
-            if creator.id and creator.id != mine:
+            if not creator.id:
+                _refuse("lookup_by_key", ifc.ADAPTER_UNKNOWN,
+                        "%r: a findings status on this commit states no creator, "
+                        "so whose it is cannot be told" % key)
+            if creator.id != mine:
                 continue
             found.append(one)
         latest = _latest(found, call="lookup_by_key",

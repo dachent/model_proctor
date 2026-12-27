@@ -339,6 +339,171 @@ class Findings(unittest.TestCase):
                 "bvh:bar-approve:3:%s:1" % HEAD, "approval")), "code_host")
 
 
+class LongList(unittest.TestCase):
+    """r18 (1): a findings list longer than one text is never cut silently.
+
+    Bitbucket's status takes 255 characters and a check run 65535: a list over
+    the status's limit went whole into a **comment on the commit** (with its key
+    line, so the look-up reads it there), the status saying how many characters
+    stand in it; a list over the platform's one text at all ends with a line that
+    states how much is not shown, and that fitted text is the intent's body --
+    what is hashed is exactly what is sent.
+    """
+
+    def findings(self, count=2, size=200):
+        return ["finding %d: %s" % (number, "x" * size)
+                for number in range(count)]
+
+    def sent(self, world):
+        """The platform's own copy of the list: (text, where)."""
+        if world.dialect == "bitbucket":
+            comments = world.state.commit_comments.get(HEAD, [])
+            if comments:
+                return comments[-1]["content"]["raw"], "comment"
+            for one in world.state.statuses.get(HEAD, ()):
+                if one.get("key") == approval.FINDINGS_CHECK:
+                    return str(one.get("description") or ""), "status"
+            return "", "none"
+        for one in reversed(world.state.checks.get(HEAD, ())):
+            if one.get("name") == approval.FINDINGS_CHECK:
+                return str(((one.get("output") or {}).get("summary")) or ""), "check"
+        return "", "none"
+
+    def test_a_list_over_the_status_limit_goes_whole_into_a_comment(self):
+        world = World(self, "bitbucket")
+        pr = world.host.pr_state(world.number)
+        one = approval.post_findings(world.gated(), pr, self.findings(),
+                                     writer=world.writer, settle=30)
+        self.assertEqual(one.state, "approved", one.as_dict())
+        row = world.rows("status_write")[-1]
+        self.assertEqual(row["state"], "CONFIRMED", row)
+        comments = world.state.commit_comments.get(HEAD, [])
+        self.assertEqual(len(comments), 1, comments)
+        raw = comments[0]["content"]["raw"]
+        self.assertIn(row["key"], raw, "the comment does not carry its key line")
+        self.assertEqual(row["body_hash"],
+                         remote_writes.body_hash(raw),
+                         "the row's content is not what stands in the comment")
+        status = [one for one in world.state.statuses.get(HEAD, ())
+                  if one.get("key") == approval.FINDINGS_CHECK][-1]
+        description = str(status.get("description") or "")
+        self.assertLessEqual(len(description), 255, description)
+        self.assertIn("comment", description.lower(), description)
+        self.assertIn(str(len(raw)), description,
+                      "the status does not say how much stands in the comment")
+        again = approval.post_findings(world.gated(), pr, self.findings(),
+                                       writer=world.writer, settle=30)
+        self.assertEqual(again.state, "already", again.as_dict())
+        self.assertEqual(len(world.state.commit_comments.get(HEAD, [])), 1,
+                         "a second comment was written")
+
+    def test_a_list_over_the_status_limit_fits_a_github_check(self):
+        world = World(self, "github")
+        pr = world.host.pr_state(world.number)
+        one = approval.post_findings(world.gated(), pr, self.findings(),
+                                     writer=world.writer, settle=30)
+        self.assertEqual(one.state, "approved", one.as_dict())
+        row = world.rows("status_write")[-1]
+        self.assertEqual(row["state"], "CONFIRMED", row)
+        text, where = self.sent(world)
+        self.assertEqual(where, "check", text[:40])
+        self.assertGreater(len(text), 255, "the list was cut to the status's size")
+        self.assertEqual(row["body_hash"],
+                         remote_writes.body_hash(
+                             remote_writes.body_with_key(text, row["key"])),
+                         "the check's text is not the intent's content")
+
+    def test_the_comment_is_written_before_the_status(self):
+        world = World(self, "bitbucket")
+        pr = world.host.pr_state(world.number)
+        approval.post_findings(world.gated(), pr, self.findings(),
+                               writer=world.writer, settle=30)
+        posts = [one[1] for one in world.state.calls
+                 if one[0] == "POST" and ("comments" in one[1]
+                                          or "statuses" in one[1])]
+        self.assertEqual(len(posts), 2, posts)
+        self.assertIn("comments", posts[0], posts)
+        self.assertIn("statuses", posts[1], posts)
+
+    def test_a_kill_between_the_two_writes_is_settled_by_the_comment(self):
+        world = World(self, "bitbucket")
+        pr = world.host.pr_state(world.number)
+        approval.post_findings(world.gated(), pr, self.findings(),
+                               writer=world.writer, settle=30)
+        # the kill landed between the comment and the status: the status is gone
+        world.state.statuses[HEAD] = [
+            one for one in world.state.statuses.get(HEAD, ())
+            if one.get("key") != approval.FINDINGS_CHECK]
+        row = world.rows("status_write")[-1]
+        found = world.host.lookup_by_key(row["key"])
+        self.assertEqual(found.body_hash, row["body_hash"], found)
+        self.assertEqual(len(world.state.commit_comments.get(HEAD, [])), 1,
+                         "the look-up wrote a second comment")
+
+    def test_a_list_longer_than_the_platform_takes_ends_with_a_line(self):
+        for dialect in ("github", "bitbucket"):
+            with self.subTest(dialect=dialect):
+                world = World(self, dialect)
+                pr = world.host.pr_state(world.number)
+                one = approval.post_findings(world.gated(), pr, ["y" * 70000],
+                                             writer=world.writer, settle=30)
+                self.assertEqual(one.state, "approved", one.as_dict())
+                row = world.rows("status_write")[-1]
+                self.assertEqual(row["state"], "CONFIRMED", row)
+                text, where = self.sent(world)
+                self.assertIn(where, ("comment", "check"), where)
+                self.assertIn("do not fit", text,
+                              "the text was cut without a word")
+                self.assertLessEqual(len(text), 65535, len(text))
+                self.assertEqual(row["body_hash"],
+                                 remote_writes.body_hash(text)
+                                 if where == "comment" else
+                                 remote_writes.body_hash(
+                                     remote_writes.body_with_key(
+                                         text, row["key"])),
+                                 "the row's content is not the text sent")
+
+
+class NotKnown(unittest.TestCase):
+    """r18 (2): a findings status that states no creator is not ours."""
+
+    def test_a_status_with_no_creator_is_unknown_not_ours(self):
+        world = World(self, "bitbucket")
+        pr = world.host.pr_state(world.number)
+        one = approval.post_findings(world.gated(), pr, ["one finding"],
+                                     writer=world.writer, settle=30)
+        self.assertEqual(one.state, "approved", one.as_dict())
+        for row in world.state.statuses.get(HEAD, ()):
+            if row.get("key") == approval.FINDINGS_CHECK:
+                row.pop("creator", None)
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            world.host.lookup_by_key(one.key)
+        self.assertEqual(caught.exception.code, ifc.ADAPTER_UNKNOWN,
+                         caught.exception)
+
+
+class UnreadablePending(unittest.TestCase):
+    """r18 (3): a store that cannot list its open rows still withdraws."""
+
+    def test_a_failed_listing_never_withholds_the_withdrawal(self):
+        world = World(self, "github")
+        world.approve()
+        real = world.writer
+
+        class Blind:
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+            def pending(self):
+                raise RuntimeError("the store cannot be read")
+
+        out = approval.revoke(
+            world.gated(), world.number, world.head(),
+            reason=refusal.make("base_moved", world.number, "the test"),
+            writer=Blind(), settle=30)
+        self.assertEqual(out.state, "revoked", out.as_dict())
+
+
 class TheOneText(unittest.TestCase):
     """`approval.fact`: one text, one hash, minted here and rebuilt there."""
 
