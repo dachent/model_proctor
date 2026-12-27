@@ -1348,12 +1348,13 @@ class Cli(Base):
                          "--record-path", str(target))
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertIsNone(json.loads(again.stdout)["code"])
-        # a hook that changes after the record makes it stale, named as such
+        # a hook that changes after the record does not certify: r43's rule
+        # names the reason — the hook in force is no longer the shipped one
         self.write_hook("pre-push", HOOK_REFUSES + "# another line\n")
         stale = self.cli("--repo", str(self.repo), "--certify",
                          "--record-path", str(target))
         self.assertEqual(stale.returncode, 1, stale.stdout + stale.stderr)
-        self.assertEqual(json.loads(stale.stdout)["code"], "probe_record_stale")
+        self.assertEqual(json.loads(stale.stdout)["code"], "hook_not_shipped")
 
 
 if __name__ == "__main__":
