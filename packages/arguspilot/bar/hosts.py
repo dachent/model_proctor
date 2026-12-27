@@ -345,12 +345,46 @@ def _same_head(stated, head):
             or _short_matches(stated, head))
 
 
+def _id_number(value):
+    """An object's id as a number: the platform states one (`"9" > "10"` is not an order)."""
+    if isinstance(value, bool) or value is None:
+        return 0
+    if isinstance(value, int):
+        return value
+    text = str(value)
+    return int(text) if text.isdigit() else 0
+
+
+def _instant(one, call, what, fields):
+    """The one time this object states, as an instant, or a refusal by name.
+
+    Two words for one instant compare as times, never as text: a `.500Z` stamp
+    and a `Z` stamp in the same second are half a second apart, and text puts
+    the later one first (`stamp` exists for exactly this). An object that
+    states no time, or one that is not a time, leaves "which is latest" untold
+    (finding 10).
+    """
+    for name in fields:
+        value = one.get(name)
+        if not value:
+            continue
+        at = stamp(value)
+        if at is not None:
+            return at
+        _refuse(call, ifc.ADAPTER_UNKNOWN,
+                "a %s states %r for %s and it is not a time, so which is "
+                "latest cannot be told" % (what, value, name))
+    _refuse(call, ifc.ADAPTER_UNKNOWN,
+            "several %s objects stand here and one states no time, so which is "
+            "latest cannot be told" % what)
+
+
 def _latest(objects, *, call, what):
     """The one object of a listing, or the latest of several by its stated time.
 
-    One object needs no time. Several: the latest by its stated time decides, and
-    one that states none is "which is latest cannot be told" (ADAPTER_UNKNOWN),
-    never a pick.
+    One object needs no time. Several: the latest by its stated time decides
+    (as a time, then by its id as a number), and one that states none is
+    "which is latest cannot be told" (ADAPTER_UNKNOWN), never a pick.
     """
     rows = [one for one in objects or () if isinstance(one, dict)]
     if not rows:
@@ -359,13 +393,10 @@ def _latest(objects, *, call, what):
         return rows[0]
     ranked = []
     for one in rows:
-        when = str(one.get("started_at") or one.get("completed_at")
-                   or one.get("created_on") or one.get("updated_on") or "")
-        if not when:
-            _refuse(call, ifc.ADAPTER_UNKNOWN,
-                    "several %s objects stand here and one states no time, so "
-                    "which is latest cannot be told" % what)
-        ranked.append(((when, str(one.get("id") or one.get("key") or "")), one))
+        when = _instant(one, call, what,
+                        ("started_at", "completed_at", "created_on",
+                         "updated_on"))
+        ranked.append(((when, _id_number(one.get("id") or one.get("key"))), one))
     return max(ranked, key=lambda pair: pair[0])[1]
 
 
@@ -766,7 +797,7 @@ class GitHubHost(RestHost):
             if not account.id:
                 continue
             at = str(one.get("submitted_at") or "")
-            key = (account.id, at)
+            key = (account.id, stamp(at) or datetime.min.replace(tzinfo=timezone.utc))
             latest.setdefault(account.id, (key, one, account))
             if key > latest[account.id][0]:
                 latest[account.id] = (key, one, account)
@@ -813,12 +844,12 @@ class GitHubHost(RestHost):
             slug = str(((one.get("app") or {}).get("slug")) or "")
             if slug != mine:
                 continue
-            when = str(one.get("started_at") or one.get("completed_at") or "")
-            if not when:
+            at = stamp(one.get("started_at") or one.get("completed_at") or "")
+            if at is None:
                 _refuse("approvals_at", ifc.ADAPTER_UNKNOWN,
-                        "a %s run at %s states no time, so which is latest "
-                        "cannot be told" % (CHECK_NAME, head[:12]))
-            rank = (when, int(one.get("id") or 0))
+                        "a %s run at %s states no time I can read, so which is "
+                        "latest cannot be told" % (CHECK_NAME, head[:12]))
+            rank = (at, _id_number(one.get("id")))
             if latest is None or rank > latest[0]:
                 latest = (rank, one)
         if latest is None:
@@ -1016,11 +1047,12 @@ class GitHubHost(RestHost):
             if slug != mine:
                 continue
             when = str(one.get("started_at") or one.get("completed_at") or "")
-            if not when:
+            at = stamp(when)
+            if at is None:
                 _refuse("lookup_by_key", ifc.ADAPTER_UNKNOWN,
-                        "a %s run at %s states no time, so which is latest "
-                        "cannot be told" % (CHECK_NAME, bar.head[:12]))
-            rank = (when, int(one.get("id") or 0))
+                        "a %s run at %s states no time I can read, so which is "
+                        "latest cannot be told" % (CHECK_NAME, bar.head[:12]))
+            rank = (at, _id_number(one.get("id")))
             if latest is None or rank > latest[0]:
                 latest = (rank, one)
         if latest is None:
