@@ -74,6 +74,8 @@ BIN_DIR = "bin"
 PARTIAL_SUFFIX = ".partial"
 RUNTIME_DIR = "runtime"
 CONFIG_NAME = "config.json"
+#: The three proofs a lock record must carry, each `refused`: a boolean is not one.
+LOCK_ATTEMPTS = ("write", "delete", "rename")
 SCHEMA = release_module.SCHEMA
 CHUNK = 64 * 1024
 ENTRY = os.path.join("packages", "arguspilot", "gov", "tick.py")
@@ -840,16 +842,56 @@ def store_lock_state(root, revision, record):
 
 
 def lock_state(root, revision):
-    """The stored lock record, or None; an unreadable one refuses."""
+    """The stored lock record, or None; an unreadable one refuses.
+
+    A file that is JSON but not an object is refused by name (S3-N5 r12): a
+    record that cannot be a record is `schema_refused`, never an AttributeError
+    out of the first `.get`.
+    """
     path = lock_state_path(root, revision)
     if not path.exists():
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        body = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise InstallRefused("lock_state", ifc.SCHEMA_REFUSED,
                              "%s cannot be read (%s)"
                              % (path, type(exc).__name__)) from None
+    if not isinstance(body, dict):
+        raise InstallRefused(
+            "lock_state", ifc.SCHEMA_REFUSED,
+            "%s is not a lock record: a JSON %s, not an object"
+            % (path, type(body).__name__))
+    return body
+
+
+def lock_proof(state, revision=None):
+    """(ok, why): the record proves the three attempts, each refused.
+
+    `locked: true` alone is not a proof (S3-N5 r12): the record must carry a
+    `write`, a `delete` and a `rename`, each `refused`. A record without them was
+    written by an installer that never proved the lock — one made before the
+    record carried the attempts — and the way out is named: run the installer
+    again for that revision; it repeats at the lock step and writes a proving
+    record. Everything that authorizes on the record asks this one function.
+    """
+    if not isinstance(state, dict):
+        raise InstallRefused(
+            "lock_state", ifc.SCHEMA_REFUSED,
+            "%s is not a lock record: %s, not an object"
+            % (revision or "the lock record", type(state).__name__))
+    attempts = state.get("attempts")
+    if not isinstance(attempts, dict) or sorted(attempts) != sorted(LOCK_ATTEMPTS):
+        return False, (
+            "lock: not proven (the record carries no write, delete and rename "
+            "attempts: %r); an install made before the record carried them is "
+            "re-proven by running the installer again for this revision — it "
+            "repeats at the lock step" % (attempts,))
+    unrefused = {name: attempts.get(name) for name in LOCK_ATTEMPTS
+                 if attempts.get(name) != "refused"}
+    if state.get("locked") is not True or unrefused:
+        return False, "lock: not proven (%s)" % (unrefused or attempts,)
+    return True, ""
 
 
 def unlock_release(folder, previous=None, principal=None):
@@ -934,8 +976,10 @@ def readiness(root, revision):
     state = lock_state(root, revision)
     if state is None:
         why.append("lock: no record beside the release")
-    elif not state.get("locked"):
-        why.append("lock: not proven (%s)" % (state.get("attempts"),))
+    else:
+        proven, lock_why = lock_proof(state)
+        if not proven:
+            why.append(lock_why)
     if body is not None:
         comparison = compare_manifest(body, folder)
         if not comparison.ok and comparison.extra:
@@ -1109,8 +1153,10 @@ def _lock_and_finish(record, root, sha, principal, first_tick, at=None):
     """The lock, the compare again, the authorization, and the first tick."""
     final = Path(record["folder"])
     record["lock"] = lock_release(root, final, sha, principal, at=at)
-    if not record["lock"]["locked"]:
-        record.update(state="installed_unlocked", exit_code=3)
+    proven, lock_why = lock_proof(record["lock"], sha)
+    if not proven:
+        record.update(state="installed_unlocked", exit_code=3,
+                      lock_why=lock_why)
         return record                  # nothing authorized, nothing started
     manifest = release_module.read_manifest(str(final / MANIFEST_NAME))
     after = compare_manifest(manifest, final)
@@ -1216,7 +1262,10 @@ def _confirmed_previous(root, previous):
     if previous is None:
         return None
     state = lock_state(root, previous)
-    return previous if (state or {}).get("locked") else None
+    if state is None:
+        return None
+    proven, _why = lock_proof(state, previous)
+    return previous if proven else None
 
 
 def run_first_tick(root, revision, definition, at=None):
