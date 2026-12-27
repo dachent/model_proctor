@@ -1151,8 +1151,6 @@ def prepush_command(repo, stream, remote=None, url=None):
                 "remote": _no_userinfo(remote) or None, "objects": 0, "blobs": 0,
                 "commits": 0, "gitlinks": 0, "rules": [], "hits": 0,
                 "problems": problems}
-    # 21a: the reviewed list a push may rely on is the one in force at the
-    # commit it pushes OVER — never one its own commits carry, or a push could
     # 21a/40: the reviewed list a push may rely on is ONE source for every push
     # — the commit the remote's DEFAULT branch holds now (asked in the same
     # `ls-remote --symref`), never the ref's own remote sha (a list put on a

@@ -1052,7 +1052,11 @@ class Shapes(unittest.TestCase):
         clone = self.tmp / "shallow"
         git(["clone", "-q", "--depth", "1", "file://%s" % (
             self.tmp / "shallow-source.git"), str(clone)], self.tmp)
-        for name, value in (("user.name", "t"), ("user.email", "t@e")):
+        for name, value in (("user.name", "t"), ("user.email", "t@e"),
+                            # a clone does not inherit core.hooksPath: a project
+                            # whose checkout has its hooks in force sets it here,
+                            # as this repository's own checkout does
+                            ("core.hooksPath", ".githooks")):
             git(["config", name, value], clone)
         (clone / "secret.txt").write_text(self.SECRET, encoding="utf-8")
         git(["add", "-A"], clone)
@@ -1061,6 +1065,7 @@ class Shapes(unittest.TestCase):
                               cwd=str(clone), capture_output=True, text=True,
                               timeout=300, env=push_env())
         self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("scan_refused", done.stdout + done.stderr)
 
     def test_12_an_lfs_pointer_shaped_file(self):
         def build(repo):
