@@ -263,6 +263,12 @@ class G3Declarations(Stored, unittest.TestCase):
         out["old file, in time"] = Scene(Line(repo(), files=old).pr(
             21, deep, [row(CHART, "changed")]))
         out["written by declare"] = cls.by_declare()
+        # AB-1#16's own case: a test file of A keeps its path, its test names and
+        # its passes, and its **body** changes -- the one shape a chmod does not
+        # reach ("weakened" is a changed test file, R14).
+        weaker = lib.base_files()[BUOY] + b"# weaker\n"
+        out["changed body"] = sprint({BUOY: weaker})
+        out["changed body, declared"] = sprint({BUOY: weaker}, row(BUOY, "changed"))
         return out
     @classmethod
     def by_declare(cls):
@@ -332,6 +338,27 @@ class G3Declarations(Stored, unittest.TestCase):
     def test_what_declare_writes_is_true(self):
         """Without G3: `declare` names tests of a mixin that never run under that name."""
         self.good("written by declare", **{HULL + "::Hull.test_float": "added"})
+    def test_a_changed_body_with_no_declaration_is_an_undeclared_change(self):
+        """AB-1#16: a test file of A keeps its path, its names and its passes and
+        its body changes -- "weakened" is a changed test file (R14) -- and with no
+        declaration it is a FAIL naming that path, through the shipped compare."""
+        self.undeclared("changed body", BUOY)
+        record = json.loads(
+            self.scenes["changed body"].record.read_text(encoding="utf-8"))
+        runs = record["facts"]["runs"]
+        theirs = (runs.get("reference") or {}).get("tests") or {}
+        ours = (runs.get("candidate") or {}).get("tests") or {}
+        self.assertEqual(sorted(theirs), sorted(ours),
+                         "the scene changed the names, not only the body")
+        self.assertEqual(sorted(set(ours.values())), ["pass", "skipped"],
+                         "the scene changed a pass, not only the body")
+    def test_a_changed_body_with_its_declaration_passes_and_the_brief_lists_it(self):
+        """AB-1#16: the same change, declared, is a PASS, and the compare's own
+        brief lists the file by name under Declarations."""
+        out = self.good("changed body, declared", **{BUOY: "changed"})
+        self.assertIn("## Declarations", out.stdout, out.stdout[-900:])
+        self.assertIn("- preregistered `%s` changed" % BUOY, out.stdout,
+                      "the brief does not name the declared change")
 
 class G4WhoRanWhat(Stored, unittest.TestCase):
     @classmethod

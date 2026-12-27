@@ -155,7 +155,12 @@ def setUpModule():
     scenes["flip"] = dressed(hosted(shop, "failure", "success"))
     scenes["missing output"] = dressed(quiet(shop)).output(R3, None, "arb")
     scenes["one output never in A"] = dressed(quiet(shop)).output(R3, None, "a")
+    # AB-1#17: the pinned check's saved summary, the host's attempts on the frozen
+    # head and the script's verdict, read together -- here the summary printed
+    # another list of changed tests than the script's own diff.
+    scenes["pinned printed another list"] = dressed(edited(shop, [row(BASKET, "changed")]))
     shop.flush()
+    scenes["pinned printed another list"].pinned["summary"] = EVIDENCE["quiet"].summary()
     RUNNING.update({name: POOL.submit(judged, one)
                     for name, one in scenes.items()})
 
@@ -264,6 +269,26 @@ class Brief(Case):
             self.assertIn("`%s`: reference: PASS (1 pass, 0 fail, 0 not measured); "
                           "candidate: PASS" % path, text)
         self.assertIn("exit 0", text)
+        self.assertLess(text.index("## Pinned check"), text.index("## Verdict"),
+                        "the pinned summary is printed below the verdict")
+
+    def test_the_three_witnesses_are_read_together_and_a_disagreement_fails(self):
+        """R17: the brief shows the pinned check's own saved summary and the host's
+        attempts on the frozen head beside the script's verdict, and a
+        disagreement between them is a FAIL naming the test.
+
+        Red: the attempts rendered as "- none", a pinned block filled from the
+        script's own run, or a disagreement reported as a pass.
+        """
+        answer = self.out("pinned printed another list")
+        self.verdict(answer, FAIL, "pinned_disagreement")
+        text = answer.stdout
+        self.assertIn("## Attempts on the frozen head", text)
+        self.assertIn("run `7001` CI attempt 1", text)     # real rows, not "- none"
+        self.assertIn("run `8001` Pinned check attempt 1", text)
+        self.assertIn("## Pinned check (its own saved summary)", text)
+        self.assertIn("pinned_disagreement: %s" % BASKET, text,
+                      "the disagreement is not named in the brief")
         self.assertLess(text.index("## Pinned check"), text.index("## Verdict"),
                         "the pinned summary is printed below the verdict")
 
