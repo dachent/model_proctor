@@ -30,19 +30,24 @@ CONTROLS = ("ctl-4-ci-repeat-of-the-hooks-check",)
 #: git is pushing — the probe makes a real push, so the hook sees the repository.
 GOOD_HOOK = """#!/bin/sh
 set -eu
+remote="${1:-}"
+case "$remote" in
+  ""|*/*|*:*|*\\\\*) only=--remotes ;;
+  *) only="--remotes=$remote" ;;
+esac
 status=0
 while read local_ref local_sha remote_ref remote_sha; do
   case "$local_sha" in
     0000000000000000000000000000000000000000) continue ;;
   esac
   case "$remote_sha" in
-    0000000000000000000000000000000000000000)
-      set -- $(git rev-list "$local_sha" --not --remotes) ;;
+    0000000000000000000000000000000000000000|"")
+      set -- $(git rev-list "$local_sha" --not "$only") || exit 1 ;;
     *)
-      set -- $(git rev-list "$remote_sha..$local_sha") ;;
+      set -- $(git rev-list "$local_sha" --not "$remote_sha" "$only") || exit 1 ;;
   esac
   for commit in "$@"; do
-    if git diff-tree -r -m --root --no-commit-id -p "$commit" 2>/dev/null \\
+    if git diff-tree -r --root --no-commit-id -p --cc "$commit" 2>/dev/null \\
         | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}'; then
       status=1
     fi

@@ -155,7 +155,7 @@
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nstatus=0\nwhile read local_ref local_sha remote_ref remote_sha; do\n  case \"$local_sha\" in 0000000000000000000000000000000000000000) continue ;; esac\n  case \"$remote_sha\" in\n    0000000000000000000000000000000000000000)\n      set -- $(git rev-list \"$local_sha\" --not --remotes) ;;\n    *)\n      set -- $(git rev-list \"$remote_sha..$local_sha\") ;;\n  esac\n  for commit in \"$@\"; do\n    if git diff-tree -r -m --root --no-commit-id -p \"$commit\" 2>/dev/null | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then status=1; fi\n  done\ndone\nexit $status\n"
+          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nremote=\"${1:-}\"\ncase \"$remote\" in\n  \"\"|*/*|*:*|*\\\\*) only=--remotes ;;\n  *) only=\"--remotes=$remote\" ;;\nesac\nstatus=0\nwhile read local_ref local_sha remote_ref remote_sha; do\n  case \"$local_sha\" in\n    0000000000000000000000000000000000000000) continue ;;\n  esac\n  case \"$remote_sha\" in\n    0000000000000000000000000000000000000000|\"\")\n      set -- $(git rev-list \"$local_sha\" --not \"$only\") || exit 1 ;;\n    *)\n      set -- $(git rev-list \"$local_sha\" --not \"$remote_sha\" \"$only\") || exit 1 ;;\n  esac\n  for commit in \"$@\"; do\n    if git diff-tree -r --root --no-commit-id -p --cc \"$commit\" 2>/dev/null \\\n        | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then\n      status=1\n    fi\n  done\ndone\nexit $status\n"
         },
         "expect_exit": 0
       },
@@ -189,7 +189,7 @@
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nstatus=0\nwhile read local_ref local_sha remote_ref remote_sha; do\n  case \"$local_sha\" in 0000000000000000000000000000000000000000) continue ;; esac\n  case \"$remote_sha\" in\n    0000000000000000000000000000000000000000)\n      set -- $(git rev-list \"$local_sha\" --not --remotes) ;;\n    *)\n      set -- $(git rev-list \"$remote_sha..$local_sha\") ;;\n  esac\n  for commit in \"$@\"; do\n    if git diff-tree -r -m --root --no-commit-id -p \"$commit\" 2>/dev/null | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then status=1; fi\n  done\ndone\nexit $status\n"
+          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nremote=\"${1:-}\"\ncase \"$remote\" in\n  \"\"|*/*|*:*|*\\\\*) only=--remotes ;;\n  *) only=\"--remotes=$remote\" ;;\nesac\nstatus=0\nwhile read local_ref local_sha remote_ref remote_sha; do\n  case \"$local_sha\" in\n    0000000000000000000000000000000000000000) continue ;;\n  esac\n  case \"$remote_sha\" in\n    0000000000000000000000000000000000000000|\"\")\n      set -- $(git rev-list \"$local_sha\" --not \"$only\") || exit 1 ;;\n    *)\n      set -- $(git rev-list \"$local_sha\" --not \"$remote_sha\" \"$only\") || exit 1 ;;\n  esac\n  for commit in \"$@\"; do\n    if git diff-tree -r --root --no-commit-id -p --cc \"$commit\" 2>/dev/null \\\n        | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then\n      status=1\n    fi\n  done\ndone\nexit $status\n"
         },
         "expect_exit": 0
       },
@@ -226,7 +226,7 @@
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nstatus=0\nwhile read local_ref local_sha remote_ref remote_sha; do\n  case \"$local_sha\" in 0000000000000000000000000000000000000000) continue ;; esac\n  case \"$remote_sha\" in\n    0000000000000000000000000000000000000000)\n      set -- $(git rev-list \"$local_sha\" --not --remotes) ;;\n    *)\n      set -- $(git rev-list \"$remote_sha..$local_sha\") ;;\n  esac\n  for commit in \"$@\"; do\n    if git diff-tree -r -m --root --no-commit-id -p \"$commit\" 2>/dev/null | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then status=1; fi\n  done\ndone\nexit $status\n",
+          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nremote=\"${1:-}\"\ncase \"$remote\" in\n  \"\"|*/*|*:*|*\\\\*) only=--remotes ;;\n  *) only=\"--remotes=$remote\" ;;\nesac\nstatus=0\nwhile read local_ref local_sha remote_ref remote_sha; do\n  case \"$local_sha\" in\n    0000000000000000000000000000000000000000) continue ;;\n  esac\n  case \"$remote_sha\" in\n    0000000000000000000000000000000000000000|\"\")\n      set -- $(git rev-list \"$local_sha\" --not \"$only\") || exit 1 ;;\n    *)\n      set -- $(git rev-list \"$local_sha\" --not \"$remote_sha\" \"$only\") || exit 1 ;;\n  esac\n  for commit in \"$@\"; do\n    if git diff-tree -r --root --no-commit-id -p --cc \"$commit\" 2>/dev/null \\\n        | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then\n      status=1\n    fi\n  done\ndone\nexit $status\n",
           "seeded.txt": "PROBE SEEDED token\n"
         },
         "args": [
@@ -255,7 +255,7 @@
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nstatus=0\nwhile read local_ref local_sha remote_ref remote_sha; do\n  case \"$local_sha\" in 0000000000000000000000000000000000000000) continue ;; esac\n  case \"$remote_sha\" in\n    0000000000000000000000000000000000000000)\n      set -- $(git rev-list \"$local_sha\" --not --remotes) ;;\n    *)\n      set -- $(git rev-list \"$remote_sha..$local_sha\") ;;\n  esac\n  for commit in \"$@\"; do\n    if git diff-tree -r -m --root --no-commit-id -p \"$commit\" 2>/dev/null | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then status=1; fi\n  done\ndone\nexit $status\n"
+          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nremote=\"${1:-}\"\ncase \"$remote\" in\n  \"\"|*/*|*:*|*\\\\*) only=--remotes ;;\n  *) only=\"--remotes=$remote\" ;;\nesac\nstatus=0\nwhile read local_ref local_sha remote_ref remote_sha; do\n  case \"$local_sha\" in\n    0000000000000000000000000000000000000000) continue ;;\n  esac\n  case \"$remote_sha\" in\n    0000000000000000000000000000000000000000|\"\")\n      set -- $(git rev-list \"$local_sha\" --not \"$only\") || exit 1 ;;\n    *)\n      set -- $(git rev-list \"$local_sha\" --not \"$remote_sha\" \"$only\") || exit 1 ;;\n  esac\n  for commit in \"$@\"; do\n    if git diff-tree -r --root --no-commit-id -p --cc \"$commit\" 2>/dev/null \\\n        | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then\n      status=1\n    fi\n  done\ndone\nexit $status\n"
         },
         "args": [
           "--certify"
@@ -267,7 +267,7 @@
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nstatus=0\nwhile read local_ref local_sha remote_ref remote_sha; do\n  case \"$local_sha\" in 0000000000000000000000000000000000000000) continue ;; esac\n  case \"$remote_sha\" in\n    0000000000000000000000000000000000000000)\n      set -- $(git rev-list \"$local_sha\" --not --remotes) ;;\n    *)\n      set -- $(git rev-list \"$remote_sha..$local_sha\") ;;\n  esac\n  for commit in \"$@\"; do\n    if git diff-tree -r -m --root --no-commit-id -p \"$commit\" 2>/dev/null | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then status=1; fi\n  done\ndone\nexit $status\n"
+          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nremote=\"${1:-}\"\ncase \"$remote\" in\n  \"\"|*/*|*:*|*\\\\*) only=--remotes ;;\n  *) only=\"--remotes=$remote\" ;;\nesac\nstatus=0\nwhile read local_ref local_sha remote_ref remote_sha; do\n  case \"$local_sha\" in\n    0000000000000000000000000000000000000000) continue ;;\n  esac\n  case \"$remote_sha\" in\n    0000000000000000000000000000000000000000|\"\")\n      set -- $(git rev-list \"$local_sha\" --not \"$only\") || exit 1 ;;\n    *)\n      set -- $(git rev-list \"$local_sha\" --not \"$remote_sha\" \"$only\") || exit 1 ;;\n  esac\n  for commit in \"$@\"; do\n    if git diff-tree -r --root --no-commit-id -p --cc \"$commit\" 2>/dev/null \\\n        | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then\n      status=1\n    fi\n  done\ndone\nexit $status\n"
         },
         "args": [
           "--record"
