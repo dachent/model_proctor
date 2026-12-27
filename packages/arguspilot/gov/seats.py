@@ -592,6 +592,12 @@ def verdict_for(table, *, models=None, environ=None, lock=None, observed=None,
         not the tick (S7a-C's own cases); the lock and the readings are the
         caller's, and the ones given at install are used only when it gives
         none — the tick always gives both, once a tick.
+
+        The seat's model is recorded here, and so is a change in place: the
+        preflight's answer against the ledger's record of the model that ran
+        (`record_change`). A model-scoped profile refuses the start; a shared one
+        records the change and goes on. A caller with no governor writes no row
+        and sees no change — a seat whose history nobody keeps has none.
         """
         if models is None:
             # absent falls back to the roster given at install; an EMPTY list is
