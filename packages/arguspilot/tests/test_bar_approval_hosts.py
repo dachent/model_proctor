@@ -529,15 +529,27 @@ class Sealed(unittest.TestCase):
     """
 
     def test_a_reread_with_no_approval_is_not_an_approval(self):
+        import dataclasses
         world = World(self, "github")
         original = world.host.approve
+        written = {"done": False}
 
         def approve_then_lose(number, head, key):
             answer = original(number, head, key)
-            world.state.checks.clear()      # the host states no approval now
+            written["done"] = True          # the write landed ...
             return answer
 
+        original_state = world.host.pr_state
+
+        def pr_state(number):
+            view = original_state(number)
+            if written["done"]:             # ... and the re-read states no approval
+                world.state.checks.clear()
+                return dataclasses.replace(view, approvals=())
+            return view
+
         world.host.approve = approve_then_lose
+        world.host.pr_state = pr_state
         one = approval.approve_one(world.gated(), world.read(), Verdict(True, ()),
                                    writer=world.writer, settle=30, account=None)
         self.assertNotEqual(one.state, "approved", one.as_dict())
