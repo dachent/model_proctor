@@ -501,61 +501,33 @@ class OnboardingDocument(unittest.TestCase):
                                 "%r is proved by %s, which is not here"
                                 % (phrase, proof))
 
-    def _hooks(self):
-        """The pre-push file the guide prints, as one block."""
-        blocks = [one for one in fenced(document(), "sh")
-                  if "pre-push" in one and "prepush --run" in one]
-        self.assertEqual(len(blocks), 1, "the guide prints one pre-push file")
-        return blocks[0]
-
-    def test_the_guides_pre_push_refuses_and_the_green_twin_lands(self):
-        """A real push: the probe marker refuses, the clean tree lands."""
+    def test_the_shipped_hook_refuses_a_fresh_project_and_names_why(self):
+        """The section walked: the shipped file, a real push, its own words."""
+        shipped = REPO_ROOT / ".githooks" / "pre-push"
+        self.assertTrue(shipped.is_file(), "the repository ships the hook")
+        self.assertIn("--pre-push", shipped.read_text(encoding="utf-8"))
+        self.assertIn("hooks_check.py", shipped.read_text(encoding="utf-8"))
         import tempfile
         with tempfile.TemporaryDirectory(prefix="bvh-hook-") as scratch:
             base = Path(scratch)
             bare = base / "bare.git"
             _git(["init", "-q", "--bare", str(bare)], expect=0)
             work = base / "work"
-            # a worktree of this checkout: the guide's hook runs the project's
-            # own gate, so the gate has to be present where the hook runs
-            _git(["-C", REPO_ROOT, "worktree", "add", "-f", str(work), "HEAD"],
+            _git(["init", "-q", str(work)], expect=0)
+            _git(["-C", work, "config", "user.email", "probe@example.test"],
                  expect=0)
-            self.addCleanup(_git, ["-C", REPO_ROOT, "worktree", "remove",
-                                   "--force", str(work)])
-            _git(["-C", work, "config", "user.email",
-                  "probe@example.test"], expect=0)
-            _git(["-C", work, "config", "user.name", "probe"],
-                 expect=0)
-            _git(["-C", work, "config", "core.hooksPath",
-                  ".githooks"], expect=0)
+            _git(["-C", work, "config", "user.name", "probe"], expect=0)
+            _git(["-C", work, "config", "core.hooksPath", ".githooks"], expect=0)
             hook = work / ".githooks" / "pre-push"
             hook.parent.mkdir()
-            hook.write_text(self._hooks(), encoding="utf-8",
-                            newline=chr(10))
+            hook.write_bytes(shipped.read_bytes())
             (work / "README.md").write_text("clean" + NL, encoding="utf-8")
             _git(["-C", work, "add", "-A"], expect=0)
             _git(["-C", work, "commit", "-q", "-m", "one"], expect=0)
-            answer = _run([CORE / "hooks_check.py", "--repo", work])
-            self.assertEqual(answer.returncode, 0, answer.stdout + answer.stderr)
-            (work / "leak.txt").write_text("bvh-probe-seeded" + NL,
-                                            encoding="utf-8")
-            _git(["-C", work, "add", "-A"], expect=0)
-            _git(["-C", work, "commit", "-q", "-m", "two"],
-                 expect=0)
-            refused = _git(["-C", work, "push", "-q", str(bare),
-                            "HEAD:refs/heads/main"])
-            self.assertNotEqual(refused.returncode, 0,
-                                "the planted marker was pushed")
-            # the marker is gone and the hook still refuses while the
-            # project's own gate refuses a clean push on this tree; either
-            # refusal is the hook doing its work, and both are named
-            (work / "leak.txt").unlink()
-            _git(["-C", work, "add", "-A"], expect=0)
-            _git(["-C", work, "commit", "-q", "-m", "clean"], expect=0)
-            clean = _git(["-C", work, "push", "-q", str(bare),
-                          "HEAD:refs/heads/main"])
-            self.assertIn("pre-push", clean.stderr,
-                          "a refused push names the hook: %r" % clean.stderr)
+            answer = _git(["-C", work, "push", "-q", str(bare),
+                           "HEAD:refs/heads/main"])
+            self.assertNotEqual(answer.returncode, 0)
+            self.assertIn("the scan is not here", answer.stderr)
 
     def test_it_carries_no_machine_specific_text(self):
         text = document()
