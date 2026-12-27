@@ -206,6 +206,20 @@ def approve_one(host, read, verdict, *, writer=None, outcome_path=None,
                          "no approved verdict was given"),)
         return record(outcome_path, Attempt("refused", key, head, reasons,
                                             host_says(read)))
+    try:
+        superseded = _earlier_withdrawal(writer, key)
+    except refusal.BarRefused as exc:
+        return record(outcome_path, Attempt(
+            "refused", key, head,
+            (refusal.make(exc.code, pr.number, exc.detail),), host_says(read)))
+    if superseded is not None:
+        return record(outcome_path, Attempt(
+            "refused", key, head,
+            (refusal.make("approval_superseded", pr.number,
+                          "the ledger holds the withdrawal at occasion %d, "
+                          "newer than this approval's %d: nothing is sent"
+                          % (superseded.occasion, parse_key(key).occasion)),),
+            host_says(read)))
 
     found = None
     try:
@@ -346,6 +360,68 @@ def revoke_key_for(number, head):
 REVOKE_BODY = "the bar withdrew its verdict %s"
 
 
+def _earlier_withdrawal(writer, key):
+    """The withdrawal the ledger holds that is **newer** than this approval.
+
+    The occasion counts the opposite acts before an act (A1, W2, A3 ...), so a
+    withdrawal at a later occasion means the bar has already taken this verdict
+    away. Sending the approval again would put back what the bar withdrew -- and
+    on a host whose withdrawal is an *absence*, it would post a new object for a
+    verdict that no longer stands (r17). A store that cannot be read refuses the
+    act by name, as `_occasion_key` does.
+    """
+    bar = parse_key(key)
+    listing = getattr(writer, "intents", None) if writer is not None else None
+    if bar is None or bar.state != APPROVED or not callable(listing):
+        return None
+    try:
+        rows = list(listing())
+    except Exception as exc:                       # noqa: BLE001 - a read, refused
+        raise refusal.BarRefused(
+            "occasion", "intent_unread",
+            "the intent store could not be read (%s: %s)"
+            % (getattr(exc, "code", None) or type(exc).__name__,
+               str(exc)[:200])) from None
+    for one in rows:
+        other = parse_key(getattr(one, "key", ""))
+        if other is None or other.state != WITHDRAWN:
+            continue
+        if other.number == bar.number and other.head == bar.head \
+                and other.occasion > bar.occasion:
+            return other
+    return None
+
+
+def _settle_open_approvals(writer, host, number, head):
+    """Settle the approvals of this PR and head that a kill left open -- now.
+
+    A withdrawal removes the approval the platform shows, and afterwards the open
+    row can only end `NOT_FOUND` ("may be written again") for a write that did
+    land: a retry of it would post the approval the bar has just withdrawn (r17).
+    So it is settled **before** the withdrawal is sent. A read that fails is no
+    reason to withhold the withdrawal: it is the safe side, and the writer's own
+    result stands as it is.
+    """
+    pending = getattr(writer, "pending", None) if writer is not None else None
+    reconcile = getattr(writer, "reconcile", None) if writer is not None else None
+    if not callable(pending) or not callable(reconcile):
+        return ()
+    here = head_of(head)
+    keys = []
+    for one in pending():
+        bar = parse_key(getattr(one, "key", ""))
+        if bar is None or bar.state != APPROVED:
+            continue
+        if bar.number == int(number) and bar.head == here:
+            keys.append(one.key)
+    if not keys:
+        return ()
+    try:
+        return tuple(reconcile(host, keys=keys) or ())
+    except Exception:                              # noqa: BLE001 - the safe side
+        return ()
+
+
 def _occasion_key(writer, base, opposite):
     """The key of **this act** at one PR and head: `base:<occasion>`.
 
@@ -404,6 +480,11 @@ def revoke(host, number, head, *, reason, writer=None, settle=None):
 
     def call(gated, intent_key):
         return gated.revoke_approval(int(number), intent_key)
+
+    # Act 1's own row, still open, is settled **before** the withdrawal lands:
+    # afterwards the platform no longer shows the approval, and the row could only
+    # end NOT_FOUND -- "may be written again" -- for a write that did land (r17).
+    _settle_open_approvals(writer, host, number, head)
 
     try:
         # An `approval` kind, not a status write: the withdrawal is the approval's

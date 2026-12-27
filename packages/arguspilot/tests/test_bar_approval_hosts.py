@@ -229,6 +229,62 @@ class Absence(unittest.TestCase):
         self.assertEqual(str(out["read_back"]), str(out["body_hash"]), out)
 
 
+class Order(unittest.TestCase):
+    """r17 (2): the withdrawal settles the approval it supersedes, first."""
+
+    def killed(self, world, name):
+        """The host's own act lands, and the process dies before its result row."""
+        original = getattr(world.host, name)
+
+        def lost(*args):
+            original(*args)
+            raise KeyboardInterrupt("killed before the result row")
+
+        setattr(world.host, name, lost)
+        return original
+
+    def test_a_withdrawal_settles_the_open_approval_it_ends(self):
+        for dialect in ("github", "bitbucket"):
+            with self.subTest(dialect=dialect):
+                world = World(self, dialect)
+                original = self.killed(world, "approve")
+                with self.assertRaises(KeyboardInterrupt):
+                    world.approve()
+                world.host.approve = original
+                self.assertEqual([one["state"] for one in world.rows()],
+                                 ["OUTCOME_UNKNOWN"], world.rows())
+                out = world.withdraw()
+                self.assertEqual(out.state, "revoked", out.as_dict())
+                rows = world.rows()
+                self.assertEqual([one["state"] for one in rows],
+                                 ["CONFIRMED", "CONFIRMED"],
+                                 "the approval it ends was left open: %s" % (rows,))
+                self.assertEqual([one["outcome"] for one in rows],
+                                 ["LANDED", "LANDED"], rows)
+
+    def test_an_approval_older_than_a_withdrawal_is_refused_by_name(self):
+        for dialect in ("github", "bitbucket"):
+            with self.subTest(dialect=dialect):
+                world = World(self, dialect)
+                world.approve()                       # act 1, confirmed
+                original = self.killed(world, "revoke_approval")
+                with self.assertRaises(KeyboardInterrupt):
+                    world.withdraw()                  # act 2, sent, row open
+                world.host.revoke_approval = original
+                again = world.approve()
+                self.assertEqual(again.state, "refused", again.as_dict())
+                self.assertEqual(again.codes, ["approval_superseded"],
+                                 again.as_dict())
+                self.assertFalse(again.wrote, again.as_dict())
+                if dialect == "bitbucket":
+                    self.assertEqual(world.approvals(), [],
+                                     "the withdrawn approval was posted again")
+                else:
+                    self.assertEqual(len(world.runs()), 2,
+                                     "a third check was posted: %s"
+                                     % (world.runs(),))
+
+
 class TheOneText(unittest.TestCase):
     """`approval.fact`: one text, one hash, minted here and rebuilt there."""
 
