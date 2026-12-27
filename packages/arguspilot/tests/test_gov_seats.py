@@ -159,13 +159,16 @@ class Orchestrator(GovCase):
                                   read_profile=lambda env: {"inject": [TOKEN], "served": [TOKEN]})
         outcomes["stale_token"] = seats.outcomes_of(verdict.record)
 
-        wire = self.wire("fireworks/model-other")
-        changed = seats.switch("orchestrator", table=table(), expected=LIVE,
-                              wire_paths=[wire])
+        # the change in place: one record per change, its own state word
+        changed = seats.change("orchestrator", table().seat("orchestrator"),
+                              LIVE, "fireworks/model-other")
         outcomes["switch"] = seats.outcomes_of(changed)
-        unproven = seats.switch("substantial", table=table(), expected=LIVE,
-                                wire_paths=[wire])
+        unproven = seats.change("substantial", table().seat("substantial"),
+                                LIVE, "fireworks/model-other")
         outcomes["unproven"] = seats.outcomes_of(unproven)
+        self.assertEqual((changed["verdict"], unproven["verdict"]),
+                         (seats.UNPROVEN, seats.UNPROVEN),
+                         "a change with no replay is UNPROVEN")
 
         self.assertEqual(sorted(outcomes), ["dead_leg", "stale_token",
                                             "switch", "unproven"])
@@ -229,68 +232,90 @@ class Route(GovCase):
         self.assertTrue(twin.ok, twin.record)
 
 
-class Switch(GovCase):
-    """AC8 and AC9: detected and recorded, scoped, and UNPROVEN without replay."""
+class Change(GovCase):
+    """AC8 and AC9: one record per change, scoped, and UNPROVEN without replay.
 
-    def test_an_in_place_switch_is_detected_and_scoped(self):
+    The control's own module (finding 36): the rule reads the ledger's record of
+    the model that ran and the preflight's answer for the model that will run --
+    no wire, no second mechanism. The tick test (`test_gov_seat_change.py`) is
+    what holds the caller that was missing.
+    """
+
+    def test_an_in_place_change_is_recorded_and_scoped(self):
         """Red when there is no record, or a refusal is claimed under a profile
         that is not model-scoped."""
-        wire = Orchestrator.wire(self, "fireworks/model-other")
-        recorded = seats.switch("orchestrator", table=table(), expected=LIVE,
-                                wire_paths=[wire], at=seats._stamp())
-        self.assertEqual(recorded["state"], "switch_refused", recorded)
-        self.assertTrue(recorded["refused"])
-        self.assertEqual(recorded["profile_scope"], "model_scoped")
-        self.assertEqual(recorded["observed"], "fireworks/model-other")
-
-        shared = seats.switch("substantial", table=table(), expected=LIVE,
-                              wire_paths=[wire], at=seats._stamp())
+        refused = seats.change("orchestrator", table().seat("orchestrator"),
+                              LIVE, "fireworks/model-other", at="2026-12-27T00:00:00")
+        self.assertEqual(refused["state"], "switch_refused", refused)
+        self.assertTrue(refused["refused"])
+        self.assertEqual(refused["profile_scope"], "model_scoped")
+        self.assertEqual((refused["expected"], refused["observed"]),
+                         (LIVE, "fireworks/model-other"))
+        shared = seats.change("substantial", table().seat("substantial"),
+                              LIVE, "fireworks/model-other")
         self.assertEqual(shared["state"], "switch_detected", shared)
         self.assertFalse(shared["refused"],
                          "a refusal was claimed under a profile that is not "
                          "model-scoped")
         self.assertEqual(shared["profile_scope"], "shared")
-
-        conn = self.conn
-        store = _ledger(conn)
-        for record in (recorded, shared):
-            seats.write(conn, store, record)
-        rows = conn.execute("SELECT payload FROM events WHERE "
-                            "entity_type='seat' ORDER BY seq").fetchall()
-        self.assertEqual(len(rows), 2, "a switch that was detected is recorded")
-        self.assertEqual(json.loads(rows[0]["payload"])["state"],
-                         "switch_refused")
-        self.assertEqual(json.loads(rows[1]["payload"])["state"],
-                         "switch_detected")
-
-    def test_a_wire_that_names_no_model_is_refused(self):
-        """Q2: red when the guard is removed and a switch is decided from a wire
-        with no model at all -- an absent reading is not "unchanged"."""
-        wire = Orchestrator.wire(self, "fireworks/model-other", at=1795400020000)
-        wire.write_text(json.dumps({"protocol_version": "1.4",
-                                    "time": 1795400020000,
-                                    "type": "metadata"}) + chr(10),
-                        encoding="utf-8")
-        with self.assertRaises(seats.SeatRefused) as caught:
-            seats.switch("orchestrator", table=table(), expected=LIVE,
-                         wire_paths=[wire])
-        self.assertEqual(caught.exception.code, ifc.CHECK_REFUSED)
-        self.assertIn("names no model", str(caught.exception))
+        self.assertIsNone(seats.change("substantial",
+                                       table().seat("substantial"), LIVE, LIVE),
+                          "the same model is not a change")
 
     def test_a_change_without_replay_is_unproven(self):
         """Red when a change with no replayed comparison is recorded as
         anything but UNPROVEN (GOV-5: a change is justified by a replay or
         recorded UNPROVEN)."""
-        wire = Orchestrator.wire(self, "fireworks/model-other", at=1795400010000)
-        record = seats.switch("substantial", table=table(), expected=LIVE,
-                              wire_paths=[wire])
+        record = seats.change("substantial", table().seat("substantial"),
+                              LIVE, "fireworks/model-other")
         self.assertEqual(record["verdict"], seats.UNPROVEN, record)
         self.assertEqual(record["replay"], "none")
-        with_replay = seats.switch("substantial", table=table(), expected=LIVE,
-                                   wire_paths=[wire],
-                                   replay={"verdict": "same"})
-        self.assertEqual(with_replay["verdict"], seats.REPLAYED)
-        self.assertEqual(with_replay["replay"]["verdict"], "same")
+
+    def test_the_ledger_names_the_model_that_ran(self):
+        """The recorded model: what ran last, the change's own observation, and
+        a refused change leaving the recorded model standing."""
+        conn = self.conn
+        store = _ledger(conn)
+        self.assertIsNone(seats.recorded_model(conn, "orchestrator"),
+                          "a seat nobody started has no recorded model")
+        seats.write(conn, store, {"seat": "orchestrator",
+                                  "state": "model_recorded", "model": LIVE})
+        self.assertEqual(seats.recorded_model(conn, "orchestrator"), LIVE)
+        seats.write(conn, store, {"seat": "substantial",
+                                  "state": "model_recorded", "model": LIVE})
+        shared = seats.record_change(conn, store, None, "substantial",
+                                     table().seat("substantial"),
+                                     "fireworks/model-other")
+        self.assertEqual(shared["state"], "switch_detected", shared)
+        self.assertEqual(seats.recorded_model(conn, "substantial"),
+                         "fireworks/model-other",
+                         "the detected change is the model that now runs")
+        refused = seats.record_change(conn, store, None, "orchestrator",
+                                      table().seat("orchestrator"),
+                                      "fireworks/model-other")
+        self.assertTrue(refused["refused"], refused)
+        self.assertEqual(seats.recorded_model(conn, "orchestrator"), LIVE,
+                         "a refused change left the recorded model standing")
+
+    def test_the_same_change_twice_is_one_record(self):
+        """Red when the first row is not read back: every start records again."""
+        conn = self.conn
+        store = _ledger(conn)
+        seats.write(conn, store, {"seat": "orchestrator",
+                                  "state": "model_recorded", "model": LIVE})
+        first = seats.record_change(conn, store, None, "orchestrator",
+                                    table().seat("orchestrator"),
+                                    "fireworks/model-other")
+        second = seats.record_change(conn, store, None, "orchestrator",
+                                     table().seat("orchestrator"),
+                                     "fireworks/model-other")
+        self.assertIsNotNone(first)
+        self.assertIsNotNone(second, "a refused change must still refuse")
+        rows = [json.loads(row["payload"]) for row in conn.execute(
+            "SELECT payload FROM events WHERE entity_type='seat'"
+            " ORDER BY seq").fetchall()]
+        self.assertEqual([one["state"] for one in rows],
+                         ["model_recorded", "switch_refused"], rows)
 
 
 class Normal(GovCase):
@@ -535,13 +560,8 @@ class Shapes(GovCase):
                 {"seats": {"orchestrator": {"routes": [{"model": LIVE}],
                                             "owner": "me"}}}),
             "no seat at all": lambda: table().seat("absent"),
-            "a switch with a number": lambda: seats.switch(
-                "orchestrator", table=table(), expected=7, wire_paths=["x"]),
-            "no wire": lambda: seats.switch("orchestrator", table=table(),
-                                            expected=LIVE, wire_paths=[]),
-            "a string for the wires": lambda: seats.switch(
-                "orchestrator", table=table(), expected=LIVE,
-                wire_paths="one-wire.jsonl"),
+            "a record with no seat": lambda: seats.write(
+                None, None, {"seat": ""}),
             "a record that is not an object": lambda: seats.write(
                 None, None, "not a record"),
         }
