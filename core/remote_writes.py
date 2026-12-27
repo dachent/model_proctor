@@ -1668,6 +1668,15 @@ class RemoteWriter:
         try:
             outcome = self.settle(adapter, intent, lease, state=state)
         except Exception as exc:
+            code = getattr(exc, "code", None)
+            if code in (ifc.LEASE_HELD, ifc.LEASE_NOT_HELD, ifc.LEASE_INVALID,
+                        ifc.LOCK_HELD):
+                # r24: the host was already asked -- the write went out and a
+                # lease that ended before the landing cannot un-send it
+                return self._doubt(
+                    intent, "the lease ended before the landing: the write was "
+                            "sent and is not confirmed; the next sweep reads it "
+                            "back")
             return self._doubt(intent, f"settling failed "
                                        f"({type(exc).__name__}): in doubt")
         return outcome._replace(sent=True, why=outcome.why + note)

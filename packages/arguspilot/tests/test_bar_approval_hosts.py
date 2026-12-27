@@ -1245,6 +1245,53 @@ class Losing(unittest.TestCase):
                          % (world.rows(),))
 
 
+class Lapsed(unittest.TestCase):
+    """r24: a lease that ends between the host's answer and the landing says what
+    is known -- the write was sent and is not confirmed; the next sweep reads it
+    back -- and the row stays in doubt. Never "nothing is sent" on that path."""
+
+    def test_a_lease_lost_after_the_answer_says_the_write_was_sent(self):
+        for name in ("approve", "withdraw", "findings"):
+            with self.subTest(call=name):
+                world = World(self, "github")
+                if name == "withdraw":
+                    world.approve()          # something to withdraw
+                original = getattr(world.host,
+                                   "approve" if name == "approve"
+                                   else "revoke_approval"
+                                   if name == "withdraw" else "post_check")
+
+                def expire_after(*args):
+                    answer = original(*args)
+                    # the lease ends once the host has answered
+                    world.writer._clock = lambda: time.time() + 10 ** 6
+                    return answer
+
+                setattr(world.host, "approve" if name == "approve"
+                        else "revoke_approval" if name == "withdraw"
+                        else "post_check", expire_after)
+                if name == "approve":
+                    one = world.approve()
+                elif name == "withdraw":
+                    one = world.withdraw()
+                else:
+                    one = approval.post_findings(
+                        world.gated(), world.host.pr_state(world.number),
+                        ["F1: one finding"], writer=world.writer, settle=30)
+                self.assertNotEqual(one.state, "approved", one.as_dict())
+                said = " ".join(str(getattr(reason, "detail", ""))
+                                for reason in one.reasons).lower()
+                self.assertIn("sent and is not confirmed", said,
+                              "the act does not say the write went out: %s"
+                              % (one.as_dict(),))
+                self.assertNotIn("nothing is sent", said, one.as_dict())
+                if one.key:
+                    rows = [row for row in world.rows() if row["key"] == one.key]
+                    if rows:
+                        self.assertEqual(rows[-1]["state"], "OUTCOME_UNKNOWN",
+                                         rows[-1])
+
+
 class Names(unittest.TestCase):
     """r23 (9): only a lease failure is called a lease failure."""
 

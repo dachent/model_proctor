@@ -323,10 +323,12 @@ def _approve(host, read, verdict, *, writer=None, outcome_path=None,
         reasons = [refusal.make("approval_refused", pr.number,
                                 "the write ended %r" % (state.lower(),))]
         if state in ("OUTCOME_UNKNOWN", "DOUBT", "UNKNOWN"):
-            reasons = [refusal.make("adapter_unknown", key,
-                                    "the write's outcome is %r: it is neither "
-                                    "an approval nor a safe retry"
-                                    % (state.lower(),))]
+            reasons = [refusal.make(
+                "adapter_unknown", key,
+                "the write's outcome is %r: it is neither an approval nor a safe "
+                "retry%s" % (state.lower(),
+                             (" -- " + str(getattr(delivery, "why", "")))
+                             if getattr(delivery, "why", "") else ""))]
         # r20 (4): a write that ended in doubt is re-read once, and a head that
         # has moved is withdrawn -- the host may hold the approval on a head
         # nobody evaluated
@@ -655,9 +657,17 @@ def _act_refusal(exc):
     own name, and nothing is claimed either way.
     """
     code = getattr(exc, "code", None)
+    call = str(getattr(exc, "call", "") or "")
     if code in (ifc.LEASE_HELD, ifc.LEASE_NOT_HELD, ifc.LEASE_INVALID,
                 ifc.LOCK_HELD):
-        return refusal.make("approval_refused", "", 
+        if call == "settle":
+            # r24: the host was already asked -- what is known is that the write
+            # went out and cannot be unsent; the row stays in doubt
+            return refusal.make("adapter_unknown", "",
+                                "the lease ended before the landing: the write "
+                                "was sent and is not confirmed; the next sweep "
+                                "reads it back")
+        return refusal.make("approval_refused", "",
                             "the act's remote-write lease was not taken (%s): "
                             "nothing is sent" % code)
     return refusal.make("adapter_unknown", "",
@@ -759,8 +769,10 @@ def _list(host, pr, summary, key, writer, settle):
     outcome = str(getattr(getattr(delivery, "result", None), "outcome", "") or "")
     if outcome.upper() not in ("LANDED", "CONFIRMED", "READ_BACK"):
         return Attempt("unknown", key, pr.head_sha, (refusal.make(
-            "adapter_unknown", key, "the write ended %r: no list is claimed"
-            % (outcome.lower() or "unrecorded",)),), {}, True, delivery)
+            "adapter_unknown", key, "the write ended %r: no list is claimed%s"
+            % (outcome.lower() or "unrecorded",
+               (" -- " + str(getattr(delivery, "why", "")))
+               if getattr(delivery, "why", "") else "")),), {}, True, delivery)
     # ... and from what the host states **now**: a list it no longer shows is not
     # there, whatever the store's row says (r20 (7b))
     try:

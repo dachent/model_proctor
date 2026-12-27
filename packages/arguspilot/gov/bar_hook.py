@@ -295,9 +295,19 @@ class Hook:
             out["drift"] = one.as_dict()
             self.pending_revokes = []
             tried = set()
-            for number, head, code in queued:
+            rest = list(queued)
+            while rest:
+                number, head, code = rest.pop(0)
                 tried.add((int(number), str(head or ""), str(code)))
-                self._revoke(number, code, out, head)
+                try:
+                    self._revoke(number, code, out, head)
+                except BaseException:
+                    # r24: a raise inside one retry keeps it and every retry
+                    # after it queued -- the queue is the withdrawal's memory
+                    self.pending_revokes.append((int(number), str(head or ""),
+                                                 str(code)))
+                    self.pending_revokes.extend(rest)
+                    raise
             for reason in one.revokes:
                 hit = KEY_HEAD.search(str(reason.detail or reason.subject or ""))
                 head = hit.group(1) if hit else None

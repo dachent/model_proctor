@@ -300,6 +300,35 @@ class Refused(Bed):
                          "the queued withdrawal never landed")
         self.assertEqual(hook.pending_revokes, [])
 
+    def test_a_raise_in_one_retry_keeps_the_ones_after_it_queued(self):
+        """r24: a raise inside one of the tick's own retries stops the loop but
+        keeps that retry and every one after it queued."""
+        self.bed.receipt("tree-head")
+        self.grant(expires=_stamp(6))
+        host = self.host()
+        hook = self.hook_for(host)
+        self.assertTrue(self.answer(hook.tick())["approved"])
+        time.sleep(7)
+        self.refused_then(host, hook)
+        head = hook.pending_revokes[0][1]
+        hook.pending_revokes = [(1, head, "grant_expired"),
+                                (2, head, "grant_expired")]
+        real = hook._revoke
+        calls = []
+
+        def broken(number, code, entry, head=None):
+            calls.append(int(number))
+            if int(number) == 1:
+                raise RuntimeError("the retry itself broke")
+            return real(number, code, entry, head)
+
+        hook._revoke = broken
+        report = hook.tick()
+        self.assertIsNotNone(report.get("refused"), report)
+        self.assertEqual(calls, [1], "a retry after the raise ran anyway")
+        self.assertEqual([list(one)[:1] for one in hook.pending_revokes],
+                         [[1], [2]], hook.pending_revokes)
+
     def test_a_drift_that_names_nothing_does_not_drop_the_queue(self):
         """r23 (4): the queue's own retry runs even when drift names nothing (the
         PR left the reliance, the reason is gone) -- a withdrawal is never lost."""
