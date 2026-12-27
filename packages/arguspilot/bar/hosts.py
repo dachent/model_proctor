@@ -608,13 +608,22 @@ class RestHost:
                            started_at=started_at)
 
     def _approved(self, number, key, call):
-        """The head an approval was given at: held, in the key, or by look-up."""
-        held = self._approved_head.get(int(number))
-        if held:
-            return held
+        """The head an approval was given at: **the key's own head** first.
+
+        The key names the head the act was given at, so it decides; a process
+        that has since approved a newer head must not move this act onto it
+        (finding 3 -- a withdrawal for an older head landed on the newer one and
+        left the older head approved). Without a key of ours, the head held for
+        this PR answers; without that, a look-up by the key. A revoke that
+        cannot name a head is refused rather than landed on whatever is there
+        now.
+        """
         bar = approval.parse_key(key)
         if bar is not None:
             return bar.head
+        held = self._approved_head.get(int(number))
+        if held:
+            return held
         try:
             found = self.lookup_by_key(key)
         except ifc.InterfaceRefused:
