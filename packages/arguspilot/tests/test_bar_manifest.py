@@ -145,9 +145,9 @@ class Environment(unittest.TestCase):
 class Hooks(unittest.TestCase):
     """CTL-4 before a push: the hook the file names, or a refusal with its code."""
 
-    #: The rule in shell, over every commit a push brings (the module's own
-    #: fixture text), so the probe finds it refusing and the push path passes.
-    HONEST = hooks_check.GATE_HOOK_SH
+    #: The harness's own hook, byte for byte (43): `hook_is_shipped` compares its
+    #: digest, and `GATE_HOOK_SH` is a copy that has drifted from the file.
+    HONEST = (REPO_ROOT / ".githooks" / "pre-push").read_text(encoding="utf-8")
 
     def repo(self, folder, hooks_path=None, hook=False, text=None, commit=False):
         import subprocess
@@ -213,11 +213,8 @@ class Hooks(unittest.TestCase):
             self.assertTrue(twin.ok, twin.as_dict())
 
     def test_a_hook_nobody_has_shown_refusing_stops_the_push(self):
-        """The pair to the twin: a named hook with no passing record is stopped.
-
-        Red once with the record check turned around: with `record_problem`
-        answering a body for any hook, this push would go through.
-        """
+        """The pair to the twin: the shipped hook with no passing record is
+        stopped, and a record made on it lets the push go on."""
         import tempfile
         from pathlib import Path as P
         with tempfile.TemporaryDirectory(prefix="prepush-unproven-") as tmp:
@@ -227,20 +224,39 @@ class Hooks(unittest.TestCase):
             os.environ["BVH_PATH_STATE"] = str(state)
             self.addCleanup(os.environ.pop, "BVH_PATH_STATE", None)
             tree = self.repo(P(tmp) / "tree", hooks_path=".git/hooks",
-                             hook=True, commit=True,
-                             text="#!/bin/sh\n# there, and lets everything pass\n"
-                                  "exit 0\n")
+                             hook=True, commit=True)
             answer = manifest.run(self.asked(), runner=Runner(), cwd=str(tree))
             self.assertFalse(answer.ok, answer.as_dict())
             self.assertEqual(answer.codes, ["hooks_refused"])
             self.assertIn("was never shown refusing", answer.problems[0].detail)
             self.assertIn("--record", answer.problems[0].detail)
-            # a record made on it says what the probe saw, and it is still stopped
             body = hooks_check.record(str(tree))
-            self.assertEqual(body["code"], "hook_did_not_refuse", body)
+            self.assertIsNone(body["code"], body)
             again = manifest.run(self.asked(), runner=Runner(), cwd=str(tree))
-            self.assertFalse(again.ok, again.as_dict())
-            self.assertIn("hook_did_not_refuse", again.problems[0].detail)
+            self.assertTrue(again.ok, again.as_dict())
+
+    def test_a_delegating_hook_with_a_working_helper_is_not_the_hook(self):
+        """43 (red first): the push check read the record only, so a delegating
+        hook with a working helper and a standing record passed."""
+        import tempfile
+        from pathlib import Path as P
+        with tempfile.TemporaryDirectory(prefix="prepush-delegating-") as tmp:
+            import hooks_check
+            state = P(tmp) / "state"
+            state.mkdir()
+            os.environ["BVH_PATH_STATE"] = str(state)
+            self.addCleanup(os.environ.pop, "BVH_PATH_STATE", None)
+            hook = ("#!/bin/sh\nHARNESS=$(git config --get bvh.harness)\n"
+                    "exec python \"$HARNESS/core/hooks_check.py\" --pre-push "
+                    "--remote \"${1:-}\" --url \"${2:-}\" --repo .\n")
+            tree = self.repo(P(tmp) / "tree", hooks_path=".git/hooks",
+                             hook=True, commit=True, text=hook)
+            body = hooks_check.record(str(tree))
+            self.assertIsNone(body["code"], body)          # a standing record
+            answer = manifest.run(self.asked(), runner=Runner(), cwd=str(tree))
+            self.assertFalse(answer.ok, answer.as_dict())
+            self.assertEqual(answer.codes, ["hooks_refused"])
+            self.assertIn("hook_not_shipped", answer.problems[0].detail)
 
     def test_a_file_that_does_not_ask_checks_no_hook(self):
         body = json.loads(prepush())

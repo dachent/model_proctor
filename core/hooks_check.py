@@ -183,18 +183,23 @@ def derived_shapes(limit=2):
 
 CLEAN_TEXT = "an ordinary line a scanner has nothing to say about\n"
 
-#: A project's own pre-push hook in shell, the same rule as `--pre-push`: every
-#: commit a push brings, read as content, refused on the project's own shapes.
-#: The shipped `.githooks/pre-push` calls the verb instead; this text is for a
-#: checkout that must carry a hook of its own, and for the tests that need one.
-GATE_HOOK_SH = """#!/bin/sh
-# The project's hook is one verb: this text is the same rule, resolved the same
-# way (the project's core/, else git config bvh.harness), for a fixture's tree.
-set -eu
-H=$(git config --get bvh.harness || true)
-exec python "${H:+$H/}core/hooks_check.py" --pre-push --remote "${1:-}" \
-  --url "${2:-}" --repo .
-"""
+
+def _shipped_hook_text():
+    """The shipped hook's own text — one text, not a second copy (r44)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    target = os.path.join(os.path.dirname(here), ".githooks", "pre-push")
+    try:
+        with open(target, encoding="utf-8") as handle:
+            return handle.read().replace("\r\n", "\n")
+    except OSError:
+        return ("#!/bin/sh\necho 'pre-push: no shipped hook beside this module'"
+                " >&2\nexit 1\n")
+
+
+#: The hook a fixture's tree carries, and the same text `HARNESS_HOOK_SHA256`
+#: names: read from `.githooks/pre-push` at import, never kept beside it. A tree
+#: without the file gets a stub that says so and refuses.
+GATE_HOOK_SH = _shipped_hook_text()
 
 
 @dataclass(frozen=True)
@@ -618,8 +623,11 @@ def probe(repo, hook=PROBE_HOOK, seeded=None, clean=None, timeout=None):
 
     def refused_by_the_hook(answer_text, rule):
         """41: a refusal is the hook's own answer naming scan_refused and the
-        rule; a crash, a missing file or exit 2 is a broken hook, not a pass."""
-        return "scan_refused" in answer_text and rule in answer_text
+        rule; a crash, a missing file or exit 2 is a broken hook, not a pass.
+        A caller's own text has no rule name (`the caller's text`)."""
+        if "scan_refused" not in answer_text:
+            return False
+        return rule == "the caller's text" or rule in answer_text
 
     def broken(rule, out, err):
         return answer(
@@ -1476,7 +1484,19 @@ def main(argv=None):
         if not args.repo:
             parser.error("--repo is required for this answer")
         if args.certify:
-            body, code, detail = record_problem(args.repo, hook=args.hook,                                                path=args.record_path)
+            # 43: the same rule as the launch and the bar's push — a record only
+            # certifies the harness's own hook, never a delegating one
+            if not hook_is_shipped(args.repo, hook=args.hook):
+                print(json.dumps({"ok": False, "code": "hook_not_shipped",
+                                  "detail": "the hook in force is not the "
+                                            "harness's own (set core.hooksPath "
+                                            "to its .githooks, or copy its "
+                                            "pre-push)",
+                                  "record": str(record_path(args.record_path))},
+                                 indent=2))
+                return 1
+            body, code, detail = record_problem(args.repo, hook=args.hook,
+                                                path=args.record_path)
             print(json.dumps({"ok": body is not None, "code": code,
                               "detail": detail,
                               "record": str(record_path(args.record_path))},
