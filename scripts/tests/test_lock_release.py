@@ -92,6 +92,40 @@ class ThreeTries(unittest.TestCase):
             os.environ["BVH_PATH_GOV"] = self._saved_gov
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def test_an_applied_lock_that_does_not_refuse_is_not_set(self):
+        """STO-1#7's second half (J-a's refusal): both sides differ.
+
+        `set` is True only when a write was refused. Here the ACE *is* applied
+        and the probe answers `possible` (an elevated context, which the test
+        simulates with the probe only): the lock is not set, and the reason says
+        so. The same applied lock, probed for real, refuses the write on this
+        runner and is set -- so the two sides are both observed.
+        """
+        real = self.mod.probe_write
+
+        def elevated(path):
+            return {"target": str(path), "operation": "write",
+                    "write_attempted": True, "method": "write",
+                    "outcome": "possible",
+                    "detail": "the write went through: an elevated context"}
+
+        self.mod.probe_write = elevated
+        try:
+            result = self.mod.set_lock(self.release)
+            self.locked = True
+            self.previous = result.get("previous")
+        finally:
+            self.mod.probe_write = real
+        self.assertTrue(result["acl_applied"], result)
+        self.assertFalse(result["set"], result)
+        self.assertIn("possible", result["reason"])
+        # the other side, on the same applied lock: the real probe refuses it
+        fresh = real(self.release)
+        self.assertEqual(fresh["outcome"], "refused", fresh)
+        again = self.mod.set_lock(self.release)
+        self.previous = again.get("previous")
+        self.assertTrue(again["set"], again)
+
     def test_the_record_is_the_probe_s_own_answer(self):
         """STO-1 (audit finding, STO-1#6): `set_lock` cannot claim a refusal.
 

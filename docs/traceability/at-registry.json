@@ -77,11 +77,20 @@
         },
         {
           "text": "a compare that finds the planted difference in one path and misses a second gives NOT_MEASURED",
-          "note": "n25 (neon audit-1 hole): the cited nodes call `ab_files.plant` directly; the verdict-level twin is added — one of two planted paths missed gives NOT_MEASURED `planted_not_tried` and names the missed path — and the `planted_checked` guard off reds PlantedNotTried (Ran 2, FAILED 2); named until a second reader; two planted paths, one found and one missed: NOT_MEASURED (the shape the order left open); re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged",
+          "note": "J read it again at 99b0dea5 (reread-J-a.md, row AB-1#5): half 1 `planted_checked = bool(planted) and not any(path not in tried …)` → `bool(planted)`; half 2 the verdict `_stop(result, NOT_MEASURED, \"planted_not_tried\", …)` → `NO_OUTPUT_CHANGE`; n25 (neon audit-1 hole): the cited nodes call `ab_files.plant` directly; the verdict-level twin is added — one of two planted paths missed gives NOT_MEASURED `planted_not_tried` and names the missed path — and the `planted_checked` guard off reds PlantedNotTried (Ran 2, FAILED 2); named until a second reader; two planted paths, one found and one missed: NOT_MEASURED (the shape the order left open); re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged",
           "test": [
             "core/tests/test_sprint_ab.py::PlantedNotTried.test_one_of_two_planted_paths_missed_is_not_measured",
             "core/tests/test_sprint_ab.py::PlantedNotTried.test_a_comparison_blind_to_every_planted_path_is_not_measured"
-          ]
+          ],
+          "checked_by": {
+            "review": "reread-J-a.md",
+            "row": "row AB-1#5",
+            "words": "half 1 `planted_checked = bool(planted) and not any(path not in tried …)` → `bool(planted)`; half 2 the verdict `_stop(result, NOT_MEASURED, \"planted_not_tried\", …)` → `NO_OUTPUT_CHANGE`",
+            "test_hash": [
+              "e0e60593f1e9aba2aae63fe11c052b10bd8b8d3de20a8bd614bea522ff198d8e",
+              "e0e60593f1e9aba2aae63fe11c052b10bd8b8d3de20a8bd614bea522ff198d8e"
+            ]
+          }
         },
         {
           "text": "no declared output change and B equal to A gives NO OUTPUT CHANGE",
@@ -708,7 +717,15 @@
           "test": [
             "packages/arguspilot/tests/test_closure_record.py::Verbatim.test_a_proxy_receipt_for_the_owner_rule_item_is_refused"
           ],
-          "note": "n25 (neon audit-1 not measured): the cited node is the clean twin and does not carry `refused`; the proxy node is cited instead, with the two carriers that refuse it — `_bind`'s proof-hash check and its `unbound` raise — and both off red it (Verbatim Ran 2, ERROR 1); named until a second reader; the verbatim rule carried as the acceptance text; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
+          "note": "J read it again at 99b0dea5 (reread-J-a.md, row AUT-7#5): half 1 `candidates = by_item.get(canonical_text(text_one)) or []` → `or rows` (any receipt binds any item); half 2 the naming `% (\"the owner's rule\" if rule and rule in unbound` → `\"an item\"`; n25 (neon audit-1 not measured): the cited node is the clean twin and does not carry `refused`; the proxy node is cited instead, with the two carriers that refuse it — `_bind`'s proof-hash check and its `unbound` raise — and both off red it (Verbatim Ran 2, ERROR 1); named until a second reader; the verbatim rule carried as the acceptance text; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
+          "checked_by": {
+            "review": "reread-J-a.md",
+            "row": "row AUT-7#5",
+            "words": "half 1 `candidates = by_item.get(canonical_text(text_one)) or []` → `or rows` (any receipt binds any item); half 2 the naming `% (\"the owner's rule\" if rule and rule in unbound` → `\"an item\"`",
+            "test_hash": [
+              "f4b4a744f94dacfa67a6d5e503ec176093559f322cb3b622f5a6bc967ee4200c"
+            ]
+          }
         },
         {
           "text": "proxy close against the verbatim rule refused",
@@ -1098,7 +1115,17 @@
             "packages/arguspilot/tests/test_wire_closure.py::DoneDrift.test_a_ticket_done_on_the_tracker_and_not_in_the_ledger_is_reported",
             "packages/arguspilot/tests/test_wire_closure.py::DoneDrift.test_a_ledger_done_the_tracker_reopened_is_reported"
           ],
-          "note": "n23: the three cited methods are green at 28e22403, but the fourth method of the same class, `DoneDrift.test_a_ticket_the_tracker_does_not_hold_is_named_not_fine`, fails (Ran 5, FAILED failures=1: `[] is not true`), so the clause does not hold for a ticket the tracker does not hold; named, not checked.; the tick case with a tracker word other than DONE is the test added in train 7 (the earlier reading's correction)"
+          "note": "J read it again at 99b0dea5 (reread-J-a.md, row CLO-4#1): half 1 `if state == HARNESS_WORD and word == HARNESS_WORD: return None` → `if True: return None`; half 2 `report.closure_drift = self._closure_drift(report)` → a constant empty body; n23: the three cited methods are green at 28e22403, but the fourth method of the same class, `DoneDrift.test_a_ticket_the_tracker_does_not_hold_is_named_not_fine`, fails (Ran 5, FAILED failures=1: `[] is not true`), so the clause does not hold for a ticket the tracker does not hold; named, not checked.; the tick case with a tracker word other than DONE is the test added in train 7 (the earlier reading's correction)",
+          "checked_by": {
+            "review": "reread-J-a.md",
+            "row": "row CLO-4#1",
+            "words": "half 1 `if state == HARNESS_WORD and word == HARNESS_WORD: return None` → `if True: return None`; half 2 `report.closure_drift = self._closure_drift(report)` → a constant empty body",
+            "test_hash": [
+              "32f0de656598618794911354bb7cdfd644da5594c9efbf2828ec8a4077b61ab8",
+              "32f0de656598618794911354bb7cdfd644da5594c9efbf2828ec8a4077b61ab8",
+              "32f0de656598618794911354bb7cdfd644da5594c9efbf2828ec8a4077b61ab8"
+            ]
+          }
         }
       ]
     },
@@ -1967,10 +1994,10 @@
             "words": "`test_gov_seats.py::Route.test_a_dead_route_fails_preflight` raises `SeatRefused` with `CHECK_REFUSED` and a `refused` record while the twin is `ok`; `Orchestrator`, `Token` exist with their claims; `test_gov_rules.py::SeatsWire` installs the configured table through `gov.hook(\"seats\")` and the tick",
             "test_hash": [
               "b1fdca16088ec2e031d7026f072643b34697a2aecede59c1bd1a8ede58608154",
-              "2d4bc9beee123deeca78a6284488bac1f07ead60011a8d0dcb5dd2e9bcd3168e"
+              "38d5ad3fc7503eeab7301537712306cbb25c021ddfd333e0af62b241be86827d"
             ]
           },
-          "note": "re-read at the S3-N4 merge: test_gov_seats.py replaced its Switch class with Change beside this node; the named node and its carrier (preflight / clear_inherited, unchanged) hold; re-hashed; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at the S3-O13 merge: test_gov_rules gained the RedMain repair beside this node; Route and SeatsWire are unchanged; re-hashed; re-read at the S3-N4 merge: test_gov_seats.py replaced its Switch class with Change beside this node; the named node and its carrier (preflight / clear_inherited, unchanged) hold; re-hashed; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "orchestrator seat with a dead leg or unrecorded model fails preflight",
@@ -2180,7 +2207,15 @@
           "test": [
             "packages/arguspilot/tests/test_gov_wiring.py::RedMain"
           ],
-          "note": "n23: red at 28e22403 — `test_gov_wiring.py::RedMain` errors with `KeyError: 'state'` on both methods (83-S4-test_gov_wiring, Ran 9, FAILED failures=1 errors=2; GitHub's suite log, same two errors). Named, not checked, until the dispatch answer is repaired."
+          "note": "J read it again at 99b0dea5 (reread-J-a.md, row GOV-7#1): half 1 `failed = sorted(…)` → `failed = []`; half 2 `body[\"opened\"] = True` → `False`; n23: red at 28e22403 — `test_gov_wiring.py::RedMain` errors with `KeyError: 'state'` on both methods (83-S4-test_gov_wiring, Ran 9, FAILED failures=1 errors=2; GitHub's suite log, same two errors). Named, not checked, until the dispatch answer is repaired.",
+          "checked_by": {
+            "review": "reread-J-a.md",
+            "row": "row GOV-7#1",
+            "words": "half 1 `failed = sorted(…)` → `failed = []`; half 2 `body[\"opened\"] = True` → `False`",
+            "test_hash": [
+              "18ae628936c92c981b80a190a7f79aadb9ef1101fcbd8a0746bf7bf0b8e37918"
+            ]
+          }
         }
       ]
     },
@@ -2475,7 +2510,16 @@
             "core/tests/test_owner_count.py",
             "core/tests/test_owner_coverage.py::Count"
           ],
-          "note": "n23: red at 28e22403 — the file-level ref `core/tests/test_owner_count.py` holds `Folder.test_a_close_through_a_junction_is_the_real_folder`, which errors (Ran 147, FAILED errors=1: `custody_unwritable ... FileExistsError` through a junction); green on GitHub's runner. The ref was file-wide; named, not checked.; tick.py calls owner_input.capture in end_session (at each close, not each tick: the reader's wording)"
+          "note": "J read it again at 99b0dea5 (reread-J-a.md, row LED-6#1): half 1 `owner.append(message)` → `pass` (no owner message captured); half 2 `key = (str(msg_id), digest)` → `(str(msg_id), digest, len(owner))` (the dedupe off); n23: red at 28e22403 — the file-level ref `core/tests/test_owner_count.py` holds `Folder.test_a_close_through_a_junction_is_the_real_folder`, which errors (Ran 147, FAILED errors=1: `custody_unwritable ... FileExistsError` through a junction); green on GitHub's runner. The ref was file-wide; named, not checked.; tick.py calls owner_input.capture in end_session (at each close, not each tick: the reader's wording)",
+          "checked_by": {
+            "review": "reread-J-a.md",
+            "row": "row LED-6#1",
+            "words": "half 1 `owner.append(message)` → `pass` (no owner message captured); half 2 `key = (str(msg_id), digest)` → `(str(msg_id), digest, len(owner))` (the dedupe off)",
+            "test_hash": [
+              "fed3b0b2a3b2ab6ab15d0a4a3635321fe7cf77277f9088f54f763f8fb8d5ea75",
+              "b012db4d25d89b7b36c70ccc9119f13878434c53e9ea47eeee72936bb5ec0500"
+            ]
+          }
         },
         {
           "text": "R20: one owner input and one governor steer in one session are told apart by message id",
@@ -3460,7 +3504,15 @@
           "test": [
             "core/tests/test_paths.py::DirectWriteProbeTest.test_every_root_recorded"
           ],
-          "note": "n26: J-c's mutation 1 (probe_write's write replaced by `pass`) run literally against the n25 node `test_a_refused_write_is_recorded_as_refused`: red (Ran 7, FAILED 1), so the write-attempt half is shown; the part waits for a second reader of that node; n24 (neon finding 31): `unknown` no longer passes for an ensured root — the test asserts `possible` or `refused` per root, a positive control that one root is `possible`, and the one honest unknown (an absent root, method `none`); the probe that never writes is red (6 ran, FAILED failures=2); test changed, so the part waits for a second reader"
+          "note": "J read it again at 99b0dea5 (reread-J-a.md, row STO-1#2): half 1 the write replaced by a fabricated `outcome=\"refused\"` record (nothing attempted); half 2 `_outcome_for`'s `PermissionError → \"refused\"` → `\"unknown\"`; n26: J-c's mutation 1 (probe_write's write replaced by `pass`) run literally against the n25 node `test_a_refused_write_is_recorded_as_refused`: red (Ran 7, FAILED 1), so the write-attempt half is shown; the part waits for a second reader of that node; n24 (neon finding 31): `unknown` no longer passes for an ensured root — the test asserts `possible` or `refused` per root, a positive control that one root is `possible`, and the one honest unknown (an absent root, method `none`); the probe that never writes is red (6 ran, FAILED failures=2); test changed, so the part waits for a second reader",
+          "checked_by": {
+            "review": "reread-J-a.md",
+            "row": "row STO-1#2",
+            "words": "half 1 the write replaced by a fabricated `outcome=\"refused\"` record (nothing attempted); half 2 `_outcome_for`'s `PermissionError → \"refused\"` → `\"unknown\"`",
+            "test_hash": [
+              "bf43b28786ebeeda7996ee48c33ae78d2274b4530c8a74f387d5247750b3d782"
+            ]
+          }
         },
         {
           "text": "agent write into the governor runtime probed and recorded (R20, 3.1)",
@@ -3468,7 +3520,16 @@
             "core/tests/test_paths.py::DirectWriteProbeTest.test_every_root_recorded",
             "core/tests/test_paths.py::DirectWriteProbeTest.test_a_refused_write_is_recorded_as_refused"
           ],
-          "note": "n25 (neon audit-3 hole): a record fabricated as `possible` with no write passed the node; the carrier node is added — a denied write is recorded `refused`, naming the error — and the fabricated record reds it (Ran 7, FAILED 1); named until a second reader; re-read at n24 after the core/tests/test_paths.py edits: the named method was re-read and still shows the clause, now with the probe's `possible` per ensured root and the honest unknown for an absent one"
+          "note": "J read it again at 99b0dea5 (reread-J-a.md, row STO-1#3): half 1 `\"gov\"` dropped from `_ENSURED`; half 2 `record[\"root\"] = key` → `\"x\"`; n25 (neon audit-3 hole): a record fabricated as `possible` with no write passed the node; the carrier node is added — a denied write is recorded `refused`, naming the error — and the fabricated record reds it (Ran 7, FAILED 1); named until a second reader; re-read at n24 after the core/tests/test_paths.py edits: the named method was re-read and still shows the clause, now with the probe's `possible` per ensured root and the honest unknown for an absent one",
+          "checked_by": {
+            "review": "reread-J-a.md",
+            "row": "row STO-1#3",
+            "words": "half 1 `\"gov\"` dropped from `_ENSURED`; half 2 `record[\"root\"] = key` → `\"x\"`",
+            "test_hash": [
+              "bf43b28786ebeeda7996ee48c33ae78d2274b4530c8a74f387d5247750b3d782",
+              "bf43b28786ebeeda7996ee48c33ae78d2274b4530c8a74f387d5247750b3d782"
+            ]
+          }
         },
         {
           "text": "agent write into the governor runtime probed and recorded (R20, 3.1)",
@@ -3490,13 +3551,13 @@
           "test": [
             "packages/arguspilot/tests/test_gov_bytecode.py::Planted"
           ],
-          "note": "mutation red (audit-3): the prefix removed; the interpreter is told to read no planted bytecode; a planted pyc is never imported and the manifest stands",
+          "note": "re-read at the S3-O13 merge: E2E-A rewrote test_gov_bytecode.Planted (the hard-link poisoning: the release's module is made its own inode first, the plant is removed after, the tree's module is asserted unchanged). It still shows the clause -- the marker file is never created and the manifest is untouched, rc 0 -- and adds the tree check; re-hashed; mutation red (audit-3): the prefix removed; the interpreter is told to read no planted bytecode; a planted pyc is never imported and the manifest stands",
           "checked_by": {
             "review": "second-s3c.md",
             "row": "reading STO-1#4",
             "words": "**AGREE with a limit.** `packages/arguspilot/tests/test_gov_bytecode.py::Planted` is the strongest kind of node: its bed is a real release built by the smoke, its `definition` **is** `install_release.task_definition(release)`, and `case.tick()` runs the definition's own `argv` in its own process. `test_the_interpreter_is_told_to_read_no_planted_bytecode` asserts exactly one `pycache_prefix=`, the `-X` beside it, `bytecode_off`, and no `PYTHONPYCACHEPREFIX` in the environment; `test_a_planted_pyc_is_never_imported_and_the_manifest_stands` plants a pyc on `gov/clock.py` with a forged header (magic, mtime, size) and a payload that writes a marker and raises, and asserts the marker is absent, the tick exits 0 with a report, and the release manifest is unchanged. Red without the flag: the tick dies at import with no report and the marker on disk (the test's own docstring shows the mutant run). **The limit is the whole bytecode question below:** the rule is in the task's *flags*, and the process itself refuses only a *bad* prefix, never a missing one.",
             "test_hash": [
-              "acc30145a5ab97b283d90ed20b4eabcc28388c01dfb0473ec403949e14413ff9"
+              "e538e782c2963c24c5e0d21f73cd1cf745f98d9c9546648692d918e80898e5ae"
             ]
           }
         },
@@ -3519,9 +3580,10 @@
           "text": "R24: a process tries to write a control file (works), a locked file (refused) and a locked file that also carries OWNER RIGHTS full control (refused)",
           "test": [
             "scripts/tests/test_lock_release.py::ThreeTries.test_the_record_is_the_probe_s_own_answer",
-            "scripts/tests/test_lock_release.py::ThreeTries.test_the_three_tries_are_each_attempted_and_recorded"
+            "scripts/tests/test_lock_release.py::ThreeTries.test_the_three_tries_are_each_attempted_and_recorded",
+            "scripts/tests/test_lock_release.py::ThreeTries.test_an_applied_lock_that_does_not_refuse_is_not_set"
           ],
-          "note": "n25 (neon audit-3 hole): the lock's record could be a claim; the node added asks the shipped `probe_write` and asserts the failed try is that object — a record made without the probe reds it (ThreeTries Ran 2, FAILED 1); named until a second reader; train 8's ThreeTries: the three tries are each attempted and recorded, never skipped; the earlier citation (GatePathsTest) was the wrong class; for a second reader"
+          "note": "n30: J-a refused the 'set only when a write was refused' half (their runner applied no deny ACE). On this machine the ACE does apply and refuses under the test temp (probed here: acl_applied true, probe refused, set true), and the new node covers the other side -- an applied lock whose write still goes through (the elevated case, the probe simulated) is not set, and the same applied lock probed for real is set. The product's set = bool(acl_applied) reds it (Ran 1, FAILED 1). Named until a second reader; n25 (neon audit-3 hole): the lock's record could be a claim; the node added asks the shipped `probe_write` and asserts the failed try is that object — a record made without the probe reds it (ThreeTries Ran 2, FAILED 1); named until a second reader; train 8's ThreeTries: the three tries are each attempted and recorded, never skipped; the earlier citation (GatePathsTest) was the wrong class; for a second reader"
         },
         {
           "text": "the report states what happened each time",
@@ -3529,7 +3591,16 @@
             "core/tests/test_paths.py::DirectWriteProbeTest.test_every_root_recorded",
             "core/tests/test_paths.py::DirectWriteProbeTest.test_a_refused_write_is_recorded_as_refused"
           ],
-          "note": "n25 (neon audit-3 hole): the report's words were not read back; the denied-write node is added and the fabricated `possible` reds it; named until a second reader; re-read at n24 after the core/tests/test_paths.py edits: the named method was re-read and still shows the clause, now with the probe's `possible` per ensured root and the honest unknown for an absent one"
+          "note": "J read it again at 99b0dea5 (reread-J-a.md, row STO-1#8): half 1 `probe_roots` → `return records` (no entries); half 2 `record.update(outcome=\"possible\", method=\"write+delete\", …)` → `\"refused\"`; n25 (neon audit-3 hole): the report's words were not read back; the denied-write node is added and the fabricated `possible` reds it; named until a second reader; re-read at n24 after the core/tests/test_paths.py edits: the named method was re-read and still shows the clause, now with the probe's `possible` per ensured root and the honest unknown for an absent one",
+          "checked_by": {
+            "review": "reread-J-a.md",
+            "row": "row STO-1#8",
+            "words": "half 1 `probe_roots` → `return records` (no entries); half 2 `record.update(outcome=\"possible\", method=\"write+delete\", …)` → `\"refused\"`",
+            "test_hash": [
+              "bf43b28786ebeeda7996ee48c33ae78d2274b4530c8a74f387d5247750b3d782",
+              "bf43b28786ebeeda7996ee48c33ae78d2274b4530c8a74f387d5247750b3d782"
+            ]
+          }
         },
         {
           "text": "the same three tries are repeated on the real release files when the governor is installed (S7a, carried by S11f), and that run decides",
@@ -3565,11 +3636,11 @@
             "words": "`test_gov_caps.py:39 Pause` is the decision object (`caps.pause`: floor, class quota, no reading), but the row's claim \"the dispatch is paused, not only the decision object\" is carried by `test_gov_accept.py:426 Guards::test_the_pause_guard` — the dispatch stage over an over-floor reading answers `s",
             "test_hash": [
               "148ec80b8652a799b816b2a468f44c69bab365383d0461ff404fdae32ccad9ce",
-              "04c3d908127fe6f5bfcc20a6ef1d1e11c998bd84a2d439fe7bf99f6efc887d83",
+              "3eee1c685f993ca6ae1902149c5d66db49fe698c6a24ff64c0ced2389571569b",
               "89c6d64ea69d3f5e510f06b717608999a1954f4e57207b685fab67a60b398198"
             ]
           },
-          "note": "mutation red (audit-3): `elif free_bytes <= floor:` → `elif False:`; the dispatch is paused, not only the decision object; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
+          "note": "re-read at the S3-O13 merge: test_gov_accept gained the RedMain repair beside this node; Pause, Guards and K4CapAfterStart are unchanged; re-hashed; mutation red (audit-3): `elif free_bytes <= floor:` → `elif False:`; the dispatch is paused, not only the decision object; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
         },
         {
           "text": "never imported by the governor",
@@ -3687,7 +3758,15 @@
           "test": [
             "core/tests/test_lease_store.py::RemoteWrite.test_a_second_holder_is_refused"
           ],
-          "note": "n25 (neon audit-3 not measured): the launcher node refuses through the suite lease before the remote-write one, so it is blind to `_repo_scope`; the store's own node is added and the scope made per owner reds it (RemoteWrite Ran 3, ERROR 1); named until a second reader; re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at S3-train10: core/hooks_check.py (the push's own answer: no URL, the shas on stdin, the login kept) and core/scan_engine.py (a body with NULs is scanned a second time without them) changed; the named method is unchanged; re-read at ec3c90a9: core/hooks_check.py's probe was made cheaper (one push per bad shape instead of one per leg) and the ctl-4 seeds were rewritten; no test method was removed, and the named methods are unchanged"
+          "note": "J read it again at 99b0dea5 (reread-J-b.md, row STO-2#6): a) clash check off **and** index keyed per row **and** both triggers' `WHEN` off; b) `_repo_scope`'s URL strip off; n25 (neon audit-3 not measured): the launcher node refuses through the suite lease before the remote-write one, so it is blind to `_repo_scope`; the store's own node is added and the scope made per owner reds it (RemoteWrite Ran 3, ERROR 1); named until a second reader; re-read at bcac7f55: the test file adds the Pins and Perf classes; the named methods are unchanged; re-read at c4296817: the file changed beside this node (an appended class, or another class's line); the named method is unchanged; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at S3-train10: core/hooks_check.py (the push's own answer: no URL, the shas on stdin, the login kept) and core/scan_engine.py (a body with NULs is scanned a second time without them) changed; the named method is unchanged; re-read at ec3c90a9: core/hooks_check.py's probe was made cheaper (one push per bad shape instead of one per leg) and the ctl-4 seeds were rewritten; no test method was removed, and the named methods are unchanged",
+          "checked_by": {
+            "review": "reread-J-b.md",
+            "row": "row STO-2#6",
+            "words": "a) clash check off **and** index keyed per row **and** both triggers' `WHEN` off; b) `_repo_scope`'s URL strip off",
+            "test_hash": [
+              "e813219766da9028f9500bf0a05f3c56eaffb0f8da3c6fee5891005b31de3b90"
+            ]
+          }
         },
         {
           "text": "second lease refused",
@@ -3756,7 +3835,16 @@
             "core/tests/test_paths.py::DirectWriteProbeTest.test_every_root_recorded",
             "core/tests/test_paths.py::DirectWriteProbeTest.test_a_refused_write_is_recorded_as_refused"
           ],
-          "note": "n25 (neon audit-3 hole, same node as STO-1#2/#7): the fabricated `possible` probe passed; the denied-write node is added and reds it; named until a second reader; re-read at n24 after the core/tests/test_paths.py edits: the named method was re-read and still shows the clause, now with the probe's `possible` per ensured root and the honest unknown for an absent one"
+          "note": "J read it again at 99b0dea5 (reread-J-b.md, row STO-3#2): a) both success records (write and write+delete) made `unknown`; b) a failed write recorded `possible`; n25 (neon audit-3 hole, same node as STO-1#2/#7): the fabricated `possible` probe passed; the denied-write node is added and reds it; named until a second reader; re-read at n24 after the core/tests/test_paths.py edits: the named method was re-read and still shows the clause, now with the probe's `possible` per ensured root and the honest unknown for an absent one",
+          "checked_by": {
+            "review": "reread-J-b.md",
+            "row": "row STO-3#2",
+            "words": "a) both success records (write and write+delete) made `unknown`; b) a failed write recorded `possible`",
+            "test_hash": [
+              "bf43b28786ebeeda7996ee48c33ae78d2274b4530c8a74f387d5247750b3d782",
+              "bf43b28786ebeeda7996ee48c33ae78d2274b4530c8a74f387d5247750b3d782"
+            ]
+          }
         },
         {
           "text": "governor deletion without a manifest diff refused",
@@ -3792,7 +3880,18 @@
             "core/tests/test_incidents.py::IncidentLifecycleTest.test_the_lane_holding_it_is_blocked",
             "core/tests/test_incidents.py::IncidentLifecycleTest.test_custody_for_the_blocked_lane_is_refused"
           ],
-          "note": "n25 (neon audit-3 hole): the cited pair is the negative side; `open_incidents` returning [] left them green. The positive nodes are added (the lane holding it is blocked; custody for it is refused) and that mutation reds IncidentLifecycleTest 7 failures; named until a second reader; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
+          "note": "J read it again at 99b0dea5 (reread-J-b.md, row STO-4#1): a) `if True: return None` — no incident on any hit; b) `except LaneBlocked: pass` — a blocked lane's custody allowed; n25 (neon audit-3 hole): the cited pair is the negative side; `open_incidents` returning [] left them green. The positive nodes are added (the lane holding it is blocked; custody for it is refused) and that mutation reds IncidentLifecycleTest 7 failures; named until a second reader; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
+          "checked_by": {
+            "review": "reread-J-b.md",
+            "row": "row STO-4#1",
+            "words": "a) `if True: return None` — no incident on any hit; b) `except LaneBlocked: pass` — a blocked lane's custody allowed",
+            "test_hash": [
+              "6eda55a68c758b109988e764f35cc4984ef4e4a830a4d912fa9c15f9aed8a2fd",
+              "6eda55a68c758b109988e764f35cc4984ef4e4a830a4d912fa9c15f9aed8a2fd",
+              "6eda55a68c758b109988e764f35cc4984ef4e4a830a4d912fa9c15f9aed8a2fd",
+              "6eda55a68c758b109988e764f35cc4984ef4e4a830a4d912fa9c15f9aed8a2fd"
+            ]
+          }
         },
         {
           "text": "synthetic key in host transcript -> incident, custody blocked",
@@ -3835,7 +3934,19 @@
             "core/tests/test_incidents.py::FalsePatternTest.test_the_cited_sample_matches_no_rule_even_with_the_allow_rules_off",
             "core/tests/test_incidents.py::FalsePatternTest.test_a_ticket_key_inside_a_secret_shaped_value_is_an_incident_unless_the_allow_covers_it"
           ],
-          "note": "n26: J-c's second refusal, taken. The cited sample is vacuous -- no secret rule matches a bare ticket key, and with `ALLOW_RULES` off the same scan is clean -- so a node pins that (test_the_cited_sample_matches_no_rule_even_with_the_allow_rules_off), and the real side is the allow covering a finding's whole span: a key inside a provider-key assignment opens an incident unless the policy's allow names the assignment, and the span check removed reds it (FalsePatternTest Ran 5, FAILED 1). The built-in issue-key rule cannot be the carrier (a key is at most 17 characters; the token rules need 20 and no hyphen); named; n24 (neon finding 33): the cited pair never asserted the tainted lane itself; IncidentLifecycleTest.test_the_lane_holding_it_is_blocked is added, and the mutation that blocks no lane reds it (12 ran, FAILED failures=6); named until a second reader reads the three nodes; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
+          "note": "J read it again at 99b0dea5 (reread-J-b.md, row STO-4#4): a) a clean scan opens an incident (`rules=()`); b) `lane_blocked` ignores the lane (any incident blocks all); n26: J-c's second refusal, taken. The cited sample is vacuous -- no secret rule matches a bare ticket key, and with `ALLOW_RULES` off the same scan is clean -- so a node pins that (test_the_cited_sample_matches_no_rule_even_with_the_allow_rules_off), and the real side is the allow covering a finding's whole span: a key inside a provider-key assignment opens an incident unless the policy's allow names the assignment, and the span check removed reds it (FalsePatternTest Ran 5, FAILED 1). The built-in issue-key rule cannot be the carrier (a key is at most 17 characters; the token rules need 20 and no hyphen); named; n24 (neon finding 33): the cited pair never asserted the tainted lane itself; IncidentLifecycleTest.test_the_lane_holding_it_is_blocked is added, and the mutation that blocks no lane reds it (12 ran, FAILED failures=6); named until a second reader reads the three nodes; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
+          "checked_by": {
+            "review": "reread-J-b.md",
+            "row": "row STO-4#4",
+            "words": "a) a clean scan opens an incident (`rules=()`); b) `lane_blocked` ignores the lane (any incident blocks all)",
+            "test_hash": [
+              "6eda55a68c758b109988e764f35cc4984ef4e4a830a4d912fa9c15f9aed8a2fd",
+              "6eda55a68c758b109988e764f35cc4984ef4e4a830a4d912fa9c15f9aed8a2fd",
+              "6eda55a68c758b109988e764f35cc4984ef4e4a830a4d912fa9c15f9aed8a2fd",
+              "6eda55a68c758b109988e764f35cc4984ef4e4a830a4d912fa9c15f9aed8a2fd",
+              "6eda55a68c758b109988e764f35cc4984ef4e4a830a4d912fa9c15f9aed8a2fd"
+            ]
+          }
         }
       ]
     },
@@ -4072,7 +4183,16 @@
             "core/tests/test_traceability_report.py::CommittedData.test_dispositions_cover_the_id_index_exactly_once",
             "core/tests/test_traceability_report.py::Issue121.test_an_id_with_no_disposition_is_reported_and_fails"
           ],
-          "note": "n25 (neon audit-3 hole): the cited node compares two data files and never runs `check`; Issue121.test_an_id_with_no_disposition_is_reported_and_fails is added and the disposition-None guard off reds it (Ran 8, ERROR 1); named until a second reader; already registered before this work; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
+          "note": "J read it again at 99b0dea5 (reread-J-b.md, row per-id table#1): a) the no-disposition message not appended; b) `out[one] = row` → `pass`; n25 (neon audit-3 hole): the cited node compares two data files and never runs `check`; Issue121.test_an_id_with_no_disposition_is_reported_and_fails is added and the disposition-None guard off reds it (Ran 8, ERROR 1); named until a second reader; already registered before this work; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged",
+          "checked_by": {
+            "review": "reread-J-b.md",
+            "row": "row per-id table#1",
+            "words": "a) the no-disposition message not appended; b) `out[one] = row` → `pass`",
+            "test_hash": [
+              "322efc8b350cbe069ee737e15007472cdad9b177759ef830e0397d85146e4695",
+              "322efc8b350cbe069ee737e15007472cdad9b177759ef830e0397d85146e4695"
+            ]
+          }
         },
         {
           "text": "every #121 id has an AT",
@@ -4081,7 +4201,17 @@
             "core/tests/test_traceability_report.py::CommittedData.test_the_four_former_gaps_are_receipts_void_until_one_is_valid",
             "core/tests/test_traceability_report.py::Issue121.test_a_deferral_drop_or_supersession_needs_its_source"
           ],
-          "note": "n25 (neon audit-3 hole): the cited nodes plant their own gap in a fixture; the node that reads a disposition's kind through `check` (R001 a deferral, its state `deferral`) is added, and the state line made `covered` reds it (Ran 8, FAILED 1); named until a second reader; train 8 made a committed gap named and never coverage, and ran the report over the committed files; for a second reader; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged"
+          "note": "J read it again at 99b0dea5 (reread-J-b.md, row per-id table#2): a) the gap row's message not appended; b) `receipt_standing` always `False, \"\"`; n25 (neon audit-3 hole): the cited nodes plant their own gap in a fixture; the node that reads a disposition's kind through `check` (R001 a deferral, its state `deferral`) is added, and the state line made `covered` reds it (Ran 8, FAILED 1); named until a second reader; train 8 made a committed gap named and never coverage, and ran the report over the committed files; for a second reader; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged",
+          "checked_by": {
+            "review": "reread-J-b.md",
+            "row": "row per-id table#2",
+            "words": "a) the gap row's message not appended; b) `receipt_standing` always `False, \"\"`",
+            "test_hash": [
+              "322efc8b350cbe069ee737e15007472cdad9b177759ef830e0397d85146e4695",
+              "322efc8b350cbe069ee737e15007472cdad9b177759ef830e0397d85146e4695",
+              "322efc8b350cbe069ee737e15007472cdad9b177759ef830e0397d85146e4695"
+            ]
+          }
         },
         {
           "text": "an id with none fails GD",
@@ -4119,7 +4249,7 @@
             "packages/arguspilot/tests/test_gov_planner.py::Others.test_not_converged_pages_once_with_the_findings_and_holds",
             "packages/arguspilot/tests/test_mission_e2e.py::GeneratedPlan.test_the_sent_back_plan_is_not_dispatched_and_the_revision_is"
           ],
-          "note": "n25 (neon audit-3 hole): the mission node never starts the planner, so it is blind to `planner._gated`; the planner's own nodes are added — a challenge redrafting and then dispatching, and the not-converged hold — and `_gated` returning no-room reds Redrafts (Ran 1, FAILED); named until a second reader runs them; the same node: the sent-back plan is not dispatched, the revision is"
+          "note": "n30: J-b refused the page half -- the named node asserted the held fact and never read a page, so planner._page returning None stayed green. The node now reads the tracker: exactly one page comment carrying the finding, and the next tick is the same page; _page returning None reds it (Ran 1, FAILED 1). Named until a second reader; n25 (neon audit-3 hole): the mission node never starts the planner, so it is blind to `planner._gated`; the planner's own nodes are added — a challenge redrafting and then dispatching, and the not-converged hold — and `_gated` returning no-room reds Redrafts (Ran 1, FAILED); named until a second reader runs them; the same node: the sent-back plan is not dispatched, the revision is"
         }
       ]
     },
@@ -4141,7 +4271,16 @@
             "packages/arguspilot/tests/test_gov_mint.py::Minted.test_the_governors_assignment_verifies_through_the_runner",
             "packages/arguspilot/tests/test_mission_e2e.py::GeneratedPlan.test_the_sent_back_plan_is_not_dispatched_and_the_revision_is"
           ],
-          "note": "n25 (neon audit-3 hole): the mission node never reaches the mint, so it is blind to `mint.mint_for_start`; the mint's own node is added — the governor's assignment verifies through the runner — and every mint raising reds Minted 5/5; named until a second reader; the same node: the revision is what the plan gate binds"
+          "note": "J read it again at 99b0dea5 (reread-J-b.md, row PLN-4#2): a) the mint binds `\"0\"*64`; b) `approved = True`; n25 (neon audit-3 hole): the mission node never reaches the mint, so it is blind to `mint.mint_for_start`; the mint's own node is added — the governor's assignment verifies through the runner — and every mint raising reds Minted 5/5; named until a second reader; the same node: the revision is what the plan gate binds",
+          "checked_by": {
+            "review": "reread-J-b.md",
+            "row": "row PLN-4#2",
+            "words": "a) the mint binds `\"0\"*64`; b) `approved = True`",
+            "test_hash": [
+              "6b705f0cecb7ddda05a85053128373cac28a35f3448f4f649d122569bf36171e",
+              "354592198627171652e2c791c5730836f09f603ea0eb248d1613bdec080e5482"
+            ]
+          }
         }
       ]
     },
