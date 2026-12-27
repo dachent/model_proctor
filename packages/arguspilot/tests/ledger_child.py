@@ -35,6 +35,7 @@ LANE = "s3f-kill"
 
 def main(argv):
     mode, db, code_path, number, head = argv[1:6]
+    dialect = argv[6] if len(argv) > 6 else "github"
     number = int(number)
     conn = state_schema.open_control(db, create=False)
     gate = outbound_gate.OutboundGate(conn=conn, lane=LANE, policy=POLICY)
@@ -43,8 +44,16 @@ def main(argv):
         db, lane=LANE, policy=POLICY, repo=platform_double.REPO, gate=gate,
         settle_seconds=30, clock=time.time, sleep=lambda seconds: None,
         lease_store=leases)
-    raw = hosts.GitHubHost(platform_double.github_in_file(code_path),
-                           platform_double.REPO, principal=platform_double.APP)
+    if dialect == "bitbucket":
+        # the platform's own shapes: a withdrawal here is a build status, and a
+        # list too long for one is a commit comment -- a GitHub check is neither
+        raw = hosts.BitbucketHost(
+            platform_double.bitbucket_in_file(code_path),
+            platform_double.REPO)
+    else:
+        raw = hosts.GitHubHost(platform_double.github_in_file(code_path),
+                               platform_double.REPO,
+                               principal=platform_double.APP)
     host = gate.gated_code_host(raw)
     if mode == "withdraw":
         answer = approval.revoke(
