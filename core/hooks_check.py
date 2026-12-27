@@ -366,6 +366,22 @@ def resolve_hooks_dir(repo, value, default):
 _REVIEWED_PATH = ".bvh/scan-reviewed.json"
 
 
+def harness_hook():
+    """The bytes of the harness's own shipped hook, or None.
+
+    The file beside this module's repository root — the one a project installs. A
+    project's own copy is not compared with itself (22c): a record counts only
+    when the hook in force IS this file, byte for byte.
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    target = os.path.join(os.path.dirname(here), ".githooks", "pre-push")
+    try:
+        with open(target, "rb") as handle:
+            return handle.read()
+    except OSError:
+        return None
+
+
 def check(repo, hook="pre-push"):
     """The state of one hook: configured, present, non-empty, or a code."""
     repo = os.path.abspath(repo)
@@ -1092,6 +1108,8 @@ def prepush_command(repo, stream, remote=None, url=None):
         return {"schema": "bvh.hooks-scan/1", "ok": False, "code": code,
                 "detail": detail, "remote": _no_userinfo(remote) or None}
     pushed = []
+    over = []
+    refs = []
     for line in stream:
         line = line.strip()
         if not line:
@@ -1102,9 +1120,13 @@ def prepush_command(repo, stream, remote=None, url=None):
                     "code": PUSH_LINE_UNREADABLE,
                     "detail": "a pre-push line is not four fields: %r"
                               % (line[:120],)}
-        _local_ref, local_sha, _remote_ref, _remote_sha = fields
+        _local_ref, local_sha, _remote_ref, remote_sha = fields
         if local_sha not in _ZERO:
             pushed.append(local_sha)
+            refs.append((local_sha,
+                         None if remote_sha in _ZERO else remote_sha))
+            if remote_sha not in _ZERO:
+                over.append(remote_sha)
     kinds = _batch_check(repo, pushed + sorted(have))
     problems = ["the pushed object %s is not here" % (sha,)
                 for sha in pushed if kinds.get(sha) in (None, "missing")]
@@ -1117,21 +1139,32 @@ def prepush_command(repo, stream, remote=None, url=None):
                 "problems": problems}
     # 21a: the reviewed list a push may rely on is the one in force at the
     # commit it pushes OVER — never one its own commits carry, or a push could
-    # allow its own secret. An empty remote has no commit to push over, and the
-    # first push of a repository must be possible: there the list is read from
-    # the pushed tip, and every entry must still be in that same commit (an
-    # entry that names a file the push does not carry covers nothing).
+    # allow its own secret. That commit is the ref's own remote sha, not any
+    # commit the remote happens to hold: a merge brings another branch's work,
+    # and its paths are not "new" against a base it never sat on. An empty
+    # remote (or a new ref) has no such commit, so NO list is read where the
+    # remote holds none: a first push that carries a hit is refused, and the
+    # way out is a person's own command.
     reviewed = []
     source = None
-    if known:
-        for sha in known:
-            tip, _why = _git_text(["rev-parse", "--verify", "--quiet",
-                                   "%s^{commit}" % (sha,)], repo)
-            if tip:
-                source = tip
-                break
-    elif pushed:
-        source = pushed[0]
+    over = [sha for sha in over if kinds.get(sha) not in (None, "missing")]
+    if over:
+        source = over[0]
+    elif known:
+        # a new ref over a remote that has other commits: fall back to one of
+        # them, from the one batch-check, never a process per ref (a remote
+        # with 1500 tag refs cost minutes).
+        commits = [sha for sha in sorted(have) if kinds.get(sha) == "commit"]
+        if not commits:
+            others = [sha for sha in sorted(have)
+                      if kinds.get(sha) in ("tag", "blob", "tree")]
+            if others:
+                peeled = _batch_check(
+                    repo, ["%s^{commit}" % (sha,) for sha in others])
+                commits = sorted({sha for sha, kind in peeled.items()
+                                  if kind == "commit"})
+        if commits:
+            source = commits[0]
     if source:
         document, _why = _git_text(["show", "%s:%s" % (source, _REVIEWED_PATH)],
                                    repo)
@@ -1157,10 +1190,61 @@ def prepush_command(repo, stream, remote=None, url=None):
             paths[parts[0]] = parts[1]
     commits = sum(1 for line in listing.splitlines()
                   if line and " " not in line)
-    bodies, unreadable = _cat_file_batch(repo, shas)
+    # 4d: a push brings PATHS as well as objects — a blob NEW to the remote can
+    # be placed at two paths by the same push, and the object walk names it
+    # once. Each changed path is judged under its own spelling; a blob the
+    # remote already holds publishes nothing new and is left alone.
+    pairs = [(sha, paths.get(sha)) for sha in shas]
+    extra = []
+    if known and pushed:
+        named = {sha: path for sha, path in pairs}
+        seen = set(pairs)
+        wanted = []
+        # Each pushed ref against its OWN base (its remote sha; a new ref falls
+        # back to the commit the list came from), so a second ref's new paths
+        # are not judged against the first ref's base (r39).
+        for local_sha, remote_sha in refs:
+            base_sha = (remote_sha if remote_sha
+                        and kinds.get(remote_sha) not in (None, "missing")
+                        else source)
+            if not base_sha:
+                continue
+            listing2, _why = _git_text(
+                ["diff", "--name-only", "-z", "--no-renames",
+                 base_sha, local_sha], repo)
+            for path in (listing2 or "").split(chr(0)):
+                if not path:
+                    continue
+                blob, _why = _git_text(
+                    ["rev-parse", "%s:%s" % (local_sha, path)], repo)
+                if not blob or named.get(blob) == path:
+                    continue
+                if (blob, path) in seen:
+                    continue
+                seen.add((blob, path))
+                wanted.append((blob, path))
+        # A blob the remote already holds is NOT judged again at a second path:
+        # the push publishes nothing new, and a merge of a branch the remote has
+        # carries the branch's files into the tip without bringing them to the
+        # remote (4d, corrected in r39). One walk of what the remote holds
+        # decides that, and only when a changed path's blob is outside the walk.
+        theirs = set()
+        if wanted:
+            walk, _why = _git_text(
+                ["rev-list", "--objects", "--stdin"], repo,
+                feed=chr(10).join(known) + chr(10))
+            theirs = {line.split(" ", 1)[0]
+                      for line in (walk or "").splitlines() if line}
+        for blob, path in wanted:
+            if blob in theirs:
+                continue
+            pairs.append((blob, path))
+            if blob not in shas:
+                extra.append(blob)
+    bodies, unreadable = _cat_file_batch(repo, shas + extra)
     problems.extend(unreadable)
     rules, hits, blobs = set(), 0, 0
-    for sha in shas:
+    for sha, here in pairs:
         if sha not in bodies:
             problems.append("object %s cannot be read" % (sha,))
             continue
@@ -1169,16 +1253,21 @@ def prepush_command(repo, stream, remote=None, url=None):
             continue
         if kind == "blob":
             blobs += 1
-        else:
-            # a commit or tag message is text a push publishes: read it too,
-            # past the headers (the first empty line)
-            _head, _sep, body = body.partition(b"\n\n")
+        # a commit's or a tag's headers (author, committer, tagger) and its
+        # message are text a push publishes: the whole body is read
         result = engine.scan_text(body, reviewed=reviewed,
-                                  path=paths.get(sha, "%s:%s" % (kind, sha)))
+                                  path=here or "%s:%s" % (kind, sha))
         rules.update(result.rules)
         hits += result.hits
     if rules:
         code = SCAN_REFUSED
+        if source is None:
+            problems.append(
+                "no reviewed list was read: this push has no commit on the "
+                "remote to read one from. Review each hit and add it to %s with "
+                "your own command; a first push needs the base on the remote "
+                "first (a hooks-off push by the owner), because a push never "
+                "allows its own secret." % (_REVIEWED_PATH,))
     elif problems:
         code = SCAN_UNREADABLE
     else:

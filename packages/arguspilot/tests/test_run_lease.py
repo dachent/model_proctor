@@ -39,7 +39,9 @@ TEXT = "\n".join(f"step {n}: read the tree and write the report" for n in range(
 
 #: A pre-push hook over every commit a push brings (the module's own fixture
 #: text): the probe's shapes are refused by it and the clean twin lands.
-HONEST_HOOK = hooks_check.GATE_HOOK_SH
+#: 22c: a record counts only for the harness's own shipped hook, byte for byte
+HONEST_HOOK = (REPO_ROOT / ".githooks" / "pre-push").read_text(
+    encoding="utf-8")
 
 
 def readings():
@@ -112,6 +114,43 @@ def dead(pid):
     return ifc.process_creation_time(pid) is None
 
 
+_PREPARED = {}
+
+
+def _prepared_tree():
+    """One project with the shipped hook and a passing record, made once."""
+    if "tree" not in _PREPARED:
+        import hooks_check
+        import shutil
+        root = Path(tempfile.mkdtemp(prefix="lease-prepared-"))
+        tree = root / "project"
+        tree.mkdir()
+
+        def git(*argv):
+            done = subprocess.run(["git", *argv], cwd=str(tree),
+                                  capture_output=True, text=True, timeout=300)
+            assert done.returncode == 0, done.stderr
+        git("init", "-q")
+        (tree / ".githooks").mkdir()
+        shutil.copy2(REPO_ROOT / ".githooks" / "pre-push",
+                     tree / ".githooks" / "pre-push")
+        (tree / "README.md").write_text("a fixture" + chr(10), encoding="utf-8")
+        git("add", "-A")
+        git("-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm",
+            "the base")
+        git("config", "core.hooksPath", ".githooks")
+        git("config", "bvh.harness", str(REPO_ROOT))
+        state = root / "state"
+        state.mkdir()
+        os.environ["BVH_PATH_STATE"] = str(state)
+        body = hooks_check.record(str(tree))
+        assert body.get("code") is None, body
+        import atexit
+        atexit.register(shutil.rmtree, root, True)
+        _PREPARED["tree"] = tree
+    return _PREPARED["tree"]
+
+
 class Harness:
     """One temp tree, one temp store, and the child's argv.
 
@@ -124,7 +163,33 @@ class Harness:
     def __init__(self, root):
         self.root = Path(root)
         self.tree = self.root / "tree"
+        # 22c/22e: a run's gate needs a repository whose shipped hook has a
+        # passing record. A worktree of one prepared project shares its common
+        # git dir, so ONE record (made once per process) covers every tree, and
+        # the tree's hook is the harness's own file.
         self.tree.mkdir(parents=True, exist_ok=True)
+        # 22c/22e: the run's gate needs a repository whose shipped hook can be
+        # proven; the first start probes once (a record per project) and later
+        # ones read it. Nothing here touches the machine's own state.
+        state = self.root / "state"
+        state.mkdir(exist_ok=True)
+        os.environ["BVH_PATH_STATE"] = str(state)
+        (self.tree / ".githooks").mkdir(exist_ok=True)
+        shutil.copy2(REPO_ROOT / ".githooks" / "pre-push",
+                     self.tree / ".githooks" / "pre-push")
+        (self.tree / "README.md").write_text("a fixture" + chr(10),
+                                             encoding="utf-8")
+
+        def git(*argv):
+            done = subprocess.run(["git", *argv], cwd=str(self.tree),
+                                  capture_output=True, text=True, timeout=300)
+            assert done.returncode == 0, done.stderr
+        git("init", "-q")
+        git("add", "-A")
+        git("-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm",
+            "the base")
+        git("config", "core.hooksPath", ".githooks")
+        git("config", "bvh.harness", str(REPO_ROOT))
         self.db = self.root / "control.db"
         self.skills_root = self.root / "kimi" / "skills"
         self._pins = None
@@ -495,8 +560,13 @@ class Perf(unittest.TestCase):
             self.assertIn("ok", claim, claim)
             self.assertFalse(claim.get("ok"), claim)
             # the reader's own reason, about the document THIS run built: the
-            # fixture tree is not a git commit, so the claim cannot stand
-            self.assertIn("script commit", claim.get("detail") or "", claim)
+            # script is not at that commit, so the claim cannot stand (the tree
+            # is a commit now — 22c/22e's fixture — so the wording is the
+            # reader's "holds no ..." rather than a missing commit)
+            detail = claim.get("detail") or ""
+            self.assertTrue("script commit" in detail
+                            or "holds no tests/fixtures/perf/time_pair.py" in detail,
+                            claim)
 
 
 class PerfPairing(unittest.TestCase):
@@ -728,7 +798,8 @@ class Hooks(unittest.TestCase):
     def test_a_tree_whose_hook_is_unset_is_refused_before_the_child(self):
         with _temp(prefix="lease-hooks-") as tmp:
             work = Harness(tmp)
-            self.git(["init", "-q", str(work.tree)], work.root)
+            # the prepared tree names a hooks path; unset it for this case
+            self.git(["config", "--unset", "core.hooksPath"], work.tree)
             with self.assertRaises(run_lease.RunRefused) as caught:
                 run_lease.start(**work.settings())
             self.assertEqual(caught.exception.code, "hooks_refused")
@@ -739,15 +810,7 @@ class Hooks(unittest.TestCase):
         with _temp(prefix="lease-hooks-ok-") as tmp:
             work = Harness(tmp)
             self.git(["init", "-q", str(work.tree)], work.root)
-            self.git(["config", "core.hooksPath", ".git/hooks"], work.tree)
-            hook = work.tree / ".git" / "hooks" / "pre-push"
-            hook.parent.mkdir(parents=True, exist_ok=True)
-            hook.write_text(self.HONEST, encoding="utf-8", newline="")
-            (work.tree / "README.md").write_text("a fixture\n", encoding="utf-8")
-            self.git(["-c", "user.name=t", "-c", "user.email=t@example.invalid",
-                      "add", "README.md"], work.tree)
-            self.git(["-c", "user.name=t", "-c", "user.email=t@example.invalid",
-                      "commit", "-qm", "the base"], work.tree)
+            # the prepared tree already carries the shipped hook and a commit
             self.record(tmp, work)
             report = run_lease.start(**work.settings())
             self.assertTrue(report["ok"], report)

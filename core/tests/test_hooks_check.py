@@ -550,6 +550,12 @@ class Push(Base):
         bare = self.tmp / ("%s.git" % name)
         git(["init", "--bare", "--quiet", str(bare)], self.tmp)
         git(["remote", "add", "origin", str(bare)], repo)
+        # 21a: the base on the remote first (hooks off), so the tests that push
+        # thereafter are judged with the base's reviewed list, as a real project's
+        # second push is; the module a project carries is a known fixture.
+        subprocess.run(["git", "push", "--no-verify", "origin",
+                        "HEAD:refs/heads/main"], cwd=str(repo),
+                       capture_output=True, text=True, timeout=300)
         return repo
 
     SECRET = "api_key = bvh%s\n" % ("a1b2c3d4e5f60718" * 2)
@@ -753,17 +759,20 @@ class Push(Base):
         self.assertEqual(done.returncode, 0, done.stderr)
         (repo / "fine.txt").write_text("an ordinary line\n", encoding="utf-8")
         self.commit(repo, "nothing to see")
-        push = self.push(repo)
-        self.assertEqual(push.returncode, 0, push.stdout + push.stderr)
-        # one object walk over what the remote (the bare folder) lacks
+        # one object walk over what the remote lacks: asked before the push
+        # lands, so the remote still stands at the base and the walk is these
+        # two commits. Read from the base's reviewed list; an empty bare would
+        # make this fixture's own files a first push's problem instead.
         report = self.mod.prepush_command(
             str(repo), ["refs/heads/main %s refs/heads/main %s"
                         % (git(["rev-parse", "HEAD"], repo).stdout.strip(),
                            "0" * 40)],
-            remote="origin", url=self.empty_bare("gitlink"))
+            remote="origin", url=str(self.tmp / "gitlink.git"))
         self.assertTrue(report["ok"], report)
         self.assertEqual(report["gitlinks"], 0, "a submodule is never listed")
         self.assertGreater(report["blobs"], 0, report)
+        push = self.push(repo)
+        self.assertEqual(push.returncode, 0, push.stdout + push.stderr)
 
 
 class Record(Base):
@@ -894,6 +903,12 @@ class Shapes(unittest.TestCase):
         bare = self.tmp / ("%s.git" % name)
         git(["init", "--bare", "--quiet", str(bare)], self.tmp)
         git(["remote", "add", "origin", str(bare)], repo)
+        # 21a: the base on the remote first (hooks off), so the tests that push
+        # thereafter are judged with the base's reviewed list, as a real project's
+        # second push is; the module a project carries is a known fixture.
+        subprocess.run(["git", "push", "--no-verify", "origin",
+                        "HEAD:refs/heads/main"], cwd=str(repo),
+                       capture_output=True, text=True, timeout=300)
         return repo
 
     def commit(self, repo, message):
@@ -1136,6 +1151,14 @@ class Use(unittest.TestCase):
         git(["commit", "-qm", "clean"], repo)
         bare = self.bare("no-python")
         git(["remote", "add", "origin", str(bare)], repo)
+        # 21a: the base goes on the remote first (hooks off), so the pushed
+        # delta is the clean commit alone; a first push of a tree whose files
+        # a rule matches is another case, and needs a person's reviewed list.
+        seeded = subprocess.run(["git", "push", "--no-verify", "origin",
+                                 "HEAD~1:refs/heads/main"], cwd=str(repo),
+                                capture_output=True, text=True, timeout=300)
+        self.assertEqual(seeded.returncode, 0,
+                         seeded.stdout + seeded.stderr)
         # the caller's PATH without any folder that holds a `python`; git, sh and
         # the rest stay, so the hook starts and only its interpreter is missing
         folders = [one for one in os.environ["PATH"].split(os.pathsep)
@@ -1163,6 +1186,15 @@ class Use(unittest.TestCase):
         import time
         repo = self.project("many-refs")
         bare = self.bare("many-refs")
+        git(["remote", "add", "origin", str(bare)], repo)
+        # 21a: the base goes on the remote first (hooks off), so the judged push
+        # brings the clean commit alone and has a commit on the remote to read a
+        # reviewed list from; the many refs are what this case measures.
+        seeded = subprocess.run(["git", "push", "--no-verify", "origin",
+                                 "HEAD:refs/heads/main"], cwd=str(repo),
+                                capture_output=True, text=True, timeout=300)
+        self.assertEqual(seeded.returncode, 0,
+                         seeded.stdout + seeded.stderr)
         # 1500 distinct blobs in ONE fast-import each side (no files to write),
         # and one tag ref to each in the bare
         stream = []
