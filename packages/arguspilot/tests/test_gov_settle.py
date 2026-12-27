@@ -21,6 +21,7 @@ Two things this file holds:
 
 Run: python -m unittest discover -s packages/arguspilot/tests -p "test_gov_settle.py" -v
 """
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -44,29 +45,31 @@ DEAD = ifc.ProcessIdentity(pid=999999, created_at="134427200000000000")
 class PageSettle(GovCase):
     """A page left open by a kill, and the lease that ends its doubt."""
 
-    def _page_left_open(self, governor, lease_ends_in=60):
+    def _page_left_open(self, governor, lease_ends_in=60, who=None):
         """The rows a kill inside a page's write leaves, made by the shipped path.
 
-        A second writer stands in for the process that was killed: it makes the
+        A second writer stands in for the process that was killed (the default
+        `DEAD`) or, with `who`, for a holder that is still alive: it makes the
         intent, marks the attempt (`begin` + `claim`, which is what the write
         does before the call), takes the one remote-write lease with its own
-        owner id and a process that is gone, and posts the page — so the comment
+        owner id and the recorded process, and posts the page — so the comment
         is in the tracker and the reply was never read.
         """
         import remote_writes
+        whom = who or DEAD
         key = "bvh:page:release_changed:" + "e" * 16
         text = ("the installed release no longer matches its manifest")
         dead = remote_writes.RemoteWriter(
             governor.db, lane="governor", policy=governor.page_policy,
-            repo=REPO, gate=governor.gate(), processes=(DEAD,),
+            repo=REPO, gate=governor.gate(), processes=(whom,),
             owner_id="governor")
         self.addCleanup(dead.close)
         intent, how, _result = dead.begin(governor.tracker, kind="page",
                                           target=TICKET, body=text, key=key)
         self.assertEqual(how, "new", "the key was already written")
         lease = governor.leases().acquire_remote_write(
-            REPO, "governor/%d/%s/dead" % (DEAD.pid, DEAD.created_at), (DEAD,),
-            int(lease_ends_in))
+            REPO, "governor/%d/%s/holder" % (whom.pid, whom.created_at),
+            (whom,), int(lease_ends_in))
         dead.claim(intent, lease)
         governor.tracker.comment(TICKET,
                                  remote_writes.body_with_key(text, key), key)
@@ -85,8 +88,15 @@ class PageSettle(GovCase):
         return row["state"] if row is not None else None
 
     def test_a_live_holder_s_lease_is_named_in_the_tick(self):
+        # the holder is a living process with its own creation time: a lease in
+        # force is the bound, and the tick must name it (LED-4: a dead holder is
+        # no bound; a live one is)
         governor = self.governor()
-        key, lease = self._page_left_open(governor, lease_ends_in=60)
+        live = ifc.ProcessIdentity(os.getpid(),
+                                   ifc.process_creation_time(os.getpid()))
+        self.assertIsNotNone(live.created_at, "the live identity has no time")
+        key, lease = self._page_left_open(governor, lease_ends_in=60,
+                                          who=live)
         body = self._settle_rows(self.tick(governor))
         self.assertEqual(body.get("state"), "swept", body)
         entry = (body.get("settled") or [{}])[0]
@@ -98,7 +108,26 @@ class PageSettle(GovCase):
                       "the tick does not name the lease that holds the settle: "
                       "%s" % (body,))
         self.assertEqual(self._state_of(key), "WRITTEN",
-                         "the row settled while the lease was live")
+                         "the row settled while a living holder's lease stood")
+
+    def test_a_dead_holder_s_lease_is_no_bound_and_the_tick_settles(self):
+        # the twin: the holder is dead, so under LED-4 R24 the restart's one
+        # look-up runs without waiting the lease out — one send, one row
+        governor = self.governor()
+        key, lease = self._page_left_open(governor, lease_ends_in=60)
+        body = self._settle_rows(self.tick(governor))
+        self.assertEqual(self._state_of(key), "CONFIRMED",
+                         "a dead holder's lease held the settle: %s" % (body,))
+        entry = (body.get("settled") or [{}])[0]
+        self.assertEqual(entry.get("state"), "CONFIRMED", body)
+        self.assertEqual(entry.get("outcome"), "LANDED", body)
+        self.assertFalse(entry.get("sent"),
+                         "the settle sent a second write: %s" % (body,))
+        comments = [one for one in governor._raw_tracker.comments.get(TICKET, ())
+                    if key in str(one.body)]
+        self.assertEqual(len(comments), 1,
+                         "the settle wrote a second comment: %s" % (comments,))
+
 
     def test_the_row_settles_in_one_tick_once_the_lease_has_ended(self):
         governor = self.governor()

@@ -2521,16 +2521,8 @@
         },
         {
           "text": "and before its result row",
-          "test": [
-            "packages/arguspilot/tests/test_bar_approval.py::Revoked.test_the_withdrawal_has_its_own_intent_row",
-            "packages/arguspilot/tests/test_bar_approval.py::Revoked.test_a_lost_reply_is_settled_by_the_look_up_never_guessed",
-            "packages/arguspilot/tests/test_bar_approval.py::Revoked.test_a_lost_reply_with_nothing_under_the_key_is_not_a_withdrawal",
-            "packages/arguspilot/tests/test_bar_approval_hosts.py::Confirmed.test_an_approval_ends_confirmed_on_every_host",
-            "packages/arguspilot/tests/test_bar_approval_hosts.py::Confirmed.test_a_withdrawal_ends_confirmed_on_every_host",
-            "packages/arguspilot/tests/test_bar_approval_hosts.py::ThreeActs.test_approve_withdraw_approve_are_three_writes_on_every_host",
-            "packages/arguspilot/tests/test_bar_approval_hosts.py::NotOurs.test_another_apps_run_at_the_head_does_not_confirm"
-          ],
-          "note": "S3-O8: the withdrawal is a remote write with its own intent key, written before the host call, and a lost reply is settled by the look-up; the approval's own row stays one key per write; r16: the approval and the withdrawal end CONFIRMED on both hosts, the three acts are three writes, and another app's run at the head confirms nothing"
+          "note": "second-s3f, DISAGREE: no node leaves a WITHDRAWAL's intent open by a kill and settles that row — Confirmed and ThreeActs confirm by their own send (and on Bitbucket by our approval's absence), Killed kills the approval only, and test_e2eb_writer_kills reads kind='approval' alone; on Bitbucket the withdrawal's fact is an absence, so it settles from the state and never from an object it did not write (its findings 1 and 4). The nearest nodes: test_bar_approval_hosts::Confirmed, ::ThreeActs, ::Killed, test_e2eb_writer_kills::BarKill. RECEIPT repairs it (r17) on a branch that merges this one",
+          "remaining": "S2"
         },
         {
           "text": "after the restart one remote object and one completed row exist",
