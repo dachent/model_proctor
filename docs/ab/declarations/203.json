@@ -1,0 +1,18 @@
+[
+  {
+    "test": "packages/arguspilot/tests/durable_tracker.py",
+    "kind": "changed"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_durable_tracker.py",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_durable_tracker.py::ReadDuringReplace.test_a_file_that_stays_denied_is_an_error",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_durable_tracker.py::ReadDuringReplace.test_a_read_during_a_replace_waits_and_answers",
+    "kind": "added"
+  }
+]
