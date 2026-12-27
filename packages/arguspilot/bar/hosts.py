@@ -1993,16 +1993,27 @@ class BitbucketHost(RestHost):
                               again.head_sha)
 
     def revoke_approval(self, number, intent_key):
+        """The withdrawal, at the head the key names and never on another.
+
+        A pull request has **one** approval whatever its head, so a DELETE while
+        it stands on a newer head would end an approval this act never gave: the
+        head is read first, the DELETE happens only at the key's own head, and a
+        moved head is settled by this act's own blocking status there -- "not in
+        force any more", which is the fact (finding 5). The status is written
+        before the DELETE so a kill between the two leaves the intent findable.
+        """
         if not intent_key:
             _refuse("revoke_approval", ifc.INTENT_KEY_REQUIRED)
         if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
             _refuse("revoke_approval", ifc.ARGUMENT_MISSING, "number")
         head = self._approved(number, intent_key, "revoke_approval")
+        at_head = _same_head(self.pr_state(int(number)).head_sha, head)
         self.post_check(head, CHECK_NAME, BLOCKING,
                         "the bar withdrew its verdict %s" % (intent_key or ""),
                         intent_key)
-        self.json("DELETE", "%s/pullrequests/%d/approve" % (self.api, int(number)),
-                  None, call="revoke_approval")
+        if at_head:
+            self.json("DELETE", "%s/pullrequests/%d/approve"
+                      % (self.api, int(number)), None, call="revoke_approval")
         return self._delivery("revoked", intent_key, number, head)
 
     def lookup_by_key(self, intent_key):
@@ -2042,17 +2053,49 @@ class BitbucketHost(RestHost):
         self._me = account.id
         return self._me
 
-    def _approval_found(self, key, bar):
-        """Our own approval at this head, or its **proven** absence (r16).
+    def _own_status(self, key, head, mine, call="lookup_by_key"):
+        """This act's own status at this head, as the platform states it, or "".
 
-        Bitbucket states no summary to carry the key and states an approval only
-        as a participant of the pull request, so our own identity at that head is
-        the evidence: an approval of ours there is the `approved` fact, and the
-        absence of our approval in a **complete** read (the pull request object,
-        its source standing on this head) is the `withdrawn` one. A read that
-        states no participant list is incomplete, and an incomplete read proves
-        nothing. The content hash is `approval.fact(number, head, state)` -- the
-        same text the intent carries -- rebuilt here from what this read states.
+        A withdrawal on Bitbucket is our blocking status carrying this act's key
+        in its description; an approval is the same status green. The listing is
+        newest first, so the first one of ours that carries the key is the act
+        in force.
+        """
+        for one in self.pages("%s/commit/%s/statuses?pagelen=100"
+                              % (self.api, quote(head)), call=call):
+            if not isinstance(one, dict):
+                continue
+            if str(one.get("key") or one.get("name") or "") != CHECK_NAME:
+                continue
+            creator = self._account(one.get("creator") or one.get("created_by")
+                                    or one.get("user"))
+            if not creator.id:
+                _refuse(call, ifc.ADAPTER_UNKNOWN,
+                        "%r: a status at this head states no creator, so whose "
+                        "it is cannot be told" % key)
+            if creator.id != mine:
+                continue
+            if not _carries(one.get("description"), key):
+                continue
+            # the platform's word for a build status, in this file's own words
+            word = str(one.get("state") or "").upper()
+            return {"FAILED": "failure", "SUCCESSFUL": "success",
+                    "INPROGRESS": "pending", "STOPPED": "neutral"}.get(
+                        word, word.lower())
+        return ""
+
+    def _approval_found(self, key, bar):
+        """Our own approval at this head, or its **proven** withdrawal (r16, 5).
+
+        Bitbucket states an approval only as a participant of the request and our
+        withdrawal only as this act's blocking status, so neither alone proves
+        anything: a participant's absence also describes a DELETE that never
+        landed. A withdrawal is confirmed when our own blocking status with this
+        key stands at the head the key names **and** our approval is not there. A
+        head the request has left is not in force any more -- Bitbucket keeps one
+        approval whatever the head -- so a withdrawal there is settled by its
+        status alone, and never by deleting. The content hash is
+        `approval.fact(number, head, state)` rebuilt from this read.
         """
         import remote_writes
         mine = self.identity("lookup_by_key")
@@ -2063,25 +2106,39 @@ class BitbucketHost(RestHost):
             _refuse("lookup_by_key", ifc.ADAPTER_UNKNOWN,
                     "%r: this read states no participants, so the absence of "
                     "our approval proves nothing" % key)
-        stated = str((((body.get("source") or {}).get("commit") or {})
-                      .get("hash")) or "")
-        if not _same_head(stated, bar.head):
-            _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
-                    "%r: the pull request stands on %s, not on %s"
-                    % (key, stated[:12] or "no stated commit",
-                       bar.head[:12]))
+        stated = self._full_hash(
+            ((((body.get("source") or {}).get("commit") or {})
+              .get("hash")) or ""), "lookup_by_key")
         ours = any(isinstance(one, dict) and one.get("approved")
                    and self._account(one.get("user")).id == mine
                    for one in participants)
-        seen = approval.APPROVED if ours else approval.WITHDRAWN
-        if seen != bar.state:
-            _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
-                    "%r: the platform states %s at this head, not %s"
-                    % (key, seen, bar.state))
+        status = self._own_status(key, bar.head, mine)
+        here = _same_head(stated, bar.head)
+        if bar.state == approval.WITHDRAWN:
+            if here and ours:
+                _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                        "%r: our approval still stands at this head" % key)
+            if status != BLOCKING:
+                _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                        "%r: no withdrawal of ours stands at %s (the request "
+                        "stands on %s)"
+                        % (key, bar.head[:12], stated[:12] or "no stated commit"))
+            seen = approval.WITHDRAWN
+        else:
+            if not here:
+                _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                        "%r: the pull request stands on %s, not on %s"
+                        % (key, stated[:12] or "no stated commit",
+                           bar.head[:12]))
+            if not ours:
+                _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                        "%r: the platform states withdrawn at this head, not "
+                        "approved" % key)
+            seen = approval.APPROVED
         # The approval is an object of its own on the pull request (our
-        # participant entry); a withdrawal is the **state alone** -- the absence
-        # of our approval, which no object of ours carries. So its answer names
-        # no remote object, and the writer's read-back says what was read (r17).
+        # participant entry); a withdrawal is our status at that head. So a
+        # withdrawal names no pull-request object, and the writer's read-back
+        # says what was read (r17).
         return ifc.Found(
             key=key,
             remote_id="pr:%d@%s" % (bar.number, bar.head) if ours else "",
