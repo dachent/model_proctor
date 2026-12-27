@@ -527,6 +527,8 @@ class PerfPairing(unittest.TestCase):
             return done.stdout.strip()
 
         git("init", "-q")
+        # the fixture's hook resolves its verb through the named harness
+        git("config", "bvh.harness", str(REPO_ROOT))
         # CTL-4 at a start: a repository's pre-push hook must be in force and
         # a probe must have shown it refusing — this tree's hook really scans,
         # and the record is made on it below
@@ -714,6 +716,7 @@ class Hooks(unittest.TestCase):
     def record(self, tmp, work):
         """The machine-local probe record this run's tree needs, in its own state."""
         import hooks_check
+        self.git(["config", "bvh.harness", str(REPO_ROOT)], work.tree)
         state = Path(tmp) / "state"
         state.mkdir(exist_ok=True)
         os.environ["BVH_PATH_STATE"] = str(state)

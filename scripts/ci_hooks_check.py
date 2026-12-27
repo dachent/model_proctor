@@ -29,31 +29,10 @@ CONTROLS = ("ctl-4-ci-repeat-of-the-hooks-check",)
 #: The hook a scratch repository gets: an honest pre-push hook over the commit
 #: git is pushing — the probe makes a real push, so the hook sees the repository.
 GOOD_HOOK = """#!/bin/sh
+# the same rule as the shipped hook, resolved the same way
 set -eu
-remote="${1:-}"
-case "$remote" in
-  ""|*/*|*:*|*\\\\*) only=--remotes ;;
-  *) only="--remotes=$remote" ;;
-esac
-status=0
-while read local_ref local_sha remote_ref remote_sha; do
-  case "$local_sha" in
-    0000000000000000000000000000000000000000) continue ;;
-  esac
-  case "$remote_sha" in
-    0000000000000000000000000000000000000000|"")
-      set -- $(git rev-list "$local_sha" --not "$only") || exit 1 ;;
-    *)
-      set -- $(git rev-list "$local_sha" --not "$remote_sha" "$only") || exit 1 ;;
-  esac
-  for commit in "$@"; do
-    if git diff-tree -r --root --no-commit-id -p --cc "$commit" 2>/dev/null \\
-        | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}'; then
-      status=1
-    fi
-  done
-done
-exit $status
+H=$(git config --get bvh.harness || true)
+exec python "${H:+$H/}core/hooks_check.py" --pre-push --remote "${1:-}"   --url "${2:-}" --repo .
 """
 
 #: An empty hook: more than whitespace, no rule at all.
@@ -79,6 +58,9 @@ def _scratch(folder, hook_text):
     repo = folder / "repo"
     repo.mkdir()
     _git(["init", "-q", str(repo)], folder)
+    # a target project names the installed harness
+    _git(["config", "bvh.harness", str(Path(__file__).resolve().parents[1])],
+         str(repo))
     # the probe works on a worktree of HEAD, so the scratch tree has one commit
     (repo / "README").write_text("a fixture\n", encoding="utf-8")
     _git(["add", "-A"], str(repo))

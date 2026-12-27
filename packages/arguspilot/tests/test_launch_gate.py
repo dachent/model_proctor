@@ -248,10 +248,16 @@ class Hooks(unittest.TestCase):
     PERMISSIVE = "#!/bin/sh\n# a hook that is there and lets everything pass\nexit 0\n"
 
     def repo(self, folder, hooks_path=None, hook=None, text=None):
-        """A real repository with one commit in `folder`; git answers really."""
+        """A real repository with one commit in `folder`; git answers really.
+
+        `bvh.harness` names this repository: the shared hook text resolves its
+        verb there, as a target project's would.
+        """
         import subprocess as sp
         sp.run(["git", "init", "-q", str(folder)], check=True,
                capture_output=True, timeout=120)
+        sp.run(["git", "config", "bvh.harness", str(REPO_ROOT)],
+               cwd=str(folder), check=True, capture_output=True, timeout=120)
         (Path(folder) / "README.md").write_text("a fixture\n", encoding="utf-8")
         sp.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
                 "add", "README.md"], cwd=str(folder), check=True,
@@ -407,6 +413,8 @@ class Hooks(unittest.TestCase):
             self.addCleanup(os.environ.pop, "BVH_PATH_STATE", None)
             config = write_config(tmp, {})
             tree = self.repo(Path(tmp) / "target", hooks_path=".githooks")
+            subprocess.run(["git", "config", "--unset", "bvh.harness"],
+                           cwd=str(tree), capture_output=True, timeout=120)
             (Path(tree) / ".githooks").mkdir()
             (Path(tree) / ".githooks" / "pre-push").write_text(
                 (REPO_ROOT / ".githooks" / "pre-push").read_text(

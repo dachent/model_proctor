@@ -83,6 +83,8 @@ class Base(unittest.TestCase):
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
         git(["init", "-q", str(self.repo)], self.tmp)
+        # a fixture's hook resolves its verb the way a target project's does
+        git(["config", "bvh.harness", str(ROOT)], self.repo)
         (self.repo / "README").write_text("a fixture\n", encoding="utf-8")
         git(["add", "-A"], self.repo)
         git(["-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm",
@@ -544,6 +546,11 @@ class Push(Base):
         done = git(["commit", "-qm", message], repo)
         self.assertEqual(done.returncode, 0, done.stderr)
 
+    def empty_bare(self, name):
+        bare = self.tmp / ("%s-empty.git" % name)
+        git(["init", "--bare", "--quiet", str(bare)], self.tmp)
+        return str(bare)
+
     def push(self, repo, ref="HEAD:refs/heads/main"):
         return subprocess.run(["git", "push", "origin", ref], cwd=str(repo),
                               capture_output=True, text=True, timeout=300)
@@ -732,13 +739,15 @@ class Push(Base):
         self.commit(repo, "nothing to see")
         push = self.push(repo)
         self.assertEqual(push.returncode, 0, push.stdout + push.stderr)
-        # read as a first push to a remote this repository knows nothing of
+        # one object walk over what the remote (the bare folder) lacks
         report = self.mod.prepush_command(
             str(repo), ["refs/heads/main %s refs/heads/main %s"
                         % (git(["rev-parse", "HEAD"], repo).stdout.strip(),
-                           "0" * 40)], remote="nowhere")
+                           "0" * 40)],
+            remote="origin", url=self.empty_bare("gitlink"))
         self.assertTrue(report["ok"], report)
-        self.assertGreaterEqual(report["gitlinks"], 1, report)
+        self.assertEqual(report["gitlinks"], 0, "a submodule is never listed")
+        self.assertGreater(report["blobs"], 0, report)
 
 
 class Record(Base):
@@ -821,6 +830,206 @@ class Record(Base):
         self.assertIn(os.path.normcase(os.path.realpath(str(away))), listed(),
                       "the probe pruned another worktree's entry")
         self.assertEqual(before, listed())
+
+
+class Shapes(unittest.TestCase):
+    """Part C's shapes, one table, one bare remote per case, real pushes.
+
+    The twelve shapes the second reader saw refused stay refused here; the two
+    that got past the hook (a stale remote-tracking ref, UTF-16 without a byte
+    order mark) are the r30 reds and are refused too.
+    """
+
+    SECRET = "api_key = " + "a" * 22
+    OTHER = "Bearer " + "b" * 26
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="shapes-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def project(self, name):
+        repo = self.tmp / name
+        (repo / "core").mkdir(parents=True)
+        for module in ("hooks_check.py", "scan_engine.py"):
+            shutil.copy2(ROOT / "core" / module, repo / "core" / module)
+        (repo / ".githooks").mkdir()
+        shutil.copy2(ROOT / ".githooks" / "pre-push",
+                     repo / ".githooks" / "pre-push")
+        git(["init", "-q", str(repo)], self.tmp)
+        git(["config", "core.hooksPath", ".githooks"], repo)
+        git(["config", "user.name", "t"], repo)
+        git(["config", "user.email", "t@e"], repo)
+        (repo / "README").write_text("a fixture\n", encoding="utf-8")
+        self.commit(repo, "the base")
+        bare = self.tmp / ("%s.git" % name)
+        git(["init", "--bare", "--quiet", str(bare)], self.tmp)
+        git(["remote", "add", "origin", str(bare)], repo)
+        return repo
+
+    def commit(self, repo, message):
+        git(["add", "-A"], repo)
+        done = git(["commit", "-qm", message], repo)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def push(self, repo, *argv):
+        argv = argv or ("origin", "HEAD:refs/heads/main")
+        return subprocess.run(["git", "push", *argv], cwd=str(repo),
+                              capture_output=True, text=True, timeout=300)
+
+    def refused(self, name, build, *argv):
+        repo = self.project(name)
+        build(repo)
+        done = self.push(repo, *(argv or ("origin", "HEAD:refs/heads/main")))
+        self.assertNotEqual(done.returncode, 0,
+                            "%s landed:\n%s%s" % (name, done.stdout,
+                                                  done.stderr))
+        return repo
+
+    def test_1_the_tip(self):
+        def build(repo):
+            (repo / "one.txt").write_text(self.SECRET, encoding="utf-8")
+            self.commit(repo, "the secret")
+        self.refused("tip", build)
+
+    def test_2_two_refs_one_push(self):
+        def build(repo):
+            (repo / "one.txt").write_text("clean\n", encoding="utf-8")
+            self.commit(repo, "clean")
+            git(["checkout", "-q", "-b", "other"], repo)
+            (repo / "two.txt").write_text(self.SECRET, encoding="utf-8")
+            self.commit(repo, "the secret on the second branch")
+            git(["checkout", "-q", "-"], repo)
+        self.refused("two-refs", build, "origin", "HEAD:refs/heads/main",
+                     "other:refs/heads/other")
+
+    def test_3_force_over_a_ref_the_remote_has(self):
+        repo = self.project("force")
+        (repo / "one.txt").write_text("clean\n", encoding="utf-8")
+        self.commit(repo, "clean")
+        first = self.push(repo)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        (repo / "one.txt").write_text(self.SECRET, encoding="utf-8")
+        self.commit(repo, "now with the secret")
+        done = self.push(repo, "--force", "origin", "HEAD:refs/heads/main")
+        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_4_tags(self):
+        def build(repo):
+            (repo / "one.txt").write_text(self.SECRET, encoding="utf-8")
+            self.commit(repo, "the secret")
+            git(["tag", "-a", "v1", "-m", "a tag"], repo)
+        self.refused("tags", build, "origin", "--tags")
+
+    def test_5_a_tag_on_a_blob(self):
+        def build(repo):
+            (repo / "blob.txt").write_text(self.SECRET, encoding="utf-8")
+            blob = git(["hash-object", "-w", "blob.txt"], repo).stdout.strip()
+            git(["tag", "-a", "blob-tag", "-m", "a tag on a blob", blob], repo)
+        self.refused("blob-tag", build, "origin", "refs/tags/blob-tag")
+
+    def test_6_an_octopus_merge(self):
+        def build(repo):
+            (repo / "notes.txt").write_text("base\n", encoding="utf-8")
+            self.commit(repo, "notes")
+            for branch in ("one", "two"):
+                git(["checkout", "-q", "-b", branch], repo)
+                (repo / ("%s.txt" % branch)).write_text(branch + "\n",
+                                                        encoding="utf-8")
+                self.commit(repo, branch)
+                git(["checkout", "-q", "-"], repo)
+            git(["merge", "-q", "--no-ff", "one", "two"], repo)
+            (repo / "notes.txt").write_text("resolved\n" + self.SECRET,
+                                            encoding="utf-8")
+            self.commit(repo, "the octopus resolution")
+        self.refused("octopus", build)
+
+    def test_7_a_rename(self):
+        def build(repo):
+            (repo / "before.txt").write_text(self.SECRET, encoding="utf-8")
+            self.commit(repo, "the secret")
+            git(["mv", "before.txt", "after.txt"], repo)
+            self.commit(repo, "renamed")
+        self.refused("rename", build)
+
+    def test_8_a_name_that_begins_with_a_dash(self):
+        def build(repo):
+            (repo / "-dash.txt").write_text(self.SECRET, encoding="utf-8")
+            self.commit(repo, "a dash name")
+        self.refused("dash-name", build)
+
+    def test_9_a_remote_named_with_a_slash(self):
+        repo = self.project("slash-remote")
+        bare = self.tmp / "slash.git"
+        git(["init", "--bare", "--quiet", str(bare)], self.tmp)
+        git(["remote", "add", "a/b", str(bare)], repo)
+        (repo / "one.txt").write_text(self.SECRET, encoding="utf-8")
+        self.commit(repo, "the secret")
+        done = self.push(repo, "a/b", "HEAD:refs/heads/main")
+        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_10_a_stale_remote_tracking_ref(self):
+        """Red: the remote was reset, our memory said it had the commit."""
+        repo = self.project("stale")
+        (repo / "one.txt").write_text(self.SECRET, encoding="utf-8")
+        self.commit(repo, "the secret")
+        quiet = self.push(repo, "--no-verify", "origin",
+                          "HEAD:refs/heads/main")
+        self.assertEqual(quiet.returncode, 0, quiet.stdout + quiet.stderr)
+        git(["fetch", "-q", "origin"], repo)
+        # the remote is reset away: the commit is gone there, our memory is not
+        git(["update-ref", "-d", "refs/heads/main"], self.tmp / "stale.git")
+        (repo / "two.txt").write_text("more\n", encoding="utf-8")
+        self.commit(repo, "and a clean commit on top")
+        done = self.push(repo, "origin", "HEAD:refs/heads/main")
+        self.assertNotEqual(done.returncode, 0,
+                            "a stale tracking ref let the push through:\n%s%s"
+                            % (done.stdout, done.stderr))
+
+    def test_11_a_shallow_clone(self):
+        origin = self.project("shallow-source")
+        (origin / "one.txt").write_text("clean\n", encoding="utf-8")
+        self.commit(origin, "clean")
+        first = self.push(origin)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        clone = self.tmp / "shallow"
+        git(["clone", "-q", "--depth", "1", "file://%s" % (
+            self.tmp / "shallow-source.git"), str(clone)], self.tmp)
+        for name, value in (("user.name", "t"), ("user.email", "t@e")):
+            git(["config", name, value], clone)
+        (clone / "secret.txt").write_text(self.SECRET, encoding="utf-8")
+        git(["add", "-A"], clone)
+        git(["commit", "-qm", "the secret"], clone)
+        done = subprocess.run(["git", "push", "origin", "HEAD:refs/heads/main"],
+                              cwd=str(clone), capture_output=True, text=True,
+                              timeout=300)
+        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_12_an_lfs_pointer_shaped_file(self):
+        def build(repo):
+            (repo / "pointed.bin").write_text(
+                "version https://git-lfs.github.com/spec/v1\n"
+                "oid sha256:%s\nsize 12\n" % ("c" * 64), encoding="utf-8")
+            (repo / "carried.txt").write_text(self.OTHER + "\n",
+                                              encoding="utf-8")
+            self.commit(repo, "a pointer and a bearer")
+        self.refused("lfs-pointer", build)
+
+    def test_13_a_large_file(self):
+        def build(repo):
+            (repo / "big.txt").write_text(
+                "an ordinary line\n" * 600000 + self.SECRET, encoding="utf-8")
+            self.commit(repo, "a big file, the secret at its end")
+        self.refused("big", build)
+
+    def test_14_utf16_without_a_byte_order_mark(self):
+        """Red: UTF-16LE without a BOM is UTF-8 with NULs; nothing matched."""
+        def build(repo):
+            (repo / "wide.txt").write_bytes(
+                self.SECRET.encode("utf-16-le"))
+            self.commit(repo, "a BOM-less UTF-16 secret")
+        self.refused("utf16", build)
 
 
 class Cli(Base):
