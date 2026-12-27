@@ -1542,6 +1542,10 @@ class BitbucketHost(RestHost):
     STATUS_TEXT_MAX = 255
     COMMENT_TEXT_MAX = 65535
     TEXT_LIMIT = 65000
+    #: The status's own words when the list went whole into a comment (r18).
+    #: The list and the status pointing at it are **one object in two parts**
+    #: (7c/7e), so the read recognises its own pointer by exactly these words.
+    LIST_IN_COMMENT = "the list is in the comment on this commit"
 
     @property
     def text_limit(self):
@@ -1939,6 +1943,14 @@ class BitbucketHost(RestHost):
         return (((answer.get("merge_commit") or {}).get("hash")) or expected_head)
 
     def post_check(self, sha, name, state, summary, intent_key):
+        """One act as a build status, and a long text as a comment on the commit.
+
+        The two parts of a long list -- the comment that carries it and the
+        status that points at it -- are written **once each**: a rewrite after a
+        kill finds the part that landed and does not double it (7c/7e), and the
+        part still missing is written. The text of each part is under the limit
+        the platform states, and a text that is longer is refused, never cut.
+        """
         if not intent_key:
             _refuse("post_check", ifc.INTENT_KEY_REQUIRED)
         sha = _text(sha, "post_check", "sha")
@@ -1960,16 +1972,42 @@ class BitbucketHost(RestHost):
                         "the text is %d characters and a commit comment takes "
                         "%d: it is fitted before it is sent, never cut here"
                         % (len(whole), self.COMMENT_TEXT_MAX))
-            self.json("POST", "%s/commit/%s/comments"
-                      % (self.api, quote(sha)),
-                      {"content": {"raw": whole}}, call="post_check")
-            text = ("the list is in the comment on this commit (%d characters)"
-                    % len(whole))
-        self.json("POST", "%s/commit/%s/statuses" % (self.api, quote(sha)),
-                  {"key": name or CHECK_NAME, "state": kept,
-                   "name": name or CHECK_NAME, "description": text},
-                  call="post_check")
+            if self._list_comment(sha, intent_key) is None:
+                self.json("POST", "%s/commit/%s/comments"
+                          % (self.api, quote(sha)),
+                          {"content": {"raw": whole}}, call="post_check")
+            text = ("%s (%d characters)"
+                    % (self.LIST_IN_COMMENT, len(whole)))
+        if not self._status_stands(sha, name or CHECK_NAME, text):
+            self.json("POST", "%s/commit/%s/statuses" % (self.api, quote(sha)),
+                      {"key": name or CHECK_NAME, "state": kept,
+                       "name": name or CHECK_NAME, "description": text},
+                      call="post_check")
         return self._delivery("posted", intent_key, sha, name)
+
+    def _list_comment(self, sha, intent_key, call="post_check"):
+        """This intent's own comment at this head, if it stands (7c/7e)."""
+        for one in self.pages("%s/commit/%s/comments?pagelen=100"
+                              % (self.api, quote(sha)), call=call):
+            if not isinstance(one, dict):
+                continue
+            content = one.get("content")
+            raw = content.get("raw") if isinstance(content, dict) else None
+            if raw and _carries(str(raw), intent_key):
+                return one
+        return None
+
+    def _status_stands(self, sha, name, description):
+        """Does a status of this name, with exactly this text, already stand?"""
+        for one in self.pages("%s/commit/%s/statuses?pagelen=100"
+                              % (self.api, quote(sha)), call="post_check"):
+            if not isinstance(one, dict):
+                continue
+            if str(one.get("key") or one.get("name") or "") != name:
+                continue
+            if str(one.get("description") or "") == description:
+                return True
+        return False
 
     def approve(self, number, expected_head, intent_key):
         if not intent_key:
@@ -2150,18 +2188,20 @@ class BitbucketHost(RestHost):
         """The findings list the bar posted at this head, its key line hashed.
 
         Two shapes, one order (r18): a list longer than a status takes (255
-        characters) stands **whole** in a comment on this commit, and that comment
-        carries the key line, so it *is* the intent's content -- read first with
-        this hash; otherwise the list is the status's `description`, hashed with
-        its key line. Whoever wrote either must be stated: a comment or a status
-        that states no creator is not known to be ours (`ADAPTER_UNKNOWN`), never
-        taken on trust.
+        characters) stands **whole** in a comment on this commit, and the status
+        beside it points at that comment; otherwise the list is the status's own
+        `description`. The comment and its status are one object in two parts, so
+        either one missing is "not found" and the write is done again -- and
+        `post_check` writes only the part that is missing, so nothing is doubled
+        (7c: a deleted comment; 7e: a kill between the comment and its status).
+        Whoever wrote either must be stated: a comment or status that states no
+        creator is not known to be ours, never taken on trust.
         """
         import remote_writes
         mine = self.identity("lookup_by_key")
-        comments = self.pages("%s/commit/%s/comments?pagelen=100"
-                              % (self.api, quote(head)), call="lookup_by_key")
-        for one in comments:
+        comment = None
+        for one in self.pages("%s/commit/%s/comments?pagelen=100"
+                              % (self.api, quote(head)), call="lookup_by_key"):
             if not isinstance(one, dict):
                 continue
             content = one.get("content")
@@ -2175,13 +2215,11 @@ class BitbucketHost(RestHost):
                         "no creator, so whose it is cannot be told" % key)
             if creator.id != mine:
                 continue
-            return ifc.Found(key=key, remote_id=str(one.get("id") or ""),
-                             kind="check",
-                             body_hash=remote_writes.body_hash(str(raw)))
-        statuses = self.pages("%s/commit/%s/statuses?pagelen=100"
-                              % (self.api, quote(head)), call="lookup_by_key")
-        found = []
-        for one in statuses:
+            comment = one
+            break
+        status = None
+        for one in self.pages("%s/commit/%s/statuses?pagelen=100"
+                              % (self.api, quote(head)), call="lookup_by_key"):
             if not isinstance(one, dict):
                 continue
             if str(one.get("key") or one.get("name") or "") \
@@ -2195,18 +2233,31 @@ class BitbucketHost(RestHost):
                         "so whose it is cannot be told" % key)
             if creator.id != mine:
                 continue
-            found.append(one)
-        latest = _latest(found, call="lookup_by_key",
-                         what=approval.FINDINGS_CHECK)
-        if latest is None:
+            status = one
+            break
+        if status is None:
             _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
-                    "%r: no findings list of ours stands at that head" % key)
-        text = str(latest.get("description") or latest.get("summary") or "")
+                    "%r: no findings status of ours stands at that head" % key)
+        description = str(status.get("description") or "")
+        if description.startswith(self.LIST_IN_COMMENT):
+            if comment is None:
+                _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                        "%r: the status points at a comment that is not there"
+                        % key)
+            raw = str((comment.get("content") or {}).get("raw") or "")
+            return ifc.Found(key=key, remote_id=str(comment.get("id") or ""),
+                             kind="check",
+                             body_hash=remote_writes.body_hash(raw))
+        if comment is not None:
+            _refuse("lookup_by_key", ifc.KEY_LOOKUP_MISSING,
+                    "%r: the list stands in a comment and its status does not"
+                    % key)
         return ifc.Found(key=key,
-                         remote_id=str(latest.get("uuid") or latest.get("key")
+                         remote_id=str(status.get("uuid") or status.get("key")
                                        or approval.FINDINGS_CHECK),
                          kind="check",
-                         body_hash=remote_writes.body_hash(_keyed(text, key)))
+                         body_hash=remote_writes.body_hash(
+                             _keyed(description, key)))
 
     def list_prs(self, base_ref):
         base_ref = _text(base_ref, "list_prs", "base_ref")
