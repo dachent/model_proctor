@@ -139,20 +139,22 @@ class OwnAccount(GovCase):
         import views
         body = views.status(str(self.roots.state), db_path=str(self.roots.db))
         row = next(one for one in body["rows"]
-                   if one["name"] == "owner_account")
+                   if one["name"] == "owner_shared")
         self.assertEqual(row["state"], views.UNKNOWN, row)
         self.assertIn("writes with the owner's account", row.get("why") or "")
-        # J-c (2): a permanent UNKNOWN must not keep the doctor red — a named,
-        # exempt row with its reason, and the state still readable
+        # J-c (2) / r27: a permanent UNKNOWN must not keep the doctor red — the
+        # shared state has a row of its own, named and exempt; `owner_account`
+        # keeps its own verdict and is not exempt
         import ops
         doctor = ops.doctor(str(self.roots.state), db_path=str(self.roots.db))
         names = [one["name"] for one in doctor["not_clean"]]
-        self.assertNotIn("owner_account", names, doctor["not_clean"])
+        self.assertNotIn("owner_shared", names, doctor["not_clean"])
         exempt = {one["name"]: one["reason"] for one in doctor["exempt"]}
-        self.assertIn("owner_account", exempt, exempt)
-        self.assertIn("owner's own account", exempt["owner_account"])
+        self.assertIn("owner_shared", exempt, exempt)
+        self.assertNotIn("owner_account", exempt, exempt)
+        self.assertIn("owner's own account", exempt["owner_shared"])
         kept = next(one for one in doctor["status"]["rows"]
-                    if one["name"] == "owner_account")
+                    if one["name"] == "owner_shared")
         self.assertEqual(kept["state"], views.UNKNOWN, kept)
 
 
