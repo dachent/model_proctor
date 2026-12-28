@@ -462,7 +462,11 @@ class CorpusMustBeFit(Base):
         self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
         answer = report(got)
         self.assertEqual(answer["code"], "count_mis_total")
-        self.assertIn("rows", answer["detail"])
+        # r39 (3): `--record` now runs the registration check first, so the stub's
+        # fabricated 999 is caught on a generated file before the project's own
+        # rows; either detail is the same rule tried (the answer must be counted)
+        self.assertTrue("generated file" in answer["detail"]
+                        or "rows" in answer["detail"], answer["detail"])
 
 
 class JudgedByRows(Base):
@@ -690,6 +694,149 @@ class OneCorpus(Base):
         want = counts.count_rows(lines, ["unit", "integration"])
         answer = counts.run_script(SHIPPED_SCRIPT, rows, ["unit", "integration"])
         self.assertEqual(answer, want)
+
+
+class GeneratedSet(JudgedByRows):
+    """r39 (2)/(3): the generated set is wider, and both doors run one check.
+
+    The generated files draw their class names from `GENERATED_CLASSES` (never
+    only the corpus' two) and include a JSON line that is no object and a row
+    whose fields are no text, so a script that hardcodes the class list or skips
+    its type checks is caught. `--record` runs the same check as `--script`.
+    """
+
+    IGNORE_CLASSES = (
+        "import json, sys\n"
+        "classes = ['unit', 'integration']\n"
+        "ids = {}\n"
+        "unclassifiable = duplicates = rows = 0\n"
+        "for line in open(sys.argv[1], encoding='utf-8'):\n"
+        "    if not line.strip():\n"
+        "        continue\n"
+        "    rows += 1\n"
+        "    try:\n"
+        "        row = json.loads(line)\n"
+        "    except ValueError:\n"
+        "        unclassifiable += 1\n"
+        "        continue\n"
+        "    if not isinstance(row, dict) or not all(\n"
+        "            isinstance(row.get(key), str) and row.get(key)\n"
+        "            for key in ('id', 'class', 'result')):\n"
+        "        unclassifiable += 1\n"
+        "        continue\n"
+        "    known = ids.get(row['id'])\n"
+        "    if known is None:\n"
+        "        ids[row['id']] = {'class': row['class'],\n"
+        "                          'results': {row['result']}}\n"
+        "        continue\n"
+        "    duplicates += 1\n"
+        "    known['results'].add(row['result'])\n"
+        "contrary = 0\n"
+        "per_class = {}\n"
+        "for one in ids.values():\n"
+        "    if len(one['results']) > 1:\n"
+        "        contrary += 1\n"
+        "    elif one['class'] not in classes:\n"
+        "        unclassifiable += 1\n"
+        "    else:\n"
+        "        per_class[one['class']] = per_class.get(one['class'], 0) + 1\n"
+        "print(json.dumps({'rows': rows, 'per_class': per_class,\n"
+        "                  'duplicate': duplicates, 'contrary': contrary,\n"
+        "                  'unclassifiable': unclassifiable,\n"
+        "                  'total': sum(per_class.values())}))\n")
+
+    NONSTRING = (
+        "import json, sys\n"
+        "classes = [one.strip() for one in open(sys.argv[2], encoding='utf-8')"
+        " if one.strip()]\n"
+        "ids = {}\n"
+        "unclassifiable = duplicates = rows = 0\n"
+        "for line in open(sys.argv[1], encoding='utf-8'):\n"
+        "    if not line.strip():\n"
+        "        continue\n"
+        "    rows += 1\n"
+        "    row = json.loads(line)\n"
+        "    if not all(row.get(key) for key in ('id', 'class', 'result')):\n"
+        "        unclassifiable += 1\n"
+        "        continue\n"
+        "    known = ids.get(row['id'])\n"
+        "    if known is None:\n"
+        "        ids[row['id']] = {'class': row['class'],\n"
+        "                          'results': {row['result']}}\n"
+        "        continue\n"
+        "    duplicates += 1\n"
+        "    known['results'].add(row['result'])\n"
+        "contrary = 0\n"
+        "per_class = {}\n"
+        "for one in ids.values():\n"
+        "    if len(one['results']) > 1:\n"
+        "        contrary += 1\n"
+        "    elif one['class'] not in classes:\n"
+        "        unclassifiable += 1\n"
+        "    else:\n"
+        "        per_class[one['class']] = per_class.get(one['class'], 0) + 1\n"
+        "print(json.dumps({'rows': rows, 'per_class': per_class,\n"
+        "                  'duplicate': duplicates, 'contrary': contrary,\n"
+        "                  'unclassifiable': unclassifiable,\n"
+        "                  'total': sum(per_class.values())}))\n")
+
+    def test_a_script_that_never_reads_the_class_list_is_refused(self):
+        """Hardcoding the corpus' two names is caught by a file naming others."""
+        script = self.script(self.IGNORE_CLASSES, "bug_ignore_cls.py")
+        got = run_counts("--corpus", str(CORPUS), "--script", str(script))
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        answer = report(got)
+        self.assertEqual(answer["code"], "count_mis_total")
+        self.assertIn("generated file", answer["detail"])
+
+    def test_a_script_without_type_checks_is_refused(self):
+        """A line that is no object and a row of non-text fields are generated."""
+        script = self.script(self.NONSTRING, "bug_nonstring.py")
+        got = run_counts("--corpus", str(CORPUS), "--script", str(script))
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        answer = report(got)
+        self.assertIn(answer["code"], ("count_mis_total", "count_script_failed"))
+
+    def test_the_generated_files_draw_class_names_and_awkward_rows(self):
+        import counts
+        listed = counts.generated_files()
+        self.assertTrue(listed)
+        self.assertTrue({tuple(classes) for _lines, classes in listed}
+                        - {("unit", "integration")},
+                        "the generated files only ever name the corpus' classes")
+        self.assertIn("not-object", counts.GENERATED_SHAPES)
+        self.assertIn("nonstring", counts.GENERATED_SHAPES)
+
+    def record(self, script, rows, classes, **over):
+        body = {"schema": "bvh.counts.record/1",
+                "script": {"path": str(script)}, "rows": str(rows),
+                "classes": list(classes), "total": 1,
+                "per_class": {classes[0]: 1}}
+        body.update(over)
+        path = self.folder() / "count.json"
+        path.write_text(json.dumps(body), encoding="utf-8")
+        return path
+
+    def test_the_record_door_runs_the_same_generated_check(self):
+        """r39 (3): an unregisterable script cannot register through --record."""
+        buggy = self.script(JudgedByRows.BUGGY_LAST_CLASS, "bug2.py")
+        rows = self.rows_file("project.jsonl",
+                              '{"id": "p1", "class": "unit", "result": "pass"}\n')
+        record = self.record(buggy, rows, ["unit"])
+        got = run_counts("--corpus", str(CORPUS), "--record", str(record))
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        answer = report(got)
+        self.assertEqual(answer["code"], "count_mis_total")
+        self.assertIn("generated file", answer["detail"])
+
+    def test_a_bom_only_rows_file_is_an_empty_input(self):
+        """r39 (3): a BOM and blanks is CTL-2's empty input, never one row."""
+        rows = self.folder() / "bom.jsonl"
+        rows.write_bytes(b"\xef\xbb\xbf\n")
+        record = self.record(GOOD, rows, ["unit"], total=0, per_class={})
+        got = run_counts("--corpus", str(CORPUS), "--record", str(record))
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        self.assertEqual(report(got)["code"], "inputs_incomplete")
 
 
 if __name__ == "__main__":
