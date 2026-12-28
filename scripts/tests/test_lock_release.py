@@ -237,8 +237,11 @@ class ThreeTries(unittest.TestCase):
         self.assertEqual(result["probe"]["outcome"], "refused", result)
         self.assertEqual(result["owner_probe"]["outcome"], "possible", result)
         self.assertFalse(result["set"], result)
-        self.assertIn("owner holds", result["reason"])
-        self.assertIn("possible", result["reason"])
+        # jc-6: the every-entry walk sees the same file the owner try saw, and
+        # names it as an allowed path; the reason may say either, never "set"
+        self.assertIn("allowed a write", result["reason"])
+        self.assertIn("release-manifest.json", result["reason"])
+        self.assertEqual(result["entries"]["allowed_count"], 1, result["entries"])
         # the try changed no byte of the file it probed
         self.assertEqual(
             (self.release / "release-manifest.json").read_text(encoding="utf-8"),
@@ -463,6 +466,201 @@ foreach ($it in $items) {
                                          "dir": path.is_dir()}],
                                self.mod.current_principal())
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+
+def make_writable(path, principal):
+    """Give one path its own write right under the lock, with real ACLs.
+
+    `inheritance:r` drops the folder's inherited deny from this object,
+    `remove:d` drops the explicit one, and `grant (F)` adds an allow: the rest
+    of the release stays locked. Test-only, on a tree under TEMP that
+    `tearDown` removes.
+    """
+    for args in (("/inheritance:r",), ("/remove:d", principal),
+                 ("/grant", "%s:(F)" % principal)):
+        run = subprocess.run(["icacls", str(path), *args], capture_output=True,
+                             text=True)
+        if run.returncode != 0:
+            raise AssertionError("icacls %s failed: %s" % (args, run.stdout))
+
+
+@unittest.skipUnless(_IS_WINDOWS, "the release lock is a Windows ACL")
+class EveryEntry(unittest.TestCase):
+    """audit-jc6 (1): the proof over every file and folder, not one file.
+
+    The scenes use **real ACLs** on this machine (not elevated): the release is
+    locked for real, then one file or one subfolder is given its own write right
+    (inheritance off, deny removed, allow added) and the shipped probe walks the
+    tree again. Every ACL touched here is restored in `tearDown`
+    (`remove_lock` with the record's own `previous` map) and the tree removed.
+    """
+
+    def setUp(self):
+        self.mod = load_lock()
+        self.tmp = Path(tempfile.mkdtemp(prefix="lock-every-"))
+        self._saved_gov = os.environ.get("BVH_PATH_GOV")
+        os.environ["BVH_PATH_GOV"] = str(self.tmp / "gov")
+        self.release = self.tmp / "gov" / "release"
+        (self.release / "sub").mkdir(parents=True)
+        for name, body in (("governor.py", "print('hi')\n"),
+                           ("release-manifest.json", "{}\n"),
+                           ("sub/first.txt", "one\n"),
+                           ("sub/second.txt", "two\n")):
+            path = self.release / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding="utf-8")
+        self.principal = self.mod.current_principal()
+        self.locked = False
+        self.previous = None
+
+    def tearDown(self):
+        if self.locked:
+            try:
+                self.mod.remove_lock(self.release, previous=self.previous)
+            except Exception:                    # noqa: BLE001 - best effort
+                pass
+        if self._saved_gov is None:
+            os.environ.pop("BVH_PATH_GOV", None)
+        else:
+            os.environ["BVH_PATH_GOV"] = self._saved_gov
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def lock(self):
+        result = self.mod.set_lock(self.release)
+        self.locked = True
+        self.previous = result.get("previous")
+        refused_or_skip(self, result["probe"], "the lock")
+        return result
+
+    def decision(self, entries):
+        return self.mod.decide_lock({"acl_applied": True,
+                                     "probe": {"outcome": "refused"},
+                                     "owner_probe": {"outcome": "refused"},
+                                     "entries": entries})
+
+    def test_the_record_proves_every_file_and_folder(self):
+        result = self.lock()
+        entries = result["entries"]
+        # the root, `sub`, and the four files
+        self.assertEqual(entries["probed"], 6, entries)
+        self.assertEqual(entries["folders"], 2, entries)
+        self.assertEqual(entries["files"], 4, entries)
+        self.assertEqual(entries["allowed_count"], 0, entries)
+        self.assertEqual(entries["untried_count"], 0, entries)
+        self.assertTrue(result["set"], result)
+
+    def test_a_file_left_writable_is_named_and_not_set(self):
+        self.lock()
+        writable = self.release / "sub" / "second.txt"
+        make_writable(writable, self.principal)
+        entries = self.mod.probe_release(self.release)
+        self.assertIn(str(writable), entries["allowed"], entries)
+        self.assertEqual(entries["allowed_count"], 1, entries)
+        result = self.decision(entries)
+        self.assertFalse(result["set"], result)
+        self.assertIn("allowed a write", result["reason"])
+        self.assertIn("second.txt", result["reason"])
+
+    def test_a_writable_subfolder_is_named_and_not_set(self):
+        self.lock()
+        sub = self.release / "sub"
+        make_writable(sub, self.principal)
+        entries = self.mod.probe_release(self.release)
+        self.assertIn(str(sub), entries["allowed"], entries)
+        self.assertFalse(self.decision(entries)["set"])
+
+    def test_a_file_with_an_extra_owner_right_is_probed_and_refused(self):
+        # the file carries OWNER RIGHTS full control before the lock: the walk
+        # probes it too, and the deny still refuses it
+        extra = self.release / "sub" / "first.txt"
+        self.mod.grant_full_control(extra, self.principal)
+        result = self.lock()
+        probed = self.mod.probe_write(extra)
+        self.assertEqual(probed["outcome"], "refused", probed)
+        self.assertEqual(result["entries"]["allowed_count"], 0, result["entries"])
+        self.assertTrue(result["set"], result)
+
+    def test_an_empty_release_is_never_set(self):
+        for path in sorted(self.release.rglob("*"), reverse=True):
+            if path.is_file():
+                path.unlink()
+        for path in sorted(self.release.rglob("*"), reverse=True):
+            if path.is_dir():
+                path.rmdir()
+        result = self.lock()
+        self.assertEqual(result["entries"]["probed"], 1, result["entries"])
+        self.assertEqual(result["entries"]["files"], 0, result["entries"])
+        self.assertFalse(result["set"], result)
+        self.assertIn("holds no file", result["reason"])
+
+    def test_the_allowed_list_is_bounded_and_counted(self):
+        # the bound is the record's own shape: many allowed paths, eight named
+        for number in range(self.mod.PROBE_BOUND + 4):
+            (self.release / "sub" / ("w%02d.txt" % number)).write_text(
+                "x\n", encoding="utf-8")
+        self.lock()
+        real = self.mod.probe_write
+
+        def probe(path):
+            if Path(path).suffix == ".txt":
+                return {"target": str(path), "operation": "write",
+                        "write_attempted": True, "method": "append",
+                        "outcome": "possible", "detail": "allowed"}
+            return real(path)
+
+        self.mod.probe_write = probe
+        try:
+            entries = self.mod.probe_release(self.release)
+        finally:
+            self.mod.probe_write = real
+        many = self.mod.PROBE_BOUND + 6
+        self.assertEqual(entries["allowed_count"], many, entries)
+        self.assertEqual(len(entries["allowed"]), self.mod.PROBE_BOUND, entries)
+        result = self.decision(entries)
+        self.assertFalse(result["set"], result)
+        self.assertIn("%d of %d" % (many, entries["probed"]), result["reason"])
+
+
+    def test_a_probe_that_could_not_be_tried_is_not_a_lock(self):
+        # "any allowed or untried = not set": an unreadable/odd error is untried
+        self.lock()
+        real = self.mod.probe_write
+        target = str(self.release / "sub" / "second.txt")
+
+        def probe(path):
+            if str(path) == target:
+                return {"target": str(path), "operation": "write",
+                        "write_attempted": True, "method": "append",
+                        "outcome": "unknown", "detail": "sharing violation"}
+            return real(path)
+
+        self.mod.probe_write = probe
+        try:
+            entries = self.mod.probe_release(self.release)
+        finally:
+            self.mod.probe_write = real
+        self.assertEqual(entries["untried_count"], 1, entries)
+        self.assertEqual(entries["untried"][0]["path"], target, entries)
+        result = self.decision(entries)
+        self.assertFalse(result["set"], result)
+        self.assertIn("could not be tried", result["reason"])
+
+
+    def test_the_decision_needs_the_root_folder_refused_too(self):
+        """A possible write on the root is "not set", even with every entry refused.
+
+        (The *probe* of the root, cut to "possible", makes the suite skip rather
+        than fail: that is the plan's elevated-runner rule. This pins the
+        decision's own use of it, which no skip can hide.)
+        """
+        entries = {"probed": 2, "files": 1, "folders": 1, "allowed": [],
+                   "allowed_count": 0, "untried": [], "untried_count": 0}
+        result = self.mod.decide_lock({"acl_applied": True,
+                                       "probe": {"outcome": "possible"},
+                                       "owner_probe": {"outcome": "refused"},
+                                       "entries": entries})
+        self.assertFalse(result["set"], result)
+        self.assertIn("probe outcome possible", result["reason"])
 
 
 if __name__ == "__main__":
