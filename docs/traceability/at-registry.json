@@ -3776,18 +3776,10 @@
           "text": "agent delete and overwrite in custody denied through the state service",
           "test": [
             "core/tests/test_paths.py::PathResolveTest.test_custody_delete_and_overwrite_refused",
-            "core/tests/test_paths.py::PathResolveTest.test_state_writes_refused_for_the_agent"
+            "core/tests/test_paths.py::PathResolveTest.test_state_writes_refused_for_the_agent",
+            "core/tests/test_state_commands.py::CustodyVerb.test_no_state_verb_deletes_or_overwrites_custody"
           ],
-          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); mutation red (audit-3): `if key in _GOV_ONLY:` → `if False:`; re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test); custody write/overwrite/delete/rename are gov_only: the path rule the state service applies; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed",
-          "checked_by": {
-            "review": "second-s3b.md",
-            "row": "reading STO-3#0",
-            "words": "`core/tests/test_paths.py:150::PathResolveTest::test_custody_delete_and_overwrite_refused` refuses write, overwrite, delete and rename of a custody receipt with `gov_only`, and `:139::test_state_writes_refused_for_the_agent` refuses a write to `control.db` (with `:143` for its WAL and SHM). The rule is `core/paths.py::resolve`, the one write-path source. Limit: the nodes drive `resolve` for the agent role directly; they do not send a request through the state service and read its answer, and `core/state_commands.py` resolves only its own spool paths, so the clause's phrase \"through the state service\" is the path rule the governor's writes use, not a route the node exercises. Delete the custody/state refusal for the agent role and both nodes are red.",
-            "test_hash": [
-              "165b750a03dc7052a9da2975f00959a821bb0157650a320ebb3416a067e6631e",
-              "165b750a03dc7052a9da2975f00959a821bb0157650a320ebb3416a067e6631e"
-            ]
-          }
+          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); mutation red (audit-3): `if key in _GOV_ONLY:` → `if False:`; re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test); custody write/overwrite/delete/rename are gov_only: the path rule the state service applies; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; n62 (lead's ruling): the denial IS the absence of a verb — the new node submits delete/overwrite/unlink/rename/move through the real spool, each refused with REQUEST_INVALID and the custody file byte-identical, then asks paths.resolve for the agent write (gov_only); seen red under a `delete` verb added to state_commands.VERBS (1 failure); named for the last reading"
         },
         {
           "text": "the direct file write probed and recorded (R20, 3.1) (R9: overwrite added)",
