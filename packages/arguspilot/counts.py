@@ -143,6 +143,18 @@ GENERATED_SHAPES = ("a-pass", "a-fail", "b-pass", "b-fail", "unknown-pass",
                     "unknown-fail", "missing-field", "malformed",
                     "not-object", "nonstring")
 GENERATED_FILES = 8
+#: The ids that differ only in the way a **folding** script would not notice
+#: (r42): case, outer spaces, Unicode form (NFC/NFD) and a numeric-looking zero
+#: (`"01"` and `"1"`). Each pair stands in one extra file, so a script that folds
+#: merges two representatives the counter keeps apart, in a fixed order and with
+#: no chance. The outer-space case is an id's: `classes.txt` is read line by line
+#: and a class carrying outer spaces cannot be declared through it (a named
+#: limit of that format).
+GENERATED_ID_PAIRS = (("gx1", "GX1"), (" gx2 ", "gx2"),
+                      ("gx3\u00e9", "gx3e\u0301"), ("01", "1"))
+#: The class names a folding script would merge the same way (r42): case and
+#: Unicode form, each pair declared as two names in the extra file's own list.
+GENERATED_CLASS_PAIRS = (("Alpha", "alpha"), ("caf\u00e9", "cafe\u0301"))
 
 
 class Refused(RuntimeError):
@@ -248,8 +260,27 @@ def generated_files():
             slot = index % GENERATED_FILES
             files[slot].extend(_generated_line(key, shape, classes_for[slot])
                                for shape in sequence)
-    return [(lines, classes_for[slot])
-            for slot, lines in enumerate(files) if lines]
+    listed = [(lines, classes_for[slot])
+              for slot, lines in enumerate(files) if lines]
+    # one extra file for the shapes a fold would pass (r42): the ids that differ
+    # only in case, spaces, Unicode form or a leading zero, each as two
+    # representatives; and the class names that differ only in case or Unicode
+    # form, declared as two names of this file's own list
+    extra_classes = list(GENERATED_CLASSES[0]) + [
+        name for pair in GENERATED_CLASS_PAIRS for name in pair]
+    extra = []
+    for left, right in GENERATED_ID_PAIRS:
+        for one in (left, right):
+            extra.append(json.dumps({"id": one, "class": extra_classes[0],
+                                     "result": "pass"}, sort_keys=True))
+    for number, (left, right) in enumerate(GENERATED_CLASS_PAIRS, 1):
+        for side, one in (("l", left), ("r", right)):
+            extra.append(json.dumps({"id": "cls%d%s" % (number, side),
+                                     "class": one, "result": "pass"},
+                                    sort_keys=True))
+    if extra:
+        listed.append((extra, extra_classes))
+    return listed
 
 
 def read_corpus(corpus):
@@ -588,14 +619,19 @@ def derived_differences(script, rows, classes):
 
 
 def _prove_script(script, rows, classes, expected):
-    """The **one** registration check of a script (r39, 3): corpus, derived corpus,
+    """The one registration check a script passes: the corpus, its derived twin,
     then every generated file.
 
-    `registration` (`--script`) and `check_record` (`--record`) both run this and
-    nothing else, so there is no second path to a registration: a script that
-    fails a generated file is refused whichever door it is handed through, and
-    `publish_gate._count_checked` (which calls `check_record`) inherits it.
-    Returns the script's answer on the corpus.
+    It proves the script **on these files**, not the contract: the generated set
+    covers the awkward shapes a fold or a missing type check would miss, and the
+    corpus proves it counts what it is handed, but the project's own numbers are
+    proven elsewhere — `check_record` compares the script's answer with
+    `count_rows` **over the project's rows**, and that comparison is what catches
+    a fold the generated files happen not to draw (r42). `registration`
+    (`--script`) and `check_record` (`--record`) both run this and nothing else,
+    so there is no second path to a registration; `publish_gate._count_checked`
+    (which calls `check_record`) inherits it. Returns the script's answer on the
+    corpus.
     """
     on_corpus = run_script(script, rows, classes)
     found = differences(on_corpus, expected)
