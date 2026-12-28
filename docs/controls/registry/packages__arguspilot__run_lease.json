@@ -61,7 +61,7 @@
         "files_from_digest": {
           ".githooks/pre-push": "38674985a78049f38b0f97c68e0dcfeede4838da7c07e307d1b5e195e4bc4379",
           "core/hooks_check.py": "5709bb287aa3cb48025fd0598fc986510c9e87d2d8a297a444184bdb3a226684",
-          "core/scan_engine.py": "84aa1f1c2800fba7bf2d7c64c13c24ae02b6c102ecbcc1beb28cd3dd4233f5c2"
+          "core/scan_engine.py": "1c2881c7db7fe0af2a0a4248d4f8e3f35b602723da1ca6b6d2d430e824c6cfcc"
         }
       },
       "twin": {
@@ -100,7 +100,7 @@
         "files_from_digest": {
           ".githooks/pre-push": "38674985a78049f38b0f97c68e0dcfeede4838da7c07e307d1b5e195e4bc4379",
           "core/hooks_check.py": "5709bb287aa3cb48025fd0598fc986510c9e87d2d8a297a444184bdb3a226684",
-          "core/scan_engine.py": "84aa1f1c2800fba7bf2d7c64c13c24ae02b6c102ecbcc1beb28cd3dd4233f5c2"
+          "core/scan_engine.py": "1c2881c7db7fe0af2a0a4248d4f8e3f35b602723da1ca6b6d2d430e824c6cfcc"
         }
       },
       "acceptance_test": "packages/arguspilot/tests/test_run_lease.py::Refusals::test_a_run_without_a_ttl_is_refused",
@@ -169,7 +169,7 @@
         "files_from_digest": {
           ".githooks/pre-push": "38674985a78049f38b0f97c68e0dcfeede4838da7c07e307d1b5e195e4bc4379",
           "core/hooks_check.py": "5709bb287aa3cb48025fd0598fc986510c9e87d2d8a297a444184bdb3a226684",
-          "core/scan_engine.py": "84aa1f1c2800fba7bf2d7c64c13c24ae02b6c102ecbcc1beb28cd3dd4233f5c2"
+          "core/scan_engine.py": "1c2881c7db7fe0af2a0a4248d4f8e3f35b602723da1ca6b6d2d430e824c6cfcc"
         }
       },
       "twin": {
@@ -208,7 +208,7 @@
         "files_from_digest": {
           ".githooks/pre-push": "38674985a78049f38b0f97c68e0dcfeede4838da7c07e307d1b5e195e4bc4379",
           "core/hooks_check.py": "5709bb287aa3cb48025fd0598fc986510c9e87d2d8a297a444184bdb3a226684",
-          "core/scan_engine.py": "84aa1f1c2800fba7bf2d7c64c13c24ae02b6c102ecbcc1beb28cd3dd4233f5c2"
+          "core/scan_engine.py": "1c2881c7db7fe0af2a0a4248d4f8e3f35b602723da1ca6b6d2d430e824c6cfcc"
         }
       },
       "acceptance_test": "packages/arguspilot/tests/test_run_lease.py::Exit::test_a_failing_child_is_a_launcher_failure",

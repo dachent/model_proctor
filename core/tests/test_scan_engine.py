@@ -777,5 +777,60 @@ class EveryRuleTest(unittest.TestCase):
         self.assertEqual(len(places), len(set(places)), places)
 
 
+class NameShapesTest(unittest.TestCase):
+    """67: a credential word anywhere in the name, in every assignment shape."""
+
+    NAMES = ("API_KEY", "FIREWORKS_API_KEY_PROD", "AZURE_CLIENT_SECRET_V2",
+             "AWS_SECRET_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY_PROD",
+             "API_KEY_BACKUP", "JIRA_API_TOKEN", "MY_CLIENT_SECRET_9",
+             "auth_token_v2", "STRIPE_SECRET_KEY") 
+    SHAPES = {
+        "env": "%s=%s",
+        "json": '{"%s": "%s"}',
+        "escaped": 'payload = "{\\"%s\\": \\"%s\\"}"',
+        "yaml": "%s: %s",
+        "header": "X-Value: %s: %s",
+        "curl": "curl -H '%s: %s' https://x",
+    }
+
+    def setUp(self):
+        self.mod = load_engine()
+        self.value = "%032x" % 0x0123456789abcdef0123456789abcdef
+
+    def test_every_name_in_every_shape(self):
+        for name in self.NAMES:
+            for label, template in self.SHAPES.items():
+                text = template % (name, self.value)
+                self.assertTrue(self.mod.scan_text(text).rules,
+                                "%s %s: %r" % (name, label, text))
+
+    def test_the_harmless_twins_stay_free(self):
+        for text in ("API_KEY_NAME=prod-key-name-doc", "token_count=5",
+                     "api_key_name = default_provider_setting",
+                     "secret_santa_list=names-of-six-people",
+                     'note "the api key is in the vault"'):
+            self.assertEqual(self.mod.scan_text(text).rules, [], text)
+        self.assertEqual(self.mod.scan_text(
+            "api_key = fw_fixture_not_a_key").rules, [])
+        self.assertEqual(self.mod.scan_text(
+            '{"password": "synthetic-password-12345"}').rules, [])
+
+    def test_every_user_flag_spelling_and_escaped_basic(self):
+        import base64
+        pair = "admin:" + self.value
+        encoded = base64.b64encode(pair.encode()).decode()
+        for text in ("curl -u " + pair, "curl --user " + pair,
+                     "curl --user=" + pair,
+                     'payload = "{\\"Authorization\\": \\"Basic '
+                     + encoded + '\\"}"'):
+            self.assertTrue(self.mod.scan_text(text).rules, text)
+        # every invisible character of category Cf can hide a token
+        for invisible in ("\u00ad", "\u200b", "\u200d", "\u2060", "\ufeff",
+                          "\u2063"):
+            text = "sk-" + invisible + "a" * 30
+            self.assertIn("openai-style-key", self.mod.scan_text(text).rules,
+                          repr(invisible))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -85,11 +85,12 @@ RULES = (
     # a header list, `curl -H`; the DECODED user:password decides, so ordinary
     # words after Basic stay free
     ("basic-auth",
-     r'(?i)[\"\']?authorization[\"\']?\s*[=:]\s*[\"\']?basic\s+[\"\']?'
+     r'(?i)[\\\"\']?authorization[\\\"\']*\s*[=:]\s*[\\\"\']*basic\s*[\\\"\']*'
      r'(?P<value>[A-Za-z0-9+/=]{8,})'),
     # 62: `curl -u`, and a URL that carries a user and a password before its host
     ("basic-credential",
-     r'(?i)(?:curl\s[^\n]{0,80}?(?<![A-Za-z0-9])-u\s+[\"\']?|'
+     r'(?i)(?:curl\s[^\n]{0,80}?(?<![A-Za-z0-9])'
+     r'(?:-u|--user)(?:[=\s]+)[\"\']?|'
      r'(?<![A-Za-z0-9])[a-z][a-z0-9+.-]{1,12}://)'
      r'(?P<value>[^:/\s@\"\']+:[^@\s/\"\']{3,})'),
     # 62: the value follows a space in every real form (bare, JSON, a header
@@ -99,12 +100,20 @@ RULES = (
      r"(?P<value>[A-Za-z0-9._~+/=-]{20,})"),
     # A closing quote or bracket between the name and the sign is part of the
     # name's form (JSON, a dict, a subscript), and a space may sit before it.
+    # 67: a credential WORD anywhere in the assigned name — a prefix, a suffix,
+    # digits around it — because the name is the part that says what the value is
+    # (`FIREWORKS_API_KEY_PROD`, `AZURE_CLIENT_SECRET_V2`, `API_KEY_BACKUP`,
+    # `JIRA_API_TOKEN`). No trailing boundary: `_PROD` is part of the name.
     ("aws-secret-access-key",
-     r'(?i)aws_?secret_?access_?key\b\s*[\\"\'\]\)}]*\s*[=:]\s*[\\"\']*'
+     r'(?i)(?<![A-Za-z0-9_])[A-Za-z0-9_]*aws_?secret_?access_?key[A-Za-z0-9_]*'
+     r'\s*[\\"\'\]\)}]*\s*[=:]\s*[\\"\']*'
      r'(?P<value>[A-Za-z0-9/+=]{40})'),
     ("provider-key-assignment",
-     r'(?i)(?<![A-Za-z0-9])(?:api[_-]?key|apikey|access[_-]?token|client[_-]?secret)'
-     r'\b\s*[\\"\'\]\)}]*\s*[=:]\s*[\\"\']*'
+     r'(?i)(?<![A-Za-z0-9_])[A-Za-z0-9_]*'
+     r'(?:api[_-]?key|apikey|api[_-]?token|access[_-]?token|auth[_-]?token|'
+     r'bearer[_-]?token|client[_-]?secret|secret[_-]?key|access[_-]?key|'
+     r'password|passwd|passphrase)[A-Za-z0-9_]*'
+     r'\s*[\\"\'\]\)}]*\s*[=:]\s*[\\"\']*'
      r'(?P<value>[A-Za-z0-9_\-/+=]{20,})'),
 )
 
@@ -296,7 +305,23 @@ def _identifier_value(match, text, rule):
 
 # The invisible characters a copy can carry inside a token (61): stripped for
 # matching only, and the finding's place is the original text's.
-_ZERO_WIDTH = {0x200b: None, 0x200c: None, 0x200d: None, 0x2060: None, 0xfeff: None}
+# 67: every invisible character of Unicode category Cf, not a hand-listed few:
+# a copy can put any of them inside a token. Stripped for matching only; the
+# finding's place stays the original text's.
+_CF_CLASS = ("[\u00ad\u0600-\u0605\u061c\u06dd\u070f\u08e2\u180e\u200b-\u200f"
+             "\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb"
+             "\U000110bd\U000110cd\U00013430-\U00013438\U0001bca0-\U0001bca3"
+             "\U0001d173-\U0001d17a\U000e0001\U000e0020-\U000e007f]")
+_CF = re.compile(_CF_CLASS)
+
+
+def _cf_indexes(text):
+    """(stripped text, original index of each stripped character or None)."""
+    found = [i for i, ch in enumerate(text) if _CF.match(ch)]
+    if not found:
+        return text, None
+    drop = set(found)
+    return ("".join(ch for i, ch in enumerate(text) if i not in drop), found)
 
 
 # 64: a pair of placeholders is documentation, not a credential — `${USER}`,
@@ -314,6 +339,20 @@ def _placeholder_pair(value):
         return False
     return bool(_PLACEHOLDER.match(user.strip())
                 and _PLACEHOLDER.match(password.strip()))
+
+
+def _wordish(value):
+    """True for a value that is documentation words, not a random secret (67).
+
+    `synthetic-password-12345`, `fw_fixture_not_a_key`, `SYNTHETIC-TOKEN-0000`:
+    two or more short alphabetic or digit pieces; a real key is one long run.
+    """
+    pieces = [one for one in re.split(r"[^A-Za-z0-9]+", (value or "").strip("\"' "))
+              if one]
+    if len(pieces) < 2:
+        return False
+    return all((one.isdigit() and len(one) <= 6)
+               or (one.isalpha() and len(one) <= 12) for one in pieces)
 
 
 def _basic_has_secret(value):
@@ -335,15 +374,15 @@ def _basic_has_secret(value):
 
 def _scan_one(text, allow, allow_markers, path, reviewed=None):
     # 63: BOTH readings are scanned — the original text and, only when an
-    # invisible character is there, the text with the zero-width set stripped.
+    # invisible character is there, the text with category Cf stripped.
     # Stripping alone loses a key whose only separator is that character
-    # (`note​` + key), so the union is taken, one finding per place.
-    stripped = text.translate(_ZERO_WIDTH)
+    # (`note` + U+200B + key), so the union is taken, one finding per place.
+    stripped, dropped = _cf_indexes(text)
     passes = [(text, None)]
-    if len(stripped) != len(text):
+    if dropped is not None:
         passes.append((stripped,
                        [i for i, ch in enumerate(text)
-                        if ord(ch) not in _ZERO_WIDTH]))
+                        if i not in set(dropped)]))
     allow_patterns, markers = _allow_patterns(allow, allow_markers)
     starts = _line_starts(text)
     findings = []
@@ -380,6 +419,8 @@ def _scan_one(text, allow, allow_markers, path, reviewed=None):
                         continue
                 elif value is not None:
                     if _whole_token_marker(value, markers):
+                        continue
+                    if rule in IDENTIFIER_RULES and _wordish(value):
                         continue
                     if _identifier_value(match, source, rule):
                         continue
