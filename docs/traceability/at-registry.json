@@ -1863,9 +1863,9 @@
           "remaining": "S7b",
           "note": "n24 (neon finding 36): live only — the restart is the operating system's scheduled task (S7b: owner-killed governor restarts by itself, no page); probes.restart_statement reads a static dict and no test observes a restart",
           "checked_by": {
-            "review": "docs/traceability/reviews/audit-jc4.md",
+            "review": "docs/traceability/reviews/audit-jc5.md",
             "row": "GOV-1#4",
-            "words": "| part GOV-1#4 | `test_gov_tick.py::Restart::test_a_restarted_governor_continues_the_ledger_and_closes_once` | `gov/tick.py:1196` `_heartbeat`'s last line `return dict(tracker, local=local)` → `return {}` (the restarted tick's beat suppressed) | `Ran 1 test in 33.935s / FAILED (failures=1)` — `Restart.test_a_restarted_governor_continues_the_ledger_and_closes_once` | AGREE. The node reds, but note how: the beat assertion is `assertTrue(two.heartbeat)` — a dict's truthiness, so any non-empty answer passes. The *restart* sentences (tick number continues, one snapshot per tick, one close) are O32's own cut, not mine; my cut proves the beat's presence only as a non-empty dict",
+            "words": "test_gov_tick.py::Restart::test_a_restarted_governor_continues_the_ledger_and_closes_once",
             "test_hash": []
           }
         }
@@ -2556,7 +2556,13 @@
         {
           "text": "after each kind of remote write",
           "remaining": "S2",
-          "note": "the reader's limit on LED-4#7: the same; and the settle window on a kind other than the page is not shown; n69 audit-jc4: no cut reds the node for the settle window; it goes — named until S5 r21"
+          "note": "the reader's limit on LED-4#7: the same; and the settle window on a kind other than the page is not shown; n69 audit-jc4: no cut reds the node for the settle window; it goes — named until S5 r21",
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-jc5.md",
+            "row": "LED-4#7",
+            "words": "AGREE with a limit.",
+            "test_hash": []
+          }
         },
         {
           "text": "and before its result row",
@@ -3302,7 +3308,15 @@
           "note": "the reader's limit on PLN-3#1: the kill-during-a-write and the hang are the legs' nodes; the fixed fixture states are the long smoke's own command (60 kills), not these nodes; n67 (audit-jc3, no node): \"kills at fixed fixture states\" is `packages/arguspilot/tests/test_tick_kill.py::KillAfterTheWrite.test_a_kill_inside_the_page_write_leaves_one_comment_one_row` — a kill at a named state of the page write; named until a reader sees it red; n69 audit-jc4: PARTLY — the node shows the condition's disappearance; named until S5 r21",
           "test": [
             "packages/arguspilot/tests/test_tick_kill.py::KillAfterTheWrite.test_a_kill_inside_the_page_write_leaves_one_comment_one_row"
-          ]
+          ],
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-jc5.md",
+            "row": "PLN-3#4",
+            "words": "test_tick_kill.py::KillAfterTheWrite::test_a_kill_inside_the_page_write_leaves_one_comment_one_row",
+            "test_hash": [
+              "b57d6bae68f77383d494a810c957f38a98018e643184ad799cc4b8c02d7ce04b"
+            ]
+          }
         }
       ]
     },
