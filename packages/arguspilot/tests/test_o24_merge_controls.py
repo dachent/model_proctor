@@ -262,6 +262,69 @@ class StatedCount(Base):
         self.assertIn("setting_changed", one.codes, one.as_dict())
 
 
+class EarlierRunStates(unittest.TestCase):
+    """r18: in an earlier run only a **failed** job is red, through the hook.
+
+    The latest run is unchanged: it must carry every required job as `success`.
+    An earlier run of the same head that calls itself success states nothing
+    about a job it names as `skipped`, `neutral` or `stale` — a conditional job,
+    a `needs:`-skipped dependency, a `continue-on-error` step — so a normal PR
+    is not refused for one.
+    """
+
+    def setUp(self):
+        import test_bar_b
+        self.bar_b = test_bar_b
+        self.bed = test_bar_b.bed()
+        self.addCleanup(self.bed._tidy)
+
+    def answer(self, earlier_jobs, latest_jobs=None):
+        import interfaces as ifc
+        self.bed.receipt("tree-head")
+        host = self.bar_b.host_for(jobs=latest_jobs or self.bar_b.REAL_JOBS)
+        head = self.bar_b.HEAD
+        host.runs[head] = tuple([
+            ifc.RunView("r1", head, "success",
+                        jobs=tuple(latest_jobs or self.bar_b.REAL_JOBS),
+                        started_at="2026-12-24T10:00:00Z"),
+            ifc.RunView("r0", head, "success", jobs=tuple(earlier_jobs),
+                        started_at="2026-12-24T09:00:00Z")])
+        report = self.bed.hook(host).tick()
+        return [one for one in report["prs"] if one["number"] == 1][0]
+
+    def test_a_skipped_job_in_an_earlier_run_is_not_red(self):
+        one = self.answer(("suites:skipped", "registry:success"))
+        self.assertNotIn("run_earlier_red", one["codes"], one)
+        self.assertTrue(one["approved"], one)
+
+    def test_a_neutral_job_in_an_earlier_run_is_not_red(self):
+        one = self.answer(("suites:neutral", "registry:success"))
+        self.assertNotIn("run_earlier_red", one["codes"], one)
+        self.assertTrue(one["approved"], one)
+
+    def test_a_stale_or_unknown_job_in_an_earlier_run_is_not_red(self):
+        for state in ("stale", "", "unknown", "<<none>>", "in_progress"):
+            with self.subTest(state=state):
+                one = self.answer(("suites:%s" % state, "registry:success")
+                                  if state else ("suites", "registry:success"))
+                self.assertNotIn("run_earlier_red", one["codes"], (state, one))
+
+    def test_a_failed_job_in_an_earlier_run_is_still_red(self):
+        for state in ("failure", "error", "timed_out", "cancelled",
+                      "action_required", "startup_failure"):
+            with self.subTest(state=state):
+                one = self.answer(("suites:%s" % state, "registry:success"))
+                self.assertIn("run_earlier_red", one["codes"], (state, one))
+                self.assertFalse(one["approved"], one)
+
+    def test_the_latest_run_is_unchanged(self):
+        """Only `success` in the latest run: `skipped` there is still red."""
+        one = self.answer(("suites:success", "registry:success"),
+                          latest_jobs=("suites:skipped", "registry:success"))
+        self.assertIn("job_not_success", one["codes"], one)
+        self.assertFalse(one["approved"], one)
+
+
 class IntoMain(Base):
     """MRG-5: one reading of main, and no verdict means no pass."""
 
