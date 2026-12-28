@@ -612,7 +612,11 @@ def probe(repo, hook=PROBE_HOOK, seeded=None, clean=None, timeout=None):
         handle.write("")
     _home, _code, _detail = engine_home(str(repo))
     harness_value = None
-    if _home:
+    # 55 (3b): the value the hook needs is the PROJECT's own, else the harness's
+    # — reading it only from the harness made a project that names one answer
+    # `harness_unset` in every leg
+    harness_value, _why = _git_text(["config", "--get", HARNESS_KEY], str(repo))
+    if not harness_value and _home:
         harness_value, _why = _git_text(["config", "--get", HARNESS_KEY], _home)
     env = _probe_env(area, config, harness=harness_value)
 
@@ -693,6 +697,10 @@ def probe(repo, hook=PROBE_HOOK, seeded=None, clean=None, timeout=None):
         done = _git(["init", "--quiet", tree], cwd=area, env=env)
         if done.returncode != 0:
             return None, (done.stdout + done.stderr).strip()[-300:]
+        # 55 (3b): a worktree inherits the project's config; a fresh repository
+        # does not, and the hook there read `harness_unset` for a working hook.
+        if harness_value:
+            _git(["config", HARNESS_KEY, harness_value], cwd=tree, env=env)
         return tree, None
 
     try:

@@ -35,6 +35,22 @@ older digest and is refused `hook_not_shipped` until the shipped
 `.githooks/pre-push` is copied into the project again (or `core.hooksPath` points
 at the harness's own folder).
 
+**What it does not see**, and what it refuses although harmless — read this before
+trusting it as the whole gate:
+
+- file names are never read, only the content of blobs, commit messages and tags;
+- a credential kind with no rule is no hit: Stripe keys (`sk_live_…`), database
+  addresses (`postgresql://user:…@host`), `Authorization: Basic …`;
+- a value that carries a marker word (`example`, `dummy`, `placeholder`) is free,
+  and so is an unquoted letters-only value with an underscore
+  (`api_key: live_xxx` reads as a name);
+- it refuses harmless text all the same: a long `sk-…` CSS class, a type name
+  after `access_token:` in TypeScript, a sentence like `Bearer <a word>`.
+
+The way out is the reviewed list: a hit you have read and accepted goes into
+`.bvh/scan-reviewed.json` by path, rule and digest, on the default branch, with
+your own command — never by loosening a rule or a marker.
+
 **What is not in it.** The bar's own steps — the registry, the rule register, the
 freeze, the placement, the scope gate and the baseline — compare a tree against its
 base, and a throwaway checkout of the pushed commit has no base. They run at the

@@ -269,8 +269,8 @@
         },
         "files_from_digest": {
           ".githooks/pre-push": "38674985a78049f38b0f97c68e0dcfeede4838da7c07e307d1b5e195e4bc4379",
-          "core/hooks_check.py": "834a9e18b77485c829be05d9004f93bdc24f613f09aeb6dc06139121057f189a",
-          "core/scan_engine.py": "c8539fc234f59f7c68c147dbb6ed4aa1785469053ffd33d3ca7f991601c075c0"
+          "core/hooks_check.py": "1004dcb7a91209a79c86fd1261c49d06c687a301fc09ebffc116292c7aeb64de",
+          "core/scan_engine.py": "7dc97d6e8b12002a8dea9d746de3880b959b1ea1415bc29b4439f185a7da0dcf"
         }
       },
       "twin": {
@@ -289,8 +289,8 @@
         },
         "files_from_digest": {
           ".githooks/pre-push": "38674985a78049f38b0f97c68e0dcfeede4838da7c07e307d1b5e195e4bc4379",
-          "core/hooks_check.py": "834a9e18b77485c829be05d9004f93bdc24f613f09aeb6dc06139121057f189a",
-          "core/scan_engine.py": "c8539fc234f59f7c68c147dbb6ed4aa1785469053ffd33d3ca7f991601c075c0"
+          "core/hooks_check.py": "1004dcb7a91209a79c86fd1261c49d06c687a301fc09ebffc116292c7aeb64de",
+          "core/scan_engine.py": "7dc97d6e8b12002a8dea9d746de3880b959b1ea1415bc29b4439f185a7da0dcf"
         }
       },
       "acceptance_test": "core/tests/test_hooks_check.py::Cli::test_the_cli_refuses_a_tree_with_no_record",
@@ -404,8 +404,8 @@
         },
         "files_from_digest": {
           ".githooks/pre-push": "38674985a78049f38b0f97c68e0dcfeede4838da7c07e307d1b5e195e4bc4379",
-          "core/hooks_check.py": "834a9e18b77485c829be05d9004f93bdc24f613f09aeb6dc06139121057f189a",
-          "core/scan_engine.py": "c8539fc234f59f7c68c147dbb6ed4aa1785469053ffd33d3ca7f991601c075c0"
+          "core/hooks_check.py": "1004dcb7a91209a79c86fd1261c49d06c687a301fc09ebffc116292c7aeb64de",
+          "core/scan_engine.py": "7dc97d6e8b12002a8dea9d746de3880b959b1ea1415bc29b4439f185a7da0dcf"
         }
       },
       "twin": {
@@ -422,8 +422,8 @@
         },
         "files_from_digest": {
           ".githooks/pre-push": "38674985a78049f38b0f97c68e0dcfeede4838da7c07e307d1b5e195e4bc4379",
-          "core/hooks_check.py": "834a9e18b77485c829be05d9004f93bdc24f613f09aeb6dc06139121057f189a",
-          "core/scan_engine.py": "c8539fc234f59f7c68c147dbb6ed4aa1785469053ffd33d3ca7f991601c075c0"
+          "core/hooks_check.py": "1004dcb7a91209a79c86fd1261c49d06c687a301fc09ebffc116292c7aeb64de",
+          "core/scan_engine.py": "7dc97d6e8b12002a8dea9d746de3880b959b1ea1415bc29b4439f185a7da0dcf"
         }
       },
       "acceptance_test": "core/tests/test_hooks_check.py::Record::test_a_record_that_cannot_be_written_is_named",

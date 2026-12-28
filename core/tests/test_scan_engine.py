@@ -116,6 +116,17 @@ class DetectionTest(unittest.TestCase):
         self.assertGreater(finding.column, 0)
         self.assertEqual(finding.length, len(key))
 
+    def test_an_escaped_json_assignment_is_seen(self):
+        """55 (8b): a `"api_key": "<value>"` inside a JSON string, escaped."""
+        key = "%032x" % 0x0123456789abcdef0123456789abcdef
+        for text in ('{"api_key": "%s"}' % key,
+                     'payload = "{\\"api_key\\": \\"%s\\"}"' % key):
+            self.assertIn("provider-key-assignment",
+                          self.mod.scan_text(text).rules, text)
+        aws = "A" * 40
+        self.assertIn("aws-secret-access-key", self.mod.scan_text(
+            '"{\\"aws_secret_access_key\\": \\"%s\\"}"' % aws).rules)
+
     def test_aws_access_key_id(self):
         self.assert_hit(f"creds: {synthetic('aws')}", "aws-access-key-id")
 
