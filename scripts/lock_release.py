@@ -56,6 +56,7 @@ import stat as statmod
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,6 +67,11 @@ ICACLS = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"),
 OWNER_RIGHTS_SID = "*S-1-3-4"
 #: How many allowed / untried paths a probe record names; the counts are whole.
 PROBE_BOUND = 8
+#: A probe that could not be made at all (a file another process holds for a
+#: moment) is tried again this many times, this far apart, before it counts as
+#: untried: a scanner's lock is not the owner giving a right back.
+PROBE_RETRIES = 3
+PROBE_PAUSE = 0.05
 
 _APPLY_PS = r"""
 $ErrorActionPreference = 'Stop'
@@ -403,6 +409,24 @@ def _owner_target(release, targets):
     return files[0] if files else None
 
 
+def probe_once(path):
+    """One probe, tried again a few times while it cannot be made at all.
+
+    A file another process holds for a moment (a virus scanner, a backup) answers
+    neither refused nor allowed; a handful of tries inside a short limit decide
+    it, so a held file is not reported as an untried one for ever (jc-7 r24).
+    """
+    record = probe_write(path)
+    tries = 0
+    while record.get("outcome") not in ("refused", "possible") \
+            and tries < PROBE_RETRIES:
+        tries += 1
+        time.sleep(PROBE_PAUSE)
+        record = probe_write(path)
+    record["tries"] = 1 + tries
+    return record
+
+
 def probe_release(release, targets=None):
     """Every file and folder of the release, probed: the lock's ground truth.
 
@@ -422,7 +446,8 @@ def probe_release(release, targets=None):
               "untried": [], "untried_count": 0, "folders": 0, "files": 0,
               "bound": PROBE_BOUND}
     for entry in entries:
-        outcome = probe_write(entry["path"])["outcome"]
+        answer = probe_once(entry["path"])
+        outcome = answer["outcome"]
         record["probed"] += 1
         record["folders" if entry["kind"] == "dir" else "files"] += 1
         if outcome == "refused":
@@ -435,7 +460,31 @@ def probe_release(release, targets=None):
             record["untried_count"] += 1
             if len(record["untried"]) < PROBE_BOUND:
                 record["untried"].append({"path": entry["path"],
-                                          "outcome": outcome})
+                                          "outcome": outcome,
+                                          "tries": answer.get("tries", 1)})
+    return record
+
+
+def probe_lock(release, targets=None):
+    """The lock as the ACLs stand **now**: the root, the owner's file, every entry.
+
+    One proof for both moments: `set_lock` runs it right after applying the ACEs,
+    and `gov/install_release.readiness` runs it again at every start (jc-7 (1)):
+    the stored record is history, and an ACL grant on one file leaves every
+    manifest hash matching, so only a fresh probe sees the right that came back.
+    """
+    release = Path(release)
+    record = {"release": str(release), "acl_applied": True}
+    record["probe"] = probe_once(release)
+    if targets is None:
+        targets = {entry["path"]: True for entry in _targets(release)}
+    owner_file = _owner_target(release, targets)
+    record["owner_probe"] = (probe_once(owner_file) if owner_file is not None
+                             else {"outcome": "not_attempted",
+                                   "write_attempted": False,
+                                   "detail": "the release holds no file to "
+                                             "probe as the owner"})
+    record["entries"] = probe_release(release, list(targets))
     return record
 
 
@@ -494,21 +543,9 @@ def set_lock(release, principal=None):
     if record.get("error"):
         record["reason"] = record["error"]
         return record
-    record["probe"] = probe_write(release)
-    # 66: the second try (the login as OWNER RIGHTS) is made on what a real
-    # release has — a shipped file, appended to with nothing, so the probe
-    # changes no byte whether it is refused or allowed. Only tests ever made
-    # `owner-rights.txt`, and on a normal machine the lock then never counted.
-    owner_file = _owner_target(release, record.get("targets") or {})
-    record["owner_probe"] = (probe_write(owner_file) if owner_file is not None
-                             else {"outcome": "not_attempted",
-                                   "write_attempted": False,
-                                   "detail": "the release holds no file to "
-                                             "probe as the owner"})
-    # jc-6: the proof is over every file and folder the deny was applied to, not
-    # the root and one file: the record names the first allowed and untried
-    # paths (bounded) with their full counts, and one of either is "not set".
-    record["entries"] = probe_release(release)
+    probed = probe_lock(release)
+    for key in ("probe", "owner_probe", "entries"):
+        record[key] = probed[key]
     return decide_lock(record)
 
 
