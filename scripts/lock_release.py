@@ -64,6 +64,8 @@ ICACLS = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"),
 # The well-known OWNER RIGHTS principal. Granting it full control is the
 # 5.1 STO-1 case: deny must still win over the allow ACEs.
 OWNER_RIGHTS_SID = "*S-1-3-4"
+#: How many allowed / untried paths a probe record names; the counts are whole.
+PROBE_BOUND = 8
 
 _APPLY_PS = r"""
 $ErrorActionPreference = 'Stop'
@@ -386,8 +388,106 @@ def remove_lock(release, principal=None, previous=None):
     return rows
 
 
+def _owner_target(release, targets):
+    """The file the OWNER RIGHTS try is made on, or None (66).
+
+    A shipped file of the release itself: the manifest when there is one, else
+    the first file the deny ACE was applied to. `probe_write` appends nothing,
+    so the try leaves the file as it found it.
+    """
+    files = [path for path, ok in targets.items()
+             if ok and os.path.isfile(path)]
+    preferred = str(Path(release) / "release-manifest.json")
+    if preferred in files:
+        return preferred
+    return files[0] if files else None
+
+
+def probe_release(release, targets=None):
+    """Every file and folder of the release, probed: the lock's ground truth.
+
+    audit-jc6 (1): `apply_lock`'s read-back says the deny ACE was *written* on a
+    path, not that a write is *refused* there, and one file with a right of its
+    own can stay writable while the folder and the chosen file refuse. So the
+    proof runs over the same set the lock was applied to -- every folder (a
+    create and its removal) and every file (append nothing) -- and its record
+    names the first paths that were **allowed** and the first that could not be
+    tried, with the full counts behind both lists (`PROBE_BOUND` keeps the list
+    short; the count is the whole truth).
+    """
+    entries = _targets(Path(release)) if targets is None else [
+        {"path": path, "kind": "file" if os.path.isfile(path) else "dir"}
+        for path in targets]
+    record = {"probed": 0, "refused": 0, "allowed": [], "allowed_count": 0,
+              "untried": [], "untried_count": 0, "folders": 0, "files": 0,
+              "bound": PROBE_BOUND}
+    for entry in entries:
+        outcome = probe_write(entry["path"])["outcome"]
+        record["probed"] += 1
+        record["folders" if entry["kind"] == "dir" else "files"] += 1
+        if outcome == "refused":
+            record["refused"] += 1
+        elif outcome == "possible":
+            record["allowed_count"] += 1
+            if len(record["allowed"]) < PROBE_BOUND:
+                record["allowed"].append(entry["path"])
+        else:
+            record["untried_count"] += 1
+            if len(record["untried"]) < PROBE_BOUND:
+                record["untried"].append({"path": entry["path"],
+                                          "outcome": outcome})
+    return record
+
+
+def decide_lock(record):
+    """Is this lock set? Every probed folder and file refused, none untried.
+
+    The root folder, the owner's file and every entry of the release must all
+    have been refused, at least one file must have been probed (an empty release
+    proves nothing about a file and stays unlocked), and nothing may be untried:
+    an allowed or an untried write is "not set", never a pass.
+    """
+    entries = record.get("entries") or {}
+    probe = record.get("probe") or {}
+    owner = record.get("owner_probe") or {}
+    allowed = entries.get("allowed_count") or 0
+    untried = entries.get("untried_count") or 0
+    files = entries.get("files") or 0
+    set_ = bool(record.get("acl_applied")
+                and probe.get("outcome") == "refused"
+                and owner.get("outcome") == "refused"
+                and files >= 1
+                and allowed == 0 and untried == 0)
+    record["set"] = set_
+    if set_:
+        record["reason"] = ""
+        return record
+    if not record.get("acl_applied"):
+        record["reason"] = "the deny ACE was not applied"
+    elif probe.get("outcome") != "refused":
+        record["reason"] = ("the write was not refused after the lock "
+                            f"(probe outcome {probe.get('outcome')}); "
+                            "an elevated context bypasses the deny")
+    elif not files:
+        record["reason"] = ("the release holds no file, so no write on one was "
+                            "proven; a folder alone is not a lock")
+    elif allowed:
+        record["reason"] = ("%d of %d file(s) and folder(s) still allowed a write, "
+                            "the first: %s"
+                            % (allowed, entries.get("probed") or 0,
+                               ", ".join(entries.get("allowed") or [])))
+    elif untried:
+        record["reason"] = ("%d file(s) or folder(s) could not be tried, so the "
+                            "lock is not proven" % untried)
+    else:
+        record["reason"] = ("the file the owner holds was not refused after the "
+                            "lock (owner probe %s); an elevated context bypasses "
+                            "the deny" % (owner.get("outcome") or "not_attempted"))
+    return record
+
+
 def set_lock(release, principal=None):
-    """Apply the lock and decide whether it counts as set (a write was refused)."""
+    """Apply the lock, probe **every** file and folder, and decide from that."""
     principal = principal or current_principal()
     applied = apply_lock(release, principal)
     record = dict(applied)
@@ -395,29 +495,21 @@ def set_lock(release, principal=None):
         record["reason"] = record["error"]
         return record
     record["probe"] = probe_write(release)
-    owner_file = Path(release) / "owner-rights.txt"
-    record["owner_probe"] = (probe_write(owner_file) if owner_file.is_file()
-                             else {"outcome": "not_attempted", "write_attempted": False})
-    refused = record["probe"]["outcome"] == "refused"
-    # 56 (STO-1 R24): a lock is set only when BOTH tries were refused — the
-    # login's own write and the OWNER RIGHTS file's (the plan's third try); a
-    # grant of full control that still allows the write is not a lock.
-    owner_refused = record["owner_probe"].get("outcome") == "refused"
-    record["set"] = bool(record["acl_applied"] and refused and owner_refused)
-    if record["set"]:
-        record["reason"] = ""
-    elif not record["acl_applied"]:
-        record["reason"] = "the deny ACE was not applied"
-    elif not refused:
-        record["reason"] = ("the write was not refused after the lock "
-                            f"(probe outcome {record['probe']['outcome']}); "
-                            "an elevated context bypasses the deny")
-    else:
-        outcome = record["owner_probe"].get("outcome") or "not_attempted"
-        record["reason"] = ("the OWNER RIGHTS file was not refused after the lock "
-                            f"(owner probe {outcome}); an elevated context bypasses "
-                            "the deny")
-    return record
+    # 66: the second try (the login as OWNER RIGHTS) is made on what a real
+    # release has — a shipped file, appended to with nothing, so the probe
+    # changes no byte whether it is refused or allowed. Only tests ever made
+    # `owner-rights.txt`, and on a normal machine the lock then never counted.
+    owner_file = _owner_target(release, record.get("targets") or {})
+    record["owner_probe"] = (probe_write(owner_file) if owner_file is not None
+                             else {"outcome": "not_attempted",
+                                   "write_attempted": False,
+                                   "detail": "the release holds no file to "
+                                             "probe as the owner"})
+    # jc-6: the proof is over every file and folder the deny was applied to, not
+    # the root and one file: the record names the first allowed and untried
+    # paths (bounded) with their full counts, and one of either is "not set".
+    record["entries"] = probe_release(release)
+    return decide_lock(record)
 
 
 def main(argv=None):
