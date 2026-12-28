@@ -1305,10 +1305,16 @@ def prepush_command(repo, stream, remote=None, url=None):
         hits += result.hits
     if rules:
         code = SCAN_REFUSED
+        # 59: every refusal by hits names the way out, not only an empty remote's
+        problems.append(
+            "the way out: a hit you have read and accepted goes into %s by "
+            "path, rule and digest — reviewed, and present on the remote's "
+            "default branch, which is where the list is read from. Never by "
+            "loosening a rule or a marker." % (_REVIEWED_PATH,))
         if source is None:
             problems.append(
                 "no reviewed list was read: no commit on the remote's default "
-                "branch holds %s. A list counts as reviewed only from that "
+                "branch holds %s yet. A list counts as reviewed only from that "
                 "branch, so the branch needs protection (pull requests only). "
                 "Review the hit and take it out, or have the entry reviewed into "
                 "the default branch first; an empty remote gets its first "

@@ -105,6 +105,15 @@ ALLOW_RULES = (
              r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"),
 )
 
+# The vendors' own published example credentials — AWS's documented pair, and
+# no other: freed only as the WHOLE token, and assembled through a name so this
+# module carries no shape (59; the compiler folds plain concatenation, 54).
+_PUBLISHED = "EXAMPLE"
+EXAMPLES = frozenset((
+    "AKIA" + "IOSFODNN7" + _PUBLISHED,
+    "wJalrXUtnFEMI/K7MDENG/bPxRfiCY" + _PUBLISHED + "KEY",
+))
+
 # Reviewed markers inside a key-shaped value: documentation and fixtures.
 ALLOW_MARKERS = ("example", "sample", "redacted", "placeholder", "dummy",
                  "not-a-real")
@@ -290,10 +299,15 @@ def _scan_one(text, allow, allow_markers, path, reviewed=None):
                 if _identifier_value(match, text, rule):
                     continue
             else:
+                # 59: the vendors' published example tokens are free whole, by
+                # name; a marker inside a random part is still a hit (58)
+                token = text[start:end]
+                if token in EXAMPLES:
+                    continue
                 # 58 (a): a marker frees a shaped match only as a WHOLE piece —
                 # its start, its end or between two separators — never a
                 # substring of the random part (`ghp_aaaaDUMMYaaaa` is a key).
-                window = text[start:end].lower()
+                window = token.lower()
                 pieces = re.split(r"[^a-z0-9]+", window)
                 if any(marker in pieces for marker in markers):
                     continue
