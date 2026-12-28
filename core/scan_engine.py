@@ -78,12 +78,12 @@ RULES = (
     # A closing quote or bracket between the name and the sign is part of the
     # name's form (JSON, a dict, a subscript), and a space may sit before it.
     ("aws-secret-access-key",
-     r"(?i)aws_?secret_?access_?key\b\s*[\"'\]\)}]*\s*[=:]\s*[\"']?"
-     r"(?P<value>[A-Za-z0-9/+=]{40})"),
+     r'(?i)aws_?secret_?access_?key\b\s*[\\"\'\]\)}]*\s*[=:]\s*[\\"\']*'
+     r'(?P<value>[A-Za-z0-9/+=]{40})'),
     ("provider-key-assignment",
-     r"(?i)\b(?:api[_-]?key|apikey|access[_-]?token|client[_-]?secret)"
-     r"\b\s*[\"'\]\)}]*\s*[=:]\s*[\"']?"
-     r"(?P<value>[A-Za-z0-9_\-/+=]{20,})"),
+     r'(?i)\b(?:api[_-]?key|apikey|access[_-]?token|client[_-]?secret)'
+     r'\b\s*[\\"\'\]\)}]*\s*[=:]\s*[\\"\']*'
+     r'(?P<value>[A-Za-z0-9_\-/+=]{20,})'),
 )
 
 # Reviewed, whole-token false patterns (R24: a ticket key or another known

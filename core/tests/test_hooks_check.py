@@ -282,6 +282,20 @@ class Probe(Base):
         git(["-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm",
              "its own engine"], self.repo)
 
+    def test_a_zero_commit_project_that_names_its_harness_passes(self):
+        """55 (3b): no commit yet, the shipped hook and `bvh.harness` set — the
+        fresh throwaway repo got neither, so a working hook read harness_unset."""
+        fresh = self.tmp / "zero-commit"
+        fresh.mkdir()
+        git(["init", "-q", str(fresh)], self.tmp)
+        git(["config", "core.hooksPath", ".git/hooks"], fresh)
+        self.write_hook("pre-push",
+                        (ROOT / ".githooks" / "pre-push").read_text(encoding="utf-8"),
+                        repo=fresh)
+        git(["config", "bvh.harness", str(ROOT)], fresh)
+        report = self.mod.probe(str(fresh), "pre-push")
+        self.assertTrue(report.ok, report.as_dict())
+
     def test_a_hook_that_refuses_the_seeded_file_passes(self):
         self.set_hooks_path(".git/hooks")
         self.write_hook("pre-push", HOOK_REFUSES)
