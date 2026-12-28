@@ -789,6 +789,9 @@ def probe(repo, hook=PROBE_HOOK, seeded=None, clean=None, timeout=None):
         _git(ident + ["add", clean_name], cwd=history_work, env=env)
         _git(ident + ["commit", "-qm", "sync: %s" % (synthetic_secret()[:8],)],
              cwd=history_work, env=env)
+        # 46: the leg runs the engine a real push runs, like the other two: a
+        # hook that resolves its verb needs it here as well, or it cannot answer
+        sync_engine(history_work)
         code, out, err, problem = push("history", history_work)
         if problem == "timeout":
             return answer("probe_timeout",

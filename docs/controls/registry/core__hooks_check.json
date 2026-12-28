@@ -18,7 +18,7 @@
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n",
-          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then status=1; fi\n  done\ndone\nexit $status\n"
+          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then if git cat-file -p \"$obj\" | grep -Eq 'Bearer [A-Za-z0-9._~+/=-]{20,}'; then printf 'scan_refused: bearer-token\n' >&2; else printf 'scan_refused: provider-key-assignment\n' >&2; fi; status=1; fi\n  done\ndone\nexit $status\n"
         },
         "expect_exit": 1,
         "expect_code": "hooks_path_unset"
@@ -27,7 +27,7 @@
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then status=1; fi\n  done\ndone\nexit $status\n"
+          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then if git cat-file -p \"$obj\" | grep -Eq 'Bearer [A-Za-z0-9._~+/=-]{20,}'; then printf 'scan_refused: bearer-token\n' >&2; else printf 'scan_refused: provider-key-assignment\n' >&2; fi; status=1; fi\n  done\ndone\nexit $status\n"
         },
         "expect_exit": 0
       },
@@ -58,7 +58,7 @@
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then status=1; fi\n  done\ndone\nexit $status\n"
+          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then if git cat-file -p \"$obj\" | grep -Eq 'Bearer [A-Za-z0-9._~+/=-]{20,}'; then printf 'scan_refused: bearer-token\n' >&2; else printf 'scan_refused: provider-key-assignment\n' >&2; fi; status=1; fi\n  done\ndone\nexit $status\n"
         },
         "expect_exit": 0
       },
@@ -89,7 +89,7 @@
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then status=1; fi\n  done\ndone\nexit $status\n"
+          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then if git cat-file -p \"$obj\" | grep -Eq 'Bearer [A-Za-z0-9._~+/=-]{20,}'; then printf 'scan_refused: bearer-token\n' >&2; else printf 'scan_refused: provider-key-assignment\n' >&2; fi; status=1; fi\n  done\ndone\nexit $status\n"
         },
         "expect_exit": 0
       },
@@ -155,7 +155,7 @@
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then status=1; fi\n  done\ndone\nexit $status\n"
+          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then if git cat-file -p \"$obj\" | grep -Eq 'Bearer [A-Za-z0-9._~+/=-]{20,}'; then printf 'scan_refused: bearer-token\n' >&2; else printf 'scan_refused: provider-key-assignment\n' >&2; fi; status=1; fi\n  done\ndone\nexit $status\n"
         },
         "expect_exit": 0
       },
@@ -179,7 +179,7 @@
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-push": "#!/bin/sh\nexit 1\n",
+          ".git/hooks/pre-push": "#!/bin/sh\nprintf 'scan_refused: provider-key-assignment bearer-token\n' >&2\nexit 1\n",
           "clean.txt": "nothing to see\n"
         },
         "expect_exit": 1,
@@ -189,7 +189,8 @@
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then status=1; fi\n  done\ndone\nexit $status\n"
+          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then if git cat-file -p \"$obj\" | grep -Eq 'Bearer [A-Za-z0-9._~+/=-]{20,}'; then printf 'scan_refused: bearer-token\n' >&2; else printf 'scan_refused: provider-key-assignment\n' >&2; fi; status=1; fi\n  done\ndone\nexit $status\n",
+          "clean.txt": "nothing to see\n"
         },
         "expect_exit": 0
       },
@@ -212,7 +213,7 @@
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then status=1; fi\n  done\ndone\nexit $status\n",
+          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then if git cat-file -p \"$obj\" | grep -Eq 'Bearer [A-Za-z0-9._~+/=-]{20,}'; then printf 'scan_refused: bearer-token\n' >&2; else printf 'scan_refused: provider-key-assignment\n' >&2; fi; status=1; fi\n  done\ndone\nexit $status\n",
           "seeded.txt": "PROBE SEEDED token\n"
         },
         "expect_exit": 1,
@@ -226,7 +227,7 @@
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then status=1; fi\n  done\ndone\nexit $status\n",
+          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then if git cat-file -p \"$obj\" | grep -Eq 'Bearer [A-Za-z0-9._~+/=-]{20,}'; then printf 'scan_refused: bearer-token\n' >&2; else printf 'scan_refused: provider-key-assignment\n' >&2; fi; status=1; fi\n  done\ndone\nexit $status\n",
           "seeded.txt": "PROBE SEEDED token\n"
         },
         "args": [
@@ -254,25 +255,43 @@
       "seed": {
         "git_init": true,
         "files": {
-          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then status=1; fi\n  done\ndone\nexit $status\n"
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n"
         },
         "args": [
           "--certify"
         ],
         "expect_exit": 1,
-        "expect_code": "probe_record_missing"
+        "expect_code": "probe_record_missing",
+        "files_from": {
+          ".git/hooks/pre-push": ".githooks/pre-push",
+          "core/hooks_check.py": "core/hooks_check.py",
+          "core/scan_engine.py": "core/scan_engine.py"
+        },
+        "files_from_digest": {
+          ".githooks/pre-push": "abe5052e05824e3d9c1ae48ab0d34d4af3cb7598a36bc552516334a1cdc5ca7c",
+          "core/hooks_check.py": "70af172913e7458a1a375f2e1e5d3d39680e17b5189b76c2f5a189fcf56f75a0",
+          "core/scan_engine.py": "4df15c857b07f2d6780a59c2224db4cb160b27047eb168f27287010b972216b8"
+        }
       },
       "twin": {
         "git_init": true,
         "files": {
-          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then status=1; fi\n  done\ndone\nexit $status\n"
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n"
         },
         "args": [
           "--record"
         ],
-        "expect_exit": 0
+        "expect_exit": 0,
+        "files_from": {
+          ".git/hooks/pre-push": ".githooks/pre-push",
+          "core/hooks_check.py": "core/hooks_check.py",
+          "core/scan_engine.py": "core/scan_engine.py"
+        },
+        "files_from_digest": {
+          ".githooks/pre-push": "abe5052e05824e3d9c1ae48ab0d34d4af3cb7598a36bc552516334a1cdc5ca7c",
+          "core/hooks_check.py": "70af172913e7458a1a375f2e1e5d3d39680e17b5189b76c2f5a189fcf56f75a0",
+          "core/scan_engine.py": "4df15c857b07f2d6780a59c2224db4cb160b27047eb168f27287010b972216b8"
+        }
       },
       "acceptance_test": "core/tests/test_hooks_check.py::Cli::test_the_cli_refuses_a_tree_with_no_record",
       "note": "a hook that is installed but never shown refusing this tree's gate is refused by name, with the command that makes the record; the same command run with --record probes once and answers 0"
@@ -326,7 +345,7 @@
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then status=1; fi\n  done\ndone\nexit $status\n",
+          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then if git cat-file -p \"$obj\" | grep -Eq 'Bearer [A-Za-z0-9._~+/=-]{20,}'; then printf 'scan_refused: bearer-token\n' >&2; else printf 'scan_refused: provider-key-assignment\n' >&2; fi; status=1; fi\n  done\ndone\nexit $status\n",
           "seeded.txt": "PROBE SEEDED token\n",
           "clean.txt": "nothing to see\n"
         },
@@ -343,7 +362,7 @@
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then status=1; fi\n  done\ndone\nexit $status\n"
+          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then if git cat-file -p \"$obj\" | grep -Eq 'Bearer [A-Za-z0-9._~+/=-]{20,}'; then printf 'scan_refused: bearer-token\n' >&2; else printf 'scan_refused: provider-key-assignment\n' >&2; fi; status=1; fi\n  done\ndone\nexit $status\n"
         },
         "args": [
           "--probe"
@@ -371,23 +390,41 @@
       "seed": {
         "git_init": true,
         "files": {
-          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then status=1; fi\n  done\ndone\nexit $status\n"
+          ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n"
         },
         "dirs": [
           "blocked"
         ],
         "expect_exit": 1,
-        "expect_code": "record_unwritable"
+        "expect_code": "record_unwritable",
+        "files_from": {
+          ".git/hooks/pre-push": ".githooks/pre-push",
+          "core/hooks_check.py": "core/hooks_check.py",
+          "core/scan_engine.py": "core/scan_engine.py"
+        },
+        "files_from_digest": {
+          ".githooks/pre-push": "abe5052e05824e3d9c1ae48ab0d34d4af3cb7598a36bc552516334a1cdc5ca7c",
+          "core/hooks_check.py": "70af172913e7458a1a375f2e1e5d3d39680e17b5189b76c2f5a189fcf56f75a0",
+          "core/scan_engine.py": "4df15c857b07f2d6780a59c2224db4cb160b27047eb168f27287010b972216b8"
+        }
       },
       "twin": {
         "git_init": true,
         "files": {
           ".git/config": "[core]\n\trepositoryformatversion = 0\n\thooksPath = .git/hooks\n",
-          ".git/hooks/pre-push": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then status=1; fi\n  done\ndone\nexit $status\n",
           "twin.txt": "a free path: the record is written\n"
         },
-        "expect_exit": 0
+        "expect_exit": 0,
+        "files_from": {
+          ".git/hooks/pre-push": ".githooks/pre-push",
+          "core/hooks_check.py": "core/hooks_check.py",
+          "core/scan_engine.py": "core/scan_engine.py"
+        },
+        "files_from_digest": {
+          ".githooks/pre-push": "abe5052e05824e3d9c1ae48ab0d34d4af3cb7598a36bc552516334a1cdc5ca7c",
+          "core/hooks_check.py": "70af172913e7458a1a375f2e1e5d3d39680e17b5189b76c2f5a189fcf56f75a0",
+          "core/scan_engine.py": "4df15c857b07f2d6780a59c2224db4cb160b27047eb168f27287010b972216b8"
+        }
       },
       "acceptance_test": "core/tests/test_hooks_check.py::Record::test_a_record_that_cannot_be_written_is_named",
       "note": "a record that cannot be placed (its path is a folder) is refused by name after the probe passed; with a free path the same record is written and the command answers 0"

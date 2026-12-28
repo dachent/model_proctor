@@ -24,7 +24,7 @@
       },
       "twin": {
         "files": {
-          "hook.sh": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then status=1; fi\n  done\ndone\nexit $status\n"
+          "hook.sh": "#!/bin/sh\nset -eu\nurl=\"${2:-}\"\nhave=\"$(git ls-remote -- \"$url\" | cut -f1 | sort -u)\"\nexclude=\"\"\nfor sha in $have; do\n  if git cat-file -e \"$sha\" 2>/dev/null; then exclude=\"$exclude ^$sha\"; fi\ndone\nstatus=0\nwhile read a b c d; do\n  case \"$b\" in 0000000000000000000000000000000000000000) continue ;; esac\n  for obj in $(git rev-list --objects \"$b\" $exclude | cut -d' ' -f1); do\n    if [ \"$(git cat-file -t \"$obj\" 2>/dev/null)\" = blob ] \\\n        && git cat-file -p \"$obj\" | grep -Eq 'api_key[[:space:]]*[=:]|Bearer [A-Za-z0-9._~+/=-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'; then if git cat-file -p \"$obj\" | grep -Eq 'Bearer [A-Za-z0-9._~+/=-]{20,}'; then printf 'scan_refused: bearer-token\\n' >&2; else printf 'scan_refused: provider-key-assignment\\n' >&2; fi; status=1; fi\n  done\ndone\nexit $status\n"
         },
         "args": [],
         "expect_exit": 0

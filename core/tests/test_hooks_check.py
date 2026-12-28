@@ -339,6 +339,19 @@ class Probe(Base):
         self.assertEqual(report.code, "hook_did_not_refuse", report.as_dict())
         self.assertIn("provider-key-assignment", report.detail)
 
+    def test_the_history_leg_runs_the_engine_a_push_runs(self):
+        """46: with no commit to check out, every leg is a fresh tree, and the
+        third had no engine of the project's — a hook that resolves its verb
+        could not answer there and was read as broken."""
+        fresh = self.tmp / "fresh"
+        shutil.copytree(self.repo, fresh,
+                        ignore=shutil.ignore_patterns(".git"))
+        git(["init", "-q", str(fresh)], self.tmp)
+        git(["config", "core.hooksPath", ".git/hooks"], fresh)
+        self.write_hook("pre-push", HOOK_REFUSES, repo=fresh)
+        report = self.mod.probe(str(fresh), "pre-push")
+        self.assertTrue(report.ok, report.as_dict())
+
     def test_the_shipped_hook_passes_the_probe(self):
         """The repository's own `.githooks/pre-push`, on a tree that has it."""
         hook = ROOT / ".githooks" / "pre-push"

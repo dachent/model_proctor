@@ -844,6 +844,58 @@ class Pending(Base):
                        check=True, capture_output=True)
 
 
+class FilesFrom(unittest.TestCase):
+    """47: a file a seed names is repo-relative, tracked and pinned by digest."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = Path(tempfile.mkdtemp(prefix="files-from-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        (self.tmp / "hook.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (self.tmp / "stray.sh").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        for args in (["init", "-q"], ["add", "hook.sh"],
+                     ["-c", "user.name=t", "-c", "user.email=t@e", "commit",
+                      "-qm", "one"]):
+            subprocess.run(["git", "-C", str(self.tmp), *args], check=True,
+                           capture_output=True)
+
+    def codes(self, spec, root=None):
+        mod = load()
+        return [row["code"] for row in mod._seed_problems(
+            "ctl-x", spec, "seed", str(self.tmp) if root is None else root)
+            if row["code"].startswith("files_from")]
+
+    def good(self):
+        import hashlib
+        digest = hashlib.sha256(
+            (self.tmp / "hook.sh").read_bytes()).hexdigest()
+        return {"files_from": {".git/hooks/pre-push": "hook.sh"},
+                "files_from_digest": {"hook.sh": digest}}
+
+    def test_a_named_file_is_repo_relative_and_tracked(self):
+        self.assertEqual(self.codes(self.good()), [])
+        for source, code in (("/etc/hook.sh", "files_from_path"),
+                             ("C:/hook.sh", "files_from_path"),
+                             ("a\\hook.sh", "files_from_path"),
+                             ("../hook.sh", "files_from_path"),
+                             ("absent.sh", "files_from_missing"),
+                             ("stray.sh", "files_from_untracked")):
+            spec = self.good()
+            spec["files_from"] = {".git/hooks/pre-push": source}
+            self.assertIn(code, self.codes(spec), source)
+
+    def test_a_changed_named_file_does_not_leave_the_row_standing(self):
+        spec = self.good()
+        (self.tmp / "hook.sh").write_text("#!/bin/sh\nexit 1\n",
+                                          encoding="utf-8")
+        self.assertIn("files_from_changed", self.codes(spec))
+
+    def test_no_root_no_files_from(self):
+        mod = load()
+        rows = mod._seed_problems("ctl-x", self.good(), "seed", None)
+        self.assertIn("files_from_no_root", [row["code"] for row in rows])
+
+
 class RealRegistry(unittest.TestCase):
     def test_this_repository_registry_matches_the_tree(self):
         mod = load()

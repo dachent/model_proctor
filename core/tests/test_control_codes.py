@@ -32,6 +32,11 @@ CORE = ROOT / "core"
 SKIP = {"interfaces.py", "contract_suite.py"}
 
 UNREACHABLE = {
+    ("core/seed_runner.py", "files_from_no_root"):
+        "47: the registry refuses a `files_from` row it cannot resolve to a "
+        "repository before any run (`control_registry --check`), so a checked "
+        "tree never reaches the runner's own guard; it is the second line for a "
+        "caller that builds a tree by hand",
     ("core/state_schema.py", "migration_incomplete"):
         "guards a migration that half-applies; `apply_migrations` writes the "
         "version marker with its statements, so no fixture can leave it behind",
@@ -257,6 +262,42 @@ class Derived(unittest.TestCase):
             self.assertEqual(test_methods_naming(module, code), [],
                              "%s is tested now; write its row and drop the entry "
                              "(%s)" % (code, reason))
+
+
+class SeedHooks(unittest.TestCase):
+    """46: a seed whose tree must PASS the hook step carries the SHIPPED hook
+    and the engine it runs (r41's launch proves a hook by its digest and then
+    probes it), named by `files_from` so no second copy of either exists."""
+
+    IDS = {"ctl-run-1-launch-gate", "ctl-run-1-surface-without-producer",
+           "ctl-sto-2-run-child-exit", "ctl-sto-2-run-ttl",
+           "ctl-4-probe-record-missing", "ctl-4-record-unwritable"}
+    NEEDED = {".git/hooks/pre-push": ".githooks/pre-push",
+              "core/hooks_check.py": "core/hooks_check.py",
+              "core/scan_engine.py": "core/scan_engine.py"}
+
+    def test_the_hook_step_seeds_carry_the_shipped_hook_and_its_engine(self):
+        seen = set()
+        for path in sorted((ROOT / "docs/controls/registry").glob("*.json")):
+            for row in json.loads(path.read_text(encoding="utf-8"))["controls"]:
+                if row["id"] not in self.IDS:
+                    continue
+                for part in ("seed", "twin"):
+                    spec = row.get(part) or {}
+                    files_from = spec.get("files_from") or {}
+                    for name, source in self.NEEDED.items():
+                        self.assertEqual(files_from.get(name), source,
+                                         "%s %s %s" % (row["id"], part, name))
+                        self.assertTrue((ROOT / source).is_file(), source)
+                    self.assertNotIn(".git/hooks/pre-push",
+                                     spec.get("files") or {},
+                                     "%s %s spells a second hook copy"
+                                     % (row["id"], part))
+                    self.assertIn("hooksPath",
+                                  (spec.get("files") or {}).get(".git/config", ""),
+                                  "%s %s" % (row["id"], part))
+                seen.add(row["id"])
+        self.assertEqual(seen, self.IDS, "a seed is missing from the registry")
 
 
 if __name__ == "__main__":
