@@ -1330,13 +1330,14 @@ class Governor:
     # -- the session-end pair ---------------------------------------------
     def ended_marker(self, sid):
         """The marker's own file: its path name, or the literal one an earlier
-        close wrote for a capital id (found, never duplicated)."""
+        close wrote for a capital id (found only by its exact name, r20)."""
         import owner_count
         folder = Path(self.state) / "ended"
         named = folder / ("%s.json" % owner_count.path_name(sid))
         literal = folder / ("%s.json" % sid)
         if os.path.normcase(str(named)) != os.path.normcase(str(literal)) \
-                and literal.is_file() and not named.exists():
+                and not named.exists() \
+                and owner_count.exact_child(folder, literal.name) is not None:
             return literal
         return named
 
