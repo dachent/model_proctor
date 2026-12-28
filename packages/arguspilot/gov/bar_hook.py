@@ -676,8 +676,10 @@ class Hook:
                     "detail": str(exc)[:300], "grants": []}
 
     #: The states a withdraw is "done" in: the host showed it gone, or the
-    #: failure is queued (`pending_revokes`) and paged for the next call.
-    WITHHELD = ("revoked", "already", "revoke_failed")
+    #: failure is queued (`pending_revokes`) and paged for the next call; and a
+    #: withdrawal that met a later approval of ours (`superseded`, S3-N7) is a
+    #: finished act -- there is nothing left for a later tick to try.
+    WITHHELD = ("revoked", "already", "revoke_failed", "superseded")
 
     @staticmethod
     def _grant_ended(one, register):

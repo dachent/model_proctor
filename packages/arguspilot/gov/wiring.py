@@ -56,6 +56,13 @@ PROJECT_MISSING = "project_missing"
 #: and a read that could not be made is retried once a minute until it answers.
 SETTINGS_INTERVAL_S = 600
 SETTINGS_RETRY_S = 60
+#: MRG-4 R24: a setting that cannot be read is tried **three times inside the
+#: tick** (two waits of a second: a dead host costs the tick about (tries-1)*wait
+#: per governed read -- 2 s each, well under the minute and far under the
+#: stale-tick alarm), and after a refusal the cadence's own bound makes the next
+#: reading **one try a minute** (`SETTINGS_RETRY_S`), exactly as the row says.
+SETTINGS_TRIES = 3
+SETTINGS_WAIT_S = 1.0
 #: LED-4/PLN-3: every open remote-write intent is looked up each tick, oldest
 #: first, a bounded number of them, so a condition that has gone away never
 #: leaves a row open for ever and one slow intent never starves the rest.
@@ -192,9 +199,14 @@ class Project(object):
 
         CFG-2 says the reading happens before a project is dispatched to and
         again on MRG-4's ten-minute cadence, and that an UNKNOWN refuses
-        dispatch: so a refusal is retried once a minute (MRG-4's own retry
-        sentence) and everything else waits out the interval. The module records
-        its own verdict; this call only decides *when* and reports what it got.
+        dispatch. MRG-4 R24 says how a failed read is tried: **three times inside
+        the minute** before the setting counts as UNKNOWN -- so a first reading
+        gets `SETTINGS_TRIES` tries, `SETTINGS_WAIT_S` apart, and a dead host
+        costs this tick about (tries - 1) * wait per governed read -- and **then
+        once a minute**, which is the cadence's own retry bound
+        (`SETTINGS_RETRY_S`) with a single try. The module records its own
+        verdict; this call only decides *when*, with how many tries, and reports
+        what it got (the per-read counts travel in `tries`).
         """
         import settings_preflight as settings
         store = self.governor.store()
@@ -203,13 +215,19 @@ class Project(object):
         due, why = self._settings_due(last, at)
         if not due:
             return self._settings_body(last, "not_due", why)
+        payload = (last or {}).get("payload") or {}
+        again = str(payload.get("state") or "") == "refused"
+        tries = 1 if again else SETTINGS_TRIES
+        wait = 0.0 if again else SETTINGS_WAIT_S
         try:
             report = settings.refuse_or_run(
                 store, self.governor.code_host, self.governor.tracker,
-                self.config, integration=tuple(integration), tries=1, wait=0.0)
+                self.config, integration=tuple(integration), tries=tries,
+                wait=wait)
             body = {"state": "ok", "recorded": report.recorded,
                     "counted": report.counted,
                     "refs": [list(one) for one in report.refs],
+                    "tries": dict(report.tries),
                     "optional": [one.setting for one in report.optional]}
         except ifc.InterfaceRefused as exc:
             report = getattr(exc, "report", None)
@@ -220,10 +238,12 @@ class Project(object):
                     "setting": getattr(first, "setting", None),
                     "reason": getattr(first, "reason", None),
                     "ref": getattr(first, "ref", None),
+                    "tries": dict(getattr(report, "tries", {}) or {}),
                     "recorded": getattr(report, "recorded", "")}
         except Exception as exc:               # noqa: BLE001 - one named refusal
             body = {"state": "refused", "code": getattr(exc, "code", None)
                     or ifc.ADAPTER_UNKNOWN,
+                    "tries": {},
                     "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
         body["at"] = settings_clock(self.governor, at)
         return body

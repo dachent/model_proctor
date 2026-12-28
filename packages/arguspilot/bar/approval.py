@@ -604,12 +604,13 @@ def _withdraw(host, number, head, *, reason, writer=None, settle=None):
         return Attempt("revoke_failed", base, head,
                        (reason, refusal.make(exc.code, number, exc.detail)))
     if standing is not None:
-        # S3-N7: a later approval of ours stands at the head the request now
-        # carries -- deleting it would end an approval this act never gave
+        # S3-N7: the LEDGER holds a later approval of ours at the head the
+        # request now carries -- deleting it would end an approval this act
+        # never gave -- and the words say where that evidence is
         return Attempt(
             "superseded", base, head,
             (reason, refusal.make("approval_superseded", number,
-                                  "a later approval of ours stands at %s: "
+                                  "the ledger holds a later approval at %s: "
                                   "nothing is deleted" % head_of(standing)[:12])),
             {}, False, None)
     _settle_open_approvals(writer, host, number, head)
