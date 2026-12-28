@@ -1,6 +1,6 @@
 # audit-jb — J-b's share (24 parts read, 13 passed back, 1 passed as my own test)
 
-Tree: `C:/Dev/scratch/bvharness/lanes/s1/S2-P02/repo`, detached at
+- (a path line is redacted for this public copy)
 `origin/step/S3-train10` = `61886585`. `PYTHONPATH`/`PYTHONHOME` unset for every
 run. One mutation per half at the **shipped** carrier found by following the
 callers, always restored (`git status --porcelain` empty after each), no repair,

@@ -2547,16 +2547,18 @@
           "text": "mid-turn owner input captured and session count equals host log",
           "test": [
             "core/tests/test_owner_count.py",
-            "core/tests/test_owner_coverage.py::Count"
+            "core/tests/test_owner_coverage.py::Count",
+            "packages/arguspilot/tests/test_gov_tick.py::Session.test_capture_final_comes_before_the_close"
           ],
-          "note": "J read it again at 99b0dea5 (reread-J-a.md, row LED-6#1): half 1 `owner.append(message)` → `pass` (no owner message captured); half 2 `key = (str(msg_id), digest)` → `(str(msg_id), digest, len(owner))` (the dedupe off); n23: red at 28e22403 — the file-level ref `core/tests/test_owner_count.py` holds `Folder.test_a_close_through_a_junction_is_the_real_folder`, which errors (Ran 147, FAILED errors=1: `custody_unwritable ... FileExistsError` through a junction); green on GitHub's runner. The ref was file-wide; named, not checked.; tick.py calls owner_input.capture in end_session (at each close, not each tick: the reader's wording)",
+          "note": "J read it again at 99b0dea5 (reread-J-a.md, row LED-6#1): half 1 `owner.append(message)` → `pass` (no owner message captured); half 2 `key = (str(msg_id), digest)` → `(str(msg_id), digest, len(owner))` (the dedupe off); n23: red at 28e22403 — the file-level ref `core/tests/test_owner_count.py` holds `Folder.test_a_close_through_a_junction_is_the_real_folder`, which errors (Ran 147, FAILED errors=1: `custody_unwritable ... FileExistsError` through a junction); green on GitHub's runner. The ref was file-wide; named, not checked.; tick.py calls owner_input.capture in end_session (at each close, not each tick: the reader's wording); n61: the citation widened to the node the auditor's own cut reddened (audit-neon, LED-6#0)",
           "checked_by": {
-            "review": "reread-J-a.md",
-            "row": "row LED-6#1",
-            "words": "half 1 `owner.append(message)` → `pass` (no owner message captured); half 2 `key = (str(msg_id), digest)` → `(str(msg_id), digest, len(owner))` (the dedupe off)",
+            "review": "docs/traceability/reviews/audit-neon.md",
+            "row": "the tally",
+            "words": "add `test_gov_tick.py::Session.test_capture_final_comes_before_the_close`",
             "test_hash": [
               "fed3b0b2a3b2ab6ab15d0a4a3635321fe7cf77277f9088f54f763f8fb8d5ea75",
-              "b012db4d25d89b7b36c70ccc9119f13878434c53e9ea47eeee72936bb5ec0500"
+              "b012db4d25d89b7b36c70ccc9119f13878434c53e9ea47eeee72936bb5ec0500",
+              "24d22eadc7edead67bdae36d40ea15d97f319d5e136b558df01bb0855b3eed40"
             ]
           }
         },
@@ -2631,16 +2633,20 @@
           "text": "refusal-test suite incl. pipeline edit, `[skip ci]`, forged status",
           "test": [
             "packages/arguspilot/tests/test_bar_b.py::Pipeline.test_a_pr_editing_the_required_pipeline_is_refused",
-            "packages/arguspilot/tests/test_bar_b.py::Merged.test_a_merge_at_another_head_pages_once"
+            "packages/arguspilot/tests/test_bar_b.py::Merged.test_a_merge_at_another_head_pages_once",
+            "packages/arguspilot/tests/test_bar_evaluator.py::Text.test_each_marker_has_its_own_reason",
+            "packages/arguspilot/tests/test_bar_evaluator.py::Forged.test_a_check_from_another_app_does_not_count"
           ],
-          "note": "read (second-s3m.md, row MRG-1#1): `decision._pipeline_edit`: the membership test off; J-b read it at b35a09f3 (S3-N1 r22/r23), before this join's merges; n23: refuted by a run case — neon-s3 finding 14: `GitHubHost.check_authors` lets a user's commit status overwrite the App's check run of the same name and lets an older status overwrite a newer one, so the forged-status refusal the test asserts can be masked; named, not checked.; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at the S3-O18 r53 join (83ca0e99): core/hooks_check.py and the three in-project commands changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at n57's guard repair: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after n58's two blank lines: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed",
+          "note": "read (second-s3m.md, row MRG-1#1): `decision._pipeline_edit`: the membership test off; J-b read it at b35a09f3 (S3-N1 r22/r23), before this join's merges; n23: refuted by a run case — neon-s3 finding 14: `GitHubHost.check_authors` lets a user's commit status overwrite the App's check run of the same name and lets an older status overwrite a newer one, so the forged-status refusal the test asserts can be masked; named, not checked.; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at the S3-O18 r53 join (83ca0e99): core/hooks_check.py and the three in-project commands changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at n57's guard repair: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after n58's two blank lines: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; n61: the citation widened to the node the auditor's own cut reddened (audit-neon, MRG-1#0)",
           "checked_by": {
-            "review": "second-s3m.md",
-            "row": "row MRG-1#1",
-            "words": "`decision._pipeline_edit`: the membership test off",
+            "review": "docs/traceability/reviews/audit-neon.md",
+            "row": "the tally",
+            "words": "add `test_bar_evaluator.py::Text.test_each_marker_has_its_own_reason`, `::Forged.test_a_check_from_another_app_does_not_count`",
             "test_hash": [
               "3a25ce3592302616db7cd689baa2947a0c20b163e46d5ad47a68904a1450cc3d",
-              "3a25ce3592302616db7cd689baa2947a0c20b163e46d5ad47a68904a1450cc3d"
+              "3a25ce3592302616db7cd689baa2947a0c20b163e46d5ad47a68904a1450cc3d",
+              "b11e689fd536881af7ab290fb7cf7292c516290633411db44628bcc0fcbf1e9f",
+              "b11e689fd536881af7ab290fb7cf7292c516290633411db44628bcc0fcbf1e9f"
             ]
           }
         },
@@ -2860,19 +2866,21 @@
           "test": [
             "packages/arguspilot/tests/test_bar_drift.py::Page",
             "packages/arguspilot/tests/test_bar_drift.py::Revoke",
-            "packages/arguspilot/tests/test_gov_bar_real.py::RealInputs.test_our_approval_on_a_now_red_head_is_revoked"
+            "packages/arguspilot/tests/test_gov_bar_real.py::RealInputs.test_our_approval_on_a_now_red_head_is_revoked",
+            "packages/arguspilot/tests/test_gov_join.py::K1BarEpisode.test_a_settings_drift_cured_and_returned_pages_again"
           ],
           "checked_by": {
-            "review": "second-holes7.md",
-            "row": "row 6",
-            "words": "the mechanism is drift: `gov/bar_hook.py:177-179` (`drift()` → `Reader.tick`) is called inside `Hook.tick` (`:237`), and `gov/tick.py:781` builds that hook — so a governor tick reads settings on the interval, pages and revokes. `test_bar_drift.py:81 Schedule`, `:107 Retry`, `:152 Page`, `:195 Revoke",
+            "review": "docs/traceability/reviews/audit-neon.md",
+            "row": "the tally",
+            "words": "cite `test_gov_join.py::K1BarEpisode.test_a_settings_drift_cured_and_returned_pages_again`",
             "test_hash": [
               "6acc474a579b171b408b88dc841568f5c2e6097126846b227c3581b20b81b06b",
               "6acc474a579b171b408b88dc841568f5c2e6097126846b227c3581b20b81b06b",
-              "a5022b7510105aa418530c5ac8b0bc17adcec9641a05be2650b7f49b061b2aab"
+              "a5022b7510105aa418530c5ac8b0bc17adcec9641a05be2650b7f49b061b2aab",
+              "89c6d64ea69d3f5e510f06b717608999a1954f4e57207b685fab67a60b398198"
             ]
           },
-          "note": "the revoke node goes through the hook; the drift nodes are module-level and pin the rules (the reader's own limit); re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged"
+          "note": "the revoke node goes through the hook; the drift nodes are module-level and pin the rules (the reader's own limit); re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; n61: the citation widened to the node the auditor's own cut reddened (audit-neon, MRG-4#1)"
         },
         {
           "text": "a project whose only fault is on a configured `release/*` branch is refused with the branch named",
@@ -2959,19 +2967,23 @@
           "test": [
             "packages/arguspilot/tests/test_bar_b.py::Admission.test_no_verdict_gives_the_admission_no_check",
             "packages/arguspilot/tests/test_bar_b.py::Admission.test_a_failed_verdict_gives_the_admission_no_check",
-            "packages/arguspilot/tests/test_bar_b.py::Admission.test_a_pass_on_the_head_s_tree_approves_the_admission"
+            "packages/arguspilot/tests/test_bar_b.py::Admission.test_a_pass_on_the_head_s_tree_approves_the_admission",
+            "packages/arguspilot/tests/test_ab_verdict.py::DoneAsk.test_the_done_ask_is_refused_without_a_verdict_or_a_waiver",
+            "packages/arguspilot/tests/test_ab_verdict.py::DoneAsk.test_one_waiver_does_not_cover_the_items_beside_it"
           ],
           "checked_by": {
-            "review": "second-holes7.md",
-            "row": "row 14",
-            "words": "`test_bar_b.py` `Admission` (`:314`) builds a PR into `main` and a complete A/B record, then ticks: no verdict → `verdict_missing`, FAIL → `verdict_failed`, PASS on the head's tree → approved with exactly one write, a head of another branch → `source_not_registered`. `gov/bar_hook.py:598-604` takes ",
+            "review": "docs/traceability/reviews/audit-neon.md",
+            "row": "the tally",
+            "words": "add `test_ab_verdict.py::DoneAsk.test_the_done_ask_is_refused_without_a_verdict_or_a_waiver` & `::test_one_waiver_does_not_cover_the_items_beside_it`",
             "test_hash": [
               "3a25ce3592302616db7cd689baa2947a0c20b163e46d5ad47a68904a1450cc3d",
               "3a25ce3592302616db7cd689baa2947a0c20b163e46d5ad47a68904a1450cc3d",
-              "3a25ce3592302616db7cd689baa2947a0c20b163e46d5ad47a68904a1450cc3d"
+              "3a25ce3592302616db7cd689baa2947a0c20b163e46d5ad47a68904a1450cc3d",
+              "c139ae326e87086b46c7006747f4c3111cc69d60f3f31544af163423f9fd4033",
+              "c139ae326e87086b46c7006747f4c3111cc69d60f3f31544af163423f9fd4033"
             ]
           },
-          "note": "re-read at the S3-train11 join: the named node is unchanged (only added nodes beside it, or a hashed core module the test imports); re-hashed; mutation red (audit-3): `if verdict not in PASSING:` → `if False:`; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at the S3-O18 r53 join (83ca0e99): core/hooks_check.py and the three in-project commands changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at n57's guard repair: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after n58's two blank lines: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed"
+          "note": "re-read at the S3-train11 join: the named node is unchanged (only added nodes beside it, or a hashed core module the test imports); re-hashed; mutation red (audit-3): `if verdict not in PASSING:` → `if False:`; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at the S3-O18 r53 join (83ca0e99): core/hooks_check.py and the three in-project commands changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at n57's guard repair: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after n58's two blank lines: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; n61: the citation widened to the node the auditor's own cut reddened (audit-neon, MRG-5#2)"
         },
         {
           "text": "B run with an undeclared dropped test = FAIL",
@@ -3513,17 +3525,19 @@
         {
           "text": "`paths.resolve()` refuses out-of-root writes for all workers",
           "test": [
-            "core/tests/test_paths.py::PathResolveTest"
+            "core/tests/test_paths.py::PathResolveTest",
+            "core/tests/test_paths.py::RoutingTest"
           ],
           "checked_by": {
-            "review": "second-abde.md",
-            "row": "row 6",
-            "words": "`test_paths.py::PathResolveTest` — out-of-root, `..`, absolute escape, `state`/`custody`/`gov` for the agent (`gov_only`), installs (`global_install`/`agent_install`), the governor allowed, env overrides ignored; every one is a `paths.resolve` refusal, so removing any root rule turns its test red",
+            "review": "docs/traceability/reviews/audit-neon.md",
+            "row": "the tally",
+            "words": "add `core/tests/test_paths.py::RoutingTest`",
             "test_hash": [
+              "165b750a03dc7052a9da2975f00959a821bb0157650a320ebb3416a067e6631e",
               "165b750a03dc7052a9da2975f00959a821bb0157650a320ebb3416a067e6631e"
             ]
           },
-          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test); re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed"
+          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test); re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; n61: the citation widened to the node the auditor's own cut reddened (audit-neon, STO-1#0)"
         },
         {
           "text": "the direct write is probed and recorded as refused or possible (R20, 3.1; Rev 19: 'OS denies')",
@@ -3552,17 +3566,21 @@
         {
           "text": "agent write into the governor runtime probed and recorded (R20, 3.1)",
           "test": [
-            "core/tests/test_paths.py::PathResolveTest.test_gov_runtime_writes_refused"
+            "core/tests/test_paths.py::PathResolveTest.test_gov_runtime_writes_refused",
+            "core/tests/test_paths.py::DirectWriteProbeTest.test_every_root_recorded",
+            "packages/arguspilot/tests/test_gov_probes.py::Channel.test_each_channel_has_its_three_statements"
           ],
           "checked_by": {
-            "review": "second-holes7.md",
-            "row": "row 28",
-            "words": "`core/tests/test_paths.py:254::DirectWriteProbeTest::test_every_root_recorded` makes a real write attempt against every root in `_WRITE_ROOT_KEYS` (which includes `gov`) and demands the outcome be recorded; `:157::PathResolveTest::test_gov_runtime_writes_refused` refuses writes into the governor's o",
+            "review": "docs/traceability/reviews/audit-neon.md",
+            "row": "the tally",
+            "words": "cite `core/tests/test_paths.py::DirectWriteProbeTest.test_every_root_recorded` & `test_gov_probes.py::Channel.test_each_channel_has_its_three_statements`",
             "test_hash": [
-              "165b750a03dc7052a9da2975f00959a821bb0157650a320ebb3416a067e6631e"
+              "165b750a03dc7052a9da2975f00959a821bb0157650a320ebb3416a067e6631e",
+              "165b750a03dc7052a9da2975f00959a821bb0157650a320ebb3416a067e6631e",
+              "129470be17800152e5063364c54ec7dd839ae9c9ff863ec789df900cc01c8caa"
             ]
           },
-          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); mutation red (audit-3): `if key in _GOV_ONLY:` → `if False:`; re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test); the resolution half of the same clause; the registry's earlier citation (GatePathsTest) shows none of it; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed"
+          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); mutation red (audit-3): `if key in _GOV_ONLY:` → `if False:`; re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test); the resolution half of the same clause; the registry's earlier citation (GatePathsTest) shows none of it; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; n61: the citation widened to the node the auditor's own cut reddened (audit-neon, STO-1#3)"
         },
         {
           "text": "planted `.pyc` never imported by the governor",
@@ -3874,17 +3892,19 @@
         {
           "text": "R11: incident and lane block stay until you close the incident with a record",
           "test": [
-            "core/tests/test_incidents.py::IncidentLifecycleTest.test_still_blocked_until_the_owner_record"
+            "core/tests/test_incidents.py::IncidentLifecycleTest.test_still_blocked_until_the_owner_record",
+            "packages/arguspilot/tests/test_ops_b_incidents.py::OwnerAnswer"
           ],
           "checked_by": {
-            "review": "second-abde.md",
-            "row": "row 9",
-            "words": "`test_incidents.py::IncidentLifecycleTest.test_still_blocked_until_the_owner_record` — `incidents.close` raises `OwnerOnly` for agent and governor and `RecordRequired` for an owner close with no record, and `lane_blocked` is still true after each; `close` (`incidents.py:728-739`) is the only place t",
+            "review": "docs/traceability/reviews/audit-neon.md",
+            "row": "the tally",
+            "words": "cite `test_ops_b_incidents.py::OwnerAnswer`",
             "test_hash": [
-              "1919bdf3a60db206c04eeb5d88dfe59cd3e1875caba1ac3a105bda0dd304d754"
+              "1919bdf3a60db206c04eeb5d88dfe59cd3e1875caba1ac3a105bda0dd304d754",
+              "38b1cedbd6bc8bc0ea1dc975dd98163ae8e6d4f8a7fac64670f3997c1a52ada1"
             ]
           },
-          "note": "re-read at the S3-N1 r24 merge: the named node is untouched (r24 changed core/remote_writes.py and core/outbound_gate.py, which these tests import and hash; the parts' own carriers did not change); re-hashed; re-read at n26 after test_incidents gained two nodes (the named method is unchanged); mutation red (audit-3): `if role != ROLE_OWNER:` → `if False:`; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at the S3-N1 r24 merge: the named node is untouched (r24 changed core/remote_writes.py and core/outbound_gate.py, which these tests import and hash; the parts' own carriers did not change); re-hashed; re-read at n26 after test_incidents gained two nodes (the named method is unchanged); mutation red (audit-3): `if role != ROLE_OWNER:` → `if False:`; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; n61: the citation widened to the node the auditor's own cut reddened (audit-neon, STO-4#2)"
         },
         {
           "text": "a ticket key in a log opens no incident, a seeded key blocks its lane and no other",
@@ -3942,17 +3962,19 @@
         {
           "text": "the same write passes under a fixture policy that permits it (clean twin)",
           "test": [
-            "core/tests/test_data_policy.py::PolicyPairTest.test_permitting_policy_passes_the_clean_twin"
+            "core/tests/test_data_policy.py::PolicyPairTest.test_permitting_policy_passes_the_clean_twin",
+            "core/tests/test_outbound_gate.py::Policy.test_a_fail_closed_policy_blocks_and_a_permitting_one_passes"
           ],
           "checked_by": {
-            "review": "second-abde.md",
-            "row": "row 11",
-            "words": "the same class, `test_permitting_policy_passes_the_clean_twin` — the same key under `fail_closed:false` is `allowed True` with \"permits\" and the reason never carries the key; the pair is what makes a constant answer fail",
+            "review": "docs/traceability/reviews/audit-neon.md",
+            "row": "the tally",
+            "words": "cite `core/tests/test_outbound_gate.py::Policy.test_a_fail_closed_policy_blocks_and_a_permitting_one_passes`",
             "test_hash": [
-              "e9bf8a23bc35cdc5ee58a5c53b4ab94b2e457aa4388d31691e15e25f076d9f6c"
+              "e9bf8a23bc35cdc5ee58a5c53b4ab94b2e457aa4388d31691e15e25f076d9f6c",
+              "c813c76dd320038a4be57c8817ab7f7a87e503c3776fb11eda0f7b458d5e0408"
             ]
           },
-          "note": "n25 (neon audit-3 not measured): the carrier is `_coerce`'s attribute branch (`allowed is True` → Verdict(True, reason)); made to return False, PolicyPairTest reds (Ran 4, FAILED 2). The audit's cut did not reach it"
+          "note": "n25 (neon audit-3 not measured): the carrier is `_coerce`'s attribute branch (`allowed is True` → Verdict(True, reason)); made to return False, PolicyPairTest reds (Ran 4, FAILED 2). The audit's cut did not reach it; n61: the citation widened to the node the auditor's own cut reddened (audit-neon, STO-6#1)"
         },
         {
           "text": "config naming an unwired scan refused",
@@ -4058,17 +4080,19 @@
         {
           "text": "403/404 blocked",
           "test": [
-            "core/tests/test_readiness.py::Board.test_an_unreadable_blocker_blocks_its_dependent"
+            "core/tests/test_readiness.py::Board.test_an_unreadable_blocker_blocks_its_dependent",
+            "packages/arguspilot/tests/test_wire_readiness.py::Blocked.test_a_board_that_cannot_be_read_starts_nothing_and_the_tick_goes_on"
           ],
           "checked_by": {
-            "review": "second-abde.md",
-            "row": "row 48",
-            "words": "`test_readiness.py::Board.test_a_cycle_blocks_members_and_hangers` — the cycle's members are `blocked` with reason `cycle` and only the selected non-member is ready; `::test_a_hanger_names_the_cycle_it_hangs_on` asserts `A-1 -> A-2 -> A-1`; `::test_an_unreadable_blocker_blocks_its_dependent`, `Pagin",
+            "review": "docs/traceability/reviews/audit-neon.md",
+            "row": "the tally",
+            "words": "add `test_wire_readiness.py::Board.test_a_board_that_cannot_be_read_starts_nothing_and_the_tick_goes_on`",
             "test_hash": [
-              "d28e30bab7e984ed702dc9161d75155532746f1628a2719ee42c2cb9b5b5d066"
+              "d28e30bab7e984ed702dc9161d75155532746f1628a2719ee42c2cb9b5b5d066",
+              "c4c638fdd51781162c4e371bbe5fba1efa9bea321e7abb6b7acc91e51726c311"
             ]
           },
-          "note": "mutation red (audit-3): `return BLOCKER_UNKNOWN` → `return BLOCKER_NOT_COMPLETE`; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at the S3-O18 r53 join (83ca0e99): core/hooks_check.py and the three in-project commands changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at n57's guard repair: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after n58's two blank lines: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed"
+          "note": "mutation red (audit-3): `return BLOCKER_UNKNOWN` → `return BLOCKER_NOT_COMPLETE`; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at the S3-O18 r53 join (83ca0e99): core/hooks_check.py and the three in-project commands changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at n57's guard repair: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after n58's two blank lines: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; n61: the citation widened to the node the auditor's own cut reddened (audit-neon, TRK-1#1)"
         },
         {
           "text": "all pages read",
