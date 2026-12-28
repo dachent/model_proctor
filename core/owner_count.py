@@ -758,6 +758,24 @@ def path_name(sid, call="copy_to_custody"):
     return "%s-%s" % (text.lower(), digest[:12])
 
 
+def exact_child(folder, name):
+    """`folder/name` only when the name on disk is letter for letter `name`.
+
+    A case-insensitive volume answers `is_dir()`/`is_file()` for a twin's name:
+    `(root / "ABC").is_dir()` is True when only `abc` exists, so an old name
+    asked for that way hands one session another's folder or marker (the lead's
+    r20 finding). The old name counts only when `os.scandir` lists it exactly.
+    """
+    try:
+        with os.scandir(sweeper.extended_path(folder)) as walk:
+            for entry in walk:
+                if entry.name == name:
+                    return Path(folder) / name
+    except OSError:
+        return None
+    return None
+
+
 def _session_folder(custody_dir, session):
     """The folder this session's copy goes in: its path name, or the literal one
     a close made before r19 (a capital id's existing folder is found, not lost)."""
@@ -766,7 +784,8 @@ def _session_folder(custody_dir, session):
     literal = root / session
     if os.path.normcase(str(named)) == os.path.normcase(str(literal)):
         return named
-    if not named.exists() and literal.is_dir():
+    old = exact_child(root, session)
+    if not named.exists() and old is not None and old.is_dir():
         return literal
     return named
 
@@ -1846,7 +1865,12 @@ class _OtherStores:
         for sid in sids:
             path = None
             for root in self._roots:
-                candidate = root / sid / "trace.db"
+                # r20: a twin's folder answers `isfile` for this name on a
+                # case-insensitive volume; only the exact folder is this session'
+                folder = exact_child(root, sid)
+                if folder is None:
+                    continue
+                candidate = folder / "trace.db"
                 if os.path.isfile(sweeper.extended_path(candidate)):
                     path = candidate
                     break

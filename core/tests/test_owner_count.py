@@ -2735,6 +2735,53 @@ class CaseTwin(_Registered):
         for one in (lower, upper, owner_count.path_name("Abc")):
             self.assertEqual(owner_count.session_component(one), one)
 
+    def test_the_twin_closed_first_does_not_take_the_other_s_place(self):
+        """The lead's hole: with `abc` closed first, `ABC` must not land in its
+        folder — on a case-insensitive volume `(root/"ABC").is_dir()` is true
+        because `abc` exists, and the old folder counts only by its exact name."""
+        self.log([prompt("m-1")])
+        self.register("ABC", "abc")
+        lower = owner_count.close_session(self.control, self.tconn, "abc",
+                                          self.log_path, self.custody,
+                                          screen=clean)
+        upper = owner_count.close_session(self.control, self.tconn, "ABC",
+                                          self.log_path, self.custody,
+                                          screen=clean)
+        self.assertNotEqual(
+            os.path.normcase(str(Path(lower["copy"]["path"]).parent)),
+            os.path.normcase(str(Path(upper["copy"]["path"]).parent)),
+            "the capital id landed in the lower-case twin's folder")
+        self.assertIn(owner_count.path_name("abc"), lower["copy"]["path"])
+        self.assertIn(owner_count.path_name("ABC"), upper["copy"]["path"])
+
+    def test_the_evidence_index_does_not_read_a_twin_s_store(self):
+        """The third old-name lookup: `exact_child`, which the pass's index uses
+        (r20). The index's own query filters by sid, so the naming rule is what
+        is shown here: `abc` on disk is not `ABC`."""
+        self.custody.mkdir(parents=True, exist_ok=True)
+        twin = self.custody / "abc"
+        twin.mkdir()
+        self.assertIsNone(owner_count.exact_child(self.custody, "ABC"),
+                          "a twin's folder answered the capital id's name")
+        self.assertEqual(owner_count.exact_child(self.custody, "abc"), twin)
+        own = self.custody / "XYZ"
+        own.mkdir()
+        self.assertEqual(owner_count.exact_child(self.custody, "XYZ"), own)
+
+    def test_an_old_folder_counts_only_by_its_exact_name(self):
+        """`_session_folder`'s literal case: `abc` on disk is not `ABC`'s old one."""
+        self.custody.mkdir(parents=True, exist_ok=True)
+        (self.custody / "abc").mkdir()
+        self.assertEqual(
+            os.path.normcase(str(owner_count._session_folder(self.custody,
+                                                             "ABC"))),
+            os.path.normcase(str(self.custody / owner_count.path_name("ABC"))),
+            "a twin's folder was taken for the capital id's old one")
+        (self.custody / "LEG").mkdir()
+        self.assertEqual(owner_count._session_folder(self.custody, "LEG"),
+                         self.custody / "LEG",
+                         "an exact old folder was not found")
+
     def test_two_case_twins_close_into_two_folders_and_two_rows(self):
         closed = self.close_both()
         paths = [Path(one["copy"]["path"]) for one in closed]

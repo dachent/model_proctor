@@ -87,6 +87,16 @@ class CaseTwins(Base):
     from two markers — on a volume where the two spellings are one name.
     """
 
+    def test_a_capital_marker_name_is_not_the_lower_case_twin_s_file(self):
+        """The lead's hole at the marker: `ABC.json` must not be `abc.json` on a
+        case-insensitive volume — the old name counts only letter for letter."""
+        lower, _ = self.marker("abc", text=log_for("m-1"))
+        governor = self.governor()
+        named = Path(governor.ended_marker("ABC"))
+        self.assertEqual(named.name, owner_count.path_name("ABC") + ".json", named)
+        self.assertNotEqual(os.path.normcase(str(named)),
+                            os.path.normcase(str(lower)), named)
+
     def test_two_case_twins_close_twice_into_two_folders(self):
         first, _ = self.marker("ABC", text=log_for("m-1"))
         second, _ = self.marker("abc", text=log_for("m-2"))
