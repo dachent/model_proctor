@@ -20,8 +20,8 @@ jobs:
   pinned:
     name: pinned-check
     runs-on: windows-latest
-    # As ci.yml: sprint 1 put the package suite (37 minutes) on main's list. A backstop, not a schedule.
-    timeout-minutes: 60
+    # Backstop, not a schedule: two at a time, sprint 3's suites alone took 51 minutes (run 52087352293), before its hook tests.
+    timeout-minutes: 120
     steps:
       - name: Check out main's gates
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
