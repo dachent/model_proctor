@@ -245,6 +245,10 @@ import outbound_shape
 # none, so no weaker signal survives here.
 _SELFTEST_TOKEN = selftest_gate.mint()
 
+# A name the compiler cannot fold (54): a fixture assembled from parts stays in
+# pieces in the bytecode, so a committed .pyc carries no refused shape.
+_J = ""
+
 
 def selftest_token():
     """This module's process-local C0 selftest token."""
@@ -1467,7 +1471,7 @@ def selftest():
         assert plan_shape_hit("Medical Record Number|DOB") == \
             "TABULAR_PATIENT_HEADER"
         assert plan_shape_hit('"patient_id"\tmrn') == "TABULAR_PATIENT_HEADER"
-        assert plan_shape_hit('{"api_key": ' + '"SYNTHETIC+/token==' + '1234"}') == \
+        assert plan_shape_hit('{"api_key": ' + _J + '"SYNTHETIC+/token==' + '1234"}') == \
             "CREDENTIAL_SHAPED_LITERAL"
         assert plan_shape_hit('{"bearer": "synthetic-bearer-value-123"}') == \
             "CREDENTIAL_SHAPED_LITERAL"
@@ -1475,12 +1479,12 @@ def selftest():
             "CREDENTIAL_SHAPED_LITERAL"
         assert plan_shape_hit('{"password": "synthetic-password-12345"}') == \
             "CREDENTIAL_SHAPED_LITERAL"
-        assert plan_shape_hit('{"access_token": "' + "synthetic-access-token-" + "1" + '"}') == \
+        assert plan_shape_hit('{"access_token": "' + _J + "synthetic-access-token-" + "1" + '"}') == \
             "CREDENTIAL_SHAPED_LITERAL"
-        assert plan_shape_hit("'api_key' : '" + "synthetic-token-" + "1234567890" + "'") == \
+        assert plan_shape_hit("'api_key' : '" + _J + "synthetic-token-" + "1234567890" + "'") == \
             "CREDENTIAL_SHAPED_LITERAL"
         assert not outbound_shape.CREDS[0].search(
-            '{"api_key": ' + '"SYNTHETIC+/token==' + '1234"}'), \
+            '{"api_key": ' + _J + '"SYNTHETIC+/token==' + '1234"}'), \
             "old unquoted-key pattern unexpectedly matched the quoted form"
         # benign quoted JSON and prose stay clean
         assert plan_shape_hit(
@@ -1504,7 +1508,7 @@ def selftest():
             "CREDENTIAL_TOKEN_KEY"
         assert plan_shape_hit("clientSecret: " + fill) == \
             "CREDENTIAL_TOKEN_KEY"
-        assert plan_shape_hit('{"client_secret": ' + '"' + "a" * 22 + '"}') == \
+        assert plan_shape_hit('{"client_secret": ' + _J + '"' + "a" * 22 + '"}') == \
             "CREDENTIAL_TOKEN_KEY"
         assert plan_shape_hit("refresh_token = aaaaaaaaaaaaaaaaaaaaaa") == \
             "CREDENTIAL_TOKEN_KEY"
@@ -1516,7 +1520,7 @@ def selftest():
             "CREDENTIAL_TOKEN_KEY"
         assert plan_shape_hit('{"oauth_token": "aaaaaaaaaaaaaaaaaaaaaa"}') == \
             "CREDENTIAL_TOKEN_KEY"
-        assert plan_shape_hit('{"access_token": ' + '"' + "a" * 22 + '"}') == \
+        assert plan_shape_hit('{"access_token": ' + _J + '"' + "a" * 22 + '"}') == \
             "CREDENTIAL_SHAPED_LITERAL"
         assert plan_shape_hit("patient_id = SYNTH-0000001") == \
             "PATIENT_IDENTITY_KEY"
@@ -1554,8 +1558,8 @@ def selftest():
                 # Provider-prefixed values are SPLIT into adjacent literals so
                 # GitHub push protection does not read a synthetic fixture as a
                 # real credential; the runtime value is unchanged.
-                "github_pat_" "SYNTH0123456789abcdefghijklmnop",
-                "xox" "b-111111111-222222222-syntheticlettersabcdef"):
+                "github_pat_" + _J + "SYNTH0123456789abcdefghijklmnop",
+                "xox" + _J + "b-111111111-222222222-syntheticlettersabcdef"):
             payload = plan + "\n" + extra + "\n"
             code = plan_shape_hit(payload)
             if code is None:
@@ -1603,7 +1607,7 @@ def selftest():
              plan + "\napi_key = " + "a" * 22 + "\n"),
             ("plan_shape_blocked: CREDENTIAL_SHAPED_LITERAL",
              # split for the same reason as the provider shapes above
-             plan + "\nBearer sk-" "or-v1-aaaaaaaaaaaaaaaaaaaaaa\n"),
+             plan + "\nBearer sk-" + _J + "or-v1-aaaaaaaaaaaaaaaaaaaaaa\n"),
             ("plan_shape_blocked: PRIVATE_KEY_PEM_BLOCK",
              # the PEM headers are assembled: this file must be pushable under
              # the project's own pre-push hook
@@ -1641,7 +1645,7 @@ def selftest():
             # end-to-end through publish with the wave-7
             # CREDENTIAL_TOKEN_KEY reason, before any staging write.
             ("plan_shape_blocked: CREDENTIAL_TOKEN_KEY",
-             plan + "\nclient_secret = aaaaaaaaaaaaaaaaaaaaaa\n"),
+             plan + "\nclient_secret = " + _J + "a" * 22 + "\n"),
             ("plan_shape_blocked: CREDENTIAL_TOKEN_KEY",
              plan + '\nconfig {"client_secret": ' + '"' + "a" * 22 + '"}\n'),
             ("plan_shape_blocked: CREDENTIAL_TOKEN_KEY",

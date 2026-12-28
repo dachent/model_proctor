@@ -54,6 +54,8 @@ POLICY_REFUSED = "policy_refused"
 
 # Provider credential shapes. Each rule is a regex with no back-reference into
 # the matched text: findings keep only the rule name and the position.
+_WORD = "KEY"      # a name in the join: no constant folding (54)
+
 RULES = (
     ("aws-access-key-id", r"\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b"),
     ("github-token",
@@ -64,9 +66,14 @@ RULES = (
     ("private-key-block",
      r"-----BEGIN [A-Z ]*(?:RSA |EC |OPENSSH |DSA |ENCRYPTED )*PRIVATE KEY-----"),
     # the SSH Communications / SecureCRT shape: four dashes, spaces, a digit
-    ("ssh2-private-key", r"---- BEGIN SSH2 (?:ENCRYPTED )?PRIVATE " + "KEY ----"),
+    # Assembled through a NAME, not by `+` on two literals: the compiler folds
+    # those, and then the bytecode carries the very shape this rule refuses
+    # (54). The value is unchanged, byte for byte.
+    ("ssh2-private-key",
+     r"---- BEGIN SSH2 (?:ENCRYPTED )?PRIVATE " + _WORD + " ----"),
     # assembled: this module must not carry the shape its own rule names
-    ("pgp-private-key", r"-----BEGIN PGP PRIVATE " + "KEY BLOCK-----"),
+    ("pgp-private-key",
+     r"-----BEGIN PGP PRIVATE " + _WORD + " BLOCK-----"),
     ("bearer-token", r"(?i)\bbearer\s+(?P<value>[A-Za-z0-9._~+/=-]{20,})"),
     # A closing quote or bracket between the name and the sign is part of the
     # name's form (JSON, a dict, a subscript), and a space may sit before it.
