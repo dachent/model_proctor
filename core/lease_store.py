@@ -890,8 +890,11 @@ def _descendants(pids, created, depth_cap=32):
                 elif running is False:
                     pass                      # exited: not a hold, but walk on
                 elif _proven_holder_child(parent_created, holder, child_created):
-                    # proven the number's new holder's: not ours (r26)
-                    pass
+                    # proven the number's new holder's: not ours, and its
+                    # own subtree is not walked -- below it nothing can be
+                    # proven any more, and its grandchildren would hold the
+                    # lease for ever (r27 (a))
+                    continue
                 else:
                     # in doubt the lease is held: a child that cannot be proven
                     # another process's may be our dead process's (B1, round 5);
@@ -908,15 +911,16 @@ def _proven_holder_child(recorded, holder, child_created):
 
     Only then is it not ours: the process at the parent's pid runs now, its
     creation time is known and differs from the recorded one, and the child's
-    creation time is known and is not earlier than that holder's. In every other
-    case nothing is proven -- the holder is gone, a time cannot be read, the
-    child is older than the holder or older than the recorded parent -- and the
-    caller holds the lease (B1).
+    creation time is known and is **later** than that holder's -- a time equal to
+    the holder's is the holder's own and proves nothing (r27 (b): in doubt held).
+    In every other case nothing is proven -- the holder is gone, a time cannot be
+    read, the child is older than or as old as the holder, or older than the
+    recorded parent -- and the caller holds the lease (B1).
     """
     if not _creation_shape(recorded) or not _creation_shape(holder) \
             or not _creation_shape(child_created):
         return False
-    return int(holder) != int(recorded) and int(child_created) >= int(holder)
+    return int(holder) != int(recorded) and int(child_created) > int(holder)
 
 
 def _creation_shape(value):

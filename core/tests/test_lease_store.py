@@ -717,6 +717,25 @@ class Identity(LeaseCase):
                          ([2000], []),
                          "a child older than the new holder was dropped")
 
+    def test_a_proven_stranger_s_children_are_not_queued(self):
+        """r27 (a): a child proven the new holder's is not walked -- below it
+        nothing can be proven any more, and its grandchildren are not ours."""
+        self.patch_processes({2000: 1056, 3000: 2000},
+                             {1056: True, 2000: True, 3000: True},
+                             {1056: "200", 2000: "300", 3000: "400"})
+        self.assertEqual(lease_store._descendants([1056], {1056: "100"}),
+                         ([], []),
+                         "a proven stranger's grandchild held the lease")
+
+    def test_a_child_of_the_holder_s_own_time_is_no_proof(self):
+        """r27 (b): a child with the same creation time as the holder is no
+        proof -- a time cannot be earlier than its own parent's: held."""
+        self.patch_processes({2000: 1056}, {1056: True, 2000: True},
+                             {1056: "200", 2000: "200"})
+        self.assertEqual(lease_store._descendants([1056], {1056: "100"}),
+                         ([2000], []),
+                         "a child of the holder's own time was called a stranger")
+
     def test_an_orphan_of_our_own_dead_process_is_still_seen(self):
         """r26: nothing holds the number, and the child outlived our process."""
         self.patch_processes({2000: 1056}, {1056: False, 2000: True},
