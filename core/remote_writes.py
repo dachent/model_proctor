@@ -1838,12 +1838,15 @@ class RemoteWriter:
             key = getattr(comment, "key", None)
             remote_id = str(getattr(comment, "comment_id", ""))
             if not key:
+                author = getattr(comment, "author_id", None)
                 if shared:
-                    # one login: a keyless object may be the owner's ordinary
-                    # comment — one named state, never a finding per object
-                    unattributable = True
-                elif own is not None and \
-                        getattr(comment, "author_id", None) == own:
+                    # one login: a keyless object the credential's own account
+                    # wrote may be the owner's ordinary comment — one named
+                    # state. Another person's keyless comment is ordinary: the
+                    # shared account says nothing about it (J-c, r26)
+                    if author == own:
+                        unattributable = True
+                elif own is not None and author == own:
                     findings.append(Drift("", remote_id, "comment:no-key",
                                           "an object by the harness's own "
                                           "account without a key"))

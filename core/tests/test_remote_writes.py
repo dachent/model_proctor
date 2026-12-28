@@ -1061,6 +1061,30 @@ class Drift(_Base):
         self.assertEqual([found.kind for found in findings],
                          ["comment:identity-unknown"])
 
+    def test_a_shared_login_flags_only_its_own_account_not_other_people(self):
+        """J-c (3): another person's keyless comment is ordinary, no state.
+
+        The credential is the owner's own account; only a keyless object whose
+        author **is** that account is unattributable.
+        """
+        project = Project(Path(tempfile.mkdtemp(dir=self.tmp)),
+                          owner_account="harness-bot")
+        self.addCleanup(project.close)
+
+        class People(Remote):
+            def read_comments(self, ticket):
+                return [ifc.Comment("C-1", "a person", "t", body="a question",
+                                    key=None),
+                        ifc.Comment("C-2", "another person", "t", body="hi",
+                                    key=None)]
+
+            def principal_account(self):
+                return "harness-bot"
+
+        findings = project.writer.drift(
+            project.gate.gated_tracker(People(project.remote_path)), "PROJ-1")
+        self.assertEqual(findings, [], findings)
+
     def test_a_shared_login_is_one_state_not_a_finding_per_comment(self):
         """LED-4#0 (r24): the credential is the owner's own account.
 
