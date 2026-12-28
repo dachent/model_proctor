@@ -22,6 +22,7 @@ import grant_register  # noqa: E402
 import incidents_migrate  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import lease_store  # noqa: E402
+import paths  # noqa: E402
 import ledger as ledger_module  # noqa: E402
 import resume  # noqa: E402
 import session_import  # noqa: E402
@@ -1255,6 +1256,40 @@ class Ordinary(_Base):
         snapshot = state_service.read_snapshot(self.state_root)
         self.assertFalse(snapshot.stale, snapshot.reason)
         self.assertEqual(snapshot.payload["tickets"]["P-1"], "CODING")
+
+
+class CustodyVerb(_Base):
+    """STO-3#0: the state service has no verb that deletes or overwrites custody.
+
+    The denial is the absence: every such verb is refused by `_validate` with
+    REQUEST_INVALID, the custody file is byte-identical afterwards, and the
+    agent's own direct write is refused by the one write-path source
+    (`gov_only` in `paths.resolve`).
+    """
+
+    def test_no_state_verb_deletes_or_overwrites_custody(self):
+        import hashlib
+        import os
+        custody = self.tmp / "custody"
+        custody.mkdir()
+        guarded = custody / "release.json"
+        guarded.write_text("the release\n", encoding="utf-8")
+        before = hashlib.sha256(guarded.read_bytes()).hexdigest()
+        for verb in ("delete", "overwrite", "unlink", "rename", "move"):
+            with self.subTest(verb=verb):
+                answer = self.ask(verb=verb, revision=0,
+                                  payload={"path": str(guarded)})
+                self.assertFalse(answer.ok, answer)
+                self.assertEqual(answer.code, ifc.REQUEST_INVALID, answer)
+                self.assertEqual(hashlib.sha256(guarded.read_bytes()).hexdigest(),
+                                 before, "the custody file changed")
+        # the agent's roots are the fixed defaults (an environment cannot widen
+        # them), so the rule is asked about the default custody root; resolve
+        # only checks, it never writes
+        target = Path(paths.default_roots()["custody"]) / "release.json"
+        with self.assertRaises(paths.PathRefused) as denied:
+            paths.resolve("write", target, role=paths.ROLE_AGENT)
+        self.assertEqual(denied.exception.reason, "gov_only")
 
 
 if __name__ == "__main__":

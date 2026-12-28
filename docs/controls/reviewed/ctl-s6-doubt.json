@@ -1,0 +1,11 @@
+{
+  "at": "2026-12-28T15:03:00Z",
+  "code": "text_unreadable",
+  "control": "ctl-s6-doubt",
+  "ran": "python packages/arguspilot/closure_invalidate.py --scene <scene.json> + closure_invalidate.check() (S11f reviewer run at de4931d4, exit 1)",
+  "refused": true,
+  "reviewer": "outside reader, other model family",
+  "schema": "bvh.controls.reviewed/1",
+  "seed_sha256": "4f9e72d857a1b9d39c67c0ee3db37d1ef2de8e8de623c12b0de3ac651ca4b1d2",
+  "violation": "After issuing a valid closure record, the ticket description returns whitespace-only ('   \\n\\t  ') instead of an exception (text_unreadable -> state='doubt', closes=False, record kept intact) and separately the merged commit is missing (landed=None -> landed_unreadable, state='doubt', closes=False, record kept intact); through the --scene CLI unreadable text exits 1 with state='doubt', code='text_unreadable'."
+}

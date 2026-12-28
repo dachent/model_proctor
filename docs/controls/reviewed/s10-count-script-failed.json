@@ -1,0 +1,11 @@
+{
+  "at": "2026-12-28T15:03:00Z",
+  "code": "count_script_failed",
+  "control": "s10-count-script-failed",
+  "ran": "python packages/arguspilot/counts.py --corpus packages/arguspilot/tests/fixtures/count-corpus --script <count.py> --register <registered.json> (S11f reviewer run at de4931d4, exit 1)",
+  "refused": true,
+  "reviewer": "outside reader, other model family",
+  "schema": "bvh.controls.reviewed/1",
+  "seed_sha256": "a1f6e8cebd412f591d1aa4bfea0c28e782c200d16cabb4986ce41bc8d72ec0b5",
+  "violation": "Seven exit-0 malformed-script attacks: empty stdout, boolean True as total/per_class (Python isinstance(True, int) trap), negative count (-1), printing a Python Traceback to stderr while still printing valid JSON and exiting 0, JSON NaN constant, two concatenated JSON objects on stdout, and float 3.0 as total; every one exited 1 with count_script_failed and wrote no registration file."
+}
