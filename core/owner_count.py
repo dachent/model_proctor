@@ -690,13 +690,10 @@ def staging_folder(custody_dir):
 
 
 def _staging_path(custody_dir, session):
-    """One name per **close**: the session plus a part no other close shares.
-
-    Two closes of one session (a repair script beside a tick, a resumed lane)
-    write two files, and each places exactly the bytes its own screen read.
-    """
+    """One name per **close**: the session's path name plus a part no other close
+    shares (r19: the name is case-folded, so two case twins cannot collide)."""
     return staging_folder(custody_dir) / ("%s.%d-%s.log" % (
-        session, os.getpid(), uuid.uuid4().hex[:12]))
+        path_name(session), os.getpid(), uuid.uuid4().hex[:12]))
 
 
 #: A session id is **one path component** of the custody tree: the folder under
@@ -742,6 +739,36 @@ def session_component(sid, call="copy_to_custody"):
             "the session id %r %s: a session is one path component of the "
             "custody tree" % (text[:80], why))
     return text
+
+
+def path_name(sid, call="copy_to_custody"):
+    """The id as the **name of a path** (STO-4 r19): case has no twins.
+
+    The custody folder and the marker file are looked up on a case-insensitive
+    volume, where `ABC` and `abc` are one folder and one file: two sessions would
+    share the evidence, and the second marker would overwrite the first
+    (`second-s4e.md` finding 1). A lower-case id is its own name; an id with a
+    capital is the lower-case id plus a short digest of the **original**, so the
+    two names differ on every volume and a name is one path component again.
+    """
+    text = session_component(sid, call)
+    if text == text.lower():
+        return text
+    digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+    return "%s-%s" % (text.lower(), digest[:12])
+
+
+def _session_folder(custody_dir, session):
+    """The folder this session's copy goes in: its path name, or the literal one
+    a close made before r19 (a capital id's existing folder is found, not lost)."""
+    root = Path(custody_dir)
+    named = root / path_name(session)
+    literal = root / session
+    if os.path.normcase(str(named)) == os.path.normcase(str(literal)):
+        return named
+    if not named.exists() and literal.is_dir():
+        return literal
+    return named
 
 
 def _lock_path(staging):
@@ -1478,7 +1505,7 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
                        "screened; nothing was placed")
 
         destination = None
-        folder = _prepare_folder(Path(custody_dir) / session)
+        folder = _prepare_folder(_session_folder(custody_dir, session))
         destination = _destination(folder, source, digest)
         stamp = _stamp(at)
         try:
