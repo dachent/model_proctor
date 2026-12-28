@@ -12,12 +12,20 @@
     "kind": "changed"
   },
   {
+    "test": "core/tests/test_cap_meter.py",
+    "kind": "changed"
+  },
+  {
     "test": "core/tests/test_control_codes.py",
     "kind": "changed"
   },
   {
     "test": "core/tests/test_control_registry.py",
     "kind": "changed"
+  },
+  {
+    "test": "core/tests/test_entry_points.py",
+    "kind": "added"
   },
   {
     "test": "core/tests/test_hooks_check.py",
@@ -216,6 +224,10 @@
     "kind": "changed"
   },
   {
+    "test": "packages/arguspilot/tests/test_gov_s7b3.py",
+    "kind": "changed"
+  },
+  {
     "test": "packages/arguspilot/tests/test_gov_seat_change.py",
     "kind": "added"
   },
@@ -292,6 +304,10 @@
     "kind": "changed"
   },
   {
+    "test": "packages/arguspilot/tests/test_views.py",
+    "kind": "changed"
+  },
+  {
     "test": "scripts/tests/test_lock_release.py",
     "kind": "changed"
   },
@@ -332,6 +348,14 @@
     "kind": "added"
   },
   {
+    "test": "core/tests/test_cap_meter.py::SameSecond.test_a_held_start_in_the_readings_own_second_still_eats_the_cap",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_cap_meter.py::SameSecond.test_an_ended_start_in_the_readings_own_second_does_not_eat_the_cap",
+    "kind": "added"
+  },
+  {
     "test": "core/tests/test_control_codes.py::SeedHooks.test_the_hook_step_seeds_carry_the_shipped_hook_and_its_engine",
     "kind": "added"
   },
@@ -353,6 +377,18 @@
   },
   {
     "test": "core/tests/test_control_registry.py::FilesFrom.test_one_digest_whatever_the_line_endings",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_entry_points.py::Entries.test_a_shipped_command_starts_from_the_top_level_guard",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_entry_points.py::Entries.test_the_three_core_clis_run_and_refuse_a_bad_argument",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_hooks_check.py::Cli.test_no_command_leaves_bytecode_in_the_project",
     "kind": "added"
   },
   {
@@ -421,6 +457,10 @@
   },
   {
     "test": "core/tests/test_hooks_check.py::Push.test_a_project_without_core_uses_the_named_harness",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_hooks_check.py::Push.test_a_push_leaves_no_bytecode_in_the_project",
     "kind": "added"
   },
   {
@@ -553,6 +593,26 @@
   },
   {
     "test": "core/tests/test_incidents.py::FalsePatternTest.test_the_cited_sample_matches_no_rule_even_with_the_allow_rules_off",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_lease_store.py::Identity.test_a_child_of_the_holder_s_own_time_is_no_proof",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_lease_store.py::Identity.test_a_child_older_than_the_new_holder_is_ours",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_lease_store.py::Identity.test_a_proven_stranger_s_children_are_not_queued",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_lease_store.py::Identity.test_a_reused_number_s_children_are_not_our_descendants",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_lease_store.py::Identity.test_an_orphan_of_our_own_dead_process_is_still_seen",
     "kind": "added"
   },
   {
@@ -813,6 +873,10 @@
   },
   {
     "test": "core/tests/test_scan_engine.py::AllowlistTest.test_only_a_whole_token_marker_frees_a_value",
+    "kind": "added"
+  },
+  {
+    "test": "core/tests/test_scan_engine.py::BytecodeTest.test_no_compiled_module_carries_a_refused_text",
     "kind": "added"
   },
   {
@@ -1797,6 +1861,18 @@
   },
   {
     "test": "packages/arguspilot/tests/test_smoke_run.py::Refusals.test_another_head_is_red",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_views.py::Status.test_a_read_cut_by_its_bound_names_the_bound_and_the_seconds",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_views.py::Status.test_a_reread_names_the_cut_and_the_doctor_stays_readable",
+    "kind": "added"
+  },
+  {
+    "test": "packages/arguspilot/tests/test_views.py::Status.test_a_stalled_read_is_tried_once_again_in_a_fresh_transaction",
     "kind": "added"
   },
   {
