@@ -277,8 +277,8 @@ class Fields(Base):
         self.assertIn("field_unsupported", str(ctx.exception))
 
     def test_the_live_transport_has_a_field_leg(self):
-        self.assertTrue(callable(getattr(ja.AccliTransport, "read_field", None)))
-        self.assertTrue(callable(getattr(ja.AccliTransport, "set_field", None)))
+        self.assertTrue(callable(getattr(ja.JiraHttpTransport, "read_field", None)))
+        self.assertTrue(callable(getattr(ja.JiraHttpTransport, "set_field", None)))
 
 
 class Mutants(Base):

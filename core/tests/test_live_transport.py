@@ -126,63 +126,84 @@ class Constructions(unittest.TestCase):
 
 
 class RealTransport(unittest.TestCase):
-    """The real transport with the process replaced: no argv may refuse."""
+    """The shipped transport, with the seam replaced: each verb is one call."""
 
     def setUp(self):
-        self.ran = []
-        self.saved = jira_plan.subprocess.run
+        self.calls = []
 
-        def fake_run(argv, *args, **kwargs):
-            self.ran.append(list(argv))
+        class Seam:
+            def __call__(inner, method, url, headers, body=None):
+                self.calls.append({"method": method, "url": url,
+                                   "headers": dict(headers or {}),
+                                   "body": body})
+                reply = type("Reply", (), {})()
+                reply.status = 200
+                if url.endswith("/rest/api/3/status"):
+                    reply.body = (b'[{"name": "Done", "statusCategory": '
+                                  b'{"key": "done"}}]')
+                elif "/transitions" in url:
+                    reply.body = (b'{"transitions": [{"id": "31", '
+                                  b'"to": {"name": "DONE"}, "fields": {}}]}')
+                else:
+                    reply.body = b'{"key": "PROJ-1", "fields": {}, "issues": [], ' \
+                                 b'"transitions": [], "comments": [], "values": [], ' \
+                                 b'"total": 0}'
+                reply.header = lambda name: None
+                return reply
 
-            class Done:
-                returncode = 0
-                stdout = '{"key": "PROJ-1", "fields": {}}'
-                stderr = ""
-            return Done()
+        self.seam = Seam()
 
-        jira_plan.subprocess.run = fake_run
-        self.addCleanup(setattr, jira_plan.subprocess, "run", self.saved)
+    def transport(self):
+        return jira_adapter.JiraHttpTransport(
+            self.seam, site="https://example.atlassian.net",
+            account="bot@example.invalid", credential=lambda: "a-token")
 
-    def test_every_live_call_runs_and_its_argv_is_the_table(self):
-        transport = jira_adapter.AccliTransport()
+    def test_every_live_call_is_one_documented_request(self):
+        transport = self.transport()
         calls = {
             "view": lambda: transport.view("PROJ-1"),
             "comments": lambda: transport.comments("PROJ-1"),
             "search": lambda: transport.search("project = PROJ"),
             "comment": lambda: transport.comment("PROJ-1", "a body"),
             "transition": lambda: transport.transition("PROJ-1", "DONE"),
-            "set_field": lambda: transport.set_field("PROJ-1", "f", "v"),
+            "set_field": lambda: transport.set_field("PROJ-1", "summary", "v"),
             "settings": lambda: transport.settings(),
             "history": lambda: transport.history("PROJ-1"),
-            "read_field": lambda: transport.read_field("PROJ-1", "f"),
-            # AUT-2/OPS-B: the account the credential writes as, through the
-            # transport's own call (the adapter's `_myself` uses this one)
-            "myself": lambda: transport._call("myself"),
+            "read_field": lambda: transport.read_field("PROJ-1", "summary"),
+            "myself": lambda: transport.myself(),
         }
-        self.assertEqual(sorted(calls), sorted(jira_adapter.LIVE_CALLS),
-                         "a live call has no case here, so nothing would see it")
-        for name in sorted(jira_adapter.LIVE_CALLS):
-            self.ran.clear()
+        wanted = {
+            "view": ("GET", "/rest/api/3/issue/PROJ-1"),
+            "comments": ("GET", "/rest/api/3/issue/PROJ-1/comment"),
+            "search": ("POST", "/rest/api/3/search/jql"),
+            "comment": ("POST", "/rest/api/3/issue/PROJ-1/comment"),
+            "transition": ("GET", "/rest/api/3/issue/PROJ-1/transitions"),
+            "set_field": ("PUT", "/rest/api/3/issue/PROJ-1"),
+            "settings": ("GET", "/rest/api/3/status"),
+            "history": ("GET", "/rest/api/3/issue/PROJ-1/changelog"),
+            "read_field": ("GET", "/rest/api/3/issue/PROJ-1"),
+            "myself": ("GET", "/rest/api/3/myself"),
+        }
+        for name, call in sorted(calls.items()):
+            self.calls.clear()
             try:
-                calls[name]()
-            except ValueError as exc:
-                self.fail("%s refused before the process started: %s"
-                          % (name, exc))
-            except Exception:                          # noqa: BLE001 - the argv is the point
-                pass
-            self.assertTrue(self.ran, "%s started no process" % name)
-            argv = self.ran[0]
-            self.assertEqual(argv[:3], ["acli", "jira", "workitem"], name)
-            wanted = jira_adapter.LIVE_CALLS[name]
-            self.assertEqual(len(argv) - 3, len(wanted), (name, argv))
-            for index, part in enumerate(wanted):
-                if "{" not in part:
-                    self.assertEqual(argv[3 + index], part, name)
+                call()
+            except Exception as exc:                      # noqa: BLE001 - a shape
+                self.fail("%s refused on its own answer: %s" % (name, exc))
+            self.assertTrue(self.calls, "%s made no exchange" % name)
+            method, path = wanted[name]
+            first = self.calls[0]
+            self.assertEqual(first["method"], method, name)
+            self.assertIn(path, first["url"], name)
+            self.assertIn("Authorization", first["headers"], name)
+            self.assertNotIn("a-token", str(first["url"]), name)
 
-    def test_a_read_verb_is_never_refused_by_the_transport(self):
-        jira_plan._acli_stdout(["comment", "list", "--key", "PROJ-1", "--json"])
-        self.assertEqual(self.ran[0][-1], "--json")
+    def test_the_retired_search_endpoint_is_never_called(self):
+        transport = self.transport()
+        transport.search("project = PROJ")
+        for call in self.calls:
+            self.assertNotIn("/rest/api/3/search?", call["url"])
+            self.assertFalse(call["url"].endswith("/rest/api/3/search"))
 
 
 if __name__ == "__main__":
