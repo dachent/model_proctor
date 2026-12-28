@@ -31,8 +31,26 @@ for _path in (_HERE, _PKG, _REPO / "core"):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
+import mission_runner  # noqa: E402
 import outbound_gate  # noqa: E402
 import smoke_run  # noqa: E402
+
+
+def fixture_reading(kind, name):
+    """What a real leg of this kind records, as its own leg function writes it."""
+    if kind == "mission":
+        return {"host": name.split("-", 1)[1],
+                "states": {one: True for one in mission_runner.STATES},
+                "red": []}
+    if kind == "fault":
+        fault = name[len("fault-"):]
+        code = dict((one[0], one[2]) for one in smoke_run.FAULTS)[fault]
+        return {"fault": fault,
+                "state": dict((one[0], one[1])
+                              for one in smoke_run.FAULTS)[fault],
+                "expected": code, "got": code, "red": True}
+    return {"file": "a_test.py", "what": "a leg", "ran": 3, "skipped": 0,
+            "expected_failures": 0, "tail": ["OK"]}
 
 
 class Case(unittest.TestCase):
@@ -69,26 +87,35 @@ class Case(unittest.TestCase):
 
     def clean(self):
         """The real bundle as a fixture: its tree says clean and its list is the
-        module's closed one, so every check runs and none of them fires."""
+        module's closed one, and every leg states the facts its kind must have
+        measured and names its own report among the artifacts, as `run` writes
+        them -- so every check runs and none of them fires."""
         copy = self.copy()
         closed = smoke_run.expected_legs()
         body = json.loads((copy / smoke_run.MANIFEST).read_text(encoding="utf-8"))
+        real = {one["id"]: one for one in body["legs"]}
         legs = []
         for name in closed:
-            if name == "outbound-scan":
+            kind = smoke_run.leg_kind(name)
+            if kind == "census":
                 # the census reading holds a policy mappingproxy: the fixture
                 # bundle is JSON, so it goes through one
-                legs.append(json.loads(json.dumps(self.data["legs"][0],
-                                                  default=str)))
+                entry = json.loads(json.dumps(real["outbound-scan"],
+                                              default=str))
+                entry["report"] = "legs/outbound-scan/census.json"
+                legs.append(entry)
                 continue
-            kind = ("mission" if name.startswith("mission-")
-                    else "fault" if name.startswith("fault-") else "test")
-            reading = ({"ran": 3, "skipped": 0, "expected_failures": 0}
-                       if kind == "test" else {"host": name})
+            report = Path("legs") / name / "report.json"
+            path = copy / report
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"leg": name}) + "\n", encoding="utf-8")
             legs.append({"id": name, "kind": kind, "ok": True, "exit": 0,
-                         "code": None, "seconds": 0.1, "reading": reading})
+                         "code": None, "seconds": 0.1,
+                         "report": report.as_posix(),
+                         "reading": fixture_reading(kind, name)})
         return self.rewrite(copy, tree="clean", ok=True, problems=[],
-                            expected=closed, legs=legs)
+                            expected=closed, legs=legs,
+                            artifacts=smoke_run.collect(copy))
 
 
 class Bundle(Case):
