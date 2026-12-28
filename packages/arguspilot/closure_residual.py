@@ -254,7 +254,12 @@ def ticket_of(conn, ticket):
 
 
 def owned_by(conn, owner, ticket):
-    """Another ticket that exists and is not DONE owns the residual."""
+    """Another ticket that exists and is not DONE owns the residual.
+
+    One rule for residuals and findings (CLO-3, r33). The named limit: the owner
+    is looked up in **this project's own store**, so a ticket of another project
+    or another tracker is no owner here, and the row is refused.
+    """
     if not isinstance(owner, str) or not owner.strip():
         return False
     if owner == ticket:

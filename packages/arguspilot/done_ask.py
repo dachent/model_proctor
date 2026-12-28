@@ -200,13 +200,21 @@ def _takes_git(source):
 
 
 def _merged(merged_pr, landed_commit):
-    """Is the landed commit the head a merged pull request reports (C7)?
+    """Did a merged pull request land `landed_commit`? Only explicit facts.
 
-    Only an explicit merged fact counts (r31): the platform's own merged word
-    (`pr_words.is_merged` -- GitHub's `merged`, Bitbucket's `MERGED`), a merge
-    commit the platform states, or a `merged` flag set true. A pull request
-    **closed without a merge** -- GitHub's `closed`, Bitbucket's `DECLINED` or
-    `SUPERSEDED` -- states none of them and never closes a ticket.
+    The **closed set** (r33) is exactly what a host's `PrView` states for a
+    merged pull request: a merged word -- GitHub's `merged`, Bitbucket's
+    `MERGED`, as `pr_words.is_merged` reads them -- with the head or the merge
+    commit equal to the landed commit. Nothing else is evidence:
+
+    * a stated `merged: false` always refuses, whatever else the view states;
+    * facts that contradict each other refuse (a `merged` flag against a
+      closed/declined/other word, a state word outside the merged one);
+    * a merge commit with no merged word refuses -- a commit alone is not the
+      platform's word for a merge (J-b's head-equality and raw-body findings 1
+      and 2 are rejected for this reason);
+    * a dict in any other shape refuses: no shipped caller hands in a host's raw
+      body, only the `PrView` it maps it to.
     """
     if merged_pr is None:
         return False
@@ -214,18 +222,16 @@ def _merged(merged_pr, landed_commit):
         state = merged_pr.get("state")
         merge_sha = merged_pr.get("merge_sha")
         head = merge_sha or merged_pr.get("head_sha")
-        stated = merged_pr.get("merged") is True
+        stated = merged_pr.get("merged") if "merged" in merged_pr else None
     else:
         state = getattr(merged_pr, "state", None)
         merge_sha = getattr(merged_pr, "merge_sha", None)
         head = merge_sha or getattr(merged_pr, "head_sha", None)
-        stated = getattr(merged_pr, "merged", None) is True
-    word_merged = pr_words.is_merged(state)
-    if not (stated or word_merged or bool(merge_sha)):
-        return False
-    if state is not None and not word_merged \
-            and str(state).strip().lower() != "closed":
-        return False
+        stated = getattr(merged_pr, "merged", None)
+    if stated is not None and stated is not True:
+        return False      # a stated non-true merged fact always refuses
+    if not pr_words.is_merged(state):
+        return False                    # a merge commit is not a merged word
     return head == landed_commit
 
 
@@ -660,13 +666,19 @@ class DoneGate:
                 call, FINDINGS_UNREADABLE,
                 "the findings of %r cannot be read (%s): a failed read is not "
                 "no findings" % (ticket, reading.code), counts=reading.counts)
+        # r33 (3): the owner is asked again here, not only when the record was
+        # issued -- an owning ticket that has gone DONE since owns nothing
+        import closure_residual
         unowned = [one for one in reading.rows
-                   if one.open and not (one.owner_ticket or "").strip()]
+                   if one.open and not closure_residual.owned_by(
+                       self._conn, one.owner_ticket, ticket)]
         if unowned:
             raise DoneRefused(
                 call, RESIDUAL_UNOWNED,
-                "open finding(s) with no owning ticket hold %r: %s"
-                % (ticket, [one.finding_id for one in unowned]),
+                "open finding(s) with no open owning ticket hold %r: %s (an "
+                "owner is another ticket this project's store holds and is not "
+                "DONE; a ticket of another project or tracker is not an owner "
+                "here)" % (ticket, [one.finding_id for one in unowned]),
                 counts=reading.counts)
 
     # -- the residual set --------------------------------------------------

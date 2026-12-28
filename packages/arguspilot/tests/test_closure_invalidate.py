@@ -615,6 +615,20 @@ class Findings(Base):
         self.assertEqual([one.finding_id for one in found.holding], ["F-2"])
         self.assertEqual([one.finding_id for one in found.absent], ["F-2"])
 
+    def test_only_the_exact_source_council_holds_nothing(self):
+        """r33 (3): one spelling -- no trimming, no case folding."""
+        world = self.world()
+        world.issue()
+        self.open_finding(world, "C-2", source="council")
+        found = closure_invalidate.inventory(world.conn, TICKET, [])
+        self.assertEqual(found.holding, ())
+        for source in ("COUNCIL", " council ", "Council", "council "):
+            other = self.world()
+            other.issue()
+            self.open_finding(other, "F-3", source=source)
+            self.assertRefused(closure_invalidate.FINDING_MISSING,
+                               other.do_close, findings_request=["F-1"])
+
     def test_an_unreadable_finding_store_refuses_close_with_counts(self):
         world = self.world()
         world.issue()

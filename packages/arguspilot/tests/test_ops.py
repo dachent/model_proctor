@@ -84,6 +84,39 @@ class Base(unittest.TestCase):
 
 
 class Verbs(Base):
+    def test_close_finding_is_the_store_s_own_rule(self):
+        """r33 (3): the shipped command `git grep` found missing -- a council
+        finding is closed by the lead's reason, a review finding without an open
+        owner is refused by name."""
+        import closure_store
+        done = run_module("ops.py", "init", "--state", str(self.root),
+                          "--config", str(self.config))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        db = self.root / "control.db"
+        ledger = ledger_module.Ledger.open(db)
+        try:
+            store = closure_store.ClosureStore(ledger)
+            conn = ledger.connection()
+            store.record_finding(conn, "C-1", "TIKE-1", "council", "a finding")
+            store.record_finding(conn, "F-1", "TIKE-1", "review", "red")
+        finally:
+            ledger.close()
+        closed = run_module("ops.py", "close-finding", "--state", str(self.root),
+                            "--finding", "C-1", "--actor", "lead",
+                            "--reason", "not a defect")
+        self.assertEqual(closed.returncode, 0, closed.stdout + closed.stderr)
+        self.assertTrue(json.loads(closed.stdout)["finding"]["state"] == "closed",
+                        closed.stdout)
+        refused = run_module("ops.py", "close-finding", "--state",
+                             str(self.root), "--finding", "F-1",
+                             "--actor", "lead", "--reason", "accepted")
+        self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
+        self.assertEqual(json.loads(refused.stdout)["code"],
+                         "finding_not_closable")
+
+    def test_close_finding_is_the_shipped_verb(self):
+        self.assertIn("close-finding", ops.VERBS)
+
     def test_init_and_reconcile_are_present(self):
         for verb in ("init", "status", "reconcile", "next", "doctor", "pause",
                      "resume", "cancel", "export-evidence"):
