@@ -127,15 +127,21 @@ PINNED_CORPUS = {
     EXPECTED_NAME: "963d503d4b8747f491a7657e998b8dd83faf5a5b45f8f1d0d5802a907b41fdf4",
 }
 
-#: The row shapes every count script must survive (r30): a declared class A and
-#: B, an undeclared class, each with a pass and a fail, a row with a field
-#: missing, and a line that is not JSON. Every sequence of 1 to 3 of them, each
-#: sequence under one id — so a duplicate, a cross-class duplicate, a contrary
-#: row of an undeclared class and a duplicate of one all occur without being
-#: named one at a time.
-GENERATED_CLASSES = ("unit", "integration")
+#: The class lists the generated files draw from (r39): never only the control
+#: corpus' own two names, so a script that hardcodes `unit`/`integration` --
+#: never opening `classes.txt` -- fails on a file whose classes are other names.
+GENERATED_CLASSES = (("unit", "integration"), ("alpha", "beta"),
+                     ("only",), ("x1", "x2", "x3"))
+#: The row shapes every count script must survive (r30, r39): a declared class A
+#: and B, an undeclared class, each with a pass and a fail, a row with a field
+#: missing, a line that is not JSON, a JSON line that is no object and a row
+#: whose fields are no text. Every sequence of 1 to 3 of them, each sequence
+#: under one id -- so a duplicate, a cross-class duplicate, a contrary row of an
+#: undeclared class and a duplicate of one all occur without being named one at
+#: a time.
 GENERATED_SHAPES = ("a-pass", "a-fail", "b-pass", "b-fail", "unknown-pass",
-                    "unknown-fail", "missing-field", "malformed")
+                    "unknown-fail", "missing-field", "malformed",
+                    "not-object", "nonstring")
 GENERATED_FILES = 8
 
 
@@ -190,43 +196,60 @@ def _refuse_a_foreign_corpus(folder):
             % (folder, ", ".join(differ), CORPUS_NAME))
 
 
-def _generated_line(key, shape):
-    """One row of a generated sequence, all of it under the sequence's own id."""
-    known = {"a-pass": ("unit", "pass"), "a-fail": ("unit", "fail"),
-             "b-pass": ("integration", "pass"),
-             "b-fail": ("integration", "fail"),
+def _generated_line(key, shape, classes):
+    """One row of a generated sequence, under the sequence's own id.
+
+    The declared classes are the file's own (`classes`), so the same shape means
+    a declared-class pass in a file whose classes are `alpha`/`beta` and in one
+    whose classes are the corpus's `unit`/`integration` (r39). `not-object` is a
+    JSON line that is no object, `nonstring` a row whose fields are no text:
+    both are unclassifiable to the counter, and a script that skips its own type
+    checks answers them differently.
+    """
+    a, b = (tuple(classes) + ("b",))[:2]
+    known = {"a-pass": (a, "pass"), "a-fail": (a, "fail"),
+             "b-pass": (b, "pass"),
+             "b-fail": (b, "fail"),
              "unknown-pass": ("undeclared", "pass"),
              "unknown-fail": ("undeclared", "fail")}
     if shape == "missing-field":
-        return json.dumps({"id": key, "class": "unit"}, sort_keys=True)
+        return json.dumps({"id": key, "class": a}, sort_keys=True)
     if shape == "malformed":
-        return '{"id": "%s", "class": "unit"' % (key,)
+        return '{"id": "%s", "class": "%s"' % (key, a)
+    if shape == "not-object":
+        return json.dumps([key, a], sort_keys=True)
+    if shape == "nonstring":
+        return json.dumps({"id": len(key), "class": a, "result": True},
+                          sort_keys=True)
     name, result = known[shape]
     return json.dumps({"id": key, "class": name, "result": result},
                       sort_keys=True)
 
 
 def generated_files():
-    """[(lines, classes)]: the generated sequences, in several files (r30).
+    """[(lines, classes)]: the generated sequences, in several files (r30, r39).
 
     Every sequence of length 1 to 3 over `GENERATED_SHAPES`, in a fixed order,
     split into `GENERATED_FILES` files so that one sequence's error cannot be
     cancelled by another's; each file's expected answer is `count_rows` over its
-    own lines, computed by the caller.
+    own lines and its own classes, computed by the caller. The class lists are
+    drawn from `GENERATED_CLASSES`, so a script that hardcodes the corpus' two
+    names (never opening `classes.txt`) is caught by a file that names others.
     """
     import itertools
-    cases = []
+    classes_for = [list(GENERATED_CLASSES[index % len(GENERATED_CLASSES)])
+                   for index in range(GENERATED_FILES)]
+    files = [[] for _ in range(GENERATED_FILES)]
     index = 0
     for length in (1, 2, 3):
         for sequence in itertools.product(GENERATED_SHAPES, repeat=length):
             index += 1
             key = "g%d" % index
-            cases.append([_generated_line(key, shape) for shape in sequence])
-    classes = list(GENERATED_CLASSES)
-    files = [[] for _ in range(GENERATED_FILES)]
-    for number, lines in enumerate(cases):
-        files[number % GENERATED_FILES].extend(lines)
-    return [(one, classes) for one in files if one]
+            slot = index % GENERATED_FILES
+            files[slot].extend(_generated_line(key, shape, classes_for[slot])
+                               for shape in sequence)
+    return [(lines, classes_for[slot])
+            for slot, lines in enumerate(files) if lines]
 
 
 def read_corpus(corpus):
@@ -564,16 +587,16 @@ def derived_differences(script, rows, classes):
                                                       count_rows(kept, classes))]
 
 
-def registration(script, corpus, expected):
-    """Register one script: the corpus, the derived corpus, then the generated files.
+def _prove_script(script, rows, classes, expected):
+    """The **one** registration check of a script (r39, 3): corpus, derived corpus,
+    then every generated file.
 
-    The corpus and its derived twin prove the script counts the rows it is
-    handed; the generated files (r30) prove it implements the whole contract —
-    cross-class duplicates, a contrary row of an undeclared class, a duplicate
-    of one, a missing field and a malformed line — without any of them being
-    named one at a time, and in several files so that errors cannot cancel out.
+    `registration` (`--script`) and `check_record` (`--record`) both run this and
+    nothing else, so there is no second path to a registration: a script that
+    fails a generated file is refused whichever door it is handed through, and
+    `publish_gate._count_checked` (which calls `check_record`) inherits it.
+    Returns the script's answer on the corpus.
     """
-    _folder, classes, rows, _expected = read_corpus(corpus)
     on_corpus = run_script(script, rows, classes)
     found = differences(on_corpus, expected)
     if not found:
@@ -586,6 +609,22 @@ def registration(script, corpus, expected):
         if found:
             raise Refused("count_mis_total",
                           "generated file %d: %s" % (number, "; ".join(found)))
+    return on_corpus
+
+
+def registration(script, corpus, expected):
+    """Register one script: the one check, then its row.
+
+    The corpus and its derived twin prove the script counts the rows it is
+    handed; the generated files (r30, r39) prove it implements the whole
+    contract -- cross-class duplicates, a contrary row of an undeclared class, a
+    duplicate of one, a missing field, a malformed line, a line that is no object
+    and a row whose fields are no text -- without any of them being named one at
+    a time, in several files and under several class lists so that errors cannot
+    cancel out and a hardcoded class list is caught.
+    """
+    _folder, classes, rows, expected = read_corpus(corpus)
+    on_corpus = _prove_script(script, rows, classes, expected)
     return _row(script, corpus, rows, answer=on_corpus)
 
 
@@ -651,14 +690,10 @@ def check_record(record, corpus, expected):
                       "the record names no rows of the project: a count that "
                       "counted nothing of the project is the corpus's own answer")
     _folder, corpus_classes, corpus_rows, _expected = read_corpus(corpus)
-    # 1. the script counts the control corpus as the corpus says it should, and
-    #    the same rows with every second one left out, whose answer is ours
-    on_corpus = run_script(path, corpus_rows, corpus_classes)
-    found = differences(on_corpus, expected)
-    if not found:
-        found = derived_differences(path, corpus_rows, corpus_classes)
-    if found:
-        raise Refused("count_mis_total", "; ".join(found))
+    # 1. the script passes the one registration check (r39, 3): the corpus, its
+    #    derived twin and every generated file -- the same check `--script` runs,
+    #    so an unregisterable script cannot register through this door
+    on_corpus = _prove_script(path, corpus_rows, corpus_classes, expected)
     # 2. then the same script counts the project's own rows
     classes = record.get("classes", corpus_classes)
     if not isinstance(classes, list) or not classes or not all(
@@ -672,7 +707,9 @@ def check_record(record, corpus, expected):
                                                      kind="bytes")])
     raw = data.value("rows")
     try:
-        lines = raw.decode("utf-8").splitlines()
+        # r39 (3): the BOM is not text -- decoded away, so a file that is only a
+        # BOM and blanks is CTL-2's empty input, not one unclassifiable row
+        lines = raw.decode("utf-8-sig").splitlines()
     except UnicodeDecodeError as exc:
         raise Refused("count_record_invalid",
                       "the record's rows are not UTF-8: %s" % exc) from None
