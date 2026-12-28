@@ -76,7 +76,7 @@ def normalise(ref, call="normalise"):
     return _bare(ref, (), call)
 
 
-def declared(ref, names, remotes=(), call="declared"):
+def declared(ref, *, names, remotes=(), call="declared"):
     """The declared name this base spells, or `ref_unknown`.
 
     `names` is the project's own list (`main` and its sprint branches). One known
@@ -84,8 +84,14 @@ def declared(ref, names, remotes=(), call="declared"):
     -- `MAIN` is not `main`, and `refs/remotes/upstream/main` is no spelling of
     it unless `upstream` is a declared remote. Anything else refuses here, so no
     caller can read it as "not main" and judge the PR as a step PR.
+
+    `names`, `remotes` and `call` are keyword-only (r36): a third positional
+    argument once passed the *call* name where the remotes belong, which declared
+    a remote literally called `bar_hook`. `remotes` is a list of remote names; a
+    bare string is refused, never read as a run of one-letter remotes.
     """
-    names = tuple(str(one) for one in names or () if str(one))
+    names = _word_list("names", names, call)
+    remotes = _word_list("remotes", remotes, call)
     name = _bare(ref, remotes, call)
     if name not in names:
         raise refusal.BarRefused(
@@ -97,6 +103,19 @@ def declared(ref, names, remotes=(), call="declared"):
     return name
 
 
-def is_main(ref, call="is_main", names=(), remotes=()):
-    """Is the base `main`, spelled as a declared name with one known prefix?"""
-    return declared(ref, ("main",) + tuple(names or ()), remotes, call) == "main"
+def _word_list(name, value, call):
+    """A list of names; a bare string is refused, never split into letters."""
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        raise refusal.BarRefused(
+            call, ifc.ARGUMENT_MISSING,
+            "%s is a list of names, not the string %r" % (name, value))
+    out = []
+    for one in value:
+        if not isinstance(one, str) or not one.strip():
+            raise refusal.BarRefused(
+                call, ifc.ARGUMENT_MISSING,
+                "%s holds a name that is not text: %r" % (name, one))
+        out.append(one.strip())
+    return tuple(dict.fromkeys(out))

@@ -263,6 +263,43 @@ class Drift(Base):
         self.assertIn(caught.exception.code,
                       (ifc.ARGUMENT_MISSING, closure_drift.TICKETS_INVALID))
 
+    def test_a_route_on_a_held_ticket_is_flagged(self):
+        """r35 (2): a route is runnable only from a workable tracker word."""
+        world = self.world(ledger={"PROJ-7": "CODING"},
+                           tracker={"PROJ-7": "On Hold"})
+        report = world.check(routes=["PROJ-7"])
+        self.assertIn("route_refused", report.flags)
+        self.assertFalse(report.ok)
+        with self.assertRaises(closure_drift.DriftRefused) as caught:
+            closure_drift.route(world.conn, world.tracker, world.words, "PROJ-7")
+        self.assertEqual(caught.exception.code, closure_drift.ROUTE_REFUSED)
+
+    def test_a_route_on_a_missing_ledger_row_is_flagged(self):
+        """r35 (2): no ledger row is a state no action starts from."""
+        world = self.world(ledger={}, tracker={"PROJ-7": "In Progress"})
+        report = world.check(routes=["PROJ-7"])
+        self.assertIn("route_refused", report.flags)
+        self.assertFalse(report.ok)
+
+    def test_a_route_from_a_state_with_no_action_is_flagged(self):
+        """r35 (2): a plan draft is not a state an action starts from."""
+        world = self.world(ledger={"PROJ-7": "PLAN_DRAFT"},
+                           tracker={"PROJ-7": "In Progress"})
+        report = world.check(routes=["PROJ-7"])
+        self.assertIn("route_refused", report.flags)
+        self.assertFalse(report.ok)
+
+    def test_a_route_from_a_workable_ticket_still_routes(self):
+        world = self.world(ledger={"PROJ-7": "CODING"},
+                           tracker={"PROJ-7": "In Progress"})
+        report = world.check(routes=["PROJ-7"])
+        self.assertEqual(report.flags, ())
+        self.assertTrue(report.ok)
+        self.assertEqual(
+            closure_drift.route(world.conn, world.tracker, world.words, "PROJ-7"),
+            {"ticket": "PROJ-7", "action": "code", "state": "CODING",
+             "tracker": "In Progress"})
+
     def test_the_done_list_comes_from_the_project_config(self):
         # "Closed" is the project's done word here; the same tracker word is
         # workable under another config, and the flag follows the config

@@ -113,6 +113,24 @@ class Verbs(Base):
         self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
         self.assertEqual(json.loads(refused.stdout)["code"],
                          "finding_not_closable")
+        # r35: an open owning ticket does not make a review finding closable
+        ledger = ledger_module.Ledger.open(db)
+        try:
+            conn = ledger.connection()
+            conn.execute(
+                "INSERT OR IGNORE INTO tickets(key, title, state, opened_at, "
+                "updated_at) VALUES('PROJ-9', 'PROJ-9', 'CODING', 't', 't')")
+            conn.commit()
+            closure_store.ClosureStore(ledger).record_finding(
+                conn, "F-2", "TIKE-1", "review", "red", owner_ticket="PROJ-9")
+        finally:
+            ledger.close()
+        owned = run_module("ops.py", "close-finding", "--state", str(self.root),
+                           "--finding", "F-2", "--actor", "agent-bot",
+                           "--reason", "fixed")
+        self.assertEqual(owned.returncode, 1, owned.stdout + owned.stderr)
+        self.assertEqual(json.loads(owned.stdout)["code"],
+                         "finding_not_closable")
 
     def test_close_finding_is_the_shipped_verb(self):
         self.assertIn("close-finding", ops.VERBS)

@@ -324,13 +324,12 @@ class Findings(Base):
         self.assertIn("F-1", refused.detail)
 
     def test_a_closed_finding_does_not_hold_and_an_unreadable_one_refuses(self):
-        # r33 (3): a non-council finding is closed by an open owning ticket --
-        # the lead's reason alone closes only a council one (CLO-3 R24)
-        world = self.world(findings=[{"id": "F-1", "summary": "red",
-                                      "owner": "PROJ-9"}],
-                           tickets={TICKET: {"state": "INTEGRATE"},
-                                    "PROJ-9": {"state": "CODING"}})
-        world.store.close_finding(world.conn, "F-1", "runner", "fixed",
+        # r35: only a council finding is closed by a reason, so the one this test
+        # closes is the council's; the rest of the node is the unreadable twin
+        world = self.world(findings=[{"id": "C-1", "summary": "red",
+                                      "source": "council"}],
+                           tickets={TICKET: {"state": "INTEGRATE"}})
+        world.store.close_finding(world.conn, "C-1", "lead", "not a defect",
                                   expected_revision=1)
         self.assertEqual(world.issue().findings["open"], 0)
         # an event whose payload cannot be decoded is failed, never absent
@@ -339,8 +338,8 @@ class Findings(Base):
             "revision_before, revision_after, payload) VALUES(?, "
             "(SELECT COALESCE(MAX(seq), 0) + 1 FROM events), ?, ?, ?, ?, 2, 3, "
             "'not a payload')",
-            ("broken:F-1:3", closure_record.SCENE_NOW, "note",
-             closure_store.FINDING_ENTITY, "F-1"))
+            ("broken:C-1:3", closure_record.SCENE_NOW, "note",
+             closure_store.FINDING_ENTITY, "C-1"))
         world.conn.commit()
         refused = self.assertRefused(closure_record.FINDINGS_UNREADABLE,
                                      world.issue)

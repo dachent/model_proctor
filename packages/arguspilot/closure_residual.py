@@ -419,6 +419,10 @@ def _findings(conn, ticket, sources, residuals):
     sources.append(Source("findings", "read", f"{len(open_findings)} open",
                           len(open_findings)))
     for finding in open_findings:
+        if finding.source == "council":
+            # CLO-3 R24 (COU-4, r33/r35): a council finding neither holds nor
+            # needs a ticket -- it is listed in the Done ask, never a residual
+            continue
         owner = finding.owner_ticket
         residuals.append(Residual(
             "findings", finding.finding_id,

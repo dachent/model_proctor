@@ -837,7 +837,10 @@ class ClosureRecord:
                 "store never reads as no findings" % (ticket, reading.code),
                 counts=reading.counts)
         opened = [one for one in reading.rows if one.open]
-        unowned = [one for one in opened if not _owned(self._conn, one, ticket)]
+        # r35: a council finding needs no owner (it is listed, not held)
+        unowned = [one for one in opened
+                   if one.source != "council"
+                   and not _owned(self._conn, one, ticket)]
         if unowned:
             raise RecordRefused(
                 "issue", RESIDUAL_UNOWNED,

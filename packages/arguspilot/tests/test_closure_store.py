@@ -330,8 +330,12 @@ class Findings(Base):
         self.assertEqual([one.state for one in everything], ["closed"])
 
     def test_only_a_council_finding_is_closed_by_a_reason_alone(self):
-        """r33 (3): the closed set of closable findings -- a council source with
-        a reason, or any source while an owning ticket of this store is open."""
+        """r35 (1): the closed set of closable findings is `council`, only.
+
+        Any other source stays open: it does not hold while its owner ticket is
+        open, and it holds again when the owner is DONE -- but a reason never
+        closes it, owner or no owner.
+        """
         self.store.record_finding(self.conn, "F-1", TICKET, "review", "red")
         exc = self.assertRefused("finding_not_closable", self.store.close_finding,
                                  self.conn, "F-1", "lead", "accepted",
@@ -339,23 +343,19 @@ class Findings(Base):
         self.assertIn("council", exc.detail)
         self.assertEqual([one.finding_id for one in
                           self.store.open_findings(self.conn, TICKET)], ["F-1"])
-        # the owner branch: a ticket of this store, open, is an owner
+        # an open owning ticket does not make a review finding closable either
         self.conn.execute(
             "INSERT OR IGNORE INTO tickets(key, title, state, opened_at, "
             "updated_at) VALUES('PROJ-9', 'PROJ-9', 'CODING', 't', 't')")
         self.conn.commit()
-        owned = self.store.record_finding(self.conn, "F-2", TICKET, "review",
-                                          "red", owner_ticket="PROJ-9", at=NOW)
-        self.assertEqual(owned.owner_ticket, "PROJ-9")
-        closed = self.store.close_finding(self.conn, "F-2", "runner", "fixed",
-                                         expected_revision=1)
-        self.assertEqual(closed.state, "closed")
-        # an owner that is not a ticket of this store owns nothing
-        self.store.record_finding(self.conn, "F-3", TICKET, "review", "red",
-                                  owner_ticket="OUTSIDE-9", at=NOW)
+        self.store.record_finding(self.conn, "F-2", TICKET, "review", "red",
+                                  owner_ticket="PROJ-9", at=NOW)
         self.assertRefused("finding_not_closable", self.store.close_finding,
-                           self.conn, "F-3", "lead", "accepted",
+                           self.conn, "F-2", "runner", "fixed",
                            expected_revision=1)
+        self.assertEqual([one.finding_id for one in
+                          self.store.open_findings(self.conn, TICKET)],
+                         ["F-1", "F-2"])
 
     def test_a_council_finding_is_one_source_spelled_exactly(self):
         """No trimming, no case folding: every other spelling is no council."""

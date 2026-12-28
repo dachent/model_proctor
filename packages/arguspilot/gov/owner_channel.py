@@ -41,6 +41,7 @@ import hashlib
 import json
 import re
 import sys
+import unicodedata
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -179,6 +180,87 @@ def _own_comments(governor):
 
 
 NL = chr(10)
+#: What a page shows of a text someone else wrote (r35): one line, bounded.
+TEXT_LIMIT = 200
+#: The line breaks and control characters a one-line page never carries, beside
+#: the Cc class: U+2028/U+2029 are line/paragraph separators and U+0085 a next
+#: line, each of which a terminal and a tracker render as a new line.
+BREAKS = ("\n", "\r", "\t", chr(0x2028), chr(0x2029), chr(0x85))
+
+
+def safe_text(value, limit=TEXT_LIMIT):
+    """One line of a foreign text: line breaks and control characters become
+    spaces, the whole is bounded with `...`, and a secret in it is **masked** by
+    the outbound scanner (`scan_engine`), never left to refuse the page.
+
+    The one function every page uses for text someone else wrote (a council's
+    summary, a finding's reason and actor, an item's words, a proof or a receipt
+    id, a pull request id, a lane name): a newline cannot forge a line in the
+    owner's question, and a secret in a tracker or a council row cannot keep the
+    question from being asked.
+    """
+    text = "" if value is None else str(value)
+    kept = []
+    for char in text:
+        if char in BREAKS or unicodedata.category(char) in ("Cc", "Cf", "Zl",
+                                                            "Zp"):
+            kept.append(" ")
+        else:
+            kept.append(char)
+    text = " ".join("".join(kept).split())
+    text = _masked(text)
+    if len(text) > limit:
+        text = text[: max(0, limit - 3)].rstrip() + "..."
+    return text
+
+
+def safe_block(value, limit=4000):
+    """A quoted block (the acceptance text): its own lines stay, every other
+    control character becomes a space, secrets are masked, and it is bounded."""
+    text = "" if value is None else str(value)
+    kept = []
+    for char in text:
+        if char in ("\n",):
+            kept.append(char)
+        elif char in ("\r", "\t") or unicodedata.category(char) in (
+                "Cc", "Cf", "Zl", "Zp"):
+            kept.append(" ")
+        else:
+            kept.append(char)
+    text = "\n".join(" ".join(line.split()) for line in "".join(kept).split("\n"))
+    text = _masked(text)
+    if len(text) > limit:
+        text = text[: max(0, limit - 3)].rstrip() + "..."
+    return text
+
+
+def _masked(text):
+    """The text with every span the outbound scanner finds replaced (r35)."""
+    if not text:
+        return text
+    try:
+        import scan_engine
+        answer = scan_engine.scan_text(text)
+    except Exception:                          # noqa: BLE001 - the gate scans it
+        return text
+    findings = list(getattr(answer, "findings", ()) or ())
+    if not findings:
+        return text
+    starts = [0]
+    for index, char in enumerate(text):
+        if char == "\n":
+            starts.append(index + 1)
+    spans = []
+    for one in findings:
+        line = int(getattr(one, "line", 0) or 1)
+        line = min(max(1, line), len(starts))
+        start = starts[line - 1] + max(0, int(getattr(one, "column", 0) or 1) - 1)
+        length = max(1, int(getattr(one, "length", 0) or 1))
+        spans.append((start, min(len(text), start + length)))
+    for start, end in sorted(spans, reverse=True):
+        text = text[:start] + "[masked]" + text[end:]
+    return text
+
 MARKER = "bvh:"
 
 
@@ -550,14 +632,15 @@ def done_page(governor, ticket, record):
         text = closure_record.acceptance_text(body, rule)
     except Exception:                          # noqa: BLE001 - no text
         return ""
-    rows = ["May %s be marked done?" % ticket, ""]
+    rows = ["May %s be marked done?" % safe_text(ticket), ""]
     rows += ["The acceptance this record was issued for, in full:", "",
-             text, ""]
+             safe_block(text), ""]
     rows.append("What proves it:")
     for one in items["items"]:
-        rows.append("- %s" % one["text"])
-        rows.append("  proven by: %s" % ", ".join(one["proof"]))
-        rows.append("  receipt: %s" % one["receipt"])
+        rows.append("- %s" % safe_text(one["text"]))
+        rows.append("  proven by: %s"
+                    % safe_text(", ".join(one["proof"]), limit=400))
+        rows.append("  receipt: %s" % safe_text(one["receipt"]))
     rows.append("")
     council, unread = _council_findings(governor, ticket)
     if unread is not None:
@@ -567,16 +650,21 @@ def done_page(governor, ticket, record):
                     "block; CLO-3 R24):")
         for one in council:
             if one.open:
-                rows.append("- %s: %s (open)" % (one.finding_id, one.summary))
+                rows.append("- %s: %s (open)"
+                            % (safe_text(one.finding_id),
+                               safe_text(one.summary)))
             else:
-                rows.append("- %s: %s (closed by %s: %s)"
-                            % (one.finding_id, one.summary, one.closed_by,
-                               one.close_reason))
+                rows.append("- %s: %s (closed, stated by %s: %s)"
+                            % (safe_text(one.finding_id),
+                               safe_text(one.summary),
+                               safe_text(one.closed_by),
+                               safe_text(one.close_reason, limit=400)))
         rows.append("")
-    rows.append("Landed commit: %s" % (record.landed_commit or "unknown"))
+    rows.append("Landed commit: %s"
+                % (safe_text(record.landed_commit) or "unknown"))
     pr = _ask_pr(governor, ticket)
     if pr:
-        rows.append("Pull request: %s" % pr)
+        rows.append("Pull request: %s" % safe_text(pr))
     rows += ["", "To accept, answer with exactly one line:",
              done_ask.done_line(ticket, record.record_hash), "",
              "That line marks the ticket done. Silence means no: the ask "
@@ -620,11 +708,11 @@ def _ask_pr(governor, ticket):
 def _ask_text(item):
     """What the page tells the owner: the one line, and what saying no is."""
     import done_ask
-    ticket = item["subject"]
-    evidence = ", ".join("%s %s" % (one, item["evidence"].get(one))
+    ticket = safe_text(item["subject"])
+    evidence = ", ".join("%s %s" % (one, safe_text(item["evidence"].get(one)))
                          for one in ("pr", "landed", "branch")
                          if item["evidence"].get(one)) or "none stated"
-    record = item.get("record_hash") or ""
+    record = safe_text(item.get("record_hash") or "")
     if not record:
         return ("May %s be marked done? The evidence: %s.\n\n"
                 "No closure record is issued for this ticket yet, so no line "
@@ -708,7 +796,7 @@ def items_of(governor):
                     "page_text": ("The lane waits on a hold. To let it go, "
                                   "answer with exactly one line: GO %s. "
                                   "To keep waiting, write nothing; the "
-                                  "hold stays." % (answer,)),
+                                  "hold stays." % (safe_text(answer),)),
                     "channel": "tracker", "code": "hold"})
     try:
         open_rows = incidents_store.open_incidents(

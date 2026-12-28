@@ -855,10 +855,11 @@ def close_finding(state_root, *, finding, by, reason, db_path=None):
     """Close one finding through the store's own rule (CLO-3 R24; r33).
 
     Nothing is decided here: `closure_store.close_finding` holds the closed set
-    (a council finding by the lead's reason; any other by an open owning ticket
-    of this store), and its `finding_not_closable` travels unchanged. This is
-    the shipped command `git grep` found missing: without it no finding could be
-    closed on the operator's path at all.
+    (only a council finding is closed, by the lead's reason), and its
+    `finding_not_closable` travels unchanged. This is the shipped command `git
+    grep` found missing: without it no finding could be closed on the operator's
+    path at all. `--actor` is a **claim**: under one login nothing proves it, so
+    the row stores it as stated, and the Done page says "stated by", not "by".
     """
     import closure_store
     import ledger as ledger_module

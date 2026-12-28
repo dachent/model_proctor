@@ -874,10 +874,11 @@ class Hook:
         number = int(getattr(pr, "number", 0))
         try:
             # a base this module cannot name is refused by name, never judged
-            # as a step PR (MRG-5, r34): one known prefix, then a declared name
-            # (main, or the registered sprint branch), letter for letter
-            refs_module.declared(getattr(pr, "base_ref", ""), self._declared(),
-                                 "bar_hook")
+            # as a step PR (MRG-5, r34/r36): one known prefix, then a declared
+            # name (main, a sprint branch), letter for letter; every argument is
+            # by keyword, so the call's own name can never land in `remotes`
+            refs_module.declared(getattr(pr, "base_ref", ""),
+                                 names=self._declared(), call="bar_hook")
         except Exception as exc:                   # noqa: BLE001 - named
             code = getattr(exc, "code", None) or "ref_unknown"
             return {"number": number, "approved": False,
@@ -994,14 +995,19 @@ class Hook:
                                        ifc.ADAPTER_UNKNOWN, str(exc))
 
     def _declared(self):
-        """The base names this hook's project declares (r34).
+        """The base names this hook's project declares (r34, r36).
 
-        `main` and the sprint branches: the bases the bar config names (it reads
-        each every tick) and the registered sprint branch, one entry each.
+        `main`, the registered sprint branch, and the bar config's bases that are
+        sprint branches (`integration/...`). `build` refuses any other base when
+        it reads the config, so nothing else arrives here.
         """
-        names = ["main"] + [str(one) for one in self.bases]
+        names = ["main"]
         if self.registered_branch:
             names.append(self.registered_branch)
+        for one in self.bases:
+            text = str(one)
+            if text == "main" or text.startswith("integration/"):
+                names.append(text)
         return tuple(dict.fromkeys(names))
 
     def _expect_tree(self, pr):
@@ -1015,8 +1021,8 @@ class Hook:
         """
         import refs
         try:
-            return refs.declared(getattr(pr, "base_ref", ""), self._declared(),
-                                 "bar_hook") == "main"
+            return refs.declared(getattr(pr, "base_ref", ""),
+                                 names=self._declared(), call="bar_hook") == "main"
         except Exception:                          # noqa: BLE001 - _one names it
             return False
 
@@ -1121,6 +1127,11 @@ def build(config, *, host=None, writer=None, page=None, posted=None,
         raise HookRefused("build", ifc.REQUEST_INVALID,
                           "the bar block is not an object")
     path_classes = _path_classes_reader(body)()
+    # r36 (3): a base this bar judges is `main` or a sprint branch
+    # (`integration/...`). Any other base in the config is refused here, by name:
+    # a project whose main branch has another name is not judged as a step PR --
+    # that is a named limit of this build, and the message says so.
+    bases = _judged_bases(body.get("bases") or (), "build")
     # the governor's own store; a second copy of the path in the bar block is
     # not needed for the A/B verdict to be read
     body = dict(body, db=body.get("db") or config.get("db"))
@@ -1153,7 +1164,7 @@ def build(config, *, host=None, writer=None, page=None, posted=None,
         registered = "integration/%s" % sprint
     hook = Hook(host=host, account=account, writer=writer, gate=gate,
                 refs=body.get("refs") or (), expected=body.get("expected") or {},
-                bases=body.get("bases") or (), accounts=accounts,
+                bases=bases, accounts=accounts,
                 receipts=receipts, rulings=rulings, trees=trees, page=page,
                 posted=posted, state_path=state_path,
                 settle=body.get("settle") or 60, conn=conn, ledger=ledger,
@@ -1164,6 +1175,38 @@ def build(config, *, host=None, writer=None, page=None, posted=None,
                     "repo_checkout"))
     hook._load()
     return hook
+
+
+def _judged_bases(bases, call):
+    """The bases this bar judges: `main` and sprint branches (r36).
+
+    A config base is normalised by the one ref reader and must then be `main` or
+    start with `integration/`. Anything else is `base_unknown`, named where the
+    config is read: a project whose main branch has another name is not judged as
+    a step PR -- this build does not know it, and refusing is the safe side.
+    """
+    import refs
+    out = []
+    for one in bases:
+        if not isinstance(one, str) or not one.strip():
+            raise HookRefused(call, ifc.REQUEST_INVALID,
+                              "a base in the bar config is not text: %r" % (one,))
+        try:
+            name = refs.normalise(one, call)
+        except Exception as exc:                   # noqa: BLE001 - named
+            raise HookRefused(call, getattr(exc, "code", None) or "ref_unknown",
+                              "the bar config's base %r cannot be read (%s)"
+                              % (one, getattr(exc, "detail", "") or "")) from None
+        if name != "main" and not name.startswith("integration/"):
+            raise HookRefused(
+                call, "base_unknown",
+                "the bar config names the base %r; this bar judges `main` and "
+                "sprint branches (`integration/...`) only -- a project whose "
+                "main branch has another name is not judged as a step PR, which "
+                "is a named limit of this build" % (one,))
+        if name not in out:
+            out.append(name)
+    return tuple(out)
 
 
 def _path_classes_reader(body):

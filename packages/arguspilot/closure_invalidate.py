@@ -108,6 +108,24 @@ def _holds(source):
     """Does an open finding from this source hold the close? All but council."""
     return not (isinstance(source, str) and source in LISTED_SOURCES)
 
+
+def _owned_elsewhere(conn, finding, ticket):
+    """Is this finding's owning ticket open here? Then it does not hold (r35).
+
+    An owned finding of any source but council stays OPEN and simply does not
+    hold while its owner is open; when the owner is DONE it holds again. The
+    owner is asked through P03's one function; an unreadable store counts as no
+    owner, so the finding holds (the safe side).
+    """
+    owner = getattr(finding, "owner_ticket", None)
+    if not (isinstance(owner, str) and owner.strip()):
+        return False
+    try:
+        import closure_residual
+        return closure_residual.owned_by(conn, owner, ticket)
+    except Exception:                          # noqa: BLE001 - unreadable holds
+        return False
+
 CURRENT = "current"
 CHANGED = "changed"
 NO_RECORD = "no_record"
@@ -506,7 +524,7 @@ def _request(value):
 
 def inventory(conn, ticket, request=None, store=None):
     """Every finding of the ticket, split into what holds and what is listed."""
-    ticket = _text("findings", "ticket", ticket, required=True)
+    ticket = _text("findings", "ticket", ticket, required=True).strip()
     ids = _request(request)
     store = store or closure_store.ClosureStore(conn)
     reading = store.findings(conn, ticket)
@@ -516,8 +534,11 @@ def inventory(conn, ticket, request=None, store=None):
             "the findings of %s cannot be read (%s): a failed read is not no "
             "findings" % (ticket, reading.code), counts=reading.counts)
     rows = tuple(reading.rows)
+    # r35: a finding of any source but `council` does not hold while its owning
+    # ticket is open here; when the owner is DONE (or there is none) it holds.
     holding = tuple(one for one in rows
-                    if one.open and _holds(one.source))
+                    if one.open and _holds(one.source)
+                    and not _owned_elsewhere(conn, one, ticket))
     closed = tuple(one for one in rows if not one.open)
     named = set(ids or ())
     absent = tuple(one for one in holding if one.finding_id not in named)

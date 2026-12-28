@@ -369,7 +369,8 @@ def evaluate_scene(scene, injections=None):
     if sprint:
         names.append("integration/%s" % sprint)
     try:
-        admission_pr = refs.declared(base, names, "evaluate_scene") == MAIN
+        admission_pr = refs.declared(base, names=names,
+                                     call="evaluate_scene") == MAIN
     except Exception as exc:                       # noqa: BLE001 - named
         raise refusal.BarRefused(
             "evaluate_scene", getattr(exc, "code", None) or "ref_unknown",

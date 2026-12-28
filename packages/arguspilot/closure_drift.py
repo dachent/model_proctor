@@ -22,6 +22,10 @@ the same tick that read them (5 #30, CLO-4):
   * **`route_unjudged`** — a route asked for a ticket whose tracker word is in
     none of the project's lists cannot be judged: it is named (`unclassified`)
     and flagged, so the tick is not ok (r33).
+  * **`route_refused`** — a route is runnable only in the closed set (r35): the
+    tracker category `workable` **and** a ledger state with an action. A held
+    ticket, a ledger with no row, and a state with no action are flagged, so a
+    route asked for them is never read as ok.
 
 **The done category is the project's, never this module's.** The words come from
 CFG-1's `tracker.statuses` through `core/project_config.py` (S-PLN-B): `load` is
@@ -85,11 +89,10 @@ CODES = (CONFIG_NOT_GIVEN, CONFIG_UNREADABLE, LEDGER_UNREADABLE, TICKETS_INVALID
 #: The frozen codes travel unchanged beside this module's own.
 REFUSALS = set(ifc.CODES) | set(CODES)
 
-#: The two shapes that are drift, the two directions of a closed ticket, and a
-#: route the tracker's word leaves unjudgeable (r33): a route whose word is in
-#: none of the project's lists cannot be judged, and that is not ok.
+#: The shapes that are drift, the directions of a closed ticket, and the two
+#: ways an asked route is not runnable (r33, r35).
 FLAGS = ("done_not_recorded", "done_outside_harness", "closed_not_on_tracker",
-         "closed_route", "route_unjudged")
+         "closed_route", "route_unjudged", "route_refused")
 #: Rows that are neither fine nor drift: the ticket is named and left alone.
 NAMED = ("unreadable", "unclassified", "no_ledger")
 
@@ -399,7 +402,13 @@ def _judge(ticket, word, state, words):
 
 
 def _route_from(ticket, word, state, words):
-    """One legal action from the ledger, or a refusal naming what stops it."""
+    """One legal action from the ledger, or a refusal naming what stops it.
+
+    A route is runnable only in the **closed set** (r35): the tracker category is
+    `workable` *and* the ledger state has an action. `done` is closed; `held`, a
+    ledger with no row and a state with no action are refused, so a route asked
+    for them is flagged, never ok.
+    """
     category = words.category(word)
     if category is None:
         raise DriftRefused(
@@ -411,6 +420,11 @@ def _route_from(ticket, word, state, words):
             "route", CLOSED_TICKET,
             "%s is closed (%s in the tracker, %r in the ledger): no work starts "
             "on a closed ticket (CLO-3)" % (ticket, word, state))
+    if category != "workable":
+        raise DriftRefused(
+            "route", ROUTE_REFUSED,
+            "%s is %r in the tracker (%s): a route runs only from a workable "
+            "ticket (CLO-3)" % (ticket, word, category))
     if state is None:
         raise DriftRefused("route", TICKET_UNKNOWN,
                            "%s has no ledger state: no action is taken from "
@@ -477,9 +491,11 @@ def check(conn, adapter, words, tickets=None, routes=()):
                              "tracker": word, "ledger": state, "word": word,
                              "detail": exc.detail})
             else:
-                rows.append({"ticket": ticket, "kind": "unclassified",
-                             "tracker": word, "ledger": state,
-                             "word": word, "detail": exc.detail})
+                # r35: a route is runnable only from a workable tracker word and
+                # a ledger state that has an action; anything else is flagged
+                rows.append({"ticket": ticket, "kind": "route_refused",
+                             "tracker": word, "ledger": state, "word": word,
+                             "detail": exc.detail})
     flags = [one["kind"] for one in rows if one["kind"] in FLAGS]
     named = [one["kind"] for one in rows if one["kind"] in NAMED]
     found = len(keys) + len([one for one in asked if one not in keys])
