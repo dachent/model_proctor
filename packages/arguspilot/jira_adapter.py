@@ -30,13 +30,16 @@ What the interface fixes, and what holds it here:
 
 Stdlib only, Python 3.10.
 """
+import base64
 import hashlib
+import json
 import os
 import sys
+import urllib.parse
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _CORE = os.path.join(_HERE, os.pardir, os.pardir, "core")
-for _path in (_HERE, os.path.abspath(_CORE)):
+for _path in (_HERE, os.path.abspath(_CORE), os.path.join(_HERE, "gov")):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
@@ -49,21 +52,14 @@ import state_schema as schema  # noqa: E402
 INTERFACE = "TrackerAdapter"
 CONTROLS = ("ctl-s6-adapter-key-binding", "ctl-s6-adapter-ticket-vocabulary")
 
-LIVE_CALLS = {
-    "view": ("view", "{key}", "--json", "--fields", "*all"),
-    "comments": ("comment", "list", "--key", "{key}", "--paginate", "--json"),
-    "search": ("comment", "list", "--jql", "{jql}", "--paginate", "--json"),
-    "comment": ("comment", "add", "--key", "{key}", "--body", "{body}", "--json"),
-    "transition": ("transition", "{key}", "--status", "{status}", "--json"),
-    "set_field": ("field", "set", "--key", "{key}", "--field", "{field}",
-                  "--value", "{value}", "--json"),
-    "settings": ("settings", "--json"),
-    "history": ("view", "{key}", "--json", "--fields", "changelog"),
-    "read_field": ("field", "get", "--key", "{key}", "--field", "{field}",
-                    "--json"),
-    # AUT-2/OPS-B: the account this credential writes as, asked once per process
-    "myself": ("myself", "--json"),
-}
+#: The documented base path of Jira Cloud's REST v3 (every call below is one of
+#: the endpoints in Atlassian's REST v3 reference, cited at the call).
+BASE_PATH = "/rest/api/3"
+#: The enhanced search's page size (`maxResults` ≤ 5000 on `/search/jql`); 100
+#: keeps one answer small and the page count visible in the store's own counts.
+SEARCH_PAGE = 100
+COMMENT_PAGE = 100
+CHANGELOG_PAGE = 100
 
 _SELFTEST_TOKEN = selftest_gate.mint()
 NOTE_KINDS = ("comment", "plan", "transition", "field")
@@ -283,47 +279,428 @@ def _statuses(values):
     return tuple(str(one) for one in values)
 
 
-class AccliTransport:
-    """The port's live calls, each through `jira_plan._live_acli`."""
+class JiraHttpTransport:
+    """Jira Cloud REST v3 over the one callable seam (TRK-2, E2E-A's r32 seam).
 
-    def _call(self, name, **fields):
-        argv = [part.format(**fields) if "{" in part else part
-                for part in LIVE_CALLS[name]]
-        return jira_plan._live_acli(argv)
+    `call(method, url, headers, body) -> Reply`, where `Reply` carries `status`,
+    `body` (bytes) and `header(name)` -- the same shape `gov/http_transport.py`
+    answers and `bar/hosts.py` reads. The base is `https://<site>/rest/api/3`.
+    Every verb below is one endpoint of Atlassian's **current** REST v3
+    reference (read 2026-12-28):
 
+      * `view` -- Get issue, `GET /issue/{issueIdOrKey}`
+        (api-group-issues `#api-rest-api-3-issue-issueidorkey-get`);
+      * `comments` -- Get comments, `GET /issue/{key}/comment`,
+        `startAt`/`maxResults`/`total` (`#api-rest-api-3-issue-issueidorkey-comment-get`);
+      * `comment` -- Add comment, `POST /issue/{key}/comment`, the body in ADF
+        (`#api-rest-api-3-issue-issueidorkey-comment-post`);
+      * `search` -- Search for issues using JQL (enhanced), `POST /search/jql`,
+        `nextPageToken`/`isLast`, **no `total`** (api-group-issue-search
+        `#api-rest-api-3-search-jql-post`); the retired `/rest/api/3/search` is
+        gone (410, CHANGE-2046) and is never called;
+      * `transition` -- Get transitions, `GET /issue/{key}/transitions`
+        `?expand=transitions.fields` (its required fields are refused by name
+        before the POST), then Transition issue,
+        `POST /issue/{key}/transitions`;
+      * `set_field` -- Edit issue, `PUT /issue/{key}` (409 when the edit
+        conflicts, named as such);
+      * `history` -- Get changelogs, `GET /issue/{key}/changelog`, paged;
+      * `read_field` -- Get issue's `fields` (`GET /issue/{key}?fields={field}`);
+      * `settings` -- Get all statuses, `GET /status`: `done_statuses` from the
+        statuses whose `statusCategory.key` is `done`; a workflow condition (who
+        may transition) and a Jira automation are **not** shown by REST, so
+        `owner_only:<status>`, `transition_automations_off` and
+        `smart_commits_off` are `unknown`, never `present`;
+      * `myself` -- Get current user, `GET /myself` (the account a write is made
+        as, AUT-2).
+
+    Rate limiting is the platform's own: a 429 carries `Retry-After` **as a
+    header** (Atlassian's rate-limiting page; `X-RateLimit-*` beside it), and it
+    is refused `LOCK_HELD` naming the seconds. 401/403 is a refused credential,
+    404 "not found or not visible", 400 the platform's own `errors` names, 410
+    the removed endpoint. No token, header or body ever appears in a detail: the
+    detail names the call, the status and the platform's error *fields*.
+
+    A token is read from `credential()` at each exchange (a profile's command,
+    already cached by its reader) and put only in this request's Authorization
+    header; `account` is the API account's e-mail, a name.
+    """
+
+    def __init__(self, transport, site, *, account="", credential=None,
+                 page_size=COMMENT_PAGE, search_page=SEARCH_PAGE):
+        if not callable(transport):
+            raise ifc.InterfaceRefused(
+                INTERFACE, "start", ifc.ARGUMENT_MISSING,
+                "the transport seam is a callable (method, url, headers, body)")
+        text = str(site or "").strip().rstrip("/")
+        if not text.startswith("https://") or "/" in text[len("https://"):]:
+            raise ifc.InterfaceRefused(
+                INTERFACE, "start", ifc.ARGUMENT_MISSING,
+                "the site is https://<name>.atlassian.net, a name, not %r" % (site,))
+        self._http = transport
+        self.site = text
+        self.account = str(account or "").strip()
+        self._credential = credential if callable(credential) else None
+        for name, value in (("page_size", page_size), ("search_page", search_page)):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ifc.InterfaceRefused(INTERFACE, "start",
+                                           ifc.ARGUMENT_MISSING,
+                                           "%s is a positive count" % name)
+        self.page_size = int(page_size)
+        self.search_page = int(search_page)
+
+    # -- the one exchange ---------------------------------------------------
+    def _url(self, path, query=()):
+        url = self.site + BASE_PATH + path
+        if query:
+            url += "?" + "&".join("%s=%s" % (key, urllib.parse.quote(str(value), safe=",:"))
+                                  for key, value in query)
+        return url
+
+    def _headers(self, body):
+        headers = {"Accept": "application/json"}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        token = ""
+        if self._credential is not None:
+            token = str(self._credential() or "").strip()
+        if token:
+            pair = "%s:%s" % (self.account, token)
+            headers["Authorization"] = "Basic " + base64.b64encode(
+                pair.encode("utf-8")).decode("ascii")
+        return headers
+
+    def _request(self, method, path, *, call, body=None, query=()):
+        sent = None
+        if body is not None:
+            sent = json.dumps(body).encode("utf-8")
+        try:
+            reply = self._http(method, self._url(path, query),
+                               self._headers(body), sent)
+        except Exception as exc:               # noqa: BLE001 - one named refusal
+            raise ifc.InterfaceRefused(
+                INTERFACE, call, ifc.ADAPTER_UNKNOWN,
+                "the exchange failed (%s); the site answered nothing"
+                % type(exc).__name__) from None
+        status = int(getattr(reply, "status", 0) or 0)
+        payload = self._payload(reply, call)
+        if 200 <= status < 300:
+            return payload, reply
+        if status == 429:
+            raise self._rate_limited(reply, call)
+        raise self._refused(status, payload, call, path)
+
+    @staticmethod
+    def _payload(reply, call):
+        raw = getattr(reply, "body", b"") or b""
+        if isinstance(raw, str):
+            raw = raw.encode("utf-8", "surrogatepass")
+        if not raw.strip():
+            return {}
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise ifc.InterfaceRefused(
+                INTERFACE, call, ifc.ADAPTER_UNKNOWN,
+                "the answer is not JSON; nothing is read from it") from None
+        return body if isinstance(body, dict) or isinstance(body, list) else {}
+
+    @staticmethod
+    def _refused(status, payload, call, path):
+        """The platform's status, as this interface's own refusal."""
+        fields = ()
+        if isinstance(payload, dict):
+            errors = payload.get("errors")
+            if isinstance(errors, dict):
+                fields = tuple(sorted(str(one) for one in errors))
+        named = (" (%s)" % ", ".join(fields)) if fields else ""
+        if status in (401, 403):
+            return ifc.InterfaceRefused(
+                INTERFACE, call, ifc.ADAPTER_REFUSED,
+                "%d: the credential is refused or may not see this%s"
+                % (status, named))
+        if status == 404:
+            return ifc.InterfaceRefused(
+                INTERFACE, call, ifc.ADAPTER_UNKNOWN,
+                "404: the issue does not exist or the credential may not see it")
+        if status == 409:
+            return ifc.InterfaceRefused(
+                INTERFACE, call, ifc.REQUEST_INVALID,
+                "409: the edit conflicts with another change to this issue%s"
+                % named)
+        if status == 429:
+            return ifc.InterfaceRefused(
+                INTERFACE, call, ifc.LOCK_HELD,
+                "429: the platform's rate limit; nothing was read from this "
+                "answer and the call is retried after its window")
+        if status == 410:
+            return ifc.InterfaceRefused(
+                INTERFACE, call, ifc.ADAPTER_REFUSED,
+                "410: %s is an endpoint the platform has removed" % path)
+        if 400 <= status < 500:
+            return ifc.InterfaceRefused(
+                INTERFACE, call, ifc.REQUEST_INVALID,
+                "%d: the request was refused%s" % (status, named))
+        return ifc.InterfaceRefused(
+            INTERFACE, call, ifc.ADAPTER_UNKNOWN,
+            "%d: the platform answered an error%s" % (status, named))
+
+    @staticmethod
+    def _retry_after(reply):
+        reader = getattr(reply, "header", None)
+        if not callable(reader):
+            return ""
+        value = reader("Retry-After") or reader("retry-after") or ""
+        return str(value).strip()
+
+    def _rate_limited(self, reply, call):
+        """A 429 named with the header's own seconds (never a guessed window)."""
+        seconds = self._retry_after(reply)
+        return ifc.InterfaceRefused(
+            INTERFACE, call, ifc.LOCK_HELD,
+            "429: rate limited; Retry-After %s" % (seconds or "not stated"))
+
+    # -- the verbs ----------------------------------------------------------
     def view(self, key):
-        return jira_plan._bound_ticket(key, self._call("view", key=key))
+        """Get issue -- summary, status, description, links, updated."""
+        payload, _reply = self._request(
+            "GET", "/issue/%s" % urllib.parse.quote(str(key), safe=""),
+            call="view",
+            query=(("fields", "summary,status,description,issuelinks,updated"),
+                   ))
+        fields = payload.get("fields") if isinstance(payload, dict) else None
+        return {"key": str(payload.get("key") or key),
+                "fields": fields if isinstance(fields, dict) else {},
+                "rev": str((fields or {}).get("updated") or "")}
 
     def comments(self, key):
-        argv = [part.format(key=key) if "{" in part else part
-                for part in LIVE_CALLS["comments"]]
-        return jira_plan._decode_json_stream(jira_plan._acli_stdout(argv))
+        """Get comments, every page (`startAt`/`maxResults`/`total`)."""
+        path = "/issue/%s/comment" % urllib.parse.quote(str(key), safe="")
+        rows, start = [], 0
+        while True:
+            payload, _reply = self._request(
+                "GET", path, call="comments",
+                query=(("startAt", start), ("maxResults", self.page_size),
+                       ("orderBy", "created")))
+            page = payload.get("comments") if isinstance(payload, dict) else None
+            if not isinstance(page, list):
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "comments", ifc.ADAPTER_UNKNOWN,
+                    "the comment page of %s is not a listing" % key)
+            rows.extend(page)
+            total = payload.get("total")
+            start += len(page)
+            if not page or not isinstance(total, int) or start >= total:
+                return rows
 
     def search(self, jql):
-        argv = [part.format(jql=jql) if "{" in part else part
-                for part in LIVE_CALLS["search"]]
-        return jira_plan._decode_json_stream(jira_plan._acli_stdout(argv))
-
-    def history(self, key):
-        return self._call("history", key=key)
+        """Enhanced JQL search (`/search/jql`): `nextPageToken`/`isLast`."""
+        rows, token = [], ""
+        while True:
+            body = {"jql": str(jql), "maxResults": self.search_page,
+                    "fields": ["comment"]}
+            if token:
+                body["nextPageToken"] = token
+            payload, _reply = self._request("POST", "/search/jql", call="search",
+                                            body=body)
+            issues = payload.get("issues") if isinstance(payload, dict) else None
+            if not isinstance(issues, list):
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "search", ifc.ADAPTER_UNKNOWN,
+                    "the search answer is not a listing of issues")
+            for issue in issues:
+                if not isinstance(issue, dict):
+                    continue
+                fields = issue.get("fields") if isinstance(issue.get("fields"),
+                                                           dict) else {}
+                comment = fields.get("comment") if isinstance(
+                    fields.get("comment"), dict) else {}
+                for row in comment.get("comments") or ():
+                    if isinstance(row, dict):
+                        rows.append(dict(row, ticketKey=issue.get("key")))
+            token = str(payload.get("nextPageToken") or "")
+            if payload.get("isLast") or not token:
+                return rows
 
     def comment(self, key, body):
-        return self._call("comment", key=key, body=body)
+        """Add comment, the body as ADF (REST v3 states the body in ADF)."""
+        payload, _reply = self._request(
+            "POST", "/issue/%s/comment" % urllib.parse.quote(str(key), safe=""),
+            call="comment", body={"body": adf(str(body or ""))})
+        return payload if isinstance(payload, dict) else {}
 
     def transition(self, key, state):
-        return self._call("transition", key=key, status=state)
+        """Get transitions (`expand=transitions.fields`), then transition issue.
+
+        A transition that needs a field (classically `resolution` on Done) is
+        refused **by name before the POST**: this call sends no fields, and a
+        400 after the attempt would be a send that cannot be undone.
+        """
+        path = "/issue/%s/transitions" % urllib.parse.quote(str(key), safe="")
+        payload, _reply = self._request(
+            "GET", path, call="transition",
+            query=(("expand", "transitions.fields"),))
+        rows = payload.get("transitions") if isinstance(payload, dict) else None
+        if not isinstance(rows, list):
+            raise ifc.InterfaceRefused(
+                INTERFACE, "transition", ifc.ADAPTER_UNKNOWN,
+                "the transitions of %s are not a listing" % key)
+        chosen = None
+        for row in rows:
+            to = row.get("to") if isinstance(row, dict) else None
+            if isinstance(to, dict) and str(to.get("name") or "") == str(state):
+                chosen = row
+                break
+        if chosen is None:
+            raise ifc.InterfaceRefused(
+                INTERFACE, "transition", ifc.ADAPTER_REFUSED,
+                "no transition of %s ends at %r (it offers %s)"
+                % (key, state, sorted(str((one.get("to") or {}).get("name"))
+                                      for one in rows if isinstance(one, dict))))
+        required = sorted(str(name) for name, spec in
+                          (chosen.get("fields") or {}).items()
+                          if isinstance(spec, dict) and spec.get("required"))
+        if required:
+            raise ifc.InterfaceRefused(
+                INTERFACE, "transition", ifc.ADAPTER_REFUSED,
+                "the transition to %r on %s needs the field(s) %s, and nothing "
+                "is sent without them" % (state, key, required))
+        self._request("POST", path, call="transition",
+                      body={"transition": {"id": str(chosen.get("id"))}})
+        return {"key": str(key), "state": str(state)}
 
     def set_field(self, key, field, value):
-        return self._call("set_field", key=key, field=field, value=value)
-
-    def settings(self):
-        return self._call("settings")
+        """Edit issue (`PUT /issue/{key}`); 409 is the concurrent edit."""
+        self._request("PUT", "/issue/%s" % urllib.parse.quote(str(key), safe=""),
+                      call="set_field", body={"fields": {str(field): value}})
+        return {"key": str(key), "field": str(field)}
 
     def read_field(self, key, field):
-        return self._call("read_field", key=key, field=field)
+        """Get issue's one field, as the adapter states it (text or empty)."""
+        payload, _reply = self._request(
+            "GET", "/issue/%s" % urllib.parse.quote(str(key), safe=""),
+            call="read_field",
+            query=(("fields", str(field)),))
+        fields = payload.get("fields") if isinstance(payload, dict) else None
+        value = (fields or {}).get(str(field)) if isinstance(fields, dict) else None
+        return _field_text(value)
 
     def history(self, key):
-        return self._call("history", key=key)
+        """Get changelogs, every page; the status rows the adapter reads."""
+        path = "/issue/%s/changelog" % urllib.parse.quote(str(key), safe="")
+        rows, start = [], 0
+        while True:
+            payload, _reply = self._request(
+                "GET", path, call="history",
+                query=(("startAt", start), ("maxResults", self.page_size)))
+            values = payload.get("values") if isinstance(payload, dict) else None
+            if not isinstance(values, list):
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "history", ifc.ADAPTER_UNKNOWN,
+                    "the changelog of %s is not a listing" % key)
+            for entry in values:
+                if not isinstance(entry, dict):
+                    continue
+                author = entry.get("author") if isinstance(entry.get("author"),
+                                                           dict) else {}
+                for item in entry.get("items") or ():
+                    if not isinstance(item, dict):
+                        continue
+                    rows.append({"field": item.get("field"),
+                                 "from": item.get("fromString"),
+                                 "to": item.get("toString"),
+                                 "by": author.get("accountId"),
+                                 "at_ms": entry.get("created")})
+            total = payload.get("total")
+            start += len(values)
+            if not values or not isinstance(total, int) or start >= total:
+                return rows
+
+    def settings(self):
+        """The settings REST v3 shows, and the rest `unknown`, never `present`.
+
+        `done_statuses` is the platform's own done category (`GET /status`,
+        `statusCategory.key == "done"`). Who may transition an issue is a
+        workflow condition and Jira's automations are not part of the REST
+        surface this build reads: each of those is stated `unknown`, which the
+        settings preflight refuses by name -- a rule nobody read is never 'set'.
+        """
+        payload, _reply = self._request("GET", "/status", call="settings")
+        rows = payload if isinstance(payload, list) else None
+        if rows is None:
+            raise ifc.InterfaceRefused(
+                INTERFACE, "settings", ifc.ADAPTER_UNKNOWN,
+                "the status list is not a listing")
+        done, every = [], []
+        for one in rows:
+            if not isinstance(one, dict):
+                continue
+            name = str(one.get("name") or "").strip()
+            if not name:
+                continue
+            every.append(name)
+            category = one.get("statusCategory")
+            if isinstance(category, dict) and str(category.get("key") or "") == "done":
+                done.append(name)
+        out = [{"name": "done_statuses",
+                "state": "present" if done else "unknown",
+                "value": "\n".join(done) if done else ""}]
+        for name in done:
+            out.append({"name": "owner_only:" + name, "state": "unknown",
+                        "value": ""})
+        out.append({"name": "transition_automations_off", "state": "unknown",
+                    "value": ""})
+        out.append({"name": "smart_commits_off", "state": "unknown", "value": ""})
+        return out
+
+    def myself(self):
+        """Get current user: the account a write is made as (AUT-2)."""
+        payload, _reply = self._request("GET", "/myself", call="myself")
+        body = payload if isinstance(payload, dict) else {}
+        return {"accountId": str(body.get("accountId") or
+                                 body.get("account_id") or "")}
+
+    def _call(self, name, **fields):
+        """The old transport's private name, answered by this one's verbs."""
+        if name == "myself":
+            return self.myself()
+        verb = getattr(self, name, None)
+        if not callable(verb):
+            return {}
+        return verb(**fields) if fields else verb()
+
+
+def adf(text):
+    """Plain text as Atlassian Document Format: one paragraph per line.
+
+    REST v3 states a comment's body in ADF (`POST /issue/{key}/comment`); the
+    document carries the text as it stands, line by line, so the key line the
+    writer appends last is the last paragraph.
+    """
+    lines = str(text or "").split("\n")
+    return {"type": "doc", "version": 1,
+            "content": [{"type": "paragraph",
+                         "content": ([{"type": "text", "text": line}]
+                                     if line else [])}
+                        for line in lines]}
+
+
+def _field_text(value):
+    """One field's value as the adapter's text, or "" for an absent field."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        for name in ("displayName", "name", "value", "key", "accountId"):
+            if isinstance(value.get(name), str):
+                return value[name]
+        return ""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    if isinstance(value, list):
+        return "\n".join(_field_text(one) for one in value if _field_text(one))
+    return ""
 
 
 class SceneTransport:
@@ -478,6 +855,9 @@ class JiraTrackerAdapter:
     def _myself(self):
         """The platform's "myself" call, through the port's own transport."""
         transport = getattr(self, "_transport", None)
+        verb = getattr(transport, "myself", None)
+        if callable(verb):
+            return verb()
         call = getattr(transport, "_call", None)
         if callable(call):
             return call("myself")
@@ -492,9 +872,27 @@ class JiraTrackerAdapter:
             return ""
 
     def __init__(self, transport=None, *, blocks_link_config=None,
-                 done_statuses=None, plan_max_chars=32767, seed=None):
+                 done_statuses=None, plan_max_chars=32767, seed=None,
+                 site=None, account="", credential=None):
         if transport is None:
-            transport = AccliTransport()
+            # the shipped transport: Jira Cloud REST v3 over the one HTTP seam
+            import http_transport
+            if not site:
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "start", ifc.ARGUMENT_MISSING,
+                    "the tracker needs its site (https://<name>.atlassian.net); "
+                    "the adapter builds no transport without one")
+            transport = JiraHttpTransport(http_transport.HTTPTransport(),
+                                          site=site, account=account,
+                                          credential=credential)
+        elif callable(transport) and not hasattr(transport, "view"):
+            # the seam itself (E2E-A's double): wrapped in the shipped transport
+            if not site:
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "start", ifc.ARGUMENT_MISSING,
+                    "a transport seam needs the site its URLs stand on")
+            transport = JiraHttpTransport(transport, site=site, account=account,
+                                          credential=credential)
         elif not _selftest_mode():
             raise RuntimeError(
                 "injected_transport_not_permitted_in_production: a transport is "

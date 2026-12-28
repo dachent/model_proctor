@@ -97,6 +97,8 @@ HOSTS = ("bitbucket", "github")
 STATUS_GROUPS = ("workable", "done", "held")
 #: Every key the `kimi-code` block reads; anything else is refused by name.
 OPTIONS = ("family", "project", "project_sha256", "tracker_transport",
+           "tracker_site", "tracker_account", "tracker_credential",
+           "tracker_credential_profile",
            "code_transport",
            "code_credential", "credential_profile", "credential_profiles",
            "session_root", "session_token", "session_transport",
@@ -500,7 +502,15 @@ def _accepted(config, options, mine):
 
 
 def _tracker(project, words, options):
-    """`JiraTrackerAdapter`: the port's live calls, the project's own link and words."""
+    """`JiraTrackerAdapter`: the REST v3 transport, the project's own link and words.
+
+    The site and the account are **names** (`tracker_site`/`tracker_account`, or
+    the project's `tracker.url`/`tracker.owner`); the API token is a *reader* —
+    `tracker_credential`, or a profile's command in the machine's own mapping
+    (`tracker_credential_profile`, then `credential_profile`) — printed by that
+    command into this process's memory and put only in a request's Authorization
+    header. No secret is read from the config, the environment, a log or argv.
+    """
     import jira_adapter
     import project_config
     kind = project_config.kind_of(project)
@@ -509,11 +519,20 @@ def _tracker(project, words, options):
             "build", ifc.NOT_IMPLEMENTED,
             "tracker.kind %r has no adapter in this build; kinds it has: %s"
             % (kind, list(KINDS)))
-    transport = _resolve(options.get("tracker_transport"), "tracker_transport")
+    declared = project.get("tracker") if isinstance(project, dict) else None
+    declared = declared if isinstance(declared, dict) else {}
+    site = str(options.get("tracker_site") or declared.get("url") or "").strip()
+    account = str(options.get("tracker_account") or declared.get("owner")
+                  or "").strip()
+    credential = _tracker_credential(options)
+    injected = _resolve(options.get("tracker_transport"), "tracker_transport")
     try:
         # the raw adapter; the tick hands it out via gate.gated_tracker(...)
         return jira_adapter.JiraTrackerAdapter(  # tick: gate.gated_tracker
-            transport=transport,
+            transport=injected,
+            site=site or None,
+            account=account,
+            credential=credential,
             blocks_link_config=project_config.adapter_link(project),
             done_statuses=words["done"])
     except RuntimeError as exc:
@@ -522,6 +541,29 @@ def _tracker(project, words, options):
         raise AdapterRefused("build", ifc.ADAPTER_REFUSED, str(exc)) from None
     except ifc.InterfaceRefused as exc:
         raise AdapterRefused("build", exc.code, exc.detail) from None
+
+
+def _tracker_credential(options):
+    """A reader for the tracker's API token, or None when the site needs none."""
+    given = options.get("tracker_credential")
+    if given is not None:
+        reader = _resolve(given, "tracker_credential")
+        if not callable(reader):
+            raise AdapterRefused("build", ifc.ARGUMENT_MISSING,
+                                 "tracker_credential is a reader, not a value")
+        return reader
+    profile = options.get("tracker_credential_profile") \
+        or options.get("credential_profile")
+    if not profile or not isinstance(profile, str):
+        return None
+    profiles = _profiles(options.get("credential_profiles"))
+    if profile not in profiles:
+        raise AdapterRefused(
+            "build", ifc.ADAPTER_REFUSED,
+            "credential profile %r is named and the machine's mapping holds no "
+            "command for it (profiles it holds: %s)"
+            % (profile, sorted(profiles)))
+    return _reader(profile, profiles[profile])
 
 
 def _code_host(project, options):
