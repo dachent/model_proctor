@@ -1633,10 +1633,13 @@ _SECRET_NAME_HINTS = ("TOKEN", "SECRET", "KEY", "PASSWORD", "PASSWD",
 
 
 def _env_name_writable(name):
+    return not _credential_shaped(name) and str(name).upper() in _WRITABLE_ENV_NAMES
+
+
+def _credential_shaped(name):
+    """Does the name itself wear a credential's word? One rule (r41)."""
     upper = str(name).upper()
-    if any(hint in upper for hint in _SECRET_NAME_HINTS):
-        return False
-    return upper in _WRITABLE_ENV_NAMES
+    return any(hint in upper for hint in _SECRET_NAME_HINTS)
 
 
 def build_detach_spec(argv, workspace, child_env, run_dir):
@@ -1649,6 +1652,15 @@ def build_detach_spec(argv, workspace, child_env, run_dir):
     writable = {name: value for name, value in child_env.items()
                 if _env_name_writable(name)}
     withheld = sorted(name for name in child_env if not _env_name_writable(name))
+    # r41: a name that wears a credential's word is refused for the **name**, and
+    # that refusal comes before the value scan -- `KIMI_API_KEY=<anything>` once
+    # answered `secret_in_child_env` because its value also matched an engine
+    # rule, which names the wrong reason. Both refusals stay: a value hit under a
+    # harmless name is still `secret_in_child_env` (the scan below), and a name
+    # the allowlist withholds is `env_not_persisted` last.
+    shaped = sorted(name for name in withheld if _credential_shaped(name))
+    if shaped:
+        raise SecretInChildEnv(shaped, ["env_not_persisted"])
     engine = _core_module("scan_engine")
     # Every value is scanned, not only the writable ones: the engine rule is
     # what catches a secret under a harmless name, and the name rule is what
