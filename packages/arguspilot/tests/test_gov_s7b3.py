@@ -252,11 +252,18 @@ class Bounded(GovCase):
         governor.run_tick()
         store = _ledger(self.roots)
         try:
-            with self.assertRaises(wal.ReadingVoid):
+            with self.assertRaises(wal.ReadingVoid) as caught:
                 with wal.reader(store, "a slow consumer", 0.1) as read:
                     read(lambda conn: time.sleep(0.4))
         finally:
             store.close()
+        # S3-O20: the void names its bound and the seconds it spent, so a status
+        # that was cut says so instead of carrying SQLite's bare "interrupted"
+        void = caught.exception
+        self.assertEqual(void.bound, 0.1)
+        self.assertGreaterEqual(void.spent, 0.4)
+        self.assertIn("bound of 0.1s", str(void))
+        self.assertIn("after %.1fs" % void.spent, str(void))
         busy, size = self._free_log()
         self.assertEqual(busy, 0, "a void reading still held the log")
         self.assertEqual(size, 0, "a void reading still held the log")

@@ -75,14 +75,16 @@ UNREADABLE_TEXT = ("The governor's write-ahead log could not be read or "
 class ReadingVoid(RuntimeError):
     """A shipped read that ran past its bound: its numbers are void."""
 
-    def __init__(self, what, bound):
+    def __init__(self, what, bound, spent=None):
         self.code = ifc.LOCK_HELD
         self.bound = bound
+        self.spent = spent
         self.what = what
+        took = " after %.1fs" % spent if spent is not None else ""
         super().__init__(
-            "the reading of %s ran past its bound of %ss; its transaction was "
-            "rolled back and its numbers are void (a reading that outlives its "
-            "bound would hold the write-ahead log)" % (what, bound))
+            "the reading of %s was cut by its bound of %ss%s; its transaction "
+            "was rolled back and its numbers are void (a reading that outlives "
+            "its bound would hold the write-ahead log)" % (what, bound, took))
 
 
 class WalRefused(RuntimeError):
@@ -136,6 +138,11 @@ def reader(store, what="the store", bound_seconds=DEFAULT_READ_BOUND_SECONDS):
     outside SQL cannot be interrupted at the instant it passes the bound, so its
     transaction is rolled back on the way out and its numbers are void too —
     the log is never held past the bound by a call this one made.
+
+    A `ReadingVoid` names its bound and the seconds it spent (`spent`). Because
+    the rollback ends the read transaction, the log is free again the moment the
+    void is raised: a consumer may read **once more** in a fresh transaction
+    (OPS/M3 — the bound is not raised, and a second void is the final answer).
     """
     if isinstance(bound_seconds, bool) \
             or not isinstance(bound_seconds, (int, float)) \
@@ -170,7 +177,8 @@ def reader(store, what="the store", bound_seconds=DEFAULT_READ_BOUND_SECONDS):
                 yield conn
             except sqlite3.OperationalError as exc:
                 if state["timed_out"] or "interrupt" in str(exc).lower():
-                    raise ReadingVoid(what, bound_seconds) from None
+                    raise ReadingVoid(what, bound_seconds,
+                                      time.monotonic() - started) from None
                 raise
             finally:
                 conn.set_progress_handler(None, 0)
@@ -189,7 +197,7 @@ def reader(store, what="the store", bound_seconds=DEFAULT_READ_BOUND_SECONDS):
                     break
         spent = time.monotonic() - started
         if spent > bound_seconds:
-            raise ReadingVoid(what, bound_seconds)
+            raise ReadingVoid(what, bound_seconds, spent)
 
     with one_read() as open_conn:
         def read(call):
