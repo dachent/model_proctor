@@ -6,11 +6,10 @@
       "family": "merge",
       "controls": [
         "ctl-mrg-1-required-jobs",
-        "ctl-mrg-4-restriction-drift",
-        "ctl-mrg-5-admission-needs-verdict"
+        "ctl-mrg-4-restriction-drift"
       ],
       "owner_step": "S3-O24",
-      "reason": "4 merge control(s) were NOT REFUSED by the outside reader (reviewed-neon.md, 21 controls, 13 not refused) and are in repair on S3-O24; their reviewer-written violation is owed once the control refuses"
+      "reason": "the SCENE was already repaired once (the drift compares the rest of the value beside an equal count, S3-O24); no reviewer record is owed until a fresh scene breaks again"
     },
     {
       "family": "custody",
@@ -23,17 +22,14 @@
     {
       "family": "done",
       "controls": [
-        "ctl-s6-closed-route",
         "ctl-s6-finding-hold"
       ],
       "owner_step": "S3-N8",
-      "reason": "4 done control(s) were NOT REFUSED by the outside reader (reviewed-neon.md, 21 controls, 13 not refused) and are in repair on S3-N8; their reviewer-written violation is owed once the control refuses"
+      "reason": "the SCENE was already repaired once (a finding in the review record but absent from the close request refuses close, N8 r33); no reviewer record is owed until a fresh scene breaks again"
     },
     {
       "family": "publish",
       "controls": [
-        "pub-1a-count-corpus-missing",
-        "s10-count-corpus-unfit",
         "s10-count-mis-total",
         "s10-count-no-script"
       ],

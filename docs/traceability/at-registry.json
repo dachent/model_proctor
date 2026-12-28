@@ -3782,16 +3782,7 @@
             "core/tests/test_paths.py::DirectWriteProbeTest.test_every_root_recorded",
             "core/tests/test_paths.py::DirectWriteProbeTest.test_a_refused_write_is_recorded_as_refused"
           ],
-          "note": "J read it again at 99b0dea5 (reread-J-a.md, row STO-1#8): half 1 `probe_roots` → `return records` (no entries); half 2 `record.update(outcome=\"possible\", method=\"write+delete\", …)` → `\"refused\"`; n25 (neon audit-3 hole): the report's words were not read back; the denied-write node is added and the fabricated `possible` reds it; named until a second reader; re-read at n24 after the core/tests/test_paths.py edits: the named method was re-read and still shows the clause, now with the probe's `possible` per ensured root and the honest unknown for an absent one; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed",
-          "checked_by": {
-            "review": "reread-J-a.md",
-            "row": "row STO-1#8",
-            "words": "half 1 `probe_roots` → `return records` (no entries); half 2 `record.update(outcome=\"possible\", method=\"write+delete\", …)` → `\"refused\"`",
-            "test_hash": [
-              "165b750a03dc7052a9da2975f00959a821bb0157650a320ebb3416a067e6631e",
-              "165b750a03dc7052a9da2975f00959a821bb0157650a320ebb3416a067e6631e"
-            ]
-          }
+          "note": "J read it again at 99b0dea5 (reread-J-a.md, row STO-1#8): half 1 `probe_roots` → `return records` (no entries); half 2 `record.update(outcome=\"possible\", method=\"write+delete\", …)` → `\"refused\"`; n25 (neon audit-3 hole): the report's words were not read back; the denied-write node is added and the fabricated `possible` reds it; named until a second reader; re-read at n24 after the core/tests/test_paths.py edits: the named method was re-read and still shows the clause, now with the probe's `possible` per ensured root and the honest unknown for an absent one; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; named at n71 after S3-O34 changed the lock rule (the owner's try is made on a shipped file of the release) — a fresh reading is needed (J-a)"
         },
         {
           "text": "the same three tries are repeated on the real release files when the governor is installed (S7a, carried by S11f), and that run decides",
