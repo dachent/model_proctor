@@ -496,6 +496,86 @@ class Answer(Base):
         self.assertEqual(world.ledger.current_state(world.conn, "ticket",
                                                     TICKET), "INTEGRATE")
 
+    def test_a_done_named_through_the_code_host_is_refused(self):
+        """r31 (7a): only the owner's comment closes -- `<host>:comment:<id>`.
+
+        The old rule read the first word of the source, so a code host's own
+        merge id (`github:merge:PR-12`) passed as "not a merge" and applied DONE.
+        """
+        world = self.world()
+        world.issue()
+        for source in ("github:merge:PR-12", "bitbucket:pullrequest:12",
+                       "jira:issue:7", "github:pull:12"):
+            refused = self.assertRefused(done_ask.CLOSE_AT_OWN_MERGE,
+                                         world.do_close, source_id=source)
+            self.assertIn("comment", refused.detail)
+        self.assertEqual(world.tracker.keys, {})
+        self.assertEqual(world.ledger.current_state(world.conn, "ticket",
+                                                    TICKET), "INTEGRATE")
+
+    def test_a_pull_request_closed_without_a_merge_never_closes(self):
+        """r31 (7b): only an explicit merged fact counts, in both forms."""
+        for state in ("closed", "DECLINED", "SUPERSEDED"):
+            world = self.world()
+            world.issue()
+            as_dict = {"state": state, "head_sha": COMMIT}
+            self.assertRefused(done_ask.LANDED_NOT_MERGED, world.do_close,
+                               merged_pr=as_dict)
+            as_view = replace(world.merged_pr, state=state, merge_sha=None)
+            self.assertRefused(done_ask.LANDED_NOT_MERGED, world.do_close,
+                               merged_pr=as_view)
+            self.assertEqual(world.tracker.keys, {}, state)
+
+    def test_the_host_s_own_merged_fact_still_closes(self):
+        """The twin of the rule: `merged`, the host's merged word, or a merge
+        commit -- and Bitbucket's `MERGED` is a merged word."""
+        for state, merged, sha in (("merged", None, COMMIT),
+                                   ("MERGED", None, None),
+                                   ("closed", True, None)):
+            world = self.world()
+            world.issue()
+            if state == "MERGED":
+                view = replace(world.merged_pr, state=state, merge_sha=None)
+                closed = world.do_close(merged_pr=view)
+            else:
+                closed = world.do_close(merged_pr={
+                    "state": state, "head_sha": COMMIT,
+                    "merged": merged, "merge_sha": sha})
+            self.assertTrue(closed.confirmed, closed.as_dict())
+
+
+class SceneClose(Base):
+    """r31 (7): the same two rules through `--scene`, the shipped entry point."""
+
+    def test_a_replay_does_not_apply_a_done_named_through_the_code_host(self):
+        result = done_ask.run_scene({
+            "case": "replay",
+            "rows": [{"type": "pr.open", "ticket": "PROJ-7", "pr": 12},
+                     {"type": "ticket.done", "ticket": "PROJ-7",
+                      "source": "github:merge:PR-12", "pr": 12}]})
+        self.assertIn(done_ask.CLOSE_AT_OWN_MERGE,
+                      [one["code"] for one in result["refused"]])
+        self.assertEqual(result["state"], {})
+
+    def test_a_replay_still_applies_the_owner_s_own_comment(self):
+        result = done_ask.run_scene({
+            "case": "replay",
+            "rows": [{"type": "pr.open", "ticket": "PROJ-7", "pr": 12},
+                     {"type": "ticket.done", "ticket": "PROJ-7",
+                      "source": "jira:comment:1001", "pr": 12}]})
+        self.assertEqual(result["state"], {"PROJ-7": "DONE"})
+        self.assertEqual(result["refused"], [])
+
+    def test_a_closed_pull_request_in_the_scene_close_is_refused(self):
+        scene = {"case": "close", "description": BODY,
+                 "receipts": [{"id": "R-1", "acceptance_item": RULE},
+                              {"id": "R-2", "acceptance_item": GREEN}],
+                 "verdict": dict(PASS), "residual": [],
+                 "merged_pr": {"state": "closed", "head_sha": COMMIT}}
+        with self.assertRaises(done_ask.DoneRefused) as caught:
+            done_ask.run_scene(scene)
+        self.assertEqual(caught.exception.code, done_ask.LANDED_NOT_MERGED)
+
 
 class Ask(Base):
     def test_the_ask_is_delivered_through_the_live_adapter(self):

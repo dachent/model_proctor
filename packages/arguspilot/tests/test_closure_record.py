@@ -268,6 +268,31 @@ class Residual(Base):
                                      world.issue)
         self.assertIn("an unpushed commit", refused.detail)
 
+    def test_a_self_owner_tbd_and_a_bare_owned_flag_own_nothing(self):
+        """r31 (15): the rule is P03's `_owned` -- another ticket that exists and
+        is not DONE; self, "TBD" and a bare `owned` flag name no such ticket."""
+        for row in ({"owner": TICKET}, {"owner": "TBD"}, {"owned": True}):
+            world = self.world(residual=[dict({"ticket": TICKET,
+                                               "what": "left over"}, **row)])
+            refused = self.assertRefused(closure_record.RESIDUAL_UNOWNED,
+                                         world.issue)
+            self.assertIn("left over", refused.detail)
+
+    def test_an_owner_that_is_done_in_the_store_is_unowned(self):
+        world = self.world(residual=[{"ticket": TICKET, "what": "left over",
+                                      "owner": "PROJ-9"}])
+        world.conn.execute(
+            "INSERT INTO tickets(key, title, state, opened_at, updated_at) "
+            "VALUES('PROJ-9', 'PROJ-9', 'DONE', 't', 't')")
+        world.conn.commit()
+        self.assertRefused(closure_record.RESIDUAL_UNOWNED, world.issue)
+
+    def test_a_finding_owned_by_a_done_ticket_is_unowned(self):
+        for row in ({"owner": TICKET}, {"owner": "TBD"}, {"owned": True}):
+            world = self.world(findings=[dict({"id": "F-1",
+                                               "summary": "red"}, **row)])
+            self.assertRefused(closure_record.RESIDUAL_UNOWNED, world.issue)
+
     def test_a_source_not_given_or_unreadable_refuses_with_counts(self):
         world = self.world()
         self.assertRefused(closure_record.RESIDUAL_NOT_GIVEN, world.issue,
@@ -283,6 +308,10 @@ class Residual(Base):
         world = self.world(residual=[{"ticket": TICKET,
                                       "what": "an unpushed commit",
                                       "owner": "PROJ-9"}])
+        world.conn.execute(
+            "INSERT INTO tickets(key, title, state, opened_at, updated_at) "
+            "VALUES('PROJ-9', 'PROJ-9', 'CODING', 't', 't')")
+        world.conn.commit()
         self.assertEqual(world.issue().residual["rows"], 1)
 
 
@@ -572,6 +601,26 @@ class Cli(Base):
         self.assertEqual(body["record"]["record_hash"],
                          issued.record.record_hash)
         self.assertEqual(body["counts"], {"found": 1, "read": 1, "failed": 0})
+
+    def test_the_scene_issue_refuses_a_residual_owned_by_a_done_ticket(self):
+        """r31 (15) at the shipped entry point: `--scene`, a closed owner."""
+        from _support import run_module
+        scene = {"case": "issue", "description": BODY,
+                 "receipts": [{"id": "R-1", "acceptance_item": RULE},
+                              {"id": "R-2", "acceptance_item": GREEN}],
+                 "verdict": dict(VERDICT),
+                 "tickets": {TICKET: {"state": "INTEGRATE"},
+                             "PROJ-9": {"state": "DONE"}},
+                 "residual": [{"ticket": TICKET, "what": "left over",
+                               "owner": "PROJ-9"}]}
+        directory = Path(tempfile.mkdtemp(prefix="bvh-s6-p05-scene-"))
+        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        path = directory / "scene.json"
+        path.write_text(json.dumps(scene), encoding="utf-8")
+        done = run_module("closure_record.py", "--scene", str(path))
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        body = json.loads(done.stdout)
+        self.assertEqual(body["code"], closure_record.RESIDUAL_UNOWNED)
 
     def test_the_db_mode_names_a_ticket_with_no_record(self):
         # the read succeeded and there is no record: named as such, neither a

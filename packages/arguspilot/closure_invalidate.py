@@ -96,9 +96,17 @@ CODES = DOUBT_CODES + (WITHDRAW_NOT_GIVEN, ASK_NOT_WITHDRAWN, PAGE_NOT_DELIVERED
                        FINDING_REQUEST_INVALID)
 REFUSALS = set(ifc.CODES) | set(CODES) | set(closure_store.CODES)
 
-#: The finding sources that hold a close (R11). A council finding is listed, not
-#: holding: the lead's own reason closes it.
-HELD_SOURCES = ("runner", "governor")
+#: The one finding source that does not hold a close (R11): a council finding is
+#: listed, not holding -- the lead's own reason closes it. Every other source
+#: holds, a source this module has never heard of included (r31): CLO-3 R11 names
+#: the runner's and governor's findings -- review, disproof, CI warning -- and a
+#: source that is not named is not a licence to close.
+LISTED_SOURCES = ("council",)
+
+
+def _holds(source):
+    """Does an open finding from this source hold the close? All but council."""
+    return str(source or "").strip().lower() not in LISTED_SOURCES
 
 CURRENT = "current"
 CHANGED = "changed"
@@ -509,7 +517,7 @@ def inventory(conn, ticket, request=None, store=None):
             "findings" % (ticket, reading.code), counts=reading.counts)
     rows = tuple(reading.rows)
     holding = tuple(one for one in rows
-                    if one.open and one.source in HELD_SOURCES)
+                    if one.open and _holds(one.source))
     closed = tuple(one for one in rows if not one.open)
     named = set(ids or ())
     absent = tuple(one for one in holding if one.finding_id not in named)

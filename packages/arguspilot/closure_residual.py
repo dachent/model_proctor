@@ -253,7 +253,7 @@ def ticket_of(conn, ticket):
                   lane=lane, session_id=session_id)
 
 
-def _owned(conn, owner, ticket):
+def owned_by(conn, owner, ticket):
     """Another ticket that exists and is not DONE owns the residual."""
     if not isinstance(owner, str) or not owner.strip():
         return False
@@ -333,7 +333,7 @@ def _remote_writes(path, conn, ticket, sources, residuals, own_intents):
         residuals.append(Residual(
             "remote_write", intent.intent_id,
             owner if isinstance(owner, str) else None,
-            _owned(conn, owner, ticket.key),
+            owned_by(conn, owner, ticket.key),
             f"{intent.kind} for {intent.target!r} is {intent.state} (LED-4)"))
     return settling
 
@@ -418,7 +418,7 @@ def _findings(conn, ticket, sources, residuals):
         residuals.append(Residual(
             "findings", finding.finding_id,
             owner if isinstance(owner, str) else None,
-            _owned(conn, owner, ticket.key),
+            owned_by(conn, owner, ticket.key),
             f"{finding.source} finding still open: {finding.summary}"))
 
 
