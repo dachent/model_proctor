@@ -72,6 +72,11 @@ CONTROLS = (
 )
 
 SERIAL_PATH = "docs/controls/serial.json"
+#: The record the serial CI leg writes (`core/serial_run.py`): one alone run per
+#: test, on the commit the entry names. Read when it exists; a missing one is
+#: "no run yet" (undecided), a broken one is refused by name.
+ALONE_PATH = "docs/controls/serial-run.json"
+ALONE_SCHEMA = "bvh.serial.run/1"
 ENTRY_FIELDS = ("test", "ticket", "commit", "logs", "reason")
 OUTCOMES = ("passed", "failed")
 ZERO_DIGEST = "0" * 64
@@ -158,6 +163,32 @@ def _serial_for(test, entries):
     return matches[-1] if matches else None
 
 
+def load_alone(path):
+    """The serial job's record: test -> the row its alone run states.
+
+    A gate file, read the way the list is: an unreadable or wrongly shaped one is
+    refused by name, never read as "no run", which would leave a flip undecided
+    for ever while the CI leg that answers it is red.
+    """
+    try:
+        document = gate_base.read_json_file(str(path), kind="json-object",
+                                            name="serial_run")
+    except gate_base.InputRefused as exc:
+        raise QuarantineRefused("serial_run_unreadable", str(exc)) from None
+    if not isinstance(document, dict) or document.get("schema") != ALONE_SCHEMA:
+        raise QuarantineRefused("serial_run_unreadable",
+                                "the record is not a %s document" % ALONE_SCHEMA)
+    runs = document.get("runs")
+    if not isinstance(runs, dict):
+        raise QuarantineRefused("serial_run_unreadable",
+                                "the record states no runs")
+    for name, row in runs.items():
+        if not isinstance(name, str) or not isinstance(row, dict):
+            raise QuarantineRefused("serial_run_unreadable",
+                                    "a run row is not an object")
+    return dict(runs)
+
+
 def decide(test, red, green, alone=None, serial_entries=()):
     """One test's verdict from its red run, its green run and the list."""
     if red["sha"] == green["sha"] and red["tree"] != green["tree"]:
@@ -214,13 +245,19 @@ def decide(test, red, green, alone=None, serial_entries=()):
             "detail": f"{test} passed alone; the red run stays red"}
 
 
-def evaluate(document, serial_entries=()):
-    """Every test in one history document, plus the gate's answer."""
+def evaluate(document, serial_entries=(), alone_runs=None):
+    """Every test in one history document, plus the gate's answer.
+
+    `alone_runs` is the serial job's record (test -> its own run row): a history
+    row that states no `alone` takes the one CI made for it, so the rule is
+    decided by the run the plan asks for rather than left undecided for ever.
+    """
     if not isinstance(document, dict) or not isinstance(document.get("tests"), list):
         raise QuarantineRefused("document_shape",
                                 "a history is an object with a tests array")
     if not document["tests"]:
         raise QuarantineRefused("history_empty", "the history names no test")
+    alone_runs = alone_runs or {}
     verdicts = []
     seen = set()
     for row in document["tests"]:
@@ -232,7 +269,8 @@ def evaluate(document, serial_entries=()):
         seen.add(row["test"])
         red = _run(row.get("red"), f"{row['test']}.red")
         green = _run(row.get("green"), f"{row['test']}.green")
-        alone = _run(row["alone"], f"{row['test']}.alone") if row.get("alone") else None
+        stated = row.get("alone") or alone_runs.get(row["test"])
+        alone = _run(stated, f"{row['test']}.alone") if stated else None
         verdicts.append(decide(row["test"], red, green, alone=alone,
                                serial_entries=serial_entries))
     counts = {action: len([v for v in verdicts if v["action"] == action])
@@ -247,14 +285,26 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Decide same-tree flips.")
     parser.add_argument("--history", required=True)
     parser.add_argument("--serial", default=SERIAL_PATH)
+    parser.add_argument("--alone", default=None,
+                        help="the serial job's record (default: %s, read when it "
+                             "exists)" % ALONE_PATH)
     parser.add_argument("--root", default=os.path.join(_HERE, os.pardir))
     args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
+    root = os.path.abspath(args.root)
     try:
         history = gate_base.read_json_file(args.history, kind="json-object",
                                            name="history")
         serial_path = args.serial if os.path.isabs(args.serial) else os.path.join(
-            os.path.abspath(args.root), *args.serial.split("/"))
-        report = evaluate(history, load_serial(serial_path))
+            root, *args.serial.split("/"))
+        if args.alone:
+            alone_path = (args.alone if os.path.isabs(args.alone)
+                          else os.path.join(root, *args.alone.split("/")))
+        else:
+            alone_path = os.path.join(root, *ALONE_PATH.split("/"))
+        runs = {}
+        if args.alone or os.path.isfile(alone_path):
+            runs = load_alone(alone_path)
+        report = evaluate(history, load_serial(serial_path), alone_runs=runs)
     except (QuarantineRefused, gate_base.InputRefused) as exc:
         print(json.dumps({"ok": False, "code": exc.code,
                           "detail": getattr(exc, "detail", str(exc)),

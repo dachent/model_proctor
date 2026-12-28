@@ -491,16 +491,41 @@ def _serial_entries():
         return []
 
 
+def _serial_alone(path=None):
+    """The serial job's record, from its own path, or `{}` when there is none.
+
+    CI writes it (`core/serial_run.py`), and the A/B gate reads the same record
+    the bar's CLI reads, so a serial entry's flip is decided by the run the plan
+    asks for instead of staying undecided. An unreadable record comes back empty
+    on purpose: the flip then stays **open**, which quarantines the gate -- a
+    broken file never becomes a pass. The CLI refuses it by name.
+    """
+    if path is None:
+        path = Path(_HERE).parent / quarantine.ALONE_PATH
+    path = Path(path)
+    if not path.is_file():
+        return {}
+    try:
+        return quarantine.load_alone(path)
+    except Exception:                                    # noqa: BLE001 - empty
+        return {}
+
+
 def _same_tree_flips(a: Dict[str, Any], r: Dict[str, Any], tree,
-                     waived=None) -> Tuple[List[str], List[str]]:
+                     waived=None, alone_runs=None,
+                     serial_entries=None) -> Tuple[List[str], List[str]]:
     """(covered, open): the tests CTL-5 sees red in A and green in A's repeat.
 
     Covered is a serial entry whose own alone-run decided it, or an accepted
-    waiver; open is everything else, and an open flip quarantines the gate.
+    waiver; open is everything else, and an open flip quarantines the gate. The
+    alone-run is the CI leg's for that test (`alone_runs`, read from its own
+    record when not given), so a tested entry is decided by the run alone.
     """
     first = results_of(a)
     again = results_of(r)
-    entries = _serial_entries()
+    entries = _serial_entries() if serial_entries is None else serial_entries
+    if alone_runs is None:
+        alone_runs = _serial_alone()
     waived = waived or {}
     covered, open_flips = [], []
     for name in sorted(first):
@@ -508,12 +533,14 @@ def _same_tree_flips(a: Dict[str, Any], r: Dict[str, Any], tree,
             continue
         if again.get(name) not in ("pass", "skipped"):
             continue
+        alone = (alone_runs or {}).get(name)
         verdict = quarantine.decide(
             name,
             {"run_id": str(a.get("run_id")), "sha": str(a.get("sha")),
              "tree": str(tree or ""), "outcome": "failed"},
             {"run_id": str(r.get("run_id")), "sha": str(r.get("sha")),
              "tree": str(tree or ""), "outcome": "passed"},
+            alone=alone if isinstance(alone, dict) else None,
             serial_entries=entries)
         if verdict["action"] == "allow" or name in waived:
             covered.append(name)
