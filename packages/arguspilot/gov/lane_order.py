@@ -661,7 +661,14 @@ def text(governor, target, plan=None, run=None, sid=None):
 
 
 def wake_text(governor, target, reason):
-    """What a wake says: what happened, and where the order is, in one line."""
+    """What a wake says: what happened, where the order is, and the rules again.
+
+    A lane's context may be a summary (the host compacts it) or gone (the session
+    was resumed): the wake is rebuilt from the ledger every time — the order's
+    file and digest, and the standing rules the tick read for this target's base,
+    so the lane is held by the same rules it started under (R096's compaction
+    resume; the rules are read here, never carried over from a conversation).
+    """
     ticket = target.tracker_ticket
     happened = str((reason or {}).get("text") or "").strip()
     kind = str((reason or {}).get("kind") or "").strip()
@@ -673,7 +680,9 @@ def wake_text(governor, target, reason):
     else:
         tail = ("Your order is `%s` (digest `%s`); if you have lost your context, "
                 "read it there before you work." % (order["file"], order["digest"]))
-    body = "%s\n\n%s" % (head, tail)
+    rules = standing_block(governor, target)
+    body = ("%s\n\n%s\n\n## The rules that hold you\n%s"
+            % (head, tail, rules.rstrip("\n")))
     policy = project_of(governor).get("data_policy")
     if not isinstance(policy, dict) or not policy:
         # no policy is no scan, and no scan is no wake: a text that may not
