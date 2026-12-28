@@ -185,6 +185,17 @@ class Reads(Base):
         self.refused(transport, lambda: transport.view("TEST-1"),
                      ifc.ADAPTER_UNKNOWN)
 
+    def test_a_moved_ticket_is_named_with_both_keys_and_nothing_is_written(self):
+        # r25 (6b): the OpenAPI's own words for GET /issue/{idOrKey} -- a key
+        # that moved answers 200 under its NEW key. That is a refusal, named.
+        transport = self.transport([(path_has("/issue/TEST-1"),
+                                     Reply(200, {"key": "OTHER-9",
+                                                 "fields": {"summary": "moved"}}))])
+        exc = self.refused(transport, lambda: transport.view("TEST-1"),
+                           ifc.REQUEST_NOT_BOUND)
+        self.assertIn("TEST-1", str(exc))
+        self.assertIn("OTHER-9", str(exc))
+
     def test_comments_are_paged_to_their_total(self):
         pages = {0: {"comments": [comment(1, "one")], "total": 2, "startAt": 0},
                  1: {"comments": [comment(2, "two")], "total": 2, "startAt": 1}}
@@ -506,6 +517,29 @@ class Limits(Base):
                            ifc.ADAPTER_REFUSED)
         self.assertIn("401", str(exc))
 
+    def test_a_refused_write_carries_the_platform_s_own_message(self):
+        # r25 (6c): a 400 names the platform's errorMessages -- an archived
+        # project is told apart from a screen error.
+        transport = self.transport([(path_has("/issue/TEST-1/comment", ("POST",)),
+                                     Reply(400, {"errorMessages": [
+                                         "The project is archived."]}))])
+        exc = self.refused(transport,
+                           lambda: transport.comment("TEST-1", "a note"),
+                           ifc.REQUEST_INVALID)
+        self.assertIn("400", str(exc))
+        self.assertIn("archived", str(exc))
+
+    def test_the_platform_s_message_is_masked_before_it_is_quoted(self):
+        secret = "sk-live-9f8a7b6c5d4e3f2a1b0c"
+        transport = self.transport([(path_has("/issue/TEST-1/comment", ("POST",)),
+                                     Reply(400, {"errorMessages": [
+                                         "rejected: key %s" % secret]}))])
+        exc = self.refused(transport,
+                           lambda: transport.comment("TEST-1", "a note"),
+                           ifc.REQUEST_INVALID)
+        self.assertNotIn(secret, str(exc), "a token is quoted in a refusal")
+        self.assertIn("[redacted]", str(exc))
+
 
 class Settings(Base):
     def statuses(self):
@@ -636,16 +670,20 @@ class Settings(Base):
         self.refused(transport, transport.settings, ifc.ADAPTER_UNKNOWN)
 
     def test_the_automations_go_through_the_exchange_scoped_and_paged(self):
-        rules = [{"state": "DISABLED", "scope": {"project": "TEST"}},
-                 {"state": "ENABLED", "project": {"key": "OTHER"}}]
-        pages = [{"rules": rules, "nextPage": "https://api.atlassian.com/automation/next"},
-                 {"rules": [{"state": "DISABLED", "scope": {"project": "TEST"}}]}]
+        """r25 (3): `data[]`, `links.next` as a query, `ruleScopeARIs`."""
+        our_ari = "ari:cloud:jira:the-cloud:project/7"
+        other_ari = "ari:cloud:jira:the-cloud:project/9"
+        pages = [{"data": [{"state": "DISABLED", "ruleScopeARIs": [our_ari]},
+                           {"state": "ENABLED", "ruleScopeARIs": [other_ari]}],
+                  "links": {"next": "?cursor=page-two"}},
+                 {"data": [{"state": "DISABLED",
+                            "ruleScopeARIs": [our_ari]}]}]
 
         def next_page():
             return Reply(200, pages.pop(0))
 
         transport = self.base()
-        transport.cloud_id = "a-cloud-id"
+        transport.cloud_id = "the-cloud"
         transport._http = Seam([
             (path_has("/project/TEST/statuses"), self.statuses()),
             (lambda method, url: url.endswith("/rest/api/3/project/TEST"),
@@ -655,12 +693,54 @@ class Settings(Base):
              Reply(200, {"accountId": "the-harness-account"})),
             (lambda method, url: "api.atlassian.com" in url, next_page)])
         rows = {one["name"]: one for one in transport.settings()}
-        self.assertEqual(rows["transition_automations_off"]["state"], "present")
+        self.assertEqual(rows["transition_automations_off"]["state"], "present",
+                         transport._http.calls)
         calls = [one for one in transport._http.calls
                  if "api.atlassian.com" in one["url"]]
         self.assertEqual(len(calls), 2, calls)
+        # the cursor is our base plus the query; no URL from the answer is called
+        self.assertTrue(calls[1]["url"].startswith(
+            "https://api.atlassian.com/automation/public/jira/the-cloud/"
+            "rest/v1/rule/summary?"), calls[1]["url"])
+        self.assertEqual(calls[1]["url"].split("?")[1], "cursor=page-two")
         for one in calls:
             self.assertIn("Authorization", one["headers"])
+
+    def test_a_page_limit_with_more_to_come_is_unknown(self):
+        transport = self.base()
+        transport.cloud_id = "the-cloud"
+        transport._http = Seam([
+            (path_has("/project/TEST/statuses"), self.statuses()),
+            (lambda method, url: url.endswith("/rest/api/3/project/TEST"),
+             Reply(200, {"id": "7", "key": "TEST"})),
+            (path_has("/workflows/search"), self.workflows()),
+            (lambda method, url: url.endswith("/rest/api/3/myself"),
+             Reply(200, {"accountId": "the-harness-account"})),
+            (lambda method, url: "api.atlassian.com" in url,
+             Reply(200, {"data": [],
+                         "links": {"next": "?cursor=again"}}))])
+        rows = {one["name"]: one for one in transport.settings()}
+        self.assertEqual(rows["transition_automations_off"]["state"], "unknown")
+
+    def test_an_absolute_next_url_is_never_contacted(self):
+        transport = self.base()
+        transport.cloud_id = "the-cloud"
+        transport._http = Seam([
+            (path_has("/project/TEST/statuses"), self.statuses()),
+            (lambda method, url: url.endswith("/rest/api/3/project/TEST"),
+             Reply(200, {"id": "7", "key": "TEST"})),
+            (path_has("/workflows/search"), self.workflows()),
+            (lambda method, url: url.endswith("/rest/api/3/myself"),
+             Reply(200, {"accountId": "the-harness-account"})),
+            (lambda method, url: "api.atlassian.com" in url,
+             Reply(200, {"data": [],
+                         "links": {"next": "https://elsewhere.example/steal?"
+                                           "token=1"}}))])
+        rows = {one["name"]: one for one in transport.settings()}
+        self.assertEqual(rows["transition_automations_off"]["state"], "unknown")
+        called = [one["url"] for one in transport._http.calls
+                  if "elsewhere.example" in one["url"]]
+        self.assertEqual(called, [], "an answer's URL was contacted")
 
 
 class Myself(Base):

@@ -285,7 +285,9 @@ class TransitionWrapper:
                            evidence=capture,
                            why="the write is confirmed; the read-back failed "
                                "(%s): the state it saw is not known" % exc.code)
-        if observed != state:
+        reader = getattr(self._adapter, "platform_word", None)
+        word = str(reader(state)) if callable(reader) else state
+        if observed != word:
             return Outcome(key=key, requested=state, state=NOT_CONFIRMED,
                            observed=observed, code=READ_BACK_MISMATCH,
                            sent=out.sent, intent_key=intent.key,

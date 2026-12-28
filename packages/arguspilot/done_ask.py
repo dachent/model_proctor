@@ -407,10 +407,11 @@ def ask_body(ticket, record, verdict, items, findings=()):
         lines.extend(findings)
     lines.extend([
         "",
-        "Answer in one comment on this ticket, from the owner account, whose "
-        "whole text is the next line and nothing else; a quote, a code block, a "
-        "list mark or one other word is not an answer, and a comment of yours "
-        "after it is the answer instead:",
+        "Answer in one comment on this ticket, from the owner account, in a "
+        "normal comment -- not one restricted to a group or role, which this "
+        "governor's credential cannot read: its whole text is the next line and "
+        "nothing else; a quote, a code block, a list mark or one other word is "
+        "not an answer, and a comment of yours after it is the answer instead:",
         done_line(ticket, record.record_hash if record else "")])
     return jira_adapter.comment_note(ticket, "\n" + "\n".join(lines))
 
@@ -1373,7 +1374,9 @@ class DoneGate:
         """The tracker's state, whose act it was, and what it flags."""
         _text("observe", "ticket", ticket, required=True)
         view = self._adapter.read_ticket(ticket)
-        if view.state != "DONE":
+        reader = getattr(self._adapter, "platform_word", None)
+        done_word = str(reader("DONE")) if callable(reader) else "DONE"
+        if view.state != done_word:
             return Observed(ticket=ticket, state=view.state, attribution=None,
                             flagged=None, record_hash=None,
                             why="not Done yet")

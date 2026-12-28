@@ -745,7 +745,7 @@ class GatedTrackerAdapter:
     #: of ours from another account's (LED-4#0); `lookup_on` reads one ticket's
     #: own comments for a key, the path that ends the search's lag for a write
     #: the ledger already knows the ticket of (r24 11). Reads, never gated.
-    BESIDE = ("principal_account", "lookup_on")
+    BESIDE = ("principal_account", "lookup_on", "platform_word")
 
     def __init__(self, inner, gate):
         self._inner = inner

@@ -334,19 +334,49 @@ def _answer_of(answered):
     return text.strip() or None
 
 
-def _lookup(adapter, intent, key=None):
-    """The key's object: the intent's own ticket first, the search after (r24 11).
+#: The kinds whose object is a comment on a ticket: their intent's `target` is
+#: that ticket's key (r25 1). `ticket_key` is the *subject* the record names and
+#: may be another ticket (a page about PROJ-7 is written on the page ticket), so
+#: it is never the ticket to read the object from. The code-host kinds and
+#: `custody_export` keep the frozen `lookup_by_key`: their target is a number, a
+#: branch or a store, not a ticket.
+TICKET_TARGET_KINDS = ("comment", "plan_publish", "field_write", "status_write",
+                       "page", "prompt", "anchor_post")
 
-    The ledger knows the ticket every intent was written on, and the enhanced
-    search is documented as not read-after-write; an adapter that offers
-    `lookup_on(ticket, key)` is asked about that ticket's comments **whole**
-    before the search, so a comment written a moment ago is not missed and
-    written twice. An adapter without it answers the frozen `lookup_by_key`.
+
+def _word(adapter, state):
+    """The platform's word for a harness state, through the adapter's own map.
+
+    r25 (2): `read_ticket` answers the platform's word ("Done"); a comparison
+    with a harness state ("DONE") asks the adapter's one translator, which the
+    gate forwards. An adapter without it (a scene, a double) answers the state as
+    it came.
+    """
+    reader = getattr(adapter, "platform_word", None)
+    if callable(reader):
+        try:
+            return str(reader(state))
+        except Exception:                  # noqa: BLE001 - the word as it came
+            return str(state)
+    return str(state)
+
+
+def _lookup(adapter, intent, key=None):
+    """The key's object: the ticket it was **written on** first, the search after.
+
+    r25 (1): the ticket is the intent's `target` -- the object's own ticket -- and
+    only for a kind whose object is a comment on a ticket (`TICKET_TARGET_KINDS`)
+    and whose object stands on the tracker (`adapter_of`). `ticket_key` is the
+    subject and may be another ticket or none; asking it answered "missing" for a
+    page written on the page ticket, and the page was written again. An adapter
+    without `lookup_on`, or any other kind, keeps the frozen `lookup_by_key`.
     """
     wanted = key or getattr(intent, "key", None)
-    ticket = getattr(intent, "ticket_key", None)
     reader = getattr(adapter, "lookup_on", None)
-    if ticket and callable(reader):
+    ticket = str(getattr(intent, "target", "") or "").strip()
+    if (ticket and callable(reader)
+            and getattr(intent, "kind", None) in TICKET_TARGET_KINDS
+            and adapter_of(intent) == "tracker"):
         return reader(ticket, wanted)
     return adapter.lookup_by_key(wanted)
 
@@ -1019,13 +1049,14 @@ class RemoteWriter:
                     return Reading("doubt", None, False,
                                    "the listing shows it, the lookup does not "
                                    "yet")
-                if state is not None and reads == state:
+                if state is not None and reads == _word(adapter, state):
                     return Reading("doubt", None, False,
                                    f"the ticket already reads {state!r} while "
                                    f"neither the lookup nor the listing shows "
                                    f"the key yet: the write landed, and nothing "
                                    f"is sent again")
-                if state is not None and reads != intent.expected_version:
+                if state is not None and reads != _word(
+                        adapter, intent.expected_version):
                     # neither the state it stood on nor the one it meant: the
                     # transition may have landed and been moved on, and a resend
                     # would be a second one (review2 W4)
@@ -1036,7 +1067,8 @@ class RemoteWriter:
                                    f"never absent, nothing is sent again")
                 return Reading("absent", None, False, "not found")
             return Reading("doubt", None, False,
-                           f"the lookup answered {exc.code}")
+                           f"the lookup answered {exc.code}: "
+                           f"{(exc.detail or '')[:200]}")
         except Exception as exc:
             return Reading("doubt", None, False,
                            f"the lookup failed ({type(exc).__name__})")

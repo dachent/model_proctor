@@ -305,7 +305,7 @@ class Mutants(Base):
         ("transition_wrapper.py", 'if comment.author_id != self._owner_account:'),
         ("transition_wrapper.py", 'if owner_lines.done_for(acts, key, record_hash)'
                                   ' is None:'),
-        ("transition_wrapper.py", 'if observed != state:'),
+        ("transition_wrapper.py", 'if observed != word:'),
         ("closure_scope.py", 'if named and ticket not in named:'),
         ("closure_scope.py", 'if not out:\n        raise'),
         ("closure_scope.py", 'if holds:\n        raise'),

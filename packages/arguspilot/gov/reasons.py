@@ -482,5 +482,27 @@ def quiet_ticket(tracker, ticket):
     return state, None
 
 
-def is_quiet(state):
-    return bool(state) and state in QUIET_TICKET_STATES
+def is_quiet(state, tracker=None):
+    """Is the platform's word one of the harness's quiet states (r25 2)?
+
+    `state` is what `read_ticket` answered (the platform's word, as
+    `quiet_ticket` passes it: stripped and upper-cased); the quiet set is
+    harness words, so each is translated through the adapter's own map (the gate
+    forwards it) and compared without regard to case -- "Done" and "DONE" are
+    one state. Without a tracker the words are compared as they came, still
+    case-blind.
+    """
+    if not state:
+        return False
+    wanted = str(state).strip().casefold()
+    reader = getattr(tracker, "platform_word", None)
+    if not callable(reader):
+        return any(str(one).casefold() == wanted
+                   for one in QUIET_TICKET_STATES)
+    for one in QUIET_TICKET_STATES:
+        try:
+            if str(reader(one)).strip().casefold() == wanted:
+                return True
+        except Exception:                  # noqa: BLE001 - one word, one answer
+            continue
+    return False

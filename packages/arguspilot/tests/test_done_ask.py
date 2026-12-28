@@ -653,6 +653,21 @@ class Ask(Base):
                 if (one.body or "").startswith("comment: %s" % TICKET)]
         self.assertEqual(len(asks), 1)
 
+    def test_the_ask_names_the_kind_of_comment_the_governor_can_read(self):
+        # r25 (6a): a restricted comment is invisible to the governor's
+        # credential; the ask says, in the ask itself, which comment to use.
+        world = self.world(tickets={TICKET: {"state": "INTEGRATE"}},
+                           receipts=[{"id": "R-1", "acceptance_item": RULE,
+                                      "ticket": TICKET},
+                                     {"id": "R-2", "acceptance_item": GREEN,
+                                      "ticket": TICKET}])
+        world.issue(TICKET)
+        ask = world.do_ask([TICKET])
+        self.assertTrue(ask.delivered, ask.as_dict())
+        body = [one.body for one in world.tracker.comments[TICKET]
+                if (one.body or "").startswith("comment: %s" % TICKET)][-1]
+        self.assertIn("not one restricted to a group or role", body)
+
     def test_a_batch_with_one_unrecorded_ticket_writes_nothing(self):
         world = self.world(tickets={TICKET: {"state": "INTEGRATE"},
                                     SECOND: {"state": "INTEGRATE"}})
@@ -1185,10 +1200,12 @@ class WholeAsk(Base):
             "- %s — receipt R-1" % closure_record.SCENE_RULE,
             "- the suite is green — receipt R-2",
             "",
-            "Answer in one comment on this ticket, from the owner account, "
-            "whose whole text is the next line and nothing else; a quote, a "
-            "code block, a list mark or one other word is not an answer, and a "
-            "comment of yours after it is the answer instead:",
+            "Answer in one comment on this ticket, from the owner account, in a "
+            "normal comment -- not one restricted to a group or role, which this "
+            "governor's credential cannot read: its whole text is the next line "
+            "and nothing else; a quote, a code block, a list mark or one other "
+            "word is not an answer, and a comment of yours after it is the "
+            "answer instead:",
             "DONE %s %s" % (TICKET, record.record_hash),
             done_ask.ask_key(TICKET, record.record_hash),
         ])

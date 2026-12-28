@@ -508,9 +508,16 @@ class JiraHttpTransport:
                 INTERFACE, call, ifc.ADAPTER_REFUSED,
                 "410: %s is an endpoint the platform has removed" % path)
         if 400 <= status < 500:
+            said = ""
+            if isinstance(payload, dict):
+                messages = payload.get("errorMessages")
+                if isinstance(messages, list):
+                    said = " ".join(str(one) for one in messages if one)
+            said = _masked(said)[:300]
             return ifc.InterfaceRefused(
                 INTERFACE, call, ifc.REQUEST_INVALID,
-                "%d: the request was refused%s" % (status, named))
+                "%d: the request was refused%s%s"
+                % (status, named, (": " + said) if said else ""))
         return ifc.InterfaceRefused(
             INTERFACE, call, ifc.ADAPTER_UNKNOWN,
             "%d: the platform answered an error%s" % (status, named))
@@ -540,13 +547,21 @@ class JiraHttpTransport:
                    ))
         fields = payload.get("fields") if isinstance(payload, dict) else None
         answered = str((payload or {}).get("key") or "") if isinstance(payload, dict) else ""
-        if not answered or answered.lower() != str(key).lower():
-            # r23 (14): the key is the platform's own answer or there is no
-            # binding -- an invented one would read another issue as this one
+        if not answered:
             raise ifc.InterfaceRefused(
                 INTERFACE, "view", ifc.ADAPTER_UNKNOWN,
-                "the issue read answered %r for %r: no binding is invented"
-                % (answered, key))
+                "the issue read answered no key for %r: no binding is invented"
+                % (key,))
+        if answered.lower() != str(key).lower():
+            # r25 (6b): the OpenAPI's own words for GET /issue/{idOrKey}: "if
+            # the identifier doesn't match an issue, a case-insensitive search
+            # and check for moved issues is performed ... The issue key returned
+            # in the response is the key of the issue found". A moved issue is
+            # that, named with both keys; nothing is written under the old one.
+            raise ifc.InterfaceRefused(
+                INTERFACE, "view", ifc.REQUEST_NOT_BOUND,
+                "issue %s is now %s: the ticket moved, and nothing is written "
+                "under the old key" % (key, answered))
         return {"key": answered,
                 "fields": fields if isinstance(fields, dict) else {},
                 "rev": str((fields or {}).get("updated") or "")}
@@ -1015,13 +1030,20 @@ class JiraHttpTransport:
             answers.append(self._rule_is_owner_only(rule, owner))
         for nested in group.get("conditionGroups") or ():
             answers.append(self._group_is_owner_only(nested, owner, depth + 1))
+        if operation not in ("ALL", "ANY"):
+            return None
         if not answers:
             return False
-        if any(one is None for one in answers):
-            return None
         if operation == "ANY":
-            return all(one is True for one in answers)
-        return any(one is True for one in answers)
+            # r25 (4): one open rule is another way in, whatever else is unknown
+            if any(one is False for one in answers):
+                return False
+            return True if all(one is True for one in answers) else None
+        # ALL: one owner-only rule is enough; it is only unknown when no rule
+        # excludes the others and none is owner-only
+        if any(one is True for one in answers):
+            return True
+        return False if any(one is False for one in answers) else None
 
     def _rule_is_owner_only(self, rule, owner):
         """One `system:restrict-issue-transition` rule: owner alone, or open.
@@ -1048,42 +1070,59 @@ class JiraHttpTransport:
                           if str(one).strip())
         if others or len(accounts) != 1 or accounts[0] != owner:
             return False
-        harness = ""
         try:
             harness = str(self.myself().get("accountId") or "")
         except ifc.InterfaceRefused:
-            harness = ""
-        if harness and accounts[0] == harness:
+            return None       # r25 (4): who we are is not known: no owner-only
+        if not harness:
+            return None
+        if accounts[0] == harness:
             return False
         return True
+
+    #: `https://<site>/rest/api/3`'s sibling: the automation API's own base. The
+    #: token is only ever sent here, and a page cursor is only ever read as a
+    #: **query string** -- an answer's absolute URL is never contacted (r25 3).
+    AUTOMATION_BASE = ("https://api.atlassian.com/automation/public/jira/%s/"
+                       "rest/v1/rule/summary")
 
     def _automations(self):
         """`transition_automations_off` from the automation API, or unknown.
 
-        r24 (9): read through the one exchange (the token check and the status
-        order the rest of the transport uses), every page (`nextPage`), and the
-        rules of other projects left out by their own scope. An answer that
-        cannot be read that way is `unknown`, never `present`; an enabled rule of
-        this project is `absent`.
+        r25 (3): the documented answer is `data[]` of `RuleSummary` and
+        `links.next` carrying **query parameters only** (Rule management API,
+        `https://developer.atlassian.com/cloud/automation/rest/api-group-rule-management/`);
+        a rule's project is its `ruleScopeARIs` (`ari:cloud:jira:<cloud>:
+        project/<id>`), not a `scope.project`. The cursor is appended to our own
+        base, never a URL out of an answer; a page limit with more to come, an
+        unreadable answer or a rule whose scope cannot be read is `unknown`. An
+        enabled rule of this project is `absent`.
         """
         unknown = {"name": "transition_automations_off", "state": "unknown",
                    "value": ""}
         if not self.cloud_id:
             return unknown
-        url = ("https://api.atlassian.com/automation/public/jira/%s/rest/v1/"
-               "rule/summary" % urllib.parse.quote(self.cloud_id, safe=""))
-        rules, pages = [], 0
-        while url and pages < 50:
+        base = self.AUTOMATION_BASE % urllib.parse.quote(self.cloud_id, safe="")
+        url, cursor, pages, rules = base, "", 0, []
+        while True:
             try:
                 payload, _reply = self._request_url("GET", url, call="settings")
             except ifc.InterfaceRefused:
                 return unknown
-            found = payload.get("rules") if isinstance(payload, dict) else None
+            found = payload.get("data") if isinstance(payload, dict) else None
             if not isinstance(found, list):
                 return unknown
             rules.extend(one for one in found if isinstance(one, dict))
-            url = str(payload.get("nextPage") or "")
             pages += 1
+            cursor = self._next_cursor(payload)
+            if cursor is None:
+                return unknown
+            if not cursor:
+                break
+            if pages >= 50:
+                # more pages are promised and the bound is reached: not read
+                return unknown
+            url = base + "?" + cursor
         mine = self._automation_rules_of_project(rules)
         if mine is None:
             return unknown
@@ -1095,22 +1134,51 @@ class JiraHttpTransport:
         return {"name": "transition_automations_off", "state": "present",
                 "value": "no enabled rule"}
 
+    @staticmethod
+    def _next_cursor(payload):
+        """The query string of `links.next`, "" for none, None if unreadable.
+
+        Only the query is taken: an absolute URL an answer names is not
+        contacted with the token (r25 3).
+        """
+        links = payload.get("links") if isinstance(payload, dict) else None
+        if links is None:
+            return ""
+        if not isinstance(links, dict):
+            return None
+        nxt = links.get("next")
+        if nxt in (None, ""):
+            return ""
+        if not isinstance(nxt, str):
+            return None
+        query = urllib.parse.urlsplit(nxt).query if "://" in nxt \
+            else nxt.lstrip("?")
+        return query
+
     def _automation_rules_of_project(self, rules):
-        """The rules whose own scope is this project, or None when it is unknown."""
-        ours = str(self.project or "").casefold()
+        """The rules whose own `ruleScopeARIs` are this project (or global)."""
+        try:
+            project_id = self._project_id()
+        except ifc.InterfaceRefused:
+            return None
+        marker = "project/%s" % project_id
         out = []
         for one in rules:
-            scope = one.get("scope") if isinstance(one.get("scope"), dict) else {}
-            project = one.get("project") if isinstance(one.get("project"),
-                                                       dict) else {}
-            named = str(scope.get("project") or project.get("key")
-                        or project.get("id") or "").casefold()
-            if not named:
+            aris = one.get("ruleScopeARIs")
+            if aris is None:
                 out.append(one)           # a global rule applies here
                 continue
-            if named == ours:
+            if not isinstance(aris, list):
+                return None
+            scopes = [str(entry) for entry in aris]
+            if not scopes:
+                out.append(one)
+                continue
+            if any(entry.endswith(marker) or ("/" + marker + "/") in entry + "/"
+                   for entry in scopes):
                 out.append(one)
         return out
+
     def owner_account(self):
         """The owner's accountId as the config named it, or "" (r24 1).
 
@@ -1160,6 +1228,32 @@ def _state_map(states):
                 "which one it is" % (seen[word.casefold()], harness, word))
         seen[word.casefold()] = harness
     return out
+
+
+def _masked(text):
+    """Text with anything the scanner names replaced, bounded (r25 6c).
+
+    The platform's own error message is quoted in a refusal so an archived
+    project can be told from a screen error; anything in it that the outbound
+    scanner would name is masked first, and a scan that cannot be made leaves the
+    text out entirely.
+    """
+    said = str(text or "").strip()
+    if not said:
+        return ""
+    try:
+        import scan_engine
+        result = scan_engine.scan_text(said)
+    except Exception:                      # noqa: BLE001 - no text rather than a leak
+        return ""
+    spans = sorted(((one.line, one.column, one.length)
+                    for one in getattr(result, "findings", ()) or ()),
+                   reverse=True)
+    for line, column, length in spans:
+        if line != 1:
+            continue           # bounded text: findings past line 1 leave it out
+        said = said[:max(column - 1, 0)] + "[redacted]" + said[column - 1 + (length or 0):]
+    return said
 
 
 def _as_list(value):
@@ -1456,13 +1550,20 @@ class JiraTrackerAdapter:
                 "field_unsupported: this transport cannot read or write a field, and "
                 "the adapter says so before any write rather than on the first one")
 
-    def _platform_word(self, state):
-        """The platform's word for a harness state (r24 10).
+    def platform_word(self, state):
+        """The platform's word for a harness state -- the one comparison door.
 
         `tracker.states` maps a harness state to the project's own word ("DONE"
-        -> "Done"); a state without an entry stands for itself.
+        -> "Done"); a state without an entry stands for itself. Every place that
+        compares a **read-back** (the platform's word) with a harness state asks
+        this (r25 2): the gate forwards it, so a caller holding the gated adapter
+        can use it too.
         """
         return self._states.get(str(state), str(state))
+
+    def _platform_word(self, state):
+        """The internal spelling of `platform_word` (kept for this module)."""
+        return self.platform_word(state)
 
     def lookup_on(self, ticket, intent_key):
         """One ticket's own comments, for this key (not the frozen interface, r24 11).
@@ -1608,6 +1709,10 @@ class JiraTrackerAdapter:
                 INTERFACE, "read_comments", ifc.ADAPTER_UNKNOWN,
                 "a comment on %s holds a node that cannot be read (%s)"
                 % (key, exc.node_type)) from None
+        # r25 (6a): a `visibility` the credential could read is not the stall -- an
+        # ask the credential cannot read at all is; the comment is kept as it
+        # came (the frozen `Comment` has no field for a restriction), and the
+        # ask text names the trap. The owner check stands on the author.
         return ifc.Comment(comment_id=_comment_id(row.get("id")),
                            author_id=_text(author_id),
                            at=_text(row.get("created") or row.get("updated")),
