@@ -816,8 +816,10 @@ def lock_release(root, folder, revision, principal=None, at=None):
               "acl_applied": bool(applied.get("acl_applied")),
               "acl_detail": applied.get("detail") or "",
               # 56: the script's own verdict, both tries (the login's write and
-              # the OWNER RIGHTS file's) — the receipt and the script agree
-              "set": bool(applied.get("set", True)),
+              # the OWNER RIGHTS file's) — the receipt and the script agree.
+              # 57: an answer with no verdict is NOT set: only a module that
+              # says `set: true` counts.
+              "set": bool(applied.get("set", False)),
               "set_reason": applied.get("reason") or "",
               "targets": len(applied.get("targets") or {}),
               "previous": applied.get("previous") or {},

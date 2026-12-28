@@ -234,6 +234,31 @@ class Export(Installed):
 class Gate(Installed):
     """Points 1 and 2: nothing is authorized before a proven lock."""
 
+    def test_a_lock_answer_without_a_verdict_is_not_set(self):
+        """57: `applied.get("set")` missing counts as False, never True."""
+        install.lock_release = REAL_LOCK
+
+        class NoVerdict:
+            @staticmethod
+            def set_lock(folder, principal=None):
+                return {"acl_applied": True, "detail": "", "targets": {},
+                        "previous": {}}
+
+        proof = {"write": "refused", "delete": "refused", "rename": "refused",
+                 "write_detail": "", "delete_detail": "", "rename_detail": "",
+                 "at": "2026-01-01T00:00:00Z", "locked": True}
+        saved_module, saved_justify = install._lock_module, install.justify_lock
+        install._lock_module = lambda: NoVerdict
+        install.justify_lock = lambda folder, sample=None, at=None: dict(proof)
+        self.addCleanup(setattr, install, "_lock_module", saved_module)
+        self.addCleanup(setattr, install, "justify_lock", saved_justify)
+        folder = Path(self.gov_root) / "release-a"
+        folder.mkdir()
+        record = install.lock_release(str(self.gov_root), str(folder), "rev-a")
+        self.assertFalse(record["set"], record)
+        self.assertFalse(record["locked"],
+                         "a lock answer with no verdict authorized the release")
+
     def test_an_unproven_lock_authorizes_nothing(self):
         """Red when the installer authorizes before looking at the lock."""
         install.lock_release = REAL_LOCK
