@@ -19,6 +19,9 @@ the same tick that read them (5 #30, CLO-4):
     side fails and is reported: work does not start on a closed ticket (CLO-3).
     A ticket the ledger already holds at DONE is closed on the ledger's own word,
     so a requested route is flagged even when the tracker cannot be read (r31).
+  * **`route_unjudged`** — a route asked for a ticket whose tracker word is in
+    none of the project's lists cannot be judged: it is named (`unclassified`)
+    and flagged, so the tick is not ok (r33).
 
 **The done category is the project's, never this module's.** The words come from
 CFG-1's `tracker.statuses` through `core/project_config.py` (S-PLN-B): `load` is
@@ -82,9 +85,11 @@ CODES = (CONFIG_NOT_GIVEN, CONFIG_UNREADABLE, LEDGER_UNREADABLE, TICKETS_INVALID
 #: The frozen codes travel unchanged beside this module's own.
 REFUSALS = set(ifc.CODES) | set(CODES)
 
-#: The two shapes that are drift, and the two directions of a closed ticket.
+#: The two shapes that are drift, the two directions of a closed ticket, and a
+#: route the tracker's word leaves unjudgeable (r33): a route whose word is in
+#: none of the project's lists cannot be judged, and that is not ok.
 FLAGS = ("done_not_recorded", "done_outside_harness", "closed_not_on_tracker",
-         "closed_route")
+         "closed_route", "route_unjudged")
 #: Rows that are neither fine nor drift: the ticket is named and left alone.
 NAMED = ("unreadable", "unclassified", "no_ledger")
 
@@ -271,19 +276,34 @@ def _text(call, name, value, required=False):
 
 
 def _keys(value, call="check"):
-    """The tickets of one tick: one key, a list of them, or the ledger's own."""
+    """The tickets of one tick: one key, a list of them, or the ledger's own.
+
+    A key is normalised by stripping its ends (r33): `"PROJ-7 "` names the
+    ticket `PROJ-7`. A key that is blank once stripped is refused -- it names
+    nothing, so a tick cannot be read for it.
+    """
     if value is None:
         return None
     if isinstance(value, str):
-        return [_text(call, "ticket", value, required=True)]
+        return [_key(call, value)]
     if isinstance(value, (list, tuple)):
-        keys = []
-        for one in value:
-            keys.append(_text(call, "ticket", one, required=True))
-        return keys
+        return [_key(call, one) for one in value]
     raise DriftRefused(call, TICKETS_INVALID,
                        "tickets is a key or a list of keys, not %s"
                        % type(value).__name__)
+
+
+def _key(call, value):
+    """One normalised ticket key, or `tickets_invalid`."""
+    if not isinstance(value, str):
+        raise DriftRefused(call, TICKETS_INVALID,
+                           "a ticket key is a string, not %s"
+                           % type(value).__name__)
+    key = value.strip()
+    if not key:
+        raise DriftRefused(call, TICKETS_INVALID,
+                           "%r names no ticket" % (value,))
+    return key
 
 
 def _ledger_keys(conn):
@@ -451,7 +471,11 @@ def check(conn, adapter, words, tickets=None, routes=()):
                              "tracker": word, "ledger": state, "word": word,
                              "detail": exc.detail})
             elif exc.code == STATUS_UNCLASSIFIED:
-                pass        # already named once, as `unclassified`
+                # a route cannot be judged on a word in none of the lists (r33):
+                # named once as `unclassified`, and flagged, so the tick is not ok
+                rows.append({"ticket": ticket, "kind": "route_unjudged",
+                             "tracker": word, "ledger": state, "word": word,
+                             "detail": exc.detail})
             else:
                 rows.append({"ticket": ticket, "kind": "unclassified",
                              "tracker": word, "ledger": state,

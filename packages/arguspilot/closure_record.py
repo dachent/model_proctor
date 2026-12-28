@@ -871,7 +871,9 @@ class ClosureRecord:
         if unowned:
             raise RecordRefused(
                 "issue", RESIDUAL_UNOWNED,
-                "residual(s) with no open owning ticket hold %r: %s"
+                "residual(s) with no open owning ticket hold %r: %s (an owner is "
+                "another ticket this project's store holds and is not DONE; a "
+                "ticket of another project or tracker is not an owner here)"
                 % (ticket, [_describe(row) for row in unowned[:3]]),
                 counts=counts)
         return {"counts": counts, "rows": len(rows)}

@@ -324,8 +324,13 @@ class Findings(Base):
         self.assertIn("F-1", refused.detail)
 
     def test_a_closed_finding_does_not_hold_and_an_unreadable_one_refuses(self):
-        world = self.world(findings=[{"id": "F-1", "summary": "red"}])
-        world.store.close_finding(world.conn, "F-1", "lead", "accepted",
+        # r33 (3): a non-council finding is closed by an open owning ticket --
+        # the lead's reason alone closes only a council one (CLO-3 R24)
+        world = self.world(findings=[{"id": "F-1", "summary": "red",
+                                      "owner": "PROJ-9"}],
+                           tickets={TICKET: {"state": "INTEGRATE"},
+                                    "PROJ-9": {"state": "CODING"}})
+        world.store.close_finding(world.conn, "F-1", "runner", "fixed",
                                   expected_revision=1)
         self.assertEqual(world.issue().findings["open"], 0)
         # an event whose payload cannot be decoded is failed, never absent

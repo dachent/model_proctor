@@ -490,9 +490,11 @@ def done_page(governor, ticket, record):
     `closure_record.acceptance_text` over the ticket's own section, checked with
     `closure_record.is_current` — never a second hash — and every item is
     `item_receipts.items_for`, so a line names the item's words, the test that
-    proves it (`proof`) and its receipt id. An item with no proof or no receipt
-    means no page at all: a question whose evidence is missing is not asked.
-    Silence is stated: the ask stays open and nothing is marked done.
+    proves it (`proof`) and its receipt id. The ticket's council findings are
+    listed too, open or closed with the lead's reason: they never hold, and
+    CLO-3 R24 says they are shown in this ask (r33). An item with no proof or no
+    receipt means no page at all: a question whose evidence is missing is not
+    asked. Silence is stated: the ask stays open and nothing is marked done.
     """
     import closure_record
     import closure_verdict
@@ -557,6 +559,20 @@ def done_page(governor, ticket, record):
         rows.append("  proven by: %s" % ", ".join(one["proof"]))
         rows.append("  receipt: %s" % one["receipt"])
     rows.append("")
+    council, unread = _council_findings(governor, ticket)
+    if unread is not None:
+        return ""            # a findings store that cannot be read is no list
+    if council:
+        rows.append("Council findings on this ticket (they neither hold nor "
+                    "block; CLO-3 R24):")
+        for one in council:
+            if one.open:
+                rows.append("- %s: %s (open)" % (one.finding_id, one.summary))
+            else:
+                rows.append("- %s: %s (closed by %s: %s)"
+                            % (one.finding_id, one.summary, one.closed_by,
+                               one.close_reason))
+        rows.append("")
     rows.append("Landed commit: %s" % (record.landed_commit or "unknown"))
     pr = _ask_pr(governor, ticket)
     if pr:
@@ -566,6 +582,25 @@ def done_page(governor, ticket, record):
              "That line marks the ticket done. Silence means no: the ask "
              "stays open and nothing is marked done."]
     return NL.join(rows)
+
+
+def _council_findings(governor, ticket):
+    """(rows, None) or ((), why): the ticket's council findings, both states.
+
+    CLO-3 R24 (r33): a council finding never holds and is **listed in your Done
+    ask** -- open, or closed with the lead's reason. Exactly the source
+    `council`; a spelling this store did not write is another source.
+    """
+    import closure_store
+    try:
+        store = closure_store.ClosureStore(governor.store())
+        reading = store.findings(governor.store().connection(), ticket)
+    except Exception as exc:                      # noqa: BLE001 - unreadable
+        return (), "%s: %s" % (type(exc).__name__, exc)
+    if not reading.ok:
+        return (), reading.code or "unreadable"
+    return tuple(one for one in reading.rows
+                 if isinstance(one.source, str) and one.source == "council"), None
 
 
 def _ask_pr(governor, ticket):

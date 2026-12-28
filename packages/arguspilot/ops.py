@@ -77,7 +77,7 @@ CONTROLS = ("ctl-s9-init-config",)
 SCHEMA = "bvh.ops/1"
 VERBS = ("init", "status", "reconcile", "next", "doctor", "pause", "resume",
          "cancel", "export-evidence", "backup", "restore", "accept-restore",
-         "settle", "probes", "revision")
+         "settle", "probes", "revision", "close-finding")
 READER_ROLE = "reader"
 DEFAULT_SID = "ops"
 LOOKUP_SCHEMA = "bvh.lookup/1"
@@ -842,6 +842,45 @@ def _tickets(value):
     return [one.strip() for one in str(value).split(",") if one.strip()]
 
 
+def close_finding(state_root, *, finding, by, reason, db_path=None):
+    """Close one finding through the store's own rule (CLO-3 R24; r33).
+
+    Nothing is decided here: `closure_store.close_finding` holds the closed set
+    (a council finding by the lead's reason; any other by an open owning ticket
+    of this store), and its `finding_not_closable` travels unchanged. This is
+    the shipped command `git grep` found missing: without it no finding could be
+    closed on the operator's path at all.
+    """
+    import closure_store
+    import ledger as ledger_module
+    if not finding or not by or not reason:
+        raise OpsRefused("close-finding", "argument_missing",
+                         "a close names its finding (--finding), its actor "
+                         "(--actor) and its reason (--reason)")
+    root = _state(state_root)
+    db = Path(db_path) if db_path else root / "control.db"
+    if not db.is_file():
+        raise OpsRefused("close-finding", "store_missing",
+                         "%s is not there" % (db,))
+    ledger = ledger_module.Ledger.open(db)
+    try:
+        store = closure_store.ClosureStore(ledger)
+        conn = ledger.connection()
+        reading = store.findings(conn)
+        rows = [one for one in (reading.rows if reading.ok else ())
+                if one.finding_id == finding]
+        if not reading.ok or not rows:
+            raise OpsRefused(
+                "close-finding", "finding_unknown",
+                "%r is not a finding in %s" % (finding, db))
+        closed = store.close_finding(conn, finding, by, reason,
+                                     expected_revision=rows[0].revision)
+    finally:
+        ledger.close()
+    return {"schema": SCHEMA, "verb": "close-finding", "ok": True,
+            "finding": closed.as_dict()}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="ops")
     parser.add_argument("verb", choices=VERBS)
@@ -863,6 +902,7 @@ def main(argv=None):
     parser.add_argument("--lookup")
     parser.add_argument("--keys", default="")
     parser.add_argument("--actor")
+    parser.add_argument("--finding")
     parser.add_argument("--roots-json")
     parser.add_argument("--no-stop", action="store_true")
     parser.add_argument("--reason")
@@ -921,6 +961,10 @@ def main(argv=None):
                             keys=_tickets(args.keys), db_path=args.db)
         elif args.verb == "revision":
             answer = revision(args.state, ticket=args.ticket, db_path=args.db)
+        elif args.verb == "close-finding":
+            answer = close_finding(args.state, finding=args.finding,
+                                   by=args.actor, reason=args.reason,
+                                   db_path=args.db)
         else:
             answer = submit(args.state, args.verb, sid=args.sid,
                             scope=args.scope, ticket=args.ticket,

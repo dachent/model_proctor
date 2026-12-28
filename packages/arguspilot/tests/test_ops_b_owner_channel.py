@@ -422,6 +422,52 @@ class OwnerChannel(GovCase):
         self.assertIn("DONE %s " % TICKET, page)
         self.assertIn("Silence means no", page)
 
+    def test_17_the_done_page_lists_the_council_findings(self):
+        """r33 (4), CLO-3 R24: a council finding never holds and is listed in
+        the Done ask -- open, or closed with the lead's reason."""
+        import closure_record
+        import closure_store
+        import closure_verdict
+        import item_receipts
+        import owner_rule
+        governor = self._governor()
+        store = closure_store.ClosureStore(governor.store())
+        conn = governor.store().connection()
+        store.record_finding(conn, "C-OPEN", TICKET, "council",
+                             "the council's open finding")
+        store.record_finding(conn, "C-CLOSED", TICKET, "council",
+                             "the council's settled finding")
+        store.close_finding(conn, "C-CLOSED", "lead", "reads as a duplicate",
+                            expected_revision=1)
+        store.record_finding(conn, "F-REVIEW", TICKET, "review",
+                             "a review finding, not the council's")
+        saved = (closure_record.is_current, closure_record.acceptance_text,
+                 item_receipts.items_for, closure_verdict.assess,
+                 closure_verdict.latest_verdict, owner_rule.for_ticket)
+        try:
+            self._verdict_reads(closure_verdict, owner_rule)
+            closure_record.is_current = lambda *a, **k: (True, "")
+            closure_record.acceptance_text = lambda body, rule=None, **k: "The words."
+            item_receipts.items_for = lambda g, t, rule=None: (
+                {"ticket": t, "tree": "T", "items": [
+                    {"item": "A1", "number": 1, "text": "the suite passes",
+                     "proof": ["tests/test_alpha.py::test_one"],
+                     "receipt": "R-1", "problem": None, "detail": None}]}, None)
+            closure_verdict.assess = lambda conn, verdict_id: type(
+                "Usable", (), {"usable": True, "verdict_id": verdict_id,
+                               "codes": (), "sprint": "s2"})()
+            import owner_channel
+            page = owner_channel.done_page(governor, TICKET, self.Rec())
+        finally:
+            (closure_record.is_current, closure_record.acceptance_text,
+             item_receipts.items_for, closure_verdict.assess,
+             closure_verdict.latest_verdict, owner_rule.for_ticket) = saved
+        self.assertIn("C-OPEN", page)
+        self.assertIn("the council's open finding", page)
+        self.assertIn("C-CLOSED", page)
+        self.assertIn("reads as a duplicate", page)
+        self.assertNotIn("F-REVIEW", page, "only the council's findings are listed")
+
     def test_16_no_page_when_the_text_moved_or_an_item_is_unproved(self):
         import closure_record
         import closure_verdict

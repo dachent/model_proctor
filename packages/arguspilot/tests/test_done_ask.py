@@ -527,21 +527,54 @@ class Answer(Base):
             self.assertEqual(world.tracker.keys, {}, state)
 
     def test_the_host_s_own_merged_fact_still_closes(self):
-        """The twin of the rule: `merged`, the host's merged word, or a merge
-        commit -- and Bitbucket's `MERGED` is a merged word."""
-        for state, merged, sha in (("merged", None, COMMIT),
-                                   ("MERGED", None, None),
-                                   ("closed", True, None)):
-            world = self.world()
-            world.issue()
-            if state == "MERGED":
-                view = replace(world.merged_pr, state=state, merge_sha=None)
-                closed = world.do_close(merged_pr=view)
-            else:
-                closed = world.do_close(merged_pr={
-                    "state": state, "head_sha": COMMIT,
-                    "merged": merged, "merge_sha": sha})
-            self.assertTrue(closed.confirmed, closed.as_dict())
+        """What the adapters give for a merged PR: the merged word and the
+        landing commit (GitHub's `merged` and `merge_commit_sha`; Bitbucket's
+        `MERGED` and its `merge_commit`, null on a fast-forward)."""
+        world = self.world()
+        world.issue()
+        closed = world.do_close(merged_pr={"state": "merged",
+                                           "head_sha": COMMIT,
+                                           "merge_sha": COMMIT})
+        self.assertTrue(closed.confirmed, closed.as_dict())
+        other = self.world()
+        other.issue()
+        view = replace(other.merged_pr, state="MERGED", merge_sha=None)
+        self.assertTrue(other.do_close(merged_pr=view).confirmed,
+                        "the Bitbucket fast-forward was refused")
+        third = self.world()
+        third.issue()
+        self.assertTrue(third.do_close(merged_pr={
+            "state": "merged", "merged": True,
+            "head_sha": COMMIT}).confirmed)
+
+    def test_a_stated_unmerged_fact_always_refuses(self):
+        """r33 (1): `merged: false` is a fact that refuses, whatever else the
+        view states -- a merge commit is not a merged word."""
+        from types import SimpleNamespace
+        world = self.world()
+        world.issue()
+        facts = {"state": "merged", "head_sha": COMMIT, "merge_sha": COMMIT,
+                 "merged": False}
+        self.assertRefused(done_ask.LANDED_NOT_MERGED, world.do_close,
+                           merged_pr=facts)
+        view = SimpleNamespace(state="merged", head_sha=COMMIT,
+                               merge_sha=COMMIT, merged=False)
+        self.assertRefused(done_ask.LANDED_NOT_MERGED, world.do_close,
+                           merged_pr=view)
+
+    def test_facts_that_contradict_each_other_refuse(self):
+        """r33 (1): the closed set is the merged word; a flag against a
+        closed/declined word, and a merge commit with no merged word, refuse."""
+        world = self.world()
+        world.issue()
+        for facts in ({"state": "closed", "head_sha": COMMIT, "merged": True},
+                      {"state": "closed", "head_sha": COMMIT,
+                       "merge_sha": COMMIT},
+                      {"state": "DECLINED", "head_sha": COMMIT,
+                       "merge_sha": COMMIT},
+                      {"state": "closed", "head_sha": COMMIT}):
+            self.assertRefused(done_ask.LANDED_NOT_MERGED, world.do_close,
+                               merged_pr=facts)
 
 
 class SceneClose(Base):
@@ -848,6 +881,20 @@ class Residuals(Base):
         self.assertEqual(world.tracker.keys, {})
         self.assertEqual(world.ledger.current_state(world.conn, "ticket",
                                                     TICKET), "INTEGRATE")
+
+    def test_an_owner_that_became_done_after_the_record_is_unowned(self):
+        """r33 (3): the owner is asked again at the close, not only at issue."""
+        world = self.world()
+        world.issue()
+        world.store.record_finding(world.conn, "F-1", TICKET, "review", "red",
+                                   owner_ticket=SECOND,
+                                   at=closure_record.SCENE_NOW)
+        world.conn.execute("UPDATE tickets SET state='DONE' WHERE key=?",
+                           (SECOND,))
+        world.conn.commit()
+        refused = self.assertRefused(done_ask.RESIDUAL_UNOWNED, world.do_close)
+        self.assertIn("F-1", refused.detail)
+        self.assertEqual(world.tracker.keys, {})
 
     def test_a_residual_owned_by_the_closing_ticket_is_unowned(self):
         world = self.world()

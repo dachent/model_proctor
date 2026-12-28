@@ -240,6 +240,29 @@ class Drift(Base):
         self.assertEqual(self.kinds(report), ["unreadable"])
         self.assertFalse(report.ok, "an unreadable ticket came out as ok")
 
+    def test_a_route_on_a_word_in_none_of_the_lists_is_flagged(self):
+        """r33 (2): a route on a tracker word in none of the project's lists
+        cannot be judged -- flagged, and the report is not ok."""
+        world = self.world(ledger={"PROJ-7": "CODING"}, tracker={"PROJ-7": "Done"})
+        report = world.check(routes=["PROJ-7"])
+        self.assertIn("route_unjudged", report.flags)
+        self.assertIn("unclassified", self.kinds(report))
+        self.assertFalse(report.ok)
+
+    def test_a_route_key_with_a_trailing_space_is_normalised(self):
+        """r33 (2): the key is stripped, so `"PROJ-7 "` is the ticket `PROJ-7`."""
+        world = self.world(ledger={"PROJ-7": "DONE"}, tracker={"PROJ-7": "DONE"})
+        report = world.check(routes=["PROJ-7 "])
+        self.assertEqual(self.kinds(report), ["closed_route"])
+        self.assertEqual(report.flags, ("closed_route",))
+
+    def test_a_blank_route_key_is_refused(self):
+        world = self.world(ledger={"PROJ-7": "DONE"}, tracker={"PROJ-7": "DONE"})
+        with self.assertRaises(closure_drift.DriftRefused) as caught:
+            world.check(routes=["   "])
+        self.assertIn(caught.exception.code,
+                      (ifc.ARGUMENT_MISSING, closure_drift.TICKETS_INVALID))
+
     def test_the_done_list_comes_from_the_project_config(self):
         # "Closed" is the project's done word here; the same tracker word is
         # workable under another config, and the flag follows the config
