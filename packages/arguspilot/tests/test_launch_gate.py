@@ -9,6 +9,20 @@ import subprocess
 import sys
 import tempfile
 import unittest
+
+
+#: The `BVH_PATH_STATE` this file found, so a test's state never leaks into the
+#: next file: a helper sets the environment to its own temp state, and n49 shows
+#: what a leak costs (a later file's doctor reads a state nobody named).
+_STATE_AT_IMPORT = os.environ.get("BVH_PATH_STATE")
+
+
+def tearDownModule():
+    """Put `BVH_PATH_STATE` back after this file's tests."""
+    if _STATE_AT_IMPORT is None:
+        os.environ.pop("BVH_PATH_STATE", None)
+    else:
+        os.environ["BVH_PATH_STATE"] = _STATE_AT_IMPORT
 from pathlib import Path
 
 from _resolved import same_path

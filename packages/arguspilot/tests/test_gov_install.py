@@ -29,6 +29,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+
+
+def _restore_env(name, previous):
+    """Put one environment name back: a test's value never leaks into the next."""
+    if previous is None:
+        os.environ.pop(name, None)
+    else:
+        os.environ[name] = previous
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
@@ -146,7 +154,9 @@ class Installed(GovCase):
                                            self.source.sha(3))
         self.gov_root = Path(self.roots.gov) / "installed"
         self.gov_root.mkdir()
+        _was_gov = os.environ.get("BVH_PATH_GOV")
         os.environ["BVH_PATH_GOV"] = str(self.gov_root)
+        self.addCleanup(_restore_env, "BVH_PATH_GOV", _was_gov)
         self.runtime = stub_runtime(self.roots.tmp)
         self.fast_lock()
 
@@ -773,7 +783,9 @@ class Start(GovCase):
         install.lock_release = stub
         root = Path(self.roots.tmp) / "gov root with space"
         root.mkdir()
+        _was_gov = os.environ.get("BVH_PATH_GOV")
         os.environ["BVH_PATH_GOV"] = str(root)
+        self.addCleanup(_restore_env, "BVH_PATH_GOV", _was_gov)
         head = git(["rev-parse", "HEAD"], gov_kit.REPO).stdout.decode().strip()
         record = install.install_release(str(gov_kit.REPO), head, str(root),
                                          first_tick=False, family="fake")
