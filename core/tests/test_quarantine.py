@@ -80,6 +80,56 @@ class Flip(Base):
         self.assertEqual(verdict["code"], "run_inconsistent")
 
 
+class Outside(Base):
+    """60: the record's real path must lie outside the repo and its git dir."""
+
+    def setUp(self):
+        super().setUp()
+        import tempfile
+        self.tmp = Path(tempfile.mkdtemp(prefix="outside-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        for args in (["init", "-q"], ["config", "user.name", "t"],
+                     ["config", "user.email", "t@e"]):
+            subprocess.run(["git", "-C", str(self.repo), *args], check=True,
+                           capture_output=True)
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs" / "serial.json").write_text("{}\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.repo), "add", "-A"], check=True,
+                       capture_output=True)
+        subprocess.run(["git", "-C", str(self.repo), "commit", "-qm", "one"],
+                       check=True, capture_output=True)
+        self.outside = self.tmp / "artifact" / "serial-run.json"
+        self.outside.parent.mkdir()
+        self.outside.write_text("{}", encoding="utf-8")
+
+    def test_a_path_outside_is_allowed_and_one_inside_is_not(self):
+        self.assertTrue(self.mod.outside_repository(self.repo, self.outside))
+        self.assertFalse(self.mod.outside_repository(
+            self.repo, self.repo / "docs" / "serial.json"))
+        # another letter case is the same file on this filesystem
+        self.assertFalse(self.mod.outside_repository(
+            self.repo, Path(str(self.repo / "DOCS" / "SERIAL.json"))))
+        # the git directory itself
+        self.assertFalse(self.mod.outside_repository(
+            self.repo, self.repo / ".git" / "config"))
+
+    def test_a_junction_into_the_repo_is_inside(self):
+        link = self.tmp / "link"
+        made = subprocess.run(["cmd", "/c", "mklink", "/J", str(link),
+                               str(self.repo)], capture_output=True, text=True)
+        if made.returncode != 0:
+            self.skipTest("mklink /J is not available: %s" % made.stderr)
+        self.assertFalse(self.mod.outside_repository(
+            self.repo, link / "docs" / "serial.json"))
+
+    def test_a_folder_git_cannot_answer_for_is_undecided(self):
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        self.assertIsNone(self.mod.outside_repository(plain, self.outside))
+
+
 class Shape(Base):
     def test_a_run_row_that_is_not_an_object_is_document_shape(self):
         with self.assertRaises(self.mod.QuarantineRefused) as caught:

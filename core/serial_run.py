@@ -192,11 +192,33 @@ def _run_one(repo, entry, command, timeout):
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def run(repo, list_path, command=DEFAULT_COMMAND, timeout=DEFAULT_TIMEOUT):
-    """Every entry's own run, one at a time; the record the gate reads."""
+def run(repo, list_path, command=DEFAULT_COMMAND, timeout=DEFAULT_TIMEOUT,
+        head=None):
+    """Every entry's own run, one at a time; the record the gate reads.
+
+    `head` is the commit the JOB judges (60): a pull request's checkout is
+    GitHub's merge commit, which is not the head the A/B judges, so the job names
+    it (`--head`) and it goes into the record. Each entry's own commit must be
+    reachable from it — an entry that is not under the judged head is refused by
+    name, never run and recorded as if it were.
+    """
     repo = Path(repo).resolve()
     entries = quarantine.load_serial(str(Path(list_path).resolve()))
-    head = _head(repo)
+    head = str(head).strip() if head else _head(repo)
+    for entry in entries:
+        if not _exists(repo, entry["commit"]):
+            raise Refused("serial_commit_missing",
+                          "the entry for %s names %s, which this repository "
+                          "does not hold"
+                          % (entry["test"], str(entry["commit"])[:12]))
+        inside = _git(repo, "merge-base", "--is-ancestor", str(entry["commit"]),
+                      head)
+        if inside.returncode != 0:
+            raise Refused("serial_entry_not_under_head",
+                          "the entry for %s names %s, which is not reachable "
+                          "from the judged head %s"
+                          % (entry["test"], str(entry["commit"])[:12],
+                             head[:12]))
     runs, failures = {}, []
     for index, entry in enumerate(entries):
         one = _run_one(repo, entry, command, timeout)
@@ -229,6 +251,11 @@ def main(argv=None):
                         help="the record's path: an artifact folder the job names, "
                              "outside the checkout (git must never hold it)")
     parser.add_argument("--command", default=DEFAULT_COMMAND)
+    parser.add_argument("--head", default=None,
+                        help="the commit the job judges (a pull request's "
+                             "checkout is a merge commit, not this head); the "
+                             "record names it, and every entry's commit must be "
+                             "reachable from it. Default: the checkout's HEAD")
     parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT)
     args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
 
@@ -239,7 +266,8 @@ def main(argv=None):
     report = {"ok": False, "code": None, "detail": "", "record": None,
               "runs": {}}
     try:
-        record, failures = run(repo, list_path, args.command, args.timeout)
+        record, failures = run(repo, list_path, args.command, args.timeout,
+                               head=args.head)
         try:
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n",
