@@ -151,8 +151,19 @@ def engine_home(repo):
 
 
 def _scan():
-    """The project's own scan engine: the rules the gate itself applies."""
-    import scan_engine
+    """The project's own scan engine: the rules the gate itself applies.
+
+    53: the import is made with bytecode off and the flag put back, so a
+    project's own core/ gets no `__pycache__` — neither from the hook nor from a
+    command a person runs there — and a caller that imports this module is not
+    changed by it.
+    """
+    was = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        import scan_engine
+    finally:
+        sys.dont_write_bytecode = was
     return scan_engine
 
 
@@ -1523,4 +1534,7 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    # 53: a command run inside a project writes nothing into it — the user's own
+    # interpreter would leave __pycache__ beside the module it runs
+    sys.dont_write_bytecode = True
     sys.exit(main())

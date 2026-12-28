@@ -34,7 +34,7 @@
         },
         "files_from_digest": {
           ".githooks/pre-push": "38674985a78049f38b0f97c68e0dcfeede4838da7c07e307d1b5e195e4bc4379",
-          "core/hooks_check.py": "87da7548a63f325e119fdac6ca002fe88186b75ed86c6ce8a387ca6cd6428267",
+          "core/hooks_check.py": "834a9e18b77485c829be05d9004f93bdc24f613f09aeb6dc06139121057f189a",
           "core/scan_engine.py": "3ce2e9e07b942445c1cf84028d7c55b71df923a5d9377994693128926629e791"
         }
       },
@@ -54,7 +54,7 @@
         },
         "files_from_digest": {
           ".githooks/pre-push": "38674985a78049f38b0f97c68e0dcfeede4838da7c07e307d1b5e195e4bc4379",
-          "core/hooks_check.py": "87da7548a63f325e119fdac6ca002fe88186b75ed86c6ce8a387ca6cd6428267",
+          "core/hooks_check.py": "834a9e18b77485c829be05d9004f93bdc24f613f09aeb6dc06139121057f189a",
           "core/scan_engine.py": "3ce2e9e07b942445c1cf84028d7c55b71df923a5d9377994693128926629e791"
         }
       },
@@ -93,7 +93,7 @@
         },
         "files_from_digest": {
           ".githooks/pre-push": "38674985a78049f38b0f97c68e0dcfeede4838da7c07e307d1b5e195e4bc4379",
-          "core/hooks_check.py": "87da7548a63f325e119fdac6ca002fe88186b75ed86c6ce8a387ca6cd6428267",
+          "core/hooks_check.py": "834a9e18b77485c829be05d9004f93bdc24f613f09aeb6dc06139121057f189a",
           "core/scan_engine.py": "3ce2e9e07b942445c1cf84028d7c55b71df923a5d9377994693128926629e791"
         }
       },
@@ -114,7 +114,7 @@
         },
         "files_from_digest": {
           ".githooks/pre-push": "38674985a78049f38b0f97c68e0dcfeede4838da7c07e307d1b5e195e4bc4379",
-          "core/hooks_check.py": "87da7548a63f325e119fdac6ca002fe88186b75ed86c6ce8a387ca6cd6428267",
+          "core/hooks_check.py": "834a9e18b77485c829be05d9004f93bdc24f613f09aeb6dc06139121057f189a",
           "core/scan_engine.py": "3ce2e9e07b942445c1cf84028d7c55b71df923a5d9377994693128926629e791"
         }
       },

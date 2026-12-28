@@ -1070,4 +1070,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    # 53: a command run inside a project writes nothing into it
+    sys.dont_write_bytecode = True
     sys.exit(main())
