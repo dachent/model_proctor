@@ -307,21 +307,37 @@ def _identifier_value(match, text, rule):
 # matching only, and the finding's place is the original text's.
 # 67: every invisible character of Unicode category Cf, not a hand-listed few:
 # a copy can put any of them inside a token. Stripped for matching only; the
-# finding's place stays the original text's.
-_CF_CLASS = ("[\u00ad\u0600-\u0605\u061c\u06dd\u070f\u08e2\u180e\u200b-\u200f"
-             "\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb"
-             "\U000110bd\U000110cd\U00013430-\U00013438\U0001bca0-\U0001bca3"
-             "\U0001d173-\U0001d17a\U000e0001\U000e0020-\U000e007f]")
+# finding's place stays the original text's. The ranges are the one source: the
+# matcher and the membership set are both built from them, so a per-character
+# test costs a hash lookup, never a regex call or a rebuilt set (68).
+_CF_RANGES = ((0x00AD, 0x00AD), (0x0600, 0x0605), (0x061C, 0x061C),
+              (0x06DD, 0x06DD), (0x070F, 0x070F), (0x08E2, 0x08E2),
+              (0x180E, 0x180E), (0x200B, 0x200F), (0x202A, 0x202E),
+              (0x2060, 0x2064), (0x2066, 0x206F), (0xFEFF, 0xFEFF),
+              (0xFFF9, 0xFFFB), (0x110BD, 0x110BD), (0x110CD, 0x110CD),
+              (0x13430, 0x13438), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A),
+              (0xE0001, 0xE0001), (0xE0020, 0xE007F))
+_CF_CLASS = "[" + "".join(
+    re.escape(chr(low)) if low == high
+    else re.escape(chr(low)) + "-" + re.escape(chr(high))
+    for low, high in _CF_RANGES) + "]"
 _CF = re.compile(_CF_CLASS)
+_CF_SET = frozenset(chr(cp) for low, high in _CF_RANGES
+                    for cp in range(low, high + 1))
 
 
 def _cf_indexes(text):
-    """(stripped text, original index of each stripped character or None)."""
-    found = [i for i, ch in enumerate(text) if _CF.match(ch)]
-    if not found:
+    """(stripped text, the kept original indexes or None).
+
+    None when the text carries no Cf character, so an ordinary file is read
+    once. The kept indexes are computed once here and handed to the caller:
+    rebuilding a set of dropped positions inside a per-character test made the
+    cost of a text with k invisibles k times its length (68).
+    """
+    if _CF_SET.isdisjoint(text):
         return text, None
-    drop = set(found)
-    return ("".join(ch for i, ch in enumerate(text) if i not in drop), found)
+    kept = [i for i, ch in enumerate(text) if ch not in _CF_SET]
+    return _CF.sub("", text), kept
 
 
 # 64: a pair of placeholders is documentation, not a credential — `${USER}`,
@@ -377,12 +393,10 @@ def _scan_one(text, allow, allow_markers, path, reviewed=None):
     # invisible character is there, the text with category Cf stripped.
     # Stripping alone loses a key whose only separator is that character
     # (`note` + U+200B + key), so the union is taken, one finding per place.
-    stripped, dropped = _cf_indexes(text)
+    stripped, kept = _cf_indexes(text)
     passes = [(text, None)]
-    if dropped is not None:
-        passes.append((stripped,
-                       [i for i, ch in enumerate(text)
-                        if i not in set(dropped)]))
+    if kept is not None:
+        passes.append((stripped, kept))
     allow_patterns, markers = _allow_patterns(allow, allow_markers)
     starts = _line_starts(text)
     findings = []

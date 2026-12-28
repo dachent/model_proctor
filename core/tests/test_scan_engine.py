@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 import unittest
 import uuid
 from pathlib import Path
@@ -775,6 +776,52 @@ class EveryRuleTest(unittest.TestCase):
         result = self.mod.scan_text("sk-\u200b" + "a" * 30)
         places = [(f.rule, f.column, f.length) for f in result.findings]
         self.assertEqual(len(places), len(set(places)), places)
+
+
+class InvisibleScaleTest(unittest.TestCase):
+    """68: an agent can fill a file with invisible characters; cost stays linear.
+
+    The mistake this guards against: a per-character test that rebuilds the
+    set of dropped positions makes a text with k invisibles cost k times its
+    length. At 1 MiB and 20,000 soft hyphens that is minutes, and the gate
+    never answers. The limit is generous on purpose — it fails a quadratic,
+    not a slow machine.
+    """
+
+    LIMIT = 60.0
+    MIB = 1 << 20
+
+    def setUp(self):
+        self.mod = load_engine()
+        self.tail = uuid.uuid4().hex + uuid.uuid4().hex[:8]
+        self.key = "".join(["s", "k", "-", "live", "-"]) + self.tail
+
+    def _body(self):
+        return ("abcdefghij" * (self.MIB // 10 + 1))[: self.MIB]
+
+    def _scan_within(self, text, label):
+        start = time.time()
+        result = self.mod.scan_text(text)
+        took = time.time() - start
+        self.assertLess(took, self.LIMIT, "%s took %.1fs" % (label, took))
+        self.assertIn("openai-style-key", result.rules, label)
+
+    def test_a_megabyte_without_invisible_characters(self):
+        self._scan_within(self._body() + " " + self.key, "none")
+
+    def test_a_megabyte_with_one_invisible_character(self):
+        text = self._body() + " " + "sk-live-" + "\u00ad" + self.tail
+        self._scan_within(text, "one")
+
+    def test_a_megabyte_with_twenty_thousand_invisible_characters(self):
+        chars = list(self._body())
+        step = len(chars) // 20000
+        for pos in range(0, len(chars), step):
+            chars[pos] = "\u00ad"
+        self._scan_within("".join(chars) + " " + self.key, "many")
+
+    def test_a_megabyte_of_only_invisible_characters(self):
+        self._scan_within("\u00ad" * self.MIB + " " + self.key, "all")
 
 
 class NameShapesTest(unittest.TestCase):
