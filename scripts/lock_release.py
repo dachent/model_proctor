@@ -399,15 +399,24 @@ def set_lock(release, principal=None):
     record["owner_probe"] = (probe_write(owner_file) if owner_file.is_file()
                              else {"outcome": "not_attempted", "write_attempted": False})
     refused = record["probe"]["outcome"] == "refused"
-    record["set"] = bool(record["acl_applied"] and refused)
+    # 56 (STO-1 R24): a lock is set only when BOTH tries were refused — the
+    # login's own write and the OWNER RIGHTS file's (the plan's third try); a
+    # grant of full control that still allows the write is not a lock.
+    owner_refused = record["owner_probe"].get("outcome") == "refused"
+    record["set"] = bool(record["acl_applied"] and refused and owner_refused)
     if record["set"]:
         record["reason"] = ""
     elif not record["acl_applied"]:
         record["reason"] = "the deny ACE was not applied"
-    else:
+    elif not refused:
         record["reason"] = ("the write was not refused after the lock "
                             f"(probe outcome {record['probe']['outcome']}); "
                             "an elevated context bypasses the deny")
+    else:
+        outcome = record["owner_probe"].get("outcome") or "not_attempted"
+        record["reason"] = ("the OWNER RIGHTS file was not refused after the lock "
+                            f"(owner probe {outcome}); an elevated context bypasses "
+                            "the deny")
     return record
 
 

@@ -545,16 +545,7 @@
             "packages/arguspilot/tests/test_bar_b.py::Scope.test_a_path_outside_the_ruled_scope_is_not_approved",
             "packages/arguspilot/tests/test_bar_b.py::Scope.test_a_path_inside_the_ruled_scope_is_approved"
           ],
-          "checked_by": {
-            "review": "second-holes7.md",
-            "row": "row 17",
-            "words": "`test_bar_b.py:588` (a path outside the ticket's ruled scope → `scope_outside`, not approved, no write), `:597` (a path inside → approved, `scope[\"ticket\"]` named), `:606` (no ruling → not judged), through `self.tick_scope()` i.e. the hook the tick builds; `gov/bar_hook.py:519` calls `closure_scope.",
-            "test_hash": [
-              "3a25ce3592302616db7cd689baa2947a0c20b163e46d5ad47a68904a1450cc3d",
-              "3a25ce3592302616db7cd689baa2947a0c20b163e46d5ad47a68904a1450cc3d"
-            ]
-          },
-          "note": "re-read at the S3-train11 join: the named node is unchanged (only added nodes beside it, or a hashed core module the test imports); re-hashed; mutation red (audit-1): both `if …:` → `if False:`; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at the S3-O18 r53 join (83ca0e99): core/hooks_check.py and the three in-project commands changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at n57's guard repair: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after n58's two blank lines: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed"
+          "note": "re-read at the S3-train11 join: the named node is unchanged (only added nodes beside it, or a hashed core module the test imports); re-hashed; mutation red (audit-1): both `if …:` → `if False:`; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at the S3-O18 r53 join (83ca0e99): core/hooks_check.py and the three in-project commands changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at n57's guard repair: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after n58's two blank lines: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; named at n60 (lead's ruling): plan deviation — before a start nobody knows the files an item will touch, so the check stands at the merge bar, not at dispatch; the part is partly and goes to the plan gaps of the final report"
         }
       ]
     },
@@ -854,15 +845,15 @@
             "packages/arguspilot/tests/test_gov_settings_gate.py::Reading.test_a_setting_whose_outcome_is_not_shown_is_unknown_and_refuses",
             "packages/arguspilot/tests/test_gov_settings_gate.py::Reading.test_a_drifted_done_set_refuses_the_dispatch"
           ],
-          "note": "mutation red (audit-1): `if settings is None:` → `if True:` (the gate always allows); the preflight and the dispatch run together at the tick: absent, unknown and drifted all refuse the start; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed",
+          "note": "mutation red (audit-1): `if settings is None:` → `if True:` (the gate always allows); the preflight and the dispatch run together at the tick: absent, unknown and drifted all refuse the start; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; re-read after the n60 joins (N7 r15, O21, O18 r56): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed",
           "checked_by": {
             "review": "second-s3c.md",
             "row": "reading CFG-2#0",
             "words": "**AGREE.** Three states of the same mandatory setting, each through the governor's tick (`packages/arguspilot/tests/test_gov_settings_gate.py::Reading`): `done_statuses` **absent** (`test_an_absent_setting_refuses_the_dispatch`), **readable with its outcome not shown** (`test_a_setting_whose_outcome_is_not_shown_is_unknown_and_refuses`), and **drifted** — the platform's done words are not the config's (`test_a_drifted_done_set_refuses_the_dispatch`). Each leaves `dispatch[\"started\"] == []`, the settings state `refused`, the setting named in the dispatch's own refused row and in the settings reason; the twin (`Twin::test_a_readable_project_starts_the_lane`) starts `t-1` with settings `ok`. The gate is the tick's own (`dispatch` asks `wiring.settings_verdict` → the preflight), which is the \"run together\" the clause states. Red without the gate: the lane starts under a refused reading.",
             "test_hash": [
-              "3bdd4724f31b1ac95297876c6e73d3987826cf569dcad7d695278a94a96512e1",
-              "3bdd4724f31b1ac95297876c6e73d3987826cf569dcad7d695278a94a96512e1",
-              "3bdd4724f31b1ac95297876c6e73d3987826cf569dcad7d695278a94a96512e1"
+              "01e7a061b3b88645da016005600bdef14a78465d67221568e835a2317b6c326a",
+              "01e7a061b3b88645da016005600bdef14a78465d67221568e835a2317b6c326a",
+              "01e7a061b3b88645da016005600bdef14a78465d67221568e835a2317b6c326a"
             ]
           }
         },
@@ -870,18 +861,10 @@
           "text": "the governor's verdict is shown necessary against the approval rule as the repo has it, no count assumed (S5)",
           "test": [
             "packages/arguspilot/tests/test_bar_b.py::Override.test_the_outcome_row_names_the_override_and_its_account",
-            "packages/arguspilot/tests/test_bar_b.py::Override.test_the_shipped_check_verb_prints_it"
+            "packages/arguspilot/tests/test_bar_b.py::Override.test_the_shipped_check_verb_prints_it",
+            "packages/arguspilot/tests/test_bar_evaluator.py::Rule.test_the_rule_is_read_not_assumed"
           ],
-          "checked_by": {
-            "review": "second-holes7.md",
-            "row": "row 11",
-            "words": "`test_bar_b.py:379 Override`: the first and third tick (`self.tick(host)`) and assert `necessity == \"owner_override\"` with `override == [\"owner-acct\"]` and `\"governor_required\"` with `[]`; the second runs the shipped `cli.main([\"check\", \"--scene\", …])` and reads the same fields from its JSON. `bar/b",
-            "test_hash": [
-              "3a25ce3592302616db7cd689baa2947a0c20b163e46d5ad47a68904a1450cc3d",
-              "3a25ce3592302616db7cd689baa2947a0c20b163e46d5ad47a68904a1450cc3d"
-            ]
-          },
-          "note": "re-read at the S3-train11 join: the named node is unchanged (only added nodes beside it, or a hashed core module the test imports); re-hashed; mutation red (audit-1): `if len(without) >= count:` → `if False:`; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at the S3-O18 r53 join (83ca0e99): core/hooks_check.py and the three in-project commands changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at n57's guard repair: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after n58's two blank lines: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed"
+          "note": "re-read at the S3-train11 join: the named node is unchanged (only added nodes beside it, or a hashed core module the test imports); re-hashed; mutation red (audit-1): `if len(without) >= count:` → `if False:`; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at the S3-O18 r53 join (83ca0e99): core/hooks_check.py and the three in-project commands changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at n57's guard repair: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after n58's two blank lines: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; named at n60 (audit-neon row 19): \"no count assumed\" is `test_bar_evaluator.py::Rule.test_the_rule_is_read_not_assumed` — seen red (Ran 9, FAILED 1) with `count = 1` forced when the rule states none; named until the auditor sees it red. Hashes: 3a25ce35,3a25ce35,b11e689f"
         },
         {
           "text": "a mandatory setting that is absent, stated as not wanted, unreadable or drifted refuses dispatch with the setting named",
@@ -894,11 +877,11 @@
             "row": "row 10",
             "words": "`test_gov_settings_gate.py` is tick-driven: `Reading::test_an_unreadable_mandatory_setting_refuses_the_dispatch` makes `read_settings(\"main\")` refuse and asserts `started == []`, `settings.state == \"refused\"` with the ref and the setting named, and the target's refusal carrying that code; `::test_a_",
             "test_hash": [
-              "3bdd4724f31b1ac95297876c6e73d3987826cf569dcad7d695278a94a96512e1",
-              "3bdd4724f31b1ac95297876c6e73d3987826cf569dcad7d695278a94a96512e1"
+              "01e7a061b3b88645da016005600bdef14a78465d67221568e835a2317b6c326a",
+              "01e7a061b3b88645da016005600bdef14a78465d67221568e835a2317b6c326a"
             ]
           },
-          "note": "mutation red (audit-1): the gate always allows; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed"
+          "note": "mutation red (audit-1): the gate always allows; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; re-read after the n60 joins (N7 r15, O21, O18 r56): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed"
         },
         {
           "text": "a mandatory setting that is absent, stated as not wanted, unreadable or drifted refuses dispatch with the setting named",
@@ -910,23 +893,23 @@
             "row": "row 21",
             "words": "the same seam as row 10: `test_gov_settings_gate.py` ticks a governor whose `main` reading is unreadable and asserts the target is undispatched with the setting, reason and ref named plus the page; `gov/dispatch.py:1110` is the `wiring.settings_gate` call. The row's own words (\"the dispatch seam thi",
             "test_hash": [
-              "3bdd4724f31b1ac95297876c6e73d3987826cf569dcad7d695278a94a96512e1"
+              "01e7a061b3b88645da016005600bdef14a78465d67221568e835a2317b6c326a"
             ]
           },
-          "note": "mutation red (audit-1): the same; the S-PLN leg of the same seam; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed"
+          "note": "mutation red (audit-1): the same; the S-PLN leg of the same seam; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; re-read after the n60 joins (N7 r15, O21, O18 r56): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed"
         },
         {
           "text": "an optional setting stated as not wanted is reported with its observed state, not as enforced, and the project runs",
           "test": [
             "core/tests/test_settings_preflight.py::Optional.test_a_stated_not_wanted_setting_is_reported_and_the_project_runs"
           ],
-          "note": "mutation red (audit-1): `_optional` → `return []`; reported with its observed state, not as enforced; the project runs; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at the S3-O18 r53 join (83ca0e99): core/hooks_check.py and the three in-project commands changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at n57's guard repair: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after n58's two blank lines: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed",
+          "note": "mutation red (audit-1): `_optional` → `return []`; reported with its observed state, not as enforced; the project runs; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at the S3-O18 r53 join (83ca0e99): core/hooks_check.py and the three in-project commands changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at n57's guard repair: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after n58's two blank lines: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after the n60 joins (N7 r15, O21, O18 r56): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed",
           "checked_by": {
             "review": "second-s3a.md",
             "row": "reading CFG-2#4",
             "words": "**AGREE.** `test_settings_preflight.py::Optional::test_a_stated_not_wanted_setting_is_reported_and_the_project_runs` runs the preflight with `not_wanted=(\"head_up_to_date\",)` while the setting reads `present`: `report.ok`, the optional entry is `(\"head_up_to_date\", \"not wanted\", \"present\")`, the text says \"stated preference\" and never \"enforced by the harness\". Red without the rule: the not-wanted setting is counted as enforced (or refuses) and both the entry and the text assertions fail.",
             "test_hash": [
-              "35d6978cb7e16ebdef381aa6012fcf49b17e65b998fe483758c7158729352a94"
+              "a3e9ff20dfeea9ab6c008e63585fe3e7e4cd81e765ce95a502835774b32b3244"
             ]
           }
         },
@@ -938,16 +921,16 @@
             "packages/arguspilot/tests/test_gov_settings_gate.py::Reading.test_an_unreadable_mandatory_setting_refuses_the_dispatch",
             "packages/arguspilot/tests/test_gov_settings_gate.py::Reading.test_a_setting_whose_outcome_is_not_shown_is_unknown_and_refuses"
           ],
-          "note": "mutation red (audit-1): the gate always allows; UNKNOWN comes from the preflight; the tick node shows the dispatch refused; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at the S3-O18 r53 join (83ca0e99): core/hooks_check.py and the three in-project commands changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at n57's guard repair: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after n58's two blank lines: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed",
+          "note": "mutation red (audit-1): the gate always allows; UNKNOWN comes from the preflight; the tick node shows the dispatch refused; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at the S3-O18 r53 join (83ca0e99): core/hooks_check.py and the three in-project commands changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at n57's guard repair: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after n58's two blank lines: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; re-read after the n60 joins (N7 r15, O21, O18 r56): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed",
           "checked_by": {
             "review": "docs/traceability/reviews/audit-neon.md",
             "row": "row 21",
             "words": "Existing node `packages/arguspilot/tests/test_gov_settings_gate.py::Reading.test_a_setting_whose_outcome_is_not_shown_is_unknown_and_refuses` went **RED (`rc=1`)** under the exact same mutation.",
             "test_hash": [
-              "35d6978cb7e16ebdef381aa6012fcf49b17e65b998fe483758c7158729352a94",
-              "35d6978cb7e16ebdef381aa6012fcf49b17e65b998fe483758c7158729352a94",
-              "3bdd4724f31b1ac95297876c6e73d3987826cf569dcad7d695278a94a96512e1",
-              "3bdd4724f31b1ac95297876c6e73d3987826cf569dcad7d695278a94a96512e1"
+              "a3e9ff20dfeea9ab6c008e63585fe3e7e4cd81e765ce95a502835774b32b3244",
+              "a3e9ff20dfeea9ab6c008e63585fe3e7e4cd81e765ce95a502835774b32b3244",
+              "01e7a061b3b88645da016005600bdef14a78465d67221568e835a2317b6c326a",
+              "01e7a061b3b88645da016005600bdef14a78465d67221568e835a2317b6c326a"
             ]
           }
         }
@@ -1379,17 +1362,7 @@
             "core/tests/test_reviewed_violation.py::Records",
             "core/tests/test_reviewed_violation.py::Cli"
           ],
-          "checked_by": {
-            "review": "second-holes7.md",
-            "row": "row 8",
-            "words": "`core/reviewed_violation.py` and `core/tests/test_reviewed_violation.py` exist; the test drives the module's own check function (what `--check` runs) over temp folders — a covered control with no record is refused (`:87`), a whole-family row covers its controls (`:111`), a reviewer-less or wrong-see",
-            "test_hash": [
-              "f332518206526e12a9cf8e6815e204fb1a8dc7a9d69c83f345d0e9af587a6a50",
-              "f332518206526e12a9cf8e6815e204fb1a8dc7a9d69c83f345d0e9af587a6a50",
-              "f332518206526e12a9cf8e6815e204fb1a8dc7a9d69c83f345d0e9af587a6a50"
-            ]
-          },
-          "note": "CI runs core/reviewed_violation.py --check over docs/controls/reviewed/"
+          "note": "CI runs core/reviewed_violation.py --check over docs/controls/reviewed/; named at n60 (lead's ruling): the reviewer-written violations are owed to S11f, i.e. now — the outside reader writes them after his audit; the part is partly until they are there"
         },
         {
           "text": "P7-41 test-only module refused as unwired",
@@ -1676,13 +1649,13 @@
           "test": [
             "packages/arguspilot/tests/test_s11f_b.py::Calibration.test_a_gate_that_passes_what_the_platform_rejected_is_not_calibrated"
           ],
-          "note": "the S4 step row states the rule the 5 row abbreviates; train 8 built it; for a second reader; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at the S3-O17 merge (f13ef20b): the registry gate and the seed runner changed, not this clause's carrier; the named method(s) show the same clause; re-hashed",
+          "note": "the S4 step row states the rule the 5 row abbreviates; train 8 built it; for a second reader; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at the S3-O17 merge (f13ef20b): the registry gate and the seed runner changed, not this clause's carrier; the named method(s) show the same clause; re-hashed; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed",
           "checked_by": {
             "review": "second-t8.md",
             "row": "row 11",
             "words": "`test_s11f_b.py:268::Calibration::test_a_gate_that_passes_what_the_platform_rejected_is_not_calibrated` takes the shipped record, flips the one `platform: rejected` sample to `local: accepted`, and asserts the blocking gate is not calibrated with `calibration_missed_rejection` — the rule in `core/gate_calibration.py::evaluate` (the counts and the verdict), which is the function the shipped CLI and the registry run. Delete the missed-rejection counting and the gate stays calibrated — red.",
             "test_hash": [
-              "6455b478c7a161f1ff74ef14a366f8b16c4714adf36eb47ea76f51a2a3a12f41"
+              "e4ff9cadb063425dc462dd3ea3bbc27ef2e656834154dfa6fdba399b54b604ad"
             ]
           }
         }
@@ -2362,14 +2335,14 @@
             "core/tests/test_receipt_store.py::Spool.test_a_request_supplying_a_result_is_refused",
             "core/tests/test_paths.py::PathResolveTest.test_custody_delete_and_overwrite_refused"
           ],
-          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test); a spool request cannot supply a result; custody writes are the governor's; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged",
+          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test); a spool request cannot supply a result; custody writes are the governor's; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed",
           "checked_by": {
             "review": "second-s3b.md",
             "row": "reading LED-3#1",
             "words": "`core/tests/test_receipt_store.py:389::Spool::test_a_request_supplying_a_result_is_refused` builds a spool request whose receipt carries `origin: spool`, writes and reads it back through the state service, then asserts the store refuses it with `RECEIPT_SPOOL_SUPPLIED` and stores nothing (0, 0). `core/tests/test_paths.py:150::PathResolveTest::test_custody_delete_and_overwrite_refused` is the other half: write, overwrite, delete and rename of a custody receipt are all refused `gov_only` for the agent role. Delete the spool-supplied check and the request's receipt is stored — red; the path rule is the second door.",
             "test_hash": [
               "d9bddd5179329d2b5dc35f0d70e64b20187ea1de2877ed30e42843476ad21fed",
-              "bf43b28786ebeeda7996ee48c33ae78d2274b4530c8a74f387d5247750b3d782"
+              "165b750a03dc7052a9da2975f00959a821bb0157650a320ebb3416a067e6631e"
             ]
           }
         },
@@ -2418,15 +2391,7 @@
           "test": [
             "core/tests/test_remote_writes.py::Drift.test_a_keyless_persons_comment_is_ordinary_and_the_bots_is_drift"
           ],
-          "note": "J read it at 3c86c63f (reread-J-a3.md, row LED-4#1): half 1 \"a person's keyless comment is ordinary\": the account comparison dropped (`self.bot_account is not None` alone) — a person's comment flagged too; half 2 \"the bot's is drift\": the whole condition → `if False:` — never flagged; n33: the citation was wrong (the stub node is the drift's no-key case; `test_an_unattributed_write_is_flagged` is #2's); re-cited and red under the reader's cut (the no-key finding removed: Ran 1, FAILED 1). Named for a reading of the new node; named again at the S3-train11 join: the carrier rule changed in the merge -- core/remote_writes.py (drift: a raw-tool write flagged); the mutation must be run again on the new rule (J-c or J-a), and the test is in lanes/s1/judge/reread-list.md; a raw-tool write is flagged, the writer's own is not (the M07 stub); re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at the S3-O19/S3-O18 join: the cap and lease rules changed in GOV-6/STO-2, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at the S3-N6 r26 join (2892ed20): core/lease_store.py and core/cap_meter.py changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed",
-          "checked_by": {
-            "review": "reread-J-a3.md",
-            "row": "row LED-4#1",
-            "words": "half 1 \"a person's keyless comment is ordinary\": the account comparison dropped (`self.bot_account is not None` alone) — a person's comment flagged too; half 2 \"the bot's is drift\": the whole condition → `if False:` — never flagged",
-            "test_hash": [
-              "b6b0cc77fc53c641d94205f78eb6b47f08bf363430d7331c4cb20e58faf1c055"
-            ]
-          }
+          "note": "J read it at 3c86c63f (reread-J-a3.md, row LED-4#1): half 1 \"a person's keyless comment is ordinary\": the account comparison dropped (`self.bot_account is not None` alone) — a person's comment flagged too; half 2 \"the bot's is drift\": the whole condition → `if False:` — never flagged; n33: the citation was wrong (the stub node is the drift's no-key case; `test_an_unattributed_write_is_flagged` is #2's); re-cited and red under the reader's cut (the no-key finding removed: Ran 1, FAILED 1). Named for a reading of the new node; named again at the S3-train11 join: the carrier rule changed in the merge -- core/remote_writes.py (drift: a raw-tool write flagged); the mutation must be run again on the new rule (J-c or J-a), and the test is in lanes/s1/judge/reread-list.md; a raw-tool write is flagged, the writer's own is not (the M07 stub); re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at the S3-O19/S3-O18 join: the cap and lease rules changed in GOV-6/STO-2, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at the S3-N6 r26 join (2892ed20): core/lease_store.py and core/cap_meter.py changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; named at n60 (lead's ruling): PRODUCT FAULT — E2E-A r23 (S3-O22) repairs it; the part is partly until that merge"
         },
         {
           "text": "raw-tool drift flagged",
@@ -2914,13 +2879,13 @@
           "test": [
             "core/tests/test_settings_preflight.py::Mandatory.test_a_configured_ref_no_read_answers_is_refused"
           ],
-          "note": "mutation red (audit-3): `state=\"unknown\"` → `state=\"absent\"`; the release ref no read answers is refused with the ref named; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at the S3-O18 r53 join (83ca0e99): core/hooks_check.py and the three in-project commands changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at n57's guard repair: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after n58's two blank lines: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed",
+          "note": "mutation red (audit-3): `state=\"unknown\"` → `state=\"absent\"`; the release ref no read answers is refused with the ref named; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at the S3-O18 r53 join (83ca0e99): core/hooks_check.py and the three in-project commands changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at n57's guard repair: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after n58's two blank lines: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after the n60 joins (N7 r15, O21, O18 r56): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed",
           "checked_by": {
             "review": "second-s3b.md",
             "row": "reading MRG-4#2",
             "words": "`core/tests/test_settings_preflight.py:288::Mandatory::test_a_configured_ref_no_read_answers_is_refused` configures two release refs, the second a branch no read answers, and asserts the refusal's rows are exactly `[(refs/heads/release/gone, unknown)]` — the fault named by its own branch, with the main and the other release reading clean. The rule is `core/settings_preflight.py`'s per-ref reading; skip an unreadable release ref (or let it pass) and the refusal either does not happen or names nothing — red.",
             "test_hash": [
-              "35d6978cb7e16ebdef381aa6012fcf49b17e65b998fe483758c7158729352a94"
+              "a3e9ff20dfeea9ab6c008e63585fe3e7e4cd81e765ce95a502835774b32b3244"
             ]
           }
         },
@@ -2934,10 +2899,10 @@
             "row": "row 22",
             "words": "`test_settings_preflight.py:302::Mandatory::test_one_failed_read_does_not_stop_dispatch` drives `settings_preflight.refuse_or_run` with one failing read and asserts `report.ok`, `tries[MAIN] == 2` and one wait — the retry rule itself; delete the retry and this is red. Limit: the governor's own call ",
             "test_hash": [
-              "35d6978cb7e16ebdef381aa6012fcf49b17e65b998fe483758c7158729352a94"
+              "a3e9ff20dfeea9ab6c008e63585fe3e7e4cd81e765ce95a502835774b32b3244"
             ]
           },
-          "note": "mutation red (audit-3): `if attempt >= tries:` → `if True:`; the retry shown is the preflight's; the governor's own call passes tries=1, wait=0 (the reader's limit); re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at the S3-O18 r53 join (83ca0e99): core/hooks_check.py and the three in-project commands changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at n57's guard repair: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after n58's two blank lines: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed"
+          "note": "mutation red (audit-3): `if attempt >= tries:` → `if True:`; the retry shown is the preflight's; the governor's own call passes tries=1, wait=0 (the reader's limit); re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at the S3-O18 r53 join (83ca0e99): core/hooks_check.py and the three in-project commands changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at n57's guard repair: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after n58's two blank lines: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after the n60 joins (N7 r15, O21, O18 r56): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed"
         },
         {
           "text": "an approval that relied on an expired grant is revoked",
@@ -3123,17 +3088,10 @@
         {
           "text": "generated plan challenged and sent back once in S-E2Eb, on recorded council outputs (R17",
           "test": [
-            "packages/arguspilot/tests/test_mission_e2e.py::GeneratedPlan.test_the_sent_back_plan_is_not_dispatched_and_the_revision_is"
+            "packages/arguspilot/tests/test_mission_e2e.py::GeneratedPlan.test_the_sent_back_plan_is_not_dispatched_and_the_revision_is",
+            "packages/arguspilot/tests/test_gov_planner.py::Redrafts.test_objections_make_a_second_draft_with_them_then_a_pass_is_dispatched"
           ],
-          "note": "mutation red (audit-3): `if not approved:` → `if False:`; the generated plan is challenged, sent back once, and the revision is what dispatches",
-          "checked_by": {
-            "review": "second-s3c.md",
-            "row": "reading PLN-1#1",
-            "words": "**AGREE.** `packages/arguspilot/tests/test_mission_e2e.py::GeneratedPlan::test_the_sent_back_plan_is_not_dispatched_and_the_revision_is` runs the mission's `plan-publish` state through the shipped `plan_publish.publish` and the council CLI over recorded outputs, and asserts: the challenge ran (`challenge_rc` 0, verdict FAIL or NOT CONVERGED); of the two texts the ticket ever published, every non-PASS round is on the **draft** and only the draft (sent back exactly once); exactly one PASS and it is at the revision; the sent-back text does not dispatch (`challenged_dispatch` refused `plan_publish_refused`) and the dispatchable digest is the revision. A note, not a limit: this is one sentence of the S-E2Eb row, and the registry enters it under three AT ids (`PLN-1#1`, `PLN-2#1`, `PLN-4#1`) with the same node.",
-            "test_hash": [
-              "354592198627171652e2c791c5730836f09f603ea0eb248d1613bdec080e5482"
-            ]
-          }
+          "note": "mutation red (audit-3): `if not approved:` → `if False:`; the generated plan is challenged, sent back once, and the revision is what dispatches; named at n60 (audit-ja row PLN-1#1): \"challenged and sent back once\" is `test_gov_planner.py::Redrafts.test_objections_make_a_second_draft_with_them_then_a_pass_is_dispatched` — seen red (1 failure, 124 s) with `if verdict == PASS:` -> `if True:` in gov/planner.py; named until the auditor sees it red"
         },
         {
           "text": "a challenge by a live provider is first seen on the live sprint)",
@@ -3222,30 +3180,23 @@
           "test": [
             "packages/arguspilot/tests/test_s11f_b.py::PublishCount"
           ],
-          "note": "mutation red (audit-3): `if run[\"count\"] is None:` → `if False:`; train 8 made the gate judge the typed count; for a second reader; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at the S3-O17 merge (f13ef20b): the registry gate and the seed runner changed, not this clause's carrier; the named method(s) show the same clause; re-hashed",
+          "note": "mutation red (audit-3): `if run[\"count\"] is None:` → `if False:`; train 8 made the gate judge the typed count; for a second reader; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at the S3-O17 merge (f13ef20b): the registry gate and the seed runner changed, not this clause's carrier; the named method(s) show the same clause; re-hashed; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed",
           "checked_by": {
             "review": "second-t8.md",
             "row": "row 21",
             "words": "`test_s11f_b.py:168::PublishCount` builds a real shop (config at a commit, a count corpus) and drives the publish gate's own `decide`: a config that names a count and a run with no count is refused `publish_count_unchecked` (`:181`); a typed count on the named corpus publishes with `count.total == 3` and `rows == 8` (`:186`); a count measured on another corpus is refused with the corpus named; totals the script disagrees with are refused with `count_mis_total`; a count that is not a record is `publish_invalid` through `validate_run` (`:213`); a config that names no count publishes without one (`:218`). `decide`/`validate_run` are the CLI's own (`publish_gate.py:511`, `:269`, `:672`). Delete the count ask in `decide` and the first test publishes — red.",
             "test_hash": [
-              "6455b478c7a161f1ff74ef14a366f8b16c4714adf36eb47ea76f51a2a3a12f41"
+              "e4ff9cadb063425dc462dd3ea3bbc27ef2e656834154dfa6fdba399b54b604ad"
             ]
           }
         },
         {
           "text": "R11: a script that mis-totals the control corpus (duplicates, contrary and unclassifiable rows) is not registered",
           "test": [
-            "packages/arguspilot/tests/test_s11f_b.py::Corpus"
+            "packages/arguspilot/tests/test_s11f_b.py::Corpus",
+            "packages/arguspilot/tests/test_s11f_b.py::Corpus.test_a_corpus_whose_rows_are_marked_wrongly_is_refused"
           ],
-          "note": "mutation red (audit-3): `if found:` → `if False:` (the corpus branch, `return _row(...)` below it); train 8 registered the shipped counting script; for a second reader; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at the S3-O17 merge (f13ef20b): the registry gate and the seed runner changed, not this clause's carrier; the named method(s) show the same clause; re-hashed",
-          "checked_by": {
-            "review": "second-t8.md",
-            "row": "row 22",
-            "words": "`test_s11f_b.py:61::Corpus` drives the shipped counts CLI (`counts.main`, `run_counts`): the committed corpus and the shipped `scripts/count_rows.py` register with exactly `(rows 8, duplicate 2, contrary 1, unclassifiable 2, total 3)` and write a row (`:70`); a corpus whose expected file disagrees with its rows is `count_corpus_unfit` (`:81`); a script that returns totals other than the corpus's is `count_mis_total` and no row is written (`:92`). Delete the comparison and a mis-totalling script registers — red.",
-            "test_hash": [
-              "6455b478c7a161f1ff74ef14a366f8b16c4714adf36eb47ea76f51a2a3a12f41"
-            ]
-          }
+          "note": "mutation red (audit-3): `if found:` → `if False:` (the corpus branch, `return _row(...)` below it); train 8 registered the shipped counting script; for a second reader; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at the S3-O17 merge (f13ef20b): the registry gate and the seed runner changed, not this clause's carrier; the named method(s) show the same clause; re-hashed; named at n60 (audit-ja row PUB-1a#1): a corpus whose own marks are wrong while every total still adds up is refused only by the per-shape count; `Corpus.test_a_corpus_whose_rows_are_marked_wrongly_is_refused` is that scene (seen red, 1 failure, with `if counted != expected[shape]:` -> `if False:`); named until the auditor sees it red"
         }
       ]
     },
@@ -3569,23 +3520,23 @@
             "row": "row 6",
             "words": "`test_paths.py::PathResolveTest` — out-of-root, `..`, absolute escape, `state`/`custody`/`gov` for the agent (`gov_only`), installs (`global_install`/`agent_install`), the governor allowed, env overrides ignored; every one is a `paths.resolve` refusal, so removing any root rule turns its test red",
             "test_hash": [
-              "bf43b28786ebeeda7996ee48c33ae78d2274b4530c8a74f387d5247750b3d782"
+              "165b750a03dc7052a9da2975f00959a821bb0157650a320ebb3416a067e6631e"
             ]
           },
-          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test)"
+          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test); re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed"
         },
         {
           "text": "the direct write is probed and recorded as refused or possible (R20, 3.1; Rev 19: 'OS denies')",
           "test": [
             "core/tests/test_paths.py::DirectWriteProbeTest.test_every_root_recorded"
           ],
-          "note": "J read it again at 99b0dea5 (reread-J-a.md, row STO-1#2): half 1 the write replaced by a fabricated `outcome=\"refused\"` record (nothing attempted); half 2 `_outcome_for`'s `PermissionError → \"refused\"` → `\"unknown\"`; n26: J-c's mutation 1 (probe_write's write replaced by `pass`) run literally against the n25 node `test_a_refused_write_is_recorded_as_refused`: red (Ran 7, FAILED 1), so the write-attempt half is shown; the part waits for a second reader of that node; n24 (neon finding 31): `unknown` no longer passes for an ensured root — the test asserts `possible` or `refused` per root, a positive control that one root is `possible`, and the one honest unknown (an absent root, method `none`); the probe that never writes is red (6 ran, FAILED failures=2); test changed, so the part waits for a second reader",
+          "note": "J read it again at 99b0dea5 (reread-J-a.md, row STO-1#2): half 1 the write replaced by a fabricated `outcome=\"refused\"` record (nothing attempted); half 2 `_outcome_for`'s `PermissionError → \"refused\"` → `\"unknown\"`; n26: J-c's mutation 1 (probe_write's write replaced by `pass`) run literally against the n25 node `test_a_refused_write_is_recorded_as_refused`: red (Ran 7, FAILED 1), so the write-attempt half is shown; the part waits for a second reader of that node; n24 (neon finding 31): `unknown` no longer passes for an ensured root — the test asserts `possible` or `refused` per root, a positive control that one root is `possible`, and the one honest unknown (an absent root, method `none`); the probe that never writes is red (6 ran, FAILED failures=2); test changed, so the part waits for a second reader; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed",
           "checked_by": {
             "review": "reread-J-a.md",
             "row": "row STO-1#2",
             "words": "half 1 the write replaced by a fabricated `outcome=\"refused\"` record (nothing attempted); half 2 `_outcome_for`'s `PermissionError → \"refused\"` → `\"unknown\"`",
             "test_hash": [
-              "bf43b28786ebeeda7996ee48c33ae78d2274b4530c8a74f387d5247750b3d782"
+              "165b750a03dc7052a9da2975f00959a821bb0157650a320ebb3416a067e6631e"
             ]
           }
         },
@@ -3593,18 +3544,10 @@
           "text": "agent write into the governor runtime probed and recorded (R20, 3.1)",
           "test": [
             "core/tests/test_paths.py::DirectWriteProbeTest.test_every_root_recorded",
-            "core/tests/test_paths.py::DirectWriteProbeTest.test_a_refused_write_is_recorded_as_refused"
+            "core/tests/test_paths.py::DirectWriteProbeTest.test_a_refused_write_is_recorded_as_refused",
+            "core/tests/test_paths.py::DirectWriteProbeTest.test_a_root_recorded_possible_really_wrote"
           ],
-          "note": "J read it again at 99b0dea5 (reread-J-a.md, row STO-1#3): half 1 `\"gov\"` dropped from `_ENSURED`; half 2 `record[\"root\"] = key` → `\"x\"`; n25 (neon audit-3 hole): a record fabricated as `possible` with no write passed the node; the carrier node is added — a denied write is recorded `refused`, naming the error — and the fabricated record reds it (Ran 7, FAILED 1); named until a second reader; re-read at n24 after the core/tests/test_paths.py edits: the named method was re-read and still shows the clause, now with the probe's `possible` per ensured root and the honest unknown for an absent one",
-          "checked_by": {
-            "review": "reread-J-a.md",
-            "row": "row STO-1#3",
-            "words": "half 1 `\"gov\"` dropped from `_ENSURED`; half 2 `record[\"root\"] = key` → `\"x\"`",
-            "test_hash": [
-              "bf43b28786ebeeda7996ee48c33ae78d2274b4530c8a74f387d5247750b3d782",
-              "bf43b28786ebeeda7996ee48c33ae78d2274b4530c8a74f387d5247750b3d782"
-            ]
-          }
+          "note": "J read it again at 99b0dea5 (reread-J-a.md, row STO-1#3): half 1 `\"gov\"` dropped from `_ENSURED`; half 2 `record[\"root\"] = key` → `\"x\"`; n25 (neon audit-3 hole): a record fabricated as `possible` with no write passed the node; the carrier node is added — a denied write is recorded `refused`, naming the error — and the fabricated record reds it (Ran 7, FAILED 1); named until a second reader; re-read at n24 after the core/tests/test_paths.py edits: the named method was re-read and still shows the clause, now with the probe's `possible` per ensured root and the honest unknown for an absent one; named at n60 (audit-jc row 16): the \"probed\" half had no node — a probe that never writes and says `possible` passed; `DirectWriteProbeTest.test_a_root_recorded_possible_really_wrote` observes the write (seen red, 1 failure, with `probe.write_text(\"probe\")` -> `pass`); named until the auditor sees it red"
         },
         {
           "text": "agent write into the governor runtime probed and recorded (R20, 3.1)",
@@ -3616,10 +3559,10 @@
             "row": "row 28",
             "words": "`core/tests/test_paths.py:254::DirectWriteProbeTest::test_every_root_recorded` makes a real write attempt against every root in `_WRITE_ROOT_KEYS` (which includes `gov`) and demands the outcome be recorded; `:157::PathResolveTest::test_gov_runtime_writes_refused` refuses writes into the governor's o",
             "test_hash": [
-              "bf43b28786ebeeda7996ee48c33ae78d2274b4530c8a74f387d5247750b3d782"
+              "165b750a03dc7052a9da2975f00959a821bb0157650a320ebb3416a067e6631e"
             ]
           },
-          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); mutation red (audit-3): `if key in _GOV_ONLY:` → `if False:`; re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test); the resolution half of the same clause; the registry's earlier citation (GatePathsTest) shows none of it"
+          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); mutation red (audit-3): `if key in _GOV_ONLY:` → `if False:`; re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test); the resolution half of the same clause; the registry's earlier citation (GatePathsTest) shows none of it; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed"
         },
         {
           "text": "planted `.pyc` never imported by the governor",
@@ -3646,10 +3589,10 @@
             "row": "row 6",
             "words": "`test_paths.py::PathResolveTest` — out-of-root, `..`, absolute escape, `state`/`custody`/`gov` for the agent (`gov_only`), installs (`global_install`/`agent_install`), the governor allowed, env overrides ignored; every one is a `paths.resolve` refusal, so removing any root rule turns its test red",
             "test_hash": [
-              "bf43b28786ebeeda7996ee48c33ae78d2274b4530c8a74f387d5247750b3d782"
+              "165b750a03dc7052a9da2975f00959a821bb0157650a320ebb3416a067e6631e"
             ]
           },
-          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); mutation red (audit-3): `if key in _GLOBAL:` → `if False:` (agent branch); re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test)"
+          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); mutation red (audit-3): `if key in _GLOBAL:` → `if False:` (agent branch); re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test); re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed"
         },
         {
           "text": "R24: a process tries to write a control file (works), a locked file (refused) and a locked file that also carries OWNER RIGHTS full control (refused)",
@@ -3658,15 +3601,15 @@
             "scripts/tests/test_lock_release.py::ThreeTries.test_the_three_tries_are_each_attempted_and_recorded",
             "scripts/tests/test_lock_release.py::ThreeTries.test_an_applied_lock_that_does_not_refuse_is_not_set"
           ],
-          "note": "J read it again at 66e9a267 (reread-J-a2.md, row STO-1#7): half 1 \"each try attempted\": `record[\"owner_probe\"] = (probe_write(owner_file) if owner_file.is_file() else {not_attempted})` → the constant `not_attempted` record; half 2 \"set only on a refusal\": `record[\"set\"] = bool(record[\"acl_applied\"] and refused)` → `bool(record[\"acl_applied\"])`; n30: J-a refused the 'set only when a write was refused' half (their runner applied no deny ACE). On this machine the ACE does apply and refuses under the test temp (probed here: acl_applied true, probe refused, set true), and the new node covers the other side -- an applied lock whose write still goes through (the elevated case, the probe simulated) is not set, and the same applied lock probed for real is set. The product's set = bool(acl_applied) reds it (Ran 1, FAILED 1). Named until a second reader; n25 (neon audit-3 hole): the lock's record could be a claim; the node added asks the shipped `probe_write` and asserts the failed try is that object — a record made without the probe reds it (ThreeTries Ran 2, FAILED 1); named until a second reader; train 8's ThreeTries: the three tries are each attempted and recorded, never skipped; the earlier citation (GatePathsTest) was the wrong class; for a second reader; re-read at the S3-O11 r40/S3-N5 merge (N5 added a helper and a method in ReleaseLockTest beside ThreeTries; the three named methods are unchanged); the named method(s) show the same clause; re-hashed",
+          "note": "J read it again at 66e9a267 (reread-J-a2.md, row STO-1#7): half 1 \"each try attempted\": `record[\"owner_probe\"] = (probe_write(owner_file) if owner_file.is_file() else {not_attempted})` → the constant `not_attempted` record; half 2 \"set only on a refusal\": `record[\"set\"] = bool(record[\"acl_applied\"] and refused)` → `bool(record[\"acl_applied\"])`; n30: J-a refused the 'set only when a write was refused' half (their runner applied no deny ACE). On this machine the ACE does apply and refuses under the test temp (probed here: acl_applied true, probe refused, set true), and the new node covers the other side -- an applied lock whose write still goes through (the elevated case, the probe simulated) is not set, and the same applied lock probed for real is set. The product's set = bool(acl_applied) reds it (Ran 1, FAILED 1). Named until a second reader; n25 (neon audit-3 hole): the lock's record could be a claim; the node added asks the shipped `probe_write` and asserts the failed try is that object — a record made without the probe reds it (ThreeTries Ran 2, FAILED 1); named until a second reader; train 8's ThreeTries: the three tries are each attempted and recorded, never skipped; the earlier citation (GatePathsTest) was the wrong class; for a second reader; re-read at the S3-O11 r40/S3-N5 merge (N5 added a helper and a method in ReleaseLockTest beside ThreeTries; the three named methods are unchanged); the named method(s) show the same clause; re-hashed; re-read after the n60 joins (N7 r15, O21, O18 r56): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed",
           "checked_by": {
             "review": "reread-J-a2.md",
             "row": "row STO-1#7",
             "words": "half 1 \"each try attempted\": `record[\"owner_probe\"] = (probe_write(owner_file) if owner_file.is_file() else {not_attempted})` → the constant `not_attempted` record; half 2 \"set only on a refusal\": `record[\"set\"] = bool(record[\"acl_applied\"] and refused)` → `bool(record[\"acl_applied\"])`",
             "test_hash": [
-              "eebad10726f3546d7a3ae46a52ff5cdec46709843ddec2083e82402f7a6eb830",
-              "eebad10726f3546d7a3ae46a52ff5cdec46709843ddec2083e82402f7a6eb830",
-              "eebad10726f3546d7a3ae46a52ff5cdec46709843ddec2083e82402f7a6eb830"
+              "96f8f32edd7fbc71e215835bbbd498aeb487899a64f1fad6b6d045ccd5fc459e",
+              "96f8f32edd7fbc71e215835bbbd498aeb487899a64f1fad6b6d045ccd5fc459e",
+              "96f8f32edd7fbc71e215835bbbd498aeb487899a64f1fad6b6d045ccd5fc459e"
             ]
           }
         },
@@ -3676,14 +3619,14 @@
             "core/tests/test_paths.py::DirectWriteProbeTest.test_every_root_recorded",
             "core/tests/test_paths.py::DirectWriteProbeTest.test_a_refused_write_is_recorded_as_refused"
           ],
-          "note": "J read it again at 99b0dea5 (reread-J-a.md, row STO-1#8): half 1 `probe_roots` → `return records` (no entries); half 2 `record.update(outcome=\"possible\", method=\"write+delete\", …)` → `\"refused\"`; n25 (neon audit-3 hole): the report's words were not read back; the denied-write node is added and the fabricated `possible` reds it; named until a second reader; re-read at n24 after the core/tests/test_paths.py edits: the named method was re-read and still shows the clause, now with the probe's `possible` per ensured root and the honest unknown for an absent one",
+          "note": "J read it again at 99b0dea5 (reread-J-a.md, row STO-1#8): half 1 `probe_roots` → `return records` (no entries); half 2 `record.update(outcome=\"possible\", method=\"write+delete\", …)` → `\"refused\"`; n25 (neon audit-3 hole): the report's words were not read back; the denied-write node is added and the fabricated `possible` reds it; named until a second reader; re-read at n24 after the core/tests/test_paths.py edits: the named method was re-read and still shows the clause, now with the probe's `possible` per ensured root and the honest unknown for an absent one; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed",
           "checked_by": {
             "review": "reread-J-a.md",
             "row": "row STO-1#8",
             "words": "half 1 `probe_roots` → `return records` (no entries); half 2 `record.update(outcome=\"possible\", method=\"write+delete\", …)` → `\"refused\"`",
             "test_hash": [
-              "bf43b28786ebeeda7996ee48c33ae78d2274b4530c8a74f387d5247750b3d782",
-              "bf43b28786ebeeda7996ee48c33ae78d2274b4530c8a74f387d5247750b3d782"
+              "165b750a03dc7052a9da2975f00959a821bb0157650a320ebb3416a067e6631e",
+              "165b750a03dc7052a9da2975f00959a821bb0157650a320ebb3416a067e6631e"
             ]
           }
         },
@@ -3836,14 +3779,14 @@
             "core/tests/test_paths.py::PathResolveTest.test_custody_delete_and_overwrite_refused",
             "core/tests/test_paths.py::PathResolveTest.test_state_writes_refused_for_the_agent"
           ],
-          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); mutation red (audit-3): `if key in _GOV_ONLY:` → `if False:`; re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test); custody write/overwrite/delete/rename are gov_only: the path rule the state service applies",
+          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); mutation red (audit-3): `if key in _GOV_ONLY:` → `if False:`; re-read at n24 after the core/tests/test_paths.py edits: the named node is unchanged (the edits are the new CustodyManifestTest and the sharpened probe test); custody write/overwrite/delete/rename are gov_only: the path rule the state service applies; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed",
           "checked_by": {
             "review": "second-s3b.md",
             "row": "reading STO-3#0",
             "words": "`core/tests/test_paths.py:150::PathResolveTest::test_custody_delete_and_overwrite_refused` refuses write, overwrite, delete and rename of a custody receipt with `gov_only`, and `:139::test_state_writes_refused_for_the_agent` refuses a write to `control.db` (with `:143` for its WAL and SHM). The rule is `core/paths.py::resolve`, the one write-path source. Limit: the nodes drive `resolve` for the agent role directly; they do not send a request through the state service and read its answer, and `core/state_commands.py` resolves only its own spool paths, so the clause's phrase \"through the state service\" is the path rule the governor's writes use, not a route the node exercises. Delete the custody/state refusal for the agent role and both nodes are red.",
             "test_hash": [
-              "bf43b28786ebeeda7996ee48c33ae78d2274b4530c8a74f387d5247750b3d782",
-              "bf43b28786ebeeda7996ee48c33ae78d2274b4530c8a74f387d5247750b3d782"
+              "165b750a03dc7052a9da2975f00959a821bb0157650a320ebb3416a067e6631e",
+              "165b750a03dc7052a9da2975f00959a821bb0157650a320ebb3416a067e6631e"
             ]
           }
         },
@@ -3853,14 +3796,14 @@
             "core/tests/test_paths.py::DirectWriteProbeTest.test_every_root_recorded",
             "core/tests/test_paths.py::DirectWriteProbeTest.test_a_refused_write_is_recorded_as_refused"
           ],
-          "note": "J read it again at 99b0dea5 (reread-J-b.md, row STO-3#2): a) both success records (write and write+delete) made `unknown`; b) a failed write recorded `possible`; n25 (neon audit-3 hole, same node as STO-1#2/#7): the fabricated `possible` probe passed; the denied-write node is added and reds it; named until a second reader; re-read at n24 after the core/tests/test_paths.py edits: the named method was re-read and still shows the clause, now with the probe's `possible` per ensured root and the honest unknown for an absent one; n59 (audit-ja): the two halves are shown by two nodes — `test_every_root_recorded` accepts a fabricated record only for the \"probed\" wording, and `test_a_refused_write_is_recorded_as_refused` reds when the record is fabricated (the \"recorded\" wording)",
+          "note": "J read it again at 99b0dea5 (reread-J-b.md, row STO-3#2): a) both success records (write and write+delete) made `unknown`; b) a failed write recorded `possible`; n25 (neon audit-3 hole, same node as STO-1#2/#7): the fabricated `possible` probe passed; the denied-write node is added and reds it; named until a second reader; re-read at n24 after the core/tests/test_paths.py edits: the named method was re-read and still shows the clause, now with the probe's `possible` per ensured root and the honest unknown for an absent one; n59 (audit-ja): the two halves are shown by two nodes — `test_every_root_recorded` accepts a fabricated record only for the \"probed\" wording, and `test_a_refused_write_is_recorded_as_refused` reds when the record is fabricated (the \"recorded\" wording); re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed",
           "checked_by": {
             "review": "reread-J-b.md",
             "row": "row STO-3#2",
             "words": "a) both success records (write and write+delete) made `unknown`; b) a failed write recorded `possible`",
             "test_hash": [
-              "bf43b28786ebeeda7996ee48c33ae78d2274b4530c8a74f387d5247750b3d782",
-              "bf43b28786ebeeda7996ee48c33ae78d2274b4530c8a74f387d5247750b3d782"
+              "165b750a03dc7052a9da2975f00959a821bb0157650a320ebb3416a067e6631e",
+              "165b750a03dc7052a9da2975f00959a821bb0157650a320ebb3416a067e6631e"
             ]
           }
         },
@@ -3869,13 +3812,13 @@
           "test": [
             "core/tests/test_paths.py::CustodyManifestTest"
           ],
-          "note": "n26, J-c's two findings beside the part: the custody branch has no shipped caller --  the resolver has one product call site, and it passes one argument -- so the guard protects a future caller, not a command that ships today; and an overwrite of cited evidence has no diff check (the plan's word is deletion), which is a limit of the clause, not a broken rule; J-c read it (second-s3j, reading STO-3#3): any diff opens any entry reds the named test (Ran 7, FAILED 1), and so does a diffed folder no longer covering its files (Ran 7, ERROR 1); n24 (neon finding 29): the product had no custody manifest-diff guard; core/paths.py now refuses a governor delete or rename in custody without the manifest's diff naming it (custody_manifest_no_diff), and the mutation that removes the guard is red here (test_paths.CustodyManifestTest, 7 ran, FAILED failures=3); the earlier reading cited gov/release.py, the wrong subsystem; named until a second reader reads the new nodes; a deleted file is named in missing and the compare fails; a changed file too",
+          "note": "n26, J-c's two findings beside the part: the custody branch has no shipped caller --  the resolver has one product call site, and it passes one argument -- so the guard protects a future caller, not a command that ships today; and an overwrite of cited evidence has no diff check (the plan's word is deletion), which is a limit of the clause, not a broken rule; J-c read it (second-s3j, reading STO-3#3): any diff opens any entry reds the named test (Ran 7, FAILED 1), and so does a diffed folder no longer covering its files (Ran 7, ERROR 1); n24 (neon finding 29): the product had no custody manifest-diff guard; core/paths.py now refuses a governor delete or rename in custody without the manifest's diff naming it (custody_manifest_no_diff), and the mutation that removes the guard is red here (test_paths.CustodyManifestTest, 7 ran, FAILED failures=3); the earlier reading cited gov/release.py, the wrong subsystem; named until a second reader reads the new nodes; a deleted file is named in missing and the compare fails; a changed file too; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed",
           "checked_by": {
             "review": "second-s3j.md",
             "row": "reading STO-3#3",
             "words": "`core/tests/test_paths.py::CustodyManifestTest` (7 tests; baseline `Ran 7 tests OK`,",
             "test_hash": [
-              "bf43b28786ebeeda7996ee48c33ae78d2274b4530c8a74f387d5247750b3d782"
+              "165b750a03dc7052a9da2975f00959a821bb0157650a320ebb3416a067e6631e"
             ]
           }
         }

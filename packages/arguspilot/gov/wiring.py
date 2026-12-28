@@ -56,13 +56,34 @@ PROJECT_MISSING = "project_missing"
 #: and a read that could not be made is retried once a minute until it answers.
 SETTINGS_INTERVAL_S = 600
 SETTINGS_RETRY_S = 60
+#: How far a reading's stamp may sit "after" the tick that asks, in seconds,
+#: and still be the same instant: the tick's stamp is taken when its work starts
+#: and the reading is written a moment later. Anything further ahead is a clock
+#: that is not this tick's, and is not a reading to go on.
+SETTINGS_JITTER_S = 5.0
 #: MRG-4 R24: a setting that cannot be read is tried **three times inside the
-#: tick** (two waits of a second: a dead host costs the tick about (tries-1)*wait
-#: per governed read -- 2 s each, well under the minute and far under the
-#: stale-tick alarm), and after a refusal the cadence's own bound makes the next
-#: reading **one try a minute** (`SETTINGS_RETRY_S`), exactly as the row says.
+#: tick** (`SETTINGS_TRIES`, `SETTINGS_WAIT_S` apart), and after a refusal the
+#: cadence's own bound makes the next reading **one try a minute**
+#: (`SETTINGS_RETRY_S`), exactly as the row says. The waits are not the cost of
+#: a dead host, though: every exchange has the shipped transport's own budget
+#: (`gov/http_transport.py`, 30 s), so three tries on a host that never answers
+#: cost 3 x 30 s = 90 s **per governed read** -- a project with an integration
+#: branch and a release ref reads 4 of them (main, integration, release,
+#: tracker), 6 minutes in one tick against a 30 s cadence. So one reading is
+#: bounded by `settings_preflight.READING_DEADLINE_S` (60 s, tries and waits
+#: together), what was not read is UNKNOWN, and after the code host has spent
+#: the deadline once its other refs are not tried in that tick: a dead code host
+#: and a dead tracker cost the tick at most 60 s + 60 s = 120 s (measured over
+#: the real tick, 122 s with the waits: `test_gov_settings_gate.Hung`), and the
+#: stale-tick alarm (900 s) stays far away. Without the deadline the same tick
+#: costs 4 readings x 3 tries x 30 s = 360 s, and twice that when the cadence's
+#: own stamp could not be read (see `settings_clock` below).
 SETTINGS_TRIES = 3
 SETTINGS_WAIT_S = 1.0
+#: The wall clock a settings reading measures its deadline by (`gov/wiring.py`'s
+#: one seam): None is `time.monotonic`, and a test that must not wait 30 s per
+#: hung exchange hands in its own.
+SETTINGS_NOW = None
 #: LED-4/PLN-3: every open remote-write intent is looked up each tick, oldest
 #: first, a bounded number of them, so a condition that has gone away never
 #: leaves a row open for ever and one slow intent never starves the rest.
@@ -201,12 +222,14 @@ class Project(object):
         again on MRG-4's ten-minute cadence, and that an UNKNOWN refuses
         dispatch. MRG-4 R24 says how a failed read is tried: **three times inside
         the minute** before the setting counts as UNKNOWN -- so a first reading
-        gets `SETTINGS_TRIES` tries, `SETTINGS_WAIT_S` apart, and a dead host
-        costs this tick about (tries - 1) * wait per governed read -- and **then
-        once a minute**, which is the cadence's own retry bound
-        (`SETTINGS_RETRY_S`) with a single try. The module records its own
-        verdict; this call only decides *when*, with how many tries, and reports
-        what it got (the per-read counts travel in `tries`).
+        gets `SETTINGS_TRIES` tries, `SETTINGS_WAIT_S` apart, and **then once a
+        minute**, which is the cadence's own retry bound (`SETTINGS_RETRY_S`)
+        with a single try. The reads themselves are bounded by
+        `settings_preflight.READING_DEADLINE_S` per governed read (a host that
+        never answers spends its own transport's budget, not the wait), and the
+        wall clock is this module's one seam (`SETTINGS_NOW`). The module records
+        its own verdict; this call only decides *when*, with how many tries, and
+        reports what it got (the per-read counts travel in `tries`).
         """
         import settings_preflight as settings
         store = self.governor.store()
@@ -223,7 +246,7 @@ class Project(object):
             report = settings.refuse_or_run(
                 store, self.governor.code_host, self.governor.tracker,
                 self.config, integration=tuple(integration), tries=tries,
-                wait=wait)
+                wait=wait, now=SETTINGS_NOW)
             body = {"state": "ok", "recorded": report.recorded,
                     "counted": report.counted,
                     "refs": [list(one) for one in report.refs],
@@ -256,14 +279,24 @@ class Project(object):
         if not isinstance(stamp, str) or not stamp.strip():
             return True, "the last reading names no time, so it is not a reading"
         try:
-            import clock
             age = (self._epoch(settings_clock(self.governor, at))
                    - self._epoch(stamp))
         except Exception:                      # noqa: BLE001 - unreadable time
             return True, "the last reading's time cannot be read"
+        # a tick's stamp is taken at the start of its work and the reading is
+        # written a moment later, so the last reading can be a second "after"
+        # the tick that asks -- the same instant, not a future one. A stamp
+        # genuinely ahead of the clock is still no reading to go on.
+        if -SETTINGS_JITTER_S <= age < 0:
+            age = 0.0
         payload = last.get("payload") or {}
-        retry = str(payload.get("state") or "") == "refused" and str(
-            payload.get("reason") or "") in ("unreadable", "unknown")
+        # MRG-4 R24: a reading that refused is tried again **once a minute**.
+        # The recorded payload is `settings_preflight`'s report (`ok` False and
+        # the refusals under `refused`); `state`/`reason` are what this module
+        # puts in *its* body, never what the store holds -- reading only those
+        # made every refusal wait the ten-minute interval.
+        retry = payload.get("ok") is False or (
+            str(payload.get("state") or "") == "refused")
         bound = SETTINGS_RETRY_S if retry else SETTINGS_INTERVAL_S
         if age < 0 or age >= bound:
             return True, "the last reading is %ss old (bound %ss)" % (
@@ -380,12 +413,20 @@ def _plain(value):
 
 
 def settings_clock(governor, at=None):
-    """The same instant in the form the settings reader writes it."""
+    """The same instant in the form the settings reader writes it.
+
+    **With its offset**: `settings_preflight`'s own stamp is an ISO time with
+    `+00:00`, and `gov/wiring.py` reads both back with `host_log.parse_time`,
+    which answers None for a naive stamp. The naive form this function used to
+    return made every age unreadable, so every reading was due -- the
+    once-a-minute retry and the ten-minute interval never engaged, and a tick
+    read the settings twice.
+    """
     import datetime
     stamp = store_clock(governor, at)
     moment = datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(
         tzinfo=datetime.timezone.utc)
-    return moment.strftime("%Y-%m-%dT%H:%M:%S")
+    return moment.isoformat(timespec="seconds")
 
 
 def integration_refs(governor):

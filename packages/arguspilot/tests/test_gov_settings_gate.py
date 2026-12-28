@@ -28,6 +28,28 @@ from gov_kit import GovCase  # noqa: E402
 import interfaces as ifc  # noqa: E402
 
 
+def set_on_wiring(case, name, value):
+    """Set one module constant where the tick will read it.
+
+    `gov/` puts itself on `sys.path`, so `gov/wiring.py` is reachable as both
+    `wiring` and `gov.wiring`: two module objects, and the tick uses the flat
+    one. A constant set on one of them is a constant the tick never sees, so a
+    test that patches a cadence sets every module object of that file and
+    restores each of them.
+    """
+    import sys
+    import gov.wiring as as_package
+    import wiring as as_flat
+    modules = {as_package, as_flat} | {
+        one for key, one in list(sys.modules.items())
+        if key.endswith("wiring") and one is not None}
+    for module in modules:
+        case.addCleanup(setattr, module, name,
+                        getattr(module, name, None))
+        setattr(module, name, value)
+    return value
+
+
 class Reading(GovCase):
     """A mandatory setting the host will not answer refuses the dispatch."""
 
@@ -179,10 +201,7 @@ class Retried(GovCase):
         self.assertEqual(left["n"] < 99, True, left)
 
     def test_the_first_good_read_after_a_refusal_is_one_try_and_starts(self):
-        import gov.wiring as wiring
-        self.addCleanup(setattr, wiring, "SETTINGS_RETRY_S",
-                        wiring.SETTINGS_RETRY_S)
-        wiring.SETTINGS_RETRY_S = 0              # the minute has passed
+        set_on_wiring(self, "SETTINGS_RETRY_S", 0)   # the minute has passed
         governor, left = self.governor_failing(99)
         self.assertEqual(self.tick(governor).dispatch["started"], [])
         left["n"] = 0                            # the host answers again
@@ -204,6 +223,114 @@ class Twin(GovCase):
                          dispatch["settings"])
         self.assertEqual([one["target"] for one in dispatch["started"]],
                          ["t-1"], dispatch)
+
+
+class Clock:
+    """A wall clock that moves only when a stand-in spends a budget on the wire."""
+
+    def __init__(self):
+        self.seconds = 0.0
+
+    def __call__(self):
+        return self.seconds
+
+    def spend(self, seconds):
+        self.seconds += float(seconds)
+
+
+class Hung(GovCase):
+    """MRG-4 R24 (S3-N7 r15): a host that never answers costs one deadline.
+
+    Measured over the real tick. The kit runs the `fake` family, so the exchange
+    that would hang is stood in for by a read that spends the shipped
+    transport's own budget (`http_transport.DEFAULT_TIMEOUT_S`, 30 s) of a fake
+    clock and answers nothing: what the tick spent is that clock's seconds,
+    against the tick's own numbers read from the shipped code -- the 30 s
+    cadence (`gov/TICK_SECONDS`), the 60 s the state snapshot goes stale at
+    (`core/state_service.py`), and the stale-tick alarm 900 s
+    (`gov/deadman.STALE_AFTER_S`).
+    """
+
+    def dead(self, governor, clock, cost):
+        host = governor._raw_code_host
+        tracker = governor._raw_tracker
+
+        def host_read(ref):
+            self.calls.append(("code:" + ref, round(clock.seconds, 1)))
+            clock.spend(cost)
+            raise ifc.InterfaceRefused("CodeHost", "read_settings",
+                                       ifc.ADAPTER_UNKNOWN,
+                                       "the exchange did not finish within %gs"
+                                       % cost)
+
+        def tracker_read():
+            self.calls.append(("tracker", round(clock.seconds, 1)))
+            clock.spend(cost)
+            raise ifc.InterfaceRefused("TrackerAdapter", "read_settings",
+                                       ifc.ADAPTER_UNKNOWN,
+                                       "the exchange did not finish within %gs"
+                                       % cost)
+
+        host.read_settings = host_read
+        tracker.read_settings = tracker_read
+
+    def project(self):
+        """The kit's project with one release ref: two refs on the code host."""
+        import json
+        body = json.loads(json.dumps(gov_kit.PROJECT))
+        body["settings"]["release_refs"] = ["refs/heads/release/1.0"]
+        return body
+
+    def with_clock(self):
+        """Hand the same clock to `wiring` under every name it is imported by."""
+        clock = Clock()
+        set_on_wiring(self, "SETTINGS_NOW", clock)
+        return clock
+
+    def test_a_dead_code_host_and_tracker_cost_two_deadlines(self):
+        import deadman
+        import http_transport
+        import gov
+        clock = self.with_clock()
+        governor = self.governor(project=self.project())
+        self.calls = []
+        self.dead(governor, clock, http_transport.DEFAULT_TIMEOUT_S)
+        dispatch = self.tick(governor).dispatch
+        self.assertEqual(dispatch["started"], [], dispatch)
+        self.assertEqual(dispatch["settings"]["state"], "refused",
+                         dispatch["settings"])
+        self.assertEqual(dispatch["settings"]["reason"], "unreadable",
+                         dispatch["settings"])
+        tries = dispatch["settings"]["tries"]
+        self.assertEqual(tries.get("main"), 2, (tries, self.calls))
+        self.assertEqual(tries.get("refs/heads/release/1.0"), 0,
+                         (tries, self.calls))
+        self.assertGreater(
+            clock.seconds, gov.TICK_SECONDS,
+            "a dead platform makes one tick %gs long, past its %gs cadence"
+            % (clock.seconds, gov.TICK_SECONDS))
+        self.assertLessEqual(
+            clock.seconds, 2 * 60 + 2,
+            "one tick spent %gs on two dead hosts (two deadlines, not six): %s"
+            % (clock.seconds, self.calls))
+        # the tick's second settings answer is the reading just made, not a new
+        # one: the cadence's stamp is now readable, so a refused reading is not
+        # read again inside the minute (four exchanges, not eight)
+        self.assertEqual(self.calls, [("code:main", 0.0), ("code:main", 30.0),
+                                      ("tracker", 60.0), ("tracker", 90.0)],
+                         self.calls)
+        self.assertLess(clock.seconds, deadman.STALE_AFTER_S,
+                        "the alarm at %gs must stay far away" % clock.seconds)
+
+    def test_the_same_tick_with_hosts_that_answer_costs_nothing(self):
+        clock = self.with_clock()
+        governor = self.governor(project=self.project())
+        dispatch = self.tick(governor).dispatch
+        self.assertEqual(dispatch["settings"]["state"], "ok",
+                         dispatch["settings"])
+        self.assertEqual([one["target"] for one in dispatch["started"]],
+                         ["t-1"], dispatch)
+        self.assertEqual(clock.seconds, 0.0, clock.seconds)
 
 
 if __name__ == "__main__":
