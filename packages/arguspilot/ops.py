@@ -91,11 +91,13 @@ REMOTE_CHANNELS = ("push", "tracker_transition", "spool_write",
                    "mutating_verb", "session_prompt")
 DOCTOR_EXEMPT = {name: "needs the test repository (3.1)"
                  for name in REMOTE_CHANNELS}
-#: LED-4#0 (r26): under one login the credential is the owner's own account and
-#: the drift cannot attribute a keyless object — stated, not checked. It stays
-#: UNKNOWN and readable; a permanent UNKNOWN that kept the doctor red would be a
-#: page nobody can act on (J-c (2)).
-DOCTOR_EXEMPT["owner_account"] = (
+#: LED-4#0 (r27): under one login the credential is the owner's own account and
+#: the drift cannot attribute a keyless object — that state has a row of its own
+#: (`owner_shared`) and is the only one exempt: stated, not checked. A permanent
+#: UNKNOWN that kept the doctor red would be a page nobody can act on. The
+#: `owner_account` row keeps its verdict — unconfigured, unreadable or a dead
+#: channel stays red.
+DOCTOR_EXEMPT["owner_shared"] = (
     "under one login the harness writes with the owner's own account: a keyless "
     "object cannot be told ours from the owner's, so this is stated, not checked")
 

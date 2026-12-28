@@ -438,11 +438,16 @@ def _status_rows(root, db, now, spool_root=None, published=None):
         finally:
             shared_conn.close()
         if shared is not None and shared["n"]:
-            rows.append(_row("owner_account", "the owner's accounts", UNKNOWN,
+            # r27: a row of its own. `owner_account` keeps its own verdict —
+            # unconfigured, unreadable or dead is still red; only this state,
+            # which is stated and cannot be checked under one login, is exempt.
+            rows.append(_row("owner_shared", "the owner's account with the "
+                             "harness", UNKNOWN,
                              why="not checked: the harness writes with the "
                                  "owner's account, so a keyless object cannot "
-                                 "be told ours from the owner's"))
-        elif figure is None:
+                                 "be told ours from the owner's",
+                             step="OPS-B", module="gov/owner_channel.py"))
+        if figure is None:
             # the channel's own first word: a store where nothing about the
             # owners is written yet is `fresh`, and it is clean in the doctor
             # (OPS-B); NOT_RECORDED is for a figure nobody can record
@@ -478,7 +483,10 @@ def _status_rows(root, db, now, spool_root=None, published=None):
                          why="no step records it yet", step=step,
                          module=module))
     order = [one[0] for one in SOURCES]
-    rows.sort(key=lambda one: order.index(one["name"]))
+    # a row of its own that no source table names (the shared login, r27) sorts
+    # after the table's own rows; it carries its own step and module
+    rows.sort(key=lambda one: order.index(one["name"])
+              if one["name"] in order else len(order))
     index = {one[0]: one for one in SOURCES}
     read_at = now.strftime("%Y-%m-%dT%H:%M:%S")
     for row in rows:

@@ -492,13 +492,7 @@ def settings_gate(governor, settings):
     """
     if settings is None:
         return None
-    # r25: `not_due` is a reading taken and fresh (the ten-minute cadence has not
-    # elapsed), and `_settings_body` turns it into "refused" itself when the last
-    # payload was a refusal — so a fresh reading is the last verdict standing, and
-    # refusing it refused every start and wake for up to ten minutes
-    # (`test_gov_accept.Story` was red on it: the third tick could not wake the
-    # lane, "the settings preflight refuses dispatch: the project not_due").
-    if settings.get("state") in ("ok", "not_due"):
+    if settings.get("state") == "ok":
         return None
     return {"state": "refused", "code": settings.get("code")
             or "settings_refused",

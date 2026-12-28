@@ -212,6 +212,65 @@ class Status(Base):
                          answer["snapshot"])
         self.assertIn("bound of 5s", answer.get("reread") or "")
 
+    # -- LED-4#0 r27: the shared login has a row of its own -----------------
+    def shared(self):
+        """A reconcile whose answer names the shared-login state."""
+        self.ledger.append(self.conn, ifc.Event(
+            event_id="spool_request:shared-1", kind="state",
+            entity_type="spool_request", entity_id="shared-1",
+            at="2026-12-25T10:00:00",
+            payload={"verb": "reconcile", "answer": {"found": [
+                {"key": "", "ticket": "", "remote_id": "",
+                 "why": "comment:owner-account",
+                 "detail": "not checked: the harness writes with the owner's "
+                           "account"}]}}), 0)
+
+    def owner_figure(self, state="not_configured", why="no owner is named"):
+        self.ledger.append(self.conn, ifc.Event(
+            event_id="owner_account:1", kind="note",
+            entity_type="owner_account", entity_id="accounts",
+            at="2026-12-25T10:00:00", payload={"state": state, "why": why}), 0)
+
+    def doctor(self):
+        import ops
+        return ops.doctor(str(self.root), now="2026-12-25T10:00:30")
+
+    def test_a_shared_login_is_a_row_of_its_own_and_the_doctor_names_it(self):
+        self.tick()
+        self.owner_figure(state="fresh", why="nothing written yet")
+        self.shared()
+        body = self.doctor()
+        row = self.row(body["status"], "owner_shared")
+        self.assertEqual(row["state"], views.UNKNOWN, row)
+        self.assertIn("writes with the owner's account", row.get("why") or "")
+        exempt = {one["name"]: one["reason"] for one in body["exempt"]}
+        self.assertIn("owner_shared", exempt, exempt)
+        names = [one["name"] for one in body["not_clean"]]
+        self.assertNotIn("owner_shared", names, body["not_clean"])
+        # the owner's own verdict is untouched by the shared row
+        self.assertEqual(self.row(body["status"], "owner_account")["state"],
+                         views.OK)
+        self.assertNotIn("owner_account", names, body["not_clean"])
+
+    def test_an_owner_account_that_is_not_configured_keeps_the_doctor_red(self):
+        self.tick()
+        self.owner_figure()
+        body = self.doctor()
+        names = [one["name"] for one in body["not_clean"]]
+        self.assertIn("owner_account", names, body["not_clean"])
+        self.assertNotIn("owner_account",
+                         [one["name"] for one in body["exempt"]])
+
+    def test_a_shared_login_and_a_missing_owner_are_both_stated_and_red(self):
+        self.tick()
+        self.owner_figure()
+        self.shared()
+        body = self.doctor()
+        names = [one["name"] for one in body["not_clean"]]
+        self.assertIn("owner_account", names, body["not_clean"])
+        self.assertNotIn("owner_shared", names, body["not_clean"])
+
+
 
     def test_the_last_hour_counts_and_outcome_unknown_are_exact(self):
         from datetime import datetime, timedelta
