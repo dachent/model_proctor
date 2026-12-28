@@ -91,16 +91,28 @@ STATUS_KEYS = ("workable", "done", "held")
 TRACKER_KINDS = ("jira", "bitbucket", "github", "fixture")
 
 # R5: the key's shape per tracker kind, in one closed table, matched with
-# fullmatch. Jira allows an underscore and digits in the project part and up to
-# ten digits; Bitbucket and GitHub number their issues plainly.
+# fullmatch. The **alphabet** is the one source (r40): a Jira (and fixture) key is
+# an uppercase letter followed by letters, digits and underscores; Bitbucket and
+# GitHub number their issues plainly. **No length**: Jira's own key length is the
+# administrator's (2-10 by default, longer when a project declares it), and every
+# reader here either refuses something (a smart commit, a foreign key, a config
+# row) or validates a key -- both must be at least as wide as the platform, so a
+# bound in this table would refuse a key the platform processes.
 #: The kinds whose keys carry their project's own prefix (`PROJ-1`, `DEMO-7`).
 PREFIXED_KINDS = ("jira", "fixture")
 
+KEY_ALPHABET = {
+    "jira": r"[A-Z][A-Z0-9_]*",
+    "fixture": r"[A-Z][A-Z0-9_]*",
+    "bitbucket": r"[0-9]+",
+    "github": r"[0-9]+",
+}
+
 KEY_PATTERNS = {
-    "jira": r"[A-Z][A-Z0-9_]{0,9}-[0-9]{1,10}",
-    "fixture": r"[A-Z][A-Z0-9_]{0,9}-[0-9]{1,10}",
-    "bitbucket": r"[0-9]{1,10}",
-    "github": r"[0-9]{1,10}",
+    "jira": KEY_ALPHABET["jira"] + r"-[0-9]+",
+    "fixture": KEY_ALPHABET["fixture"] + r"-[0-9]+",
+    "bitbucket": KEY_ALPHABET["bitbucket"],
+    "github": KEY_ALPHABET["github"],
 }
 
 NAME_PATTERN = re.compile(r"[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*")
