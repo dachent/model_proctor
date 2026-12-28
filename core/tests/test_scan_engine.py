@@ -601,5 +601,38 @@ class PolicyBoundsTest(unittest.TestCase):
         self.assertIn("bad_allow_markers", str(ctx.exception))
 
 
+class BytecodeTest(unittest.TestCase):
+    """54: a compiled module carries no text its own rules refuse.
+
+    The compiler folds `"a" + "b"` into one constant, so a rule assembled that
+    way is in the bytecode whole — and a committed `.pyc` is a push's content.
+    The comparison is against the source file's own hits: a module that hits
+    nothing in its source must hit nothing compiled.
+    """
+
+    def test_no_compiled_module_carries_a_refused_text(self):
+        import marshal
+        mod = load_engine()
+        roots = [ROOT / "core", ROOT / "packages", ROOT / "scripts"]
+        bad = []
+        checked = 0
+        for root in roots:
+            for path in sorted(root.rglob("*.py")):
+                if "tests" in path.parts or path.name.startswith("test_"):
+                    continue
+                source = path.read_bytes()
+                from_source = set(mod.scan_text(
+                    source.decode("utf-8", "replace")).rules)
+                blob = marshal.dumps(compile(source, str(path), "exec"))
+                from_blob = set(mod.scan_text(
+                    blob.decode("latin-1")).rules)
+                checked += 1
+                extra = sorted(from_blob - from_source)
+                if extra:
+                    bad.append((str(path).replace("\\", "/"), extra))
+        self.assertGreater(checked, 40, "the walk found almost nothing")
+        self.assertEqual(bad, [], "a compiled module names a refused shape")
+
+
 if __name__ == "__main__":
     unittest.main()
