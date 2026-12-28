@@ -524,28 +524,31 @@ def _tracker(project, words, options):
             % (kind, list(KINDS)))
     declared = project.get("tracker") if isinstance(project, dict) else None
     declared = declared if isinstance(declared, dict) else {}
-    site = str(options.get("tracker_site") or "").strip()
-    if not site:
-        raise AdapterRefused(
-            "build", ifc.ARGUMENT_MISSING,
-            "the tracker names no site: tracker_site is "
-            "https://<label>.atlassian.net (the project's tracker.url is read by "
-            "nothing here, and no default is invented)")
-    account = str(options.get("tracker_account") or "").strip()
-    if not account:
-        raise AdapterRefused(
-            "build", ifc.ARGUMENT_MISSING,
-            "the tracker names no account: tracker_account is the API account's "
-            "e-mail (never the project's tracker.owner, which is a person)")
-    credential = _tracker_credential(options)
-    if credential is None:
-        raise AdapterRefused(
-            "build", ifc.ARGUMENT_MISSING,
-            "the tracker names no credential: tracker_credential (a reader) or "
-            "tracker_credential_profile (a name in the machine's map); the code "
-            "host's profile is not used for the tracker")
-    project_key = str(declared.get("project") or "").strip()
     injected = _resolve(options.get("tracker_transport"), "tracker_transport")
+    site = str(options.get("tracker_site") or "").strip()
+    account = str(options.get("tracker_account") or "").strip()
+    credential = None
+    if injected is None:
+        # the shipped path: names and a reader are required, and there is no
+        # default for any of them (r23 1-3)
+        if not site:
+            raise AdapterRefused(
+                "build", ifc.ARGUMENT_MISSING,
+                "the tracker names no site: tracker_site is "
+                "https://<label>.atlassian.net (no default is invented)")
+        if not account:
+            raise AdapterRefused(
+                "build", ifc.ARGUMENT_MISSING,
+                "the tracker names no account: tracker_account is the API "
+                "account's e-mail (never the project's tracker.owner, a person)")
+        credential = _tracker_credential(options)
+        if credential is None:
+            raise AdapterRefused(
+                "build", ifc.ARGUMENT_MISSING,
+                "the tracker names no credential: tracker_credential (a reader) or "
+                "tracker_credential_profile (a name in the machine's map); the "
+                "code host's profile is not used for the tracker")
+    project_key = str(declared.get("project") or "").strip()
     try:
         # the raw adapter; the tick hands it out via gate.gated_tracker(...)
         return jira_adapter.JiraTrackerAdapter(  # tick: gate.gated_tracker

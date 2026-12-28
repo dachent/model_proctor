@@ -129,7 +129,7 @@ class Constructions(unittest.TestCase):
 
 
 class RealTransport(unittest.TestCase):
-    """The shipped transport, with the seam replaced: each verb is one call."""
+    """The shipped transport, with the seam replaced: each verb is one request."""
 
     def setUp(self):
         self.calls = []
@@ -144,13 +144,26 @@ class RealTransport(unittest.TestCase):
                 if url.endswith("/rest/api/3/status"):
                     reply.body = (b'[{"name": "Done", "statusCategory": '
                                   b'{"key": "done"}}]')
+                elif url.endswith("/rest/api/3/project/TEST/statuses"):
+                    reply.body = (b'[{"name": "Task", "statuses": '
+                                  b'[{"id": "1", "name": "Done", '
+                                  b'"statusCategory": {"key": "done"}}]}]')
+                elif url.endswith("/rest/api/3/project/TEST"):
+                    reply.body = b'{"id": "7", "key": "TEST"}'
+                elif "/workflows/search" in url:
+                    reply.body = b'{"values": [], "isLast": true}'
+                elif "/editmeta" in url:
+                    reply.body = b'{"fields": {"summary": {"schema": ' \
+                                 b'{"type": "string"}}}}'
                 elif "/transitions" in url:
                     reply.body = (b'{"transitions": [{"id": "31", '
                                   b'"to": {"name": "DONE"}, "fields": {}}]}')
+                elif url.endswith("/rest/api/3/myself"):
+                    reply.body = b'{"accountId": "bot-account"}'
                 else:
                     reply.body = b'{"key": "PROJ-1", "fields": {}, "issues": [], ' \
                                  b'"transitions": [], "comments": [], "values": [], ' \
-                                 b'"total": 0}'
+                                 b'"total": 0, "isLast": true}'
                 reply.header = lambda name: None
                 return reply
 
@@ -159,14 +172,18 @@ class RealTransport(unittest.TestCase):
     def transport(self):
         return jira_adapter.JiraHttpTransport(
             self.seam, site="https://example.atlassian.net",
-            account="bot@example.invalid", credential=lambda: "a-token")
+            account="bot@example.invalid", credential=lambda: "a-token",
+            project="TEST")
+
+    def calls_of(self, name):
+        return {"view": lambda: self.transport().view("PROJ-1")}
 
     def test_every_live_call_is_one_documented_request(self):
         transport = self.transport()
         calls = {
             "view": lambda: transport.view("PROJ-1"),
             "comments": lambda: transport.comments("PROJ-1"),
-            "search": lambda: transport.search("project = PROJ"),
+            "search": lambda: transport.search('text ~ "x"'),
             "comment": lambda: transport.comment("PROJ-1", "a body"),
             "transition": lambda: transport.transition("PROJ-1", "DONE"),
             "set_field": lambda: transport.set_field("PROJ-1", "summary", "v"),
@@ -175,6 +192,8 @@ class RealTransport(unittest.TestCase):
             "read_field": lambda: transport.read_field("PROJ-1", "summary"),
             "myself": lambda: transport.myself(),
         }
+        # the write each verb makes -- for `set_field` a read (editmeta) comes
+        # first, and the PUT is the documented request that follows it
         wanted = {
             "view": ("GET", "/rest/api/3/issue/PROJ-1"),
             "comments": ("GET", "/rest/api/3/issue/PROJ-1/comment"),
@@ -182,7 +201,7 @@ class RealTransport(unittest.TestCase):
             "comment": ("POST", "/rest/api/3/issue/PROJ-1/comment"),
             "transition": ("GET", "/rest/api/3/issue/PROJ-1/transitions"),
             "set_field": ("PUT", "/rest/api/3/issue/PROJ-1"),
-            "settings": ("GET", "/rest/api/3/status"),
+            "settings": ("GET", "/rest/api/3/project/TEST/statuses"),
             "history": ("GET", "/rest/api/3/issue/PROJ-1/changelog"),
             "read_field": ("GET", "/rest/api/3/issue/PROJ-1"),
             "myself": ("GET", "/rest/api/3/myself"),
@@ -195,15 +214,18 @@ class RealTransport(unittest.TestCase):
                 self.fail("%s refused on its own answer: %s" % (name, exc))
             self.assertTrue(self.calls, "%s made no exchange" % name)
             method, path = wanted[name]
-            first = self.calls[0]
-            self.assertEqual(first["method"], method, name)
-            self.assertIn(path, first["url"], name)
-            self.assertIn("Authorization", first["headers"], name)
-            self.assertNotIn("a-token", str(first["url"]), name)
+            matched = [one for one in self.calls
+                       if one["method"] == method and path in one["url"]]
+            self.assertTrue(matched, "%s made no %s %s: %s"
+                            % (name, method, path, [one["url"]
+                                                    for one in self.calls]))
+            for one in self.calls:
+                self.assertIn("Authorization", one["headers"], name)
+                self.assertNotIn("a-token", one["url"], name)
 
     def test_the_retired_search_endpoint_is_never_called(self):
         transport = self.transport()
-        transport.search("project = PROJ")
+        transport.search('text ~ "x"')
         for call in self.calls:
             self.assertNotIn("/rest/api/3/search?", call["url"])
             self.assertFalse(call["url"].endswith("/rest/api/3/search"))

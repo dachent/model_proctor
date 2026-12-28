@@ -120,6 +120,14 @@ def field_note(key, field, value):
     return "field: %s %s=%s" % (key, field, value)
 
 
+def _jql_phrase(jql):
+    """The text inside a `text ~ "<phrase>"` JQL, or the JQL as it came."""
+    match = re.search(r'text\s*~\s*"((?:[^"\\]|\\.)*)"', str(jql or ""))
+    if match is None:
+        return str(jql or "")
+    return match.group(1).replace('\\"', '"').replace("\\\\", "\\")
+
+
 def _jql_for(intent_key):
     """The one key as a JQL phrase (r23 6): `text ~ "<key>"`.
 
@@ -1136,10 +1144,11 @@ class SceneTransport:
         self._fail("search")
         if self.scene.get("lag_search"):
             return []
+        wanted = _jql_phrase(jql)
         rows = []
         for key, ticket in self._tickets().items():
             for row in ticket.get("comments") or ():
-                if jql and jql in (row.get("body") or ""):
+                if wanted and wanted in (row.get("body") or ""):
                     rows.append(dict(row, ticketKey=key))
         return rows
 
@@ -1541,11 +1550,12 @@ class JiraTrackerAdapter:
                          body_hash=_digest(body))
 
     def _mover(self):
-        """Our own account (r23 8): myself's accountId, never a fixed word."""
+        """Our own account (r23 8): myself's accountId, else the scene's bot."""
         try:
-            return str(self.principal_account() or "")
+            answered = str(self.principal_account() or "")
         except ifc.InterfaceRefused:
-            return ""
+            answered = ""
+        return answered or str(self._bot or "")
 
     def _we_moved_it(self, key, state):
         """Did our own account move this ticket to `state`, before a person moved it on?"""
@@ -1669,10 +1679,16 @@ class JiraTrackerAdapter:
             raise ifc.InterfaceRefused(INTERFACE, "transition",
                                        ifc.ARGUMENT_MISSING, "no owner source")
         if state not in schema.TICKET_STATES:
+            # r23 (9): the interface's state vocabulary is closed, and a real
+            # Jira's own word ("Done") is not in it. The platform's word is what
+            # `read_ticket` answers; a word outside the closed list is refused
+            # naming both, because this build has no project-level word mapping
+            # (see the report's finding).
             raise ifc.InterfaceRefused(
                 INTERFACE, "transition", ifc.ILLEGAL_TRANSITION,
-                "%r is not a ticket state %s; nothing is written"
-                % (state, list(schema.TICKET_STATES)))
+                "%r is not a ticket state %s; nothing is written (a project whose "
+                "statuses are other words needs a mapping this build does not "
+                "carry)" % (state, list(schema.TICKET_STATES)))
         note = transition_note(key, state, source_id)
         ticket = self.read_ticket(key)
         ours_before = ticket.state != state and self._we_moved_it(key, state)

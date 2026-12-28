@@ -100,16 +100,43 @@ class Build(unittest.TestCase):
         self.assertEqual(call["url"], SITE + "/rest/api/3/myself")
         self.assertTrue(call["headers"]["Authorization"].startswith("Basic "))
 
-    def test_the_live_transport_is_the_shipped_http_one(self):
+    def test_the_live_transport_is_the_shipped_http_one_behind_the_guard(self):
         adapter, _project = live_conformance.build({
             "live": True, "site": SITE, "project": "TEST",
             "account": "bot@example.invalid",
             "credential_profile": "jira-test", "profiles": str(self.profiles)})
         import http_transport
-        self.assertIsInstance(adapter._transport._http,
-                              http_transport.HTTPTransport)
+        guard = adapter._transport._http
+        self.assertIsInstance(guard, live_conformance.ProjectGuard)
+        self.assertIsInstance(guard._seam, http_transport.HTTPTransport)
         # nothing was called: a build is not a call
-        self.assertTrue(callable(adapter._transport._http))
+        self.assertTrue(callable(guard))
+
+    def test_the_guard_refuses_a_write_outside_the_test_project(self):
+        import interfaces as ifc
+        guard = live_conformance.ProjectGuard(Seam(), "TEST")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            guard("PUT", SITE + "/rest/api/3/issue/PROJ-1",
+                  {"Authorization": "Basic x"}, b'{"fields": {"summary": "x"}}')
+        self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
+        self.assertIn("PROJ-1", str(caught.exception))
+        with self.assertRaises(ifc.InterfaceRefused):
+            guard("POST", SITE + "/rest/api/3/issue", {},
+                  b'{"fields": {"project": {"key": "OTHER"}}}')
+        # a write in the project, and the project's own issue, pass
+        seen = []
+
+        class Seam2:
+            def __call__(inner, method, url, headers, body=None):
+                seen.append(url)
+                return Reply(200, b"{}")
+
+        ok = live_conformance.ProjectGuard(Seam2(), "TEST")
+        ok("POST", SITE + "/rest/api/3/issue", {},
+           b'{"fields": {"project": {"key": "TEST"}}}')
+        ok("PUT", SITE + "/rest/api/3/issue/TEST-1", {}, b"{}")
+        ok("GET", SITE + "/rest/api/3/issue/PROJ-1", {})
+        self.assertEqual(len(seen), 3, seen)
 
 
 if __name__ == "__main__":

@@ -473,6 +473,21 @@ class Adapter(Base):
     def test_the_transport_has_no_private_call_escape(self):
         self.assertFalse(hasattr(jira_adapter.JiraHttpTransport, "_call"))
 
+    def test_the_project_s_word_is_refused_by_name_not_translated(self):
+        """r23 (9): the interface's vocabulary is closed, and a real Jira says
+        "Done" -- so the word is refused naming both. This build carries no
+        project-level word mapping; that is the finding, not a silent guess."""
+        transport = self.transport([(lambda m, u: True, Reply(200, issue_body(
+            status={"name": "In Progress"})))])
+        adapter = jira_adapter.JiraTrackerAdapter(
+            transport=transport, done_statuses=["Done"])
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            adapter.transition("TEST-1", "Done", "jira:comment:1",
+                               "bvh:transition:abc")
+        self.assertEqual(caught.exception.code, ifc.ILLEGAL_TRANSITION)
+        self.assertIn("Done", str(caught.exception))
+        self.assertIn("DONE", str(caught.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
