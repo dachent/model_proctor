@@ -113,6 +113,41 @@ class Produce(unittest.TestCase):
         self.assertEqual(loud["outcome"], "failed")
         self.assertNotEqual(quiet["run_id"], loud["run_id"])
 
+    def test_the_head_the_job_names_is_the_one_recorded(self):
+        """60: a PR checkout is a merge commit; the job names the judged head."""
+        merge = git(self.repo, "rev-parse", "HEAD~1").stdout.strip()
+        done = self.run_leg("--head", merge)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        record = json.loads((self.tmp / "serial-run.json").read_text(
+            encoding="utf-8"))
+        self.assertEqual(record["repo"]["head"], merge)
+
+    def test_an_entry_not_under_the_judged_head_is_refused_by_name(self):
+        """60: the entry's own commit must be reachable from the judged head."""
+        other = self.tmp / "other"
+        other.mkdir()
+        for args in (["init", "-q"], ["config", "user.name", "t"],
+                     ["config", "user.email", "t@e"]):
+            subprocess.run(["git", "-C", str(other), *args], check=True,
+                           capture_output=True)
+        (other / "side.txt").write_text("x\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(other), "add", "-A"], check=True,
+                       capture_output=True)
+        subprocess.run(["git", "-C", str(other), "commit", "-qm", "side"],
+                       check=True, capture_output=True)
+        side = subprocess.run(["git", "-C", str(other), "rev-parse", "HEAD"],
+                              capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "-C", str(self.repo), "fetch", "-q", str(other),
+                        "HEAD"], check=True, capture_output=True)
+        (self.repo / "serial.json").write_text(json.dumps([
+            {"test": "tests/test_quiet.py", "ticket": "PROJ-1",
+             "commit": side, "logs": [DIGEST_ONE, DIGEST_TWO],
+             "reason": "not under the head"}]), encoding="utf-8")
+        done = self.run_leg()
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout)["code"],
+                         "serial_entry_not_under_head")
+
     def test_a_leg_where_everything_passes_exits_zero(self):
         (self.repo / "serial.json").write_text(json.dumps([
             {"test": "tests/test_quiet.py", "ticket": "PROJ-1",

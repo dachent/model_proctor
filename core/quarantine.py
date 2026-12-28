@@ -174,6 +174,12 @@ def alone_path(root=None):
     the branch can commit, and a committed record would decide its own flip. The
     job sets `BVH_SERIAL_RUN` to the artifact's own path; with none named there
     is no record, and a serial entry stays undecided.
+
+    The setting is the process environment and nothing else, so the tested code
+    running inside the same job can set it for any gate it starts — the same act
+    as the job's own `env:` block; a child process cannot change the job's own
+    environment, and what remains is the workflow file that runs the job (a T3
+    file, CTL-3) and any test it runs (60).
     """
     named = str(os.environ.get(ALONE_ENV) or "").strip()
     if not named:
@@ -185,22 +191,49 @@ def alone_path(root=None):
                 else Path(_HERE).parent) / path)
 
 
-def tracked(repo, path):
-    """Does git at this repository's HEAD hold this path (is it the branch's)?"""
-    repo, path = Path(repo), Path(path)
+def _real(path):
+    """A path's real spelling: junctions resolved, letter case normalised."""
+    return Path(os.path.normcase(os.path.realpath(str(path))))
+
+
+def _under(real, base):
+    text, root = str(real), str(base)
+    return text == root or text.startswith(root + os.sep)
+
+
+def git_dir_of(repo):
+    """The git directory git names for this folder, real, or None."""
     try:
-        inside = os.path.relpath(str(path), str(repo))
-    except ValueError:
-        return False
-    if inside.startswith(".."):
-        return False
-    try:
-        done = subprocess.run(["git", "-C", str(repo), "ls-files",
-                               "--error-unmatch", "--", inside],
-                              capture_output=True, timeout=60)
+        done = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "--absolute-git-dir"],
+            capture_output=True, text=True, timeout=60)
     except OSError:
+        return None
+    if done.returncode != 0 or not done.stdout.strip():
+        return None
+    return _real(done.stdout.strip())
+
+
+def outside_repository(repo, path):
+    """True when `path`'s real self lies OUTSIDE `repo` and its git directory.
+
+    The rule is about paths only, so no git question is left (60): the real path
+    — junctions resolved, letter case normalised — is compared with the real
+    repository folder and the git directory git names for it. Inside either is
+    False; a path that cannot be decided (git answers nothing, a realpath that
+    fails) is None, which the caller refuses by name: a record the branch can
+    carry under any spelling is never a CI run.
+    """
+    try:
+        real, real_repo = _real(path), _real(repo)
+    except (OSError, ValueError):
+        return None
+    if _under(real, real_repo):
         return False
-    return done.returncode == 0
+    git_dir = git_dir_of(repo)
+    if git_dir is None:
+        return None
+    return not _under(real, git_dir)
 
 
 def load_alone(path, repo=None, head=None, list_path=None):
@@ -213,11 +246,18 @@ def load_alone(path, repo=None, head=None, list_path=None):
     its own flip. What the record says it was made on is compared with what is
     being judged: the run's head and the serial list's own digest.
     """
-    if repo is not None and tracked(repo, path):
-        raise QuarantineRefused(
-            "serial_run_tracked",
-            "%s is tracked in %s: a record the branch carries is not a CI run"
-            % (path, repo))
+    if repo is not None:
+        outside = outside_repository(repo, path)
+        if outside is False:
+            raise QuarantineRefused(
+                "serial_run_tracked",
+                "%s lies inside %s (or its git directory): a record the branch "
+                "can carry is not a CI run" % (path, repo))
+        if outside is None:
+            raise QuarantineRefused(
+                "serial_run_undecided",
+                "%s cannot be decided to lie outside %s: no real path or no git "
+                "directory to compare with" % (path, repo))
     try:
         document = gate_base.read_json_file(str(path), kind="json-object",
                                             name="serial_run")
