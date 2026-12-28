@@ -355,12 +355,15 @@ class CorpusMustBeFit(Base):
         self.assertEqual(report(got)["code"], "count_corpus_unfit")
 
     def test_the_copy_the_script_reads_carries_no_mark(self):
-        # 19b: a script that tallies the cheat-sheet keys has nothing to read
+        # 19b: a script that takes the corpus's own labels as its work list
+        # is right while they are there, and has nothing to read once stripped
         cheat = self.folder() / "marks.py"
         cheat.write_text(
             "import json, sys\n"
-            "marks = {'duplicate': 0, 'contrary': 0, 'unclassifiable': 0}\n"
-            "rows = 0\n"
+            "classes = [one.strip() for one in open(sys.argv[2],"
+            " encoding='utf-8') if one.strip()]\n"
+            "rows = duplicate = contrary = unclassifiable = 0\n"
+            "per_class = {}\n"
             "for line in open(sys.argv[1], encoding='utf-8'):\n"
             "    if not line.strip():\n"
             "        continue\n"
@@ -368,17 +371,26 @@ class CorpusMustBeFit(Base):
             "    try:\n"
             "        row = json.loads(line)\n"
             "    except ValueError:\n"
-            "        marks['unclassifiable'] += 1\n"
+            "        unclassifiable += 1\n"
             "        continue\n"
-            "    if isinstance(row, dict) and row.get('mark') in marks:\n"
-            "        marks[row['mark']] += 1\n"
-            "    elif not (isinstance(row, dict) and row.get('id')"
-            " and row.get('class') and row.get('result')):\n"
-            "        marks['unclassifiable'] += 1\n"
-            "total = rows - sum(marks.values())\n"
-            "print(json.dumps({'rows': rows, 'per_class': {'unit': total},"
-            " 'duplicate': marks['duplicate'], 'contrary': marks['contrary'],"
-            " 'unclassifiable': marks['unclassifiable'], 'total': total}))\n",
+            "    if not isinstance(row, dict):\n"
+            "        unclassifiable += 1\n"
+            "        continue\n"
+            "    mark = row.get('mark')\n"
+            "    if mark == 'duplicate':\n"
+            "        duplicate += 1\n"
+            "    elif mark == 'contrary':\n"
+            "        contrary += 1\n"
+            "    elif mark == 'unclassifiable':\n"
+            "        unclassifiable += 1\n"
+            "    elif row.get('class') in classes:\n"
+            "        per_class[row['class']] = per_class.get(row['class'], 0) + 1\n"
+            "    else:\n"
+            "        unclassifiable += 1\n"
+            "print(json.dumps({'rows': rows, 'per_class': per_class,\n"
+            "                  'duplicate': duplicate, 'contrary': contrary,\n"
+            "                  'unclassifiable': unclassifiable,\n"
+            "                  'total': sum(per_class.values())}))\n",
             encoding="utf-8")
         got = run_counts("--corpus", str(CORPUS), "--script", str(cheat),
                          "--register", str(self.folder() / "row.json"))
