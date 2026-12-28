@@ -68,7 +68,9 @@ CHECK_NAME = "governor-bar"
 UNSET = object()
 #: The states a job name may carry after its last colon (`name:state`).
 JOB_STATES = ("success", "failure", "skipped", "cancelled", "canceled",
-              "neutral", "pending")
+              "neutral", "pending", "timed_out", "action_required",
+              "startup_failure", "error", "stale", "in_progress", "queued",
+              "completed")
 
 
 class Verdict(NamedTuple):
@@ -118,6 +120,24 @@ def _job_state(entry):
     if sep and tail.strip().lower() in JOB_STATES:
         return head.strip(), tail.strip().lower()
     return text, ""
+
+
+#: The job states that say the job **failed**, in the words the adapters
+#: themselves use: GitHub's check-run and job conclusions (`failure`,
+#: `timed_out`, `cancelled`, `action_required`, `startup_failure`) and its legacy
+#: commit statuses (`error`, `failure`); Bitbucket's pipelines, whose FAILED and
+#: ERROR both arrive as `failure` and whose STOPPED arrives as `cancelled`
+#: (`bar/hosts.py` PIPELINE_RESULT); and the fake host's own words in the tests.
+#: Everything else — `success`, `green`, `skipped`, `neutral`, `stale`, `queued`,
+#: `in_progress`, `pending`, `<<none>>`, an empty state — says nothing about the
+#: job's result, so an earlier run that states one is not a red.
+FAILED_STATES = ("failure", "error", "timed_out", "cancelled",
+                 "action_required", "startup_failure")
+
+
+def _say_failed(state):
+    """True only for a state that says the job failed (`FAILED_STATES`)."""
+    return str(state or "").strip().lower() in FAILED_STATES
 
 
 def job_states(jobs):
@@ -263,17 +283,18 @@ def evaluate(read, cfg=None):
                         "not red" % (one.status,))
                 continue
             # MRG-1: an earlier run that calls itself success is read for the
-            # required jobs too. A job it states as anything but success is a
-            # red this head carried, whatever the run's own word. A required
-            # job the earlier run does not name at all is **not** red here: a
-            # workflow may not run a job on every push (paths, conditions), and
-            # the run that must carry every required job is the latest one,
-            # checked above. Reading absence as red would fail every normal PR
-            # whose earlier run was a filtered workflow.
+            # required jobs too. Only a state that says the job **failed** is a
+            # red this head carried; `skipped`, `neutral` and a state nobody
+            # read say nothing about the job's result — a conditional job, a
+            # `needs:`-skipped dependency, a draft-only job or a
+            # `continue-on-error` step produced them in an earlier push, and
+            # the latest run (checked above) is the one that must carry every
+            # required job. A required job the earlier run does not name at all
+            # is not red either, for the same reason.
             earlier = job_states(one.jobs)
             for name in required:
                 for state in earlier.get(name) or ():
-                    if state and state != "success":
+                    if _say_failed(state):
                         log.add("run_earlier_red", one.run_id,
                                 "the required job %r is %r in an earlier run of "
                                 "this head that calls itself %r"
