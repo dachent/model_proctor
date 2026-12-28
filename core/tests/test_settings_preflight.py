@@ -133,6 +133,118 @@ class _Store(unittest.TestCase):
         return caught.exception
 
 
+class Clock:
+    """A wall clock that moves only when a stand-in spends a budget on the wire."""
+
+    def __init__(self):
+        self.seconds = 0.0
+
+    def __call__(self):
+        return self.seconds
+
+    def spend(self, seconds):
+        self.seconds += float(seconds)
+
+    def sleep(self, seconds):
+        self.spend(seconds)
+
+
+class HungHost(FakeCodeHost):
+    """A code host that never answers: each exchange spends its own 30 s budget."""
+
+    def __init__(self, clock, cost=30.0):
+        FakeCodeHost.__init__(self)
+        self.clock = clock
+        self.cost = cost
+        self.calls = []
+
+    def read_settings(self, ref):
+        self.calls.append(ref)
+        self.clock.spend(self.cost)
+        raise ifc.InterfaceRefused("CodeHost", "read_settings",
+                                   ifc.ADAPTER_UNKNOWN,
+                                   "the exchange did not finish within %gs"
+                                   % self.cost)
+
+
+class HungTracker(FakeTracker):
+    """The tracker half of the same dead platform."""
+
+    def __init__(self, clock, cost=30.0):
+        FakeTracker.__init__(self)
+        self.clock = clock
+        self.cost = cost
+        self.calls = 0
+
+    def read_settings(self):
+        self.calls += 1
+        self.clock.spend(self.cost)
+        raise ifc.InterfaceRefused("TrackerAdapter", "read_settings",
+                                   ifc.ADAPTER_UNKNOWN,
+                                   "the exchange did not finish within %gs"
+                                   % self.cost)
+
+
+class Deadline(_Store):
+    """MRG-4 R24 (S3-N7 r15): one deadline for all tries of one reading.
+
+    The retries alone say nothing about a host that never answers: the shipped
+    transport gives every exchange 30 s of its own (`gov/http_transport.py`), so
+    three tries on one governed read would spend 90 s. The clock here is the
+    stand-in's, so what the reading spent is measured without waiting.
+    """
+
+    def test_a_hung_reading_stops_at_the_deadline(self):
+        clock = Clock()
+        host, tracker = HungHost(clock), HungTracker(clock)
+        refs = settings_preflight.governed_refs(
+            fixture(settings={"release_refs": [RELEASE]}),
+            integration=(INTEGRATION,))
+        one_reads = settings_preflight.reads(
+            host, tracker, refs, tries=3, wait=1.0, sleep=clock.sleep, now=clock)
+        by_ref = {one.ref: one for one in one_reads}
+        self.assertEqual(by_ref[MAIN].tries, 2, by_ref[MAIN])
+        self.assertTrue(by_ref[MAIN].timed_out, by_ref[MAIN])
+        self.assertEqual(by_ref[MAIN].error, ifc.ADAPTER_UNKNOWN)
+        self.assertIn("within 60s", by_ref[MAIN].detail, by_ref[MAIN].detail)
+        # the same host is not asked for its other refs in this tick: main was
+        # tried twice, the release ref never
+        self.assertEqual(host.calls, [MAIN, MAIN], host.calls)
+        self.assertEqual(by_ref[RELEASE].tries, 0)
+        self.assertIn("not tried", by_ref[RELEASE].detail, by_ref[RELEASE])
+        # the tracker is another host: read, and bounded the same way
+        self.assertEqual(by_ref[settings_preflight.TRACKER].tries, 2)
+        self.assertEqual(tracker.calls, 2)
+        self.assertLessEqual(
+            clock.seconds, 2 * settings_preflight.READING_DEADLINE_S + 2,
+            "one tick spent %gs on two dead hosts" % clock.seconds)
+
+    def test_a_host_that_answers_costs_no_time(self):
+        clock = Clock()
+        host, tracker = complete()
+        refs = settings_preflight.governed_refs(
+            fixture(settings={"release_refs": [RELEASE]}),
+            integration=(INTEGRATION,))
+        one_reads = settings_preflight.reads(
+            host, tracker, refs, tries=3, wait=1.0, sleep=clock.sleep, now=clock)
+        self.assertEqual([one.tries for one in one_reads],
+                         [1] * (len(refs) + 1))
+        self.assertEqual(clock.seconds, 0.0)
+
+    def test_the_recorded_stamp_is_one_the_cadence_can_read(self):
+        """A stamp the parser cannot read makes every reading due for ever.
+
+        `gov/wiring.py` computes a reading's age with `host_log.parse_time`; the
+        once-a-minute retry and the ten-minute interval are both that age.
+        """
+        import host_log
+        report = self.run_preflight(*complete())
+        row = self.ledger.connection().execute(
+            "SELECT at FROM events WHERE id=?", (report.recorded,)).fetchone()
+        self.assertIsNotNone(row, report.recorded)
+        self.assertIsNotNone(host_log.parse_time(str(row["at"])), row["at"])
+
+
 class CountingHost(FakeCodeHost):
     """The fake host, counting its settings reads and failing where told."""
 
