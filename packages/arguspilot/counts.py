@@ -117,6 +117,27 @@ TYPED_REQUIRED = ("total", "per_class")
 SCRIPT_TIMEOUT = 180
 TRACEBACK = "Traceback (most recent call last)"
 
+#: The **one** control corpus (PUB-1a, r30): this harness's own, pinned by the LF
+#: bytes of its three files. A folder is judged as the corpus by its content, and
+#: a project cannot bring its own: any other content is refused by name.
+CORPUS_NAME = "docs/controls/count-corpus"
+PINNED_CORPUS = {
+    ROWS_NAME: "174e56ac32b99051802ca2f9e9eef5b88322aa28d146b84b7f1a53e042e5e341",
+    CLASSES_NAME: "d9783064a2ae4493098c2a92ff6a4d38060fbaaaa044045d33e0034f523fb252",
+    EXPECTED_NAME: "963d503d4b8747f491a7657e998b8dd83faf5a5b45f8f1d0d5802a907b41fdf4",
+}
+
+#: The row shapes every count script must survive (r30): a declared class A and
+#: B, an undeclared class, each with a pass and a fail, a row with a field
+#: missing, and a line that is not JSON. Every sequence of 1 to 3 of them, each
+#: sequence under one id — so a duplicate, a cross-class duplicate, a contrary
+#: row of an undeclared class and a duplicate of one all occur without being
+#: named one at a time.
+GENERATED_CLASSES = ("unit", "integration")
+GENERATED_SHAPES = ("a-pass", "a-fail", "b-pass", "b-fail", "unknown-pass",
+                    "unknown-fail", "missing-field", "malformed")
+GENERATED_FILES = 8
+
 
 class Refused(RuntimeError):
     """One typed refusal; `code` is the report's answer and the seed's code."""
@@ -139,6 +160,75 @@ def _counts(value, what):
     return value
 
 
+def _lf_bytes(path):
+    """A file's bytes with CRLF folded to LF, as the registry pins a file."""
+    return Path(path).read_bytes().replace(b"\r\n", b"\n")
+
+
+def _refuse_a_foreign_corpus(folder):
+    """One corpus only (r30): the content must be this harness's pinned one.
+
+    The pin is the sha256 of each file's **LF bytes** (`CORPUS_NAME`), so a
+    checkout's line endings make no difference and a project's own corpus —
+    however fit its own rules make it — is refused by name.
+    """
+    differ = []
+    for name, want in sorted(PINNED_CORPUS.items()):
+        try:
+            got = hashlib.sha256(_lf_bytes(Path(folder) / name)).hexdigest()
+        except OSError as exc:
+            raise Refused("count_corpus_unfit",
+                          "%s cannot be read: %s"
+                          % (Path(folder) / name, type(exc).__name__)) from None
+        if got != want:
+            differ.append(name)
+    if differ:
+        raise Refused(
+            "count_corpus_unfit",
+            "%s is not this harness's control corpus (%s differ from %s): one "
+            "corpus is pinned by its LF bytes, and a project cannot bring its own"
+            % (folder, ", ".join(differ), CORPUS_NAME))
+
+
+def _generated_line(key, shape):
+    """One row of a generated sequence, all of it under the sequence's own id."""
+    known = {"a-pass": ("unit", "pass"), "a-fail": ("unit", "fail"),
+             "b-pass": ("integration", "pass"),
+             "b-fail": ("integration", "fail"),
+             "unknown-pass": ("undeclared", "pass"),
+             "unknown-fail": ("undeclared", "fail")}
+    if shape == "missing-field":
+        return json.dumps({"id": key, "class": "unit"}, sort_keys=True)
+    if shape == "malformed":
+        return '{"id": "%s", "class": "unit"' % (key,)
+    name, result = known[shape]
+    return json.dumps({"id": key, "class": name, "result": result},
+                      sort_keys=True)
+
+
+def generated_files():
+    """[(lines, classes)]: the generated sequences, in several files (r30).
+
+    Every sequence of length 1 to 3 over `GENERATED_SHAPES`, in a fixed order,
+    split into `GENERATED_FILES` files so that one sequence's error cannot be
+    cancelled by another's; each file's expected answer is `count_rows` over its
+    own lines, computed by the caller.
+    """
+    import itertools
+    cases = []
+    index = 0
+    for length in (1, 2, 3):
+        for sequence in itertools.product(GENERATED_SHAPES, repeat=length):
+            index += 1
+            key = "g%d" % index
+            cases.append([_generated_line(key, shape) for shape in sequence])
+    classes = list(GENERATED_CLASSES)
+    files = [[] for _ in range(GENERATED_FILES)]
+    for number, lines in enumerate(cases):
+        files[number % GENERATED_FILES].extend(lines)
+    return [(one, classes) for one in files if one]
+
+
 def read_corpus(corpus):
     """(folder, classes, rows, expected) with the corpus fit to judge a script.
 
@@ -151,6 +241,7 @@ def read_corpus(corpus):
     differ from the whole's.
     """
     folder = _absolute(corpus)
+    _refuse_a_foreign_corpus(folder)
     sources = [gate_base.Source("expected", str(folder / EXPECTED_NAME),
                                 kind="json-object"),
                gate_base.Source("rows", str(folder / ROWS_NAME), kind="bytes"),
@@ -474,15 +565,28 @@ def derived_differences(script, rows, classes):
 
 
 def registration(script, corpus, expected):
-    """Register one script: it must count the control corpus correctly."""
+    """Register one script: the corpus, the derived corpus, then the generated files.
+
+    The corpus and its derived twin prove the script counts the rows it is
+    handed; the generated files (r30) prove it implements the whole contract —
+    cross-class duplicates, a contrary row of an undeclared class, a duplicate
+    of one, a missing field and a malformed line — without any of them being
+    named one at a time, and in several files so that errors cannot cancel out.
+    """
     _folder, classes, rows, _expected = read_corpus(corpus)
-    answer = run_script(script, rows, classes)
-    found = differences(answer, expected)
+    on_corpus = run_script(script, rows, classes)
+    found = differences(on_corpus, expected)
     if not found:
         found = derived_differences(script, rows, classes)
     if found:
         raise Refused("count_mis_total", "; ".join(found))
-    return _row(script, corpus, rows, answer=answer)
+    for number, (lines, generated_classes) in enumerate(generated_files(), 1):
+        answer = run_script(script, rows, generated_classes, lines=lines)
+        found = differences(answer, count_rows(lines, generated_classes))
+        if found:
+            raise Refused("count_mis_total",
+                          "generated file %d: %s" % (number, "; ".join(found)))
+    return _row(script, corpus, rows, answer=on_corpus)
 
 
 def _row(script, corpus, rows, answer=None, expected=None):

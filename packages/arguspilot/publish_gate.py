@@ -493,11 +493,10 @@ def _count_checked(count, declared, run_path):
                           "own path is unknown" % (path,))
         target = Path(os.path.abspath(str(run_path))).parent / target
     named = str(target).replace("\\", "/").rstrip("/")
-    tail = str(declared).replace("\\", "/").strip("/").rstrip("/")
-    if not (named == tail or named.endswith("/" + tail)):
-        raise Refused("publish_count_unchecked",
-                      "the count was measured on %s, not on the corpus the config "
-                      "at main names (%s)" % (named, tail))
+    # r30: one corpus, pinned by content — the suffix comparison is gone; a
+    # folder with any other content is refused by `read_corpus` by name, whatever
+    # path the run names (the config's own `count` is the name, not the proof)
+    _ = declared
     # r29 (1d): the project's rows are bound to the judged tree, never to the
     # process's own folder — a relative path resolves against the run's tree, and
     # a path outside that tree is refused (what was counted must be a file the
