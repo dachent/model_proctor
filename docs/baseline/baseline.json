@@ -35,12 +35,12 @@
     "failed": 0
   },
   "packages/arguspilot/tests": {
-    "ran": 2447,
+    "ran": 2449,
     "skipped": 0,
     "failed": 0
   },
   "scripts/tests": {
-    "ran": 251,
+    "ran": 254,
     "skipped": 2,
     "failed": 0
   }

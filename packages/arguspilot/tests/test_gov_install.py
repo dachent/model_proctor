@@ -890,5 +890,37 @@ class Reprobe(Installed):
                         state["why"])
 
 
+    def test_an_untried_entry_is_not_called_a_returned_right(self):
+        """jc-7 r24 (2): a file held for a moment says "not proven", not "came back".
+
+        The start must tell the two apart: an allowed write is the owner's word
+        given back (the governor stays down); an untried probe is a file that
+        another process held (also not ready, with its own words).
+        """
+        record = self.install()
+        real = install._lock_module()
+
+        class Held:
+            def probe_lock(self, release, targets=None):
+                probed = real.probe_lock(release, targets)
+                probed["entries"] = dict(probed["entries"],
+                                         allowed=[], allowed_count=0,
+                                         untried=[{"path": str(Path(release) / "core" / "stand_in.py"),
+                                                   "outcome": "unknown"}],
+                                         untried_count=1)
+                return probed
+
+            decide_lock = staticmethod(real.decide_lock)
+
+        install._lock_module = lambda: Held()
+        self.addCleanup(setattr, install, "_lock_module", lambda: real)
+        state = install.readiness(str(self.gov_root), self.rev1)
+        self.assertFalse(state["ready"], state["why"])
+        joined = " ".join(state["why"])
+        self.assertIn("could not be tried", joined)
+        self.assertIn("time(s)", joined)        # the tries it made are said
+        self.assertNotIn("write right came back", joined)
+
+
 if __name__ == "__main__":
     unittest.main()

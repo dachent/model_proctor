@@ -949,6 +949,13 @@ def compare_manifest(manifest, folder):
                                      tuple(failed), counts, int(elapsed),
                                      release_module.utc_now(), tuple(extra),
                                      tuple(seen), True)
+def _tries(entries):
+    """How many tries the untried paths of a probe record took (its own words)."""
+    seen = [one.get("tries") for one in (entries.get("untried") or ())
+            if isinstance(one, dict) and one.get("tries")]
+    return max(seen) if seen else 1
+
+
 def readiness(root, revision):
     """A release that may be authorized: complete, matching its manifest, locked."""
     root = gov_root(root)
@@ -1002,9 +1009,20 @@ def readiness(root, revision):
             why.append("lock: the release cannot be probed (%s: %s)"
                        % (type(exc).__name__, exc))
         else:
+            entries = decision["entries"]
             if not decision["set"]:
-                why.append("lock: the write right came back after the lock: %s"
-                           % (decision.get("reason") or "not proven"))
+                if entries.get("allowed_count"):
+                    why.append("lock: the write right came back after the lock: %s"
+                               % (decision.get("reason") or "not proven"))
+                elif entries.get("untried_count"):
+                    # a file held for a moment is not the owner's word given
+                    # back, and the two need different words (jc-7 r24)
+                    why.append("lock: not proven (%s; tried %d time(s))"
+                               % (decision.get("reason") or "not proven",
+                                  _tries(entries)))
+                else:
+                    why.append("lock: not proven (%s)"
+                               % (decision.get("reason") or "not proven"))
             state = dict(state or {}, **{"reproved": {
                 "set": decision["set"], "reason": decision.get("reason") or "",
                 "entries": {key: decision["entries"].get(key)
