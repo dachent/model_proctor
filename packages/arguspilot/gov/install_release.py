@@ -815,6 +815,10 @@ def lock_release(root, folder, revision, principal=None, at=None):
               "principal": applied.get("principal"),
               "acl_applied": bool(applied.get("acl_applied")),
               "acl_detail": applied.get("detail") or "",
+              # 56: the script's own verdict, both tries (the login's write and
+              # the OWNER RIGHTS file's) — the receipt and the script agree
+              "set": bool(applied.get("set", True)),
+              "set_reason": applied.get("reason") or "",
               "targets": len(applied.get("targets") or {}),
               "previous": applied.get("previous") or {},
               "attempts": {key: proof[key]
@@ -822,7 +826,8 @@ def lock_release(root, folder, revision, principal=None, at=None):
               "detail": {key: proof[key + "_detail"]
                          for key in ("write", "delete", "rename")},
               "at": proof["at"]}
-    record["locked"] = bool(record["acl_applied"]) and proof["locked"]
+    record["locked"] = (bool(record["acl_applied"]) and proof["locked"]
+                        and record["set"])
     if applied.get("error"):
         record["locked"] = False
         record["acl_detail"] = "the lock was not applied: %s" % (applied["error"],)
