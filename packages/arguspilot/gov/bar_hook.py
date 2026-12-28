@@ -187,7 +187,12 @@ class Hook:
             return None
 
     def drift(self, reader, now=None, webhook=None, revokes=(), expiring=()):
-        return reader.tick(now=now, webhook=webhook, refs=self.refs,
+        # MRG-4: an onboarded ref the bar's own config omits is read all the
+        # same, so a drifted branch cannot go unread behind a short list
+        import drift as drift_module
+        return reader.tick(now=now, webhook=webhook,
+                           refs=drift_module.with_expected(self.refs,
+                                                           self.expected),
                            revokes=revokes, expiring=expiring)
 
     def _read_state(self):
@@ -865,7 +870,18 @@ class Hook:
         import approval
         import bar_evaluator as evaluator
         import decision
+        import refs as refs_module
         number = int(getattr(pr, "number", 0))
+        try:
+            # a base this module cannot read is refused by name, never judged
+            # as a step PR (MRG-5, reviewer's row 4)
+            refs_module.is_main(getattr(pr, "base_ref", ""), "bar_hook")
+        except Exception as exc:                   # noqa: BLE001 - named
+            code = getattr(exc, "code", None) or "ref_unknown"
+            return {"number": number, "approved": False,
+                    "codes": [code], "unread": [],
+                    "necessity": "unknown", "override": [],
+                    "attempt": None, "stale_revoked": []}
         stores = decision.Stores(
             diff=getattr(self.host, "changed_paths", None),
             tested_tree=lambda _pr: self.trees(_pr),
@@ -976,8 +992,18 @@ class Hook:
                                        ifc.ADAPTER_UNKNOWN, str(exc))
 
     def _expect_tree(self, pr):
-        """Into `main` the tree test; into a sprint branch the compare."""
-        return str(getattr(pr, "base_ref", "")) == "main"
+        """Into `main` the tree test; into a sprint branch the compare.
+
+        The base is read through `refs.is_main`, the one place a spelling of
+        `main` is resolved (MRG-5, reviewer's row 4): `refs/heads/main` and
+        `origin/main` are the admission's base. A ref this module cannot read is
+        not main here — `_one` refuses that PR by name before it is judged.
+        """
+        import refs
+        try:
+            return refs.is_main(getattr(pr, "base_ref", ""), "bar_hook")
+        except Exception:                          # noqa: BLE001 - _one names it
+            return False
 
     def _gated(self):
         return self.gate.gated_code_host(self.host) if self.gate else self.host

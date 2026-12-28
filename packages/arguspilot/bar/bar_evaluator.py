@@ -261,6 +261,23 @@ def evaluate(read, cfg=None):
                 log.add("run_earlier_red", one.run_id,
                         "an earlier run of this head is %r: only success is "
                         "not red" % (one.status,))
+                continue
+            # MRG-1: an earlier run that calls itself success is read for the
+            # required jobs too. A job it states as anything but success is a
+            # red this head carried, whatever the run's own word. A required
+            # job the earlier run does not name at all is **not** red here: a
+            # workflow may not run a job on every push (paths, conditions), and
+            # the run that must carry every required job is the latest one,
+            # checked above. Reading absence as red would fail every normal PR
+            # whose earlier run was a filtered workflow.
+            earlier = job_states(one.jobs)
+            for name in required:
+                for state in earlier.get(name) or ():
+                    if state and state != "success":
+                        log.add("run_earlier_red", one.run_id,
+                                "the required job %r is %r in an earlier run of "
+                                "this head that calls itself %r"
+                                % (name, state, one.status))
     checks.append("jobs")
 
     # -- the rule the repo states, and the approvals it counts ------------

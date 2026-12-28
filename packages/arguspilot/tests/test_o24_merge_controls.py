@@ -1,0 +1,290 @@
+"""S3-O24: the four merge controls the outside reader broke, each red first.
+
+  * MRG-1: an earlier run of the same head that calls itself success while one
+    of the required jobs failed is a red this head carried;
+  * MRG-2: the manifest's Python must name at least major.minor;
+  * MRG-4: the drift reads the stated count (`required: 0 (rule 1)` is a zero,
+    `disabled` is a zero, anything unreadable is unknown), and an onboarded ref
+    missing from the reading is a finding;
+  * MRG-5: "into main" is `refs.is_main` everywhere, and a scene with no
+    `ab_verdict` is refused rather than read as a PASS.
+
+Every case runs the shipped entry point (the CLI the control's registry row
+names) and, where the rule also runs on the governor's path, that path too.
+"""
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from _support import PKG, REPO_ROOT, import_package
+
+import_package()
+sys.path.insert(0, str(REPO_ROOT / "core"))
+sys.path.insert(0, str(REPO_ROOT / "packages" / "arguspilot"))
+sys.path.insert(0, str(REPO_ROOT / "packages" / "arguspilot" / "bar"))
+sys.path.insert(0, str(REPO_ROOT / "packages" / "arguspilot" / "gov"))
+import interfaces as ifc  # noqa: E402
+import bar_evaluator as evaluator  # noqa: E402
+import drift as drift_module  # noqa: E402
+import manifest as manifest_module  # noqa: E402
+import suite  # noqa: E402
+
+PYTHON = sys.executable
+
+
+def child_env():
+    """This process's environment without the two PYTHON names."""
+    env = {key: value for key, value in __import__("os").environ.items()
+           if key.upper() not in ("PYTHONPATH", "PYTHONHOME")}
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
+
+def run(*argv, cwd=None):
+    return subprocess.run([PYTHON, *argv], capture_output=True, text=True,
+                          timeout=300, cwd=str(cwd or REPO_ROOT),
+                          env=child_env())
+
+
+def document(done):
+    try:
+        return json.loads(done.stdout or "{}")
+    except ValueError:
+        return {"raw": done.stdout, "err": done.stderr}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="o24-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp,
+                                                            ignore_errors=True))
+
+    def scene(self, **over):
+        body = suite.clean(name="the reviewer's scene")
+        body.update(over)
+        return body
+
+    def write(self, name, body):
+        path = self.tmp / name
+        path.write_text(json.dumps(body), encoding="utf-8")
+        return path
+
+
+class EarlierRuns(Base):
+    """MRG-1 through the control's own entry point and the evaluator."""
+
+    def cli(self, scene):
+        path = self.write("scene.json", scene)
+        return run(str(PKG / "bar" / "bar_evaluator.py"), "check", "--scene",
+                str(path))
+
+    def green(self, **over):
+        return self.scene(run={"status": "success",
+                               "jobs": ["suites:success", "registry:success"],
+                               "started_at": "2026-12-24T10:00:00Z"},
+                          approvals=["owner-acct", "gov-bot"], **over)
+
+    def test_a_failed_required_job_in_an_earlier_success_run_is_red(self):
+        done = self.cli(self.green(runs=[{
+            "status": "success", "jobs": ["suites:failure", "registry:success"],
+            "started_at": "2026-12-24T09:00:00Z"}]))
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("run_earlier_red", document(done)["codes"])
+
+    def test_a_missing_job_in_an_earlier_run_is_not_red(self):
+        """A workflow may not run a job on every push: absence states nothing."""
+        done = self.cli(self.green(runs=[{
+            "status": "success", "jobs": ["suites:success"],
+            "started_at": "2026-12-24T09:00:00Z"}]))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(document(done)["codes"], [])
+
+    def test_an_earlier_green_job_is_not_red(self):
+        done = self.cli(self.green(runs=[{
+            "status": "success",
+            "jobs": ["suites:success", "registry:success"],
+            "started_at": "2026-12-24T09:00:00Z"}]))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_the_governor_path_reads_the_same_runs(self):
+        """The hook calls this function with the host's own run list."""
+        read, bar = self._read(runs=[{
+            "run_id": "r-1", "status": "success",
+            "jobs": ["suites:failure", "registry:success"],
+            "started_at": "2026-12-24T09:00:00Z"}])
+        one = evaluator.evaluate(read, bar)
+        self.assertIn("run_earlier_red", one.codes, one.text())
+
+    def _read(self, **over):
+        """(read, bar) from the suite's own scene, as `decision.read_all` gives it."""
+        import decision
+        scene = self.green(**over)
+        host = suite.SceneHost(scene)
+        read, bar, _unread, _stock = decision.read_all(host, host.number,
+                                                       suite.stores_for(scene, host),
+                                                       cfg={"contains": None})
+        return read, bar
+
+
+class PythonVersion(Base):
+    """MRG-2: at least major.minor, through the shipped prepush."""
+
+    def prepush(self, version):
+        import inventory
+        tree = self.tmp / ("tree-" + version.replace(".", "_"))
+        (tree / ".bvh").mkdir(parents=True)
+        (tree / ".bvh" / "prepush.json").write_text(json.dumps({
+            "schema": inventory.SCHEMA, "python": version,
+            "workflows": {"CI": [".github/workflows/ci.yml"]},
+            "jobs": [{"job": "CI", "name": "suites", "cost_s": 8,
+                      "command": ["python", "-c", "pass"]}]}),
+            encoding="utf-8")
+        (tree / "docs" / "ab").mkdir(parents=True)
+        (tree / "docs" / "ab" / "manifest.json").write_text(json.dumps({
+            "schema": "bvh.ab.manifest/1", "suites": ["tests"],
+            "workflows": ["CI"], "test_steps": {"CI": "suites"}}),
+            encoding="utf-8")
+        (tree / ".github" / "workflows").mkdir(parents=True)
+        (tree / ".github" / "workflows" / "ci.yml").write_text(
+            suite.workflow_text("CI", ("suites",)), encoding="utf-8")
+        (tree / "paths.json").write_text("[]", encoding="utf-8")
+        (tree / "README.md").write_text("x\n", encoding="utf-8")
+        return run(str(PKG / "bar/manifest.py"), "prepush", "--root", str(tree),
+                   "--run", "--paths", str(tree / "paths.json"), cwd=tree)
+
+    def test_a_major_only_version_is_refused(self):
+        done = self.prepush("3")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("environment_failure", done.stdout)
+
+    def test_major_minor_is_enough(self):
+        self.assertIsNone(manifest_module.python_ok(_One("3.10"),
+                                                    running="3.10.4"))
+        self.assertIsNone(manifest_module.python_ok(_One("3.10.4"),
+                                                    running="3.10.4"))
+
+    def test_another_minor_is_refused(self):
+        one = manifest_module.python_ok(_One("3.10"), running="3.14.0")
+        self.assertIsNotNone(one)
+        self.assertEqual(one.code, "environment_failure")
+
+
+class _One(object):
+    def __init__(self, python):
+        self.python = python
+
+
+class StatedCount(Base):
+    """MRG-4: the count the value states; unknown is never clean; a missing ref."""
+
+    def settings(self, **over):
+        body = {"now": 1000.0,
+                "expected": {"main": {"required_checks": ["present",
+                                                          "required: 2"]}},
+                "refs": {"main": [["required_checks", "present",
+                                   "required: 2"]]}}
+        body.update(over)
+        return body
+
+    def cli(self, body):
+        path = self.write("settings.json", body)
+        return run(str(PKG / "bar/drift.py"), "drift", "--settings", str(path))
+
+    def test_a_zero_with_another_digit_in_the_text_is_a_drift(self):
+        done = self.cli(self.settings(refs={"main": [
+            ["required_checks", "present", "required: 0 (rule 1)"]]}))
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("setting_changed", document(done).get("reasons", [{}])[0].get("code", ""))
+
+    def test_a_disabled_rule_is_a_count_of_zero(self):
+        done = self.cli(self.settings(refs={"main": [
+            ["required_checks", "present", "disabled"]]}))
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("setting_changed", document(done).get("reasons", [{}])[0].get("code", ""))
+
+    def test_a_value_that_cannot_be_read_is_unknown_never_clean(self):
+        done = self.cli(self.settings(refs={"main": [
+            ["required_checks", "present", "as the plugin says"]]}))
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("setting_unknown", document(done).get("reasons", [{}])[0].get("code", ""))
+
+    def test_an_onboarded_ref_missing_from_the_reading_is_a_finding(self):
+        done = self.cli(self.settings(
+            expected={"main": {"required_checks": ["present", "required: 2"]},
+                      "release/1": {"required_checks": ["present", "required: 2"]}}))
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("setting_absent", document(done).get("reasons", [{}])[0].get("code", ""))
+        self.assertIn("release/1", done.stdout)
+
+    def test_the_count_matches_though_the_words_differ(self):
+        done = self.cli(self.settings(refs={"main": [
+            ["required_checks", "present", "required: 2 (rule 9)"]]}))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_the_governor_path_reads_the_same_texts(self):
+        """The hook's drift is this Reader: the same two facts, same answers."""
+        for value, code in (("required: 0 (rule 1)", "setting_changed"),
+                            ("disabled", "setting_changed"),
+                            ("as the plugin says", "setting_unknown")):
+            with self.subTest(value=value):
+                reader = drift_module.Reader(
+                    read=lambda ref, value=value: [
+                        ifc.SettingView("required_checks", "present", value)],
+                    expected={"main": {"required_checks": ["present",
+                                                           "required: 2"]}})
+                one = reader.tick(now=1000.0, refs=("main",))
+                self.assertIn(code, one.codes, (value, one.as_dict()))
+
+
+class IntoMain(Base):
+    """MRG-5: one reading of main, and no verdict means no pass."""
+
+    def cli(self, scene):
+        path = self.write("scene.json", scene)
+        return run(str(PKG / "bar/admission.py"), "check", "--scene", str(path))
+
+    def scene(self, **over):
+        body = suite.clean(name="an admission without its pass",
+                           base_ref="main")
+        body.update({"head_ref": "integration/s2", "merge_sha": "head",
+                     "ab_verdict": "FAIL"})
+        body.update(over)
+        return body
+
+    def test_a_spelled_ref_is_the_admission(self):
+        for spelling in ("refs/heads/main", "origin/main"):
+            with self.subTest(base=spelling):
+                done = self.cli(self.scene(base_ref=spelling))
+                self.assertEqual(done.returncode, 1,
+                                 done.stdout + done.stderr)
+                self.assertIn("verdict_failed", document(done)["codes"])
+
+    def test_no_verdict_is_refused_not_a_pass(self):
+        scene = self.scene()
+        scene.pop("ab_verdict")
+        done = self.cli(scene)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("ab_verdict_missing", document(done)["codes"])
+
+    def test_a_case_sensitive_main_is_another_branch(self):
+        """`MAIN` is not `main` on a case-sensitive host: the step path judges it."""
+        done = self.cli(self.scene(base_ref="MAIN"))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn("verdict_failed", document(done)["codes"])
+
+    def test_the_governor_path_takes_the_admission_route(self):
+        import bar_hook
+
+        class Pr(object):
+            number = 1
+            base_ref = "refs/heads/main"
+
+        hook = bar_hook.Hook(host=None, account="acct-gov")
+        self.assertTrue(hook._expect_tree(Pr()))
+        Pr.base_ref = "MAIN"
+        self.assertFalse(hook._expect_tree(Pr()))
+        Pr.base_ref = "refs/tags/v1"
+        self.assertFalse(hook._expect_tree(Pr()))

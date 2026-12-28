@@ -39,6 +39,7 @@ import drift  # noqa: E402
 import bar_evaluator as evaluator  # noqa: E402
 import evidence  # noqa: E402
 import inventory  # noqa: E402
+import refs  # noqa: E402
 import refusal  # noqa: E402
 
 INTERFACE = "Suite"
@@ -128,6 +129,10 @@ def clean(name="a clean head", base_ref=BASE_REF, jobs=None, **over):
         "contains": True,
         "absent": [],
     }
+    if base_ref == MAIN:
+        # MRG-5: an admission scene states its A/B verdict — the suite's own
+        # cases state a PASS, and a scene that leaves it out is refused
+        scene["ab_verdict"] = "PASS"
     scene.update(over)
     return scene
 
@@ -352,13 +357,31 @@ def evaluate_scene(scene, injections=None):
     cfg = {"contains": None if contains == "unread" else contains}
     read, bar, _unread, _stock = decision.read_all(host, host.number, domains,
                                                    cfg=cfg)
-    if (scene.get("base_ref") or BASE_REF) == MAIN:
+    base = scene.get("base_ref") or BASE_REF
+    # MRG-5 (reviewer's row 4): "into main" is `refs.is_main`, the one place a
+    # spelling of main is resolved (`refs/heads/main`, `origin/main`), so an
+    # admission PR cannot pass as a step PR by spelling its base differently.
+    # A base that cannot be read is refused by name, and a scene that does not
+    # state its A/B verdict is refused too: a missing verdict is not a PASS.
+    try:
+        admission_pr = refs.is_main(base, "evaluate_scene")
+    except Exception as exc:                       # noqa: BLE001 - named
+        raise refusal.BarRefused(
+            "evaluate_scene", getattr(exc, "code", None) or "ref_unknown",
+            "the scene's base %r cannot be read as a ref" % (base,)) from None
+    if admission_pr:
+        if "ab_verdict" not in scene:
+            raise refusal.BarRefused(
+                "evaluate_scene", "ab_verdict_missing",
+                "the scene %r is an admission and states no ab_verdict: a "
+                "missing verdict is not a PASS"
+                % (scene.get("name") or "",))
         tested = (scene.get("trees") or {}).get(host.head_sha, "tree-head")
         bar["expect_contains"] = True
         bar["tested_tree"] = tested
         bar["tested_head"] = host.head_sha
         one = admission.check(read, admission.judged(
-            scene.get("ab_verdict", "PASS"), tested, host.head_sha), bar)
+            scene.get("ab_verdict"), tested, host.head_sha), bar)
         return one, host
     answer = decision.decide(host, host.number, domains, cfg=cfg)
     return answer, host
@@ -485,6 +508,12 @@ def run_case(case, injections=None):
         answer, host = evaluate_scene(case.scene, injections)
         codes = answer.codes
         approved = answer.approved
+    except refusal.BarRefused as exc:
+        # a scene this module will not judge (no ab_verdict, an unreadable base)
+        # is refused by its own code, never run as a crash and never a pass
+        return {"name": case.name, "expect": list(case.expect),
+                "codes": [exc.code], "approved": False, "ok": False,
+                "host": {}}
     except Exception as exc:                       # noqa: BLE001 - a failure
         return {"name": case.name, "expect": list(case.expect),
                 "codes": ["crash: %s" % type(exc).__name__], "approved": False,
@@ -521,7 +550,12 @@ def _twin(scene):
     twin["merge_sha"] = "head" if (twin.get("base_ref") == MAIN) else None
     twin["mergeable"] = True
     twin["expect_contains"] = False
-    twin.pop("ab_verdict", None)
+    if (twin.get("base_ref") or BASE_REF) == MAIN:
+        # the twin of an admission scene states a PASS, like its clean builder:
+        # the verdict is a fact the scene carries, never a default
+        twin["ab_verdict"] = "PASS"
+    else:
+        twin.pop("ab_verdict", None)
     return twin
 
 

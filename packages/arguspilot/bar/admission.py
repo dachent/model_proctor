@@ -31,6 +31,7 @@ for _path in (_CORE, _PKG):
 
 import interfaces as ifc  # noqa: E402
 import bar_evaluator as evaluator  # noqa: E402
+import refs  # noqa: E402
 import refusal  # noqa: E402
 
 INTERFACE = "Admission"
@@ -146,7 +147,17 @@ def check(read, record, cfg=None, *, waivers=None):
                          tested_tree=tested, tested_head=head,
                          sprint=str(cfg.get("sprint") or ""), read=read)
     pr = read.pr
-    if str(pr.base_ref) != MAIN:
+    # MRG-5 (reviewer's row 4): "into main" is `refs.is_main`, so
+    # `refs/heads/main` and `origin/main` are the same base as `main`. A base
+    # this module cannot read is its own refusal, never a step PR's pass.
+    try:
+        into_main = refs.is_main(pr.base_ref, "admission")
+    except Exception as exc:                       # noqa: BLE001 - named
+        log.add("ref_unknown", pr.base_ref,
+                "the base cannot be read as a ref (%s)"
+                % (getattr(exc, "code", None) or type(exc).__name__,))
+        into_main = False
+    if not into_main:
         log.add("verdict_missing", pr.base_ref,
                 "an admission PR's base is %r, not %r" % (pr.base_ref, MAIN))
     registered = cfg.get("registered_branch")
