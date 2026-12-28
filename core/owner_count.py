@@ -648,6 +648,54 @@ def _destination(folder, source, digest):
     return Path(folder) / ("%s.%s" % (source.name, digest))
 
 
+def _sweep_staging(parent, session, keep):
+    """Remove a killed close's staging file for this session, at any root here.
+
+    A close killed between staging and its outcome leaves `<root>.staging/
+    <session>.log`; the next close of that session — even into another custody
+    root under the same parent — removes it rather than leaving a copy behind
+    for ever. Only this session's own name is touched.
+    """
+    for folder in Path(parent).glob("*.staging"):
+        if not folder.is_dir():
+            continue
+        for one in folder.glob("%s.log" % session):
+            if os.path.abspath(str(one)) == os.path.abspath(str(keep)):
+                continue
+            try:
+                os.unlink(sweeper.extended_path(one))
+            except OSError:
+                continue
+
+
+def _staging_path(custody_dir, session):
+    """STO-4's staging file: outside the custody root, same disk, named from the
+    session. A sibling with a suffix rather than a subfolder, so nothing under
+    the custody root ever holds bytes no scan has read."""
+    return Path(str(custody_dir).rstrip("\\/") + ".staging") / ("%s.log" % session)
+
+
+def _place(staging, destination):
+    """Move the scanned staging file into custody in one step (same disk)."""
+    try:
+        os.makedirs(sweeper.extended_path(destination.parent), exist_ok=True)
+        os.replace(sweeper.extended_path(staging), sweeper.extended_path(destination))
+    except OSError as exc:
+        raise CountRefused("custody_unwritable", "copy_to_custody",
+                           f"{destination}: {type(exc).__name__}") from None
+
+
+def _discard(staging):
+    """Remove a staging file; one already gone is the answer (a kill, a reuse)."""
+    try:
+        os.unlink(sweeper.extended_path(staging))
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise CountRefused("custody_unwritable", "copy_to_custody",
+                           f"{staging}: {type(exc).__name__}") from None
+
+
 def _write_copy(destination, raw, source):
     """A temporary name in the same folder, then the digest name; never a clobber."""
     target = sweeper.extended_path(destination)
@@ -1095,12 +1143,20 @@ def _record_custody_folder(control_conn, session, folder, stamp):
 
 
 def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
-                    reader=None):
+                    reader=None, screen=None):
     """Copy the log into custody under its digest; record the copy.
 
     The newest previous copy of this session must be a prefix of the new bytes:
     an agent-written log grows, and a log that changed inside is `log_rewritten`
     with both copies kept.
+
+    STO-4: the bytes are written to a **staging file outside custody** (a sibling
+    folder of the custody root, same disk, named from the session), `screen`
+    reads exactly those bytes, and only a clean answer moves them into custody.
+    A hit, or a scan that could not be made, leaves nothing in custody and the
+    caller is told the copy is withheld: the incident id, the digest and the
+    host's own log path, never the hit's text. A kill between the steps leaves
+    the staging name behind; the next close of the same session overwrites it.
     """
     session = _text(sid, "copy_to_custody", "session id")
     source = _checked_path(log_path, "copy_to_custody")
@@ -1141,6 +1197,36 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
     if not raw:
         raise CountRefused("log_empty", "copy_to_custody", str(source))
     digest = hashlib.sha256(raw).hexdigest()
+
+    # STO-4: stage outside custody, scan exactly these bytes, then place.
+    staging = _staging_path(custody_dir, session)
+    _sweep_staging(Path(custody_dir).parent, session, staging)
+    _write_copy(staging, raw, source)
+    info = None
+    role_counts = None
+    try:
+        info = read_log(staging, final=True)
+        role_counts = json.dumps({"records": info["records"],
+                                  "user_records": info["user_records"],
+                                  "distinct_ids": info["count"]}, sort_keys=True)
+    except CountRefused as exc:
+        role_counts = json.dumps({"refused": exc.code}, sort_keys=True)
+    outcome = None if screen is None else screen(str(staging))
+    if outcome is not None and outcome.get("state") != "clean":
+        _discard(staging)
+        if info is not None:
+            # the bytes counted are the host's own log's, read from the staging
+            # copy; the record names the artifact, not a file that is gone
+            info = dict(info, path=str(source))
+        return {"id": None, "path": str(source), "sha256": digest,
+                "bytes": len(raw), "reused": False, "count": info,
+                "withheld": {"state": "withheld",
+                             "incident": outcome.get("incident"),
+                             "why": outcome.get("code") or (
+                                 "hit" if outcome.get("state") == "incident"
+                                 else "scan_refused"),
+                             "detail": str(outcome.get("detail") or "")[:400],
+                             "rules": list(outcome.get("rules") or ())}}
 
     destination = None
     folder = _prepare_folder(Path(custody_dir) / session)
@@ -1184,10 +1270,15 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
                 "custody_copy_exists", "copy_to_custody",
                 f"{destination} holds other bytes; custody is append-only")
         reused = True
+        _discard(staging)
     else:
-        _write_copy(destination, raw, source)
+        _place(staging, destination)
 
     _remove_temp_prefixes(Path(destination).parent, raw)
+    if info is not None:
+        # the count read the staged bytes, which are now this file: the record
+        # names the copy that is kept, never the staging path that no longer is
+        info = dict(info, path=str(destination))
 
     closed = _closed_copy(control_conn, session)
     settlement = _settlement(control_conn, session)
@@ -1219,15 +1310,6 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
                 f"the last copy {base.get('id')} is not a prefix of the new "
                 f"bytes; both copies are kept and the rewrite is recorded")
 
-    info = None
-    role_counts = None
-    try:
-        info = read_log(destination, final=True)
-        role_counts = json.dumps({"records": info["records"],
-                                  "user_records": info["user_records"],
-                                  "distinct_ids": info["count"]}, sort_keys=True)
-    except CountRefused as exc:
-        role_counts = json.dumps({"refused": exc.code}, sort_keys=True)
     row_id = "copy:%s:%s" % (session, digest)
     try:
         control_conn.execute("BEGIN IMMEDIATE")
@@ -1262,12 +1344,17 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
 
 
 def close_session(control_conn, trace_conn, sid, log_path, custody_dir, *,
-                  at=None, reader=None):
+                  at=None, reader=None, screen=None):
     """The session-end moment: copy, count on the copy, record the comparison.
 
     S7a calls `owner_input.capture(..., final=True)` **before** this: the close
     counts what the store holds against the copy, so a message the final capture
     has not stored yet is a named difference, not a message the close invents.
+
+    STO-4: `screen` is handed the staging path of the bytes just read and answers
+    `{"state": "clean"}` or the incident; a copy that is not clean is withheld —
+    `copy` says so, `closed_copy` is still recorded once (so the close is not
+    repeated), and the comparison is still computed: the lane must not hang.
 
     The `session_counts` row means, for S7a: `owner_messages` is the rows of the
     session attributed to the owner, `governor_prompts` the rows attributed to
@@ -1277,7 +1364,7 @@ def close_session(control_conn, trace_conn, sid, log_path, custody_dir, *,
     """
     session = _text(sid, "close_session", "session id")
     copy = copy_to_custody(control_conn, session, log_path, custody_dir,
-                           at=at, reader=reader)
+                           at=at, reader=reader, screen=screen)
     info = copy["count"] if copy["count"] is not None \
         else read_log(copy["path"], final=True)
     try:
@@ -1294,6 +1381,14 @@ def close_session(control_conn, trace_conn, sid, log_path, custody_dir, *,
         raise _store_refusal("close_session", exc) from None
     comparison = compare(info, stored)
     stamp = _stamp(at)
+    held = copy.get("withheld")
+    event_payload = {"control": "closed_copy", "id": copy["id"],
+                     "sha256": copy["sha256"], "bytes": copy["bytes"],
+                     "path": copy["path"]}
+    if held:
+        event_payload.update({"state": "withheld",
+                              "incident": held.get("incident"),
+                              "why": held.get("why")})
     try:
         control_conn.execute("BEGIN IMMEDIATE")
         try:
@@ -1308,10 +1403,7 @@ def close_session(control_conn, trace_conn, sid, log_path, custody_dir, *,
             revision = ledger.Ledger(conn=control_conn).current_revision(
                 control_conn, "session", session)
             _control_event(
-                control_conn, session, "closed_copy",
-                {"control": "closed_copy", "id": copy["id"],
-                 "sha256": copy["sha256"], "bytes": copy["bytes"],
-                 "path": copy["path"]},
+                control_conn, session, "closed_copy", event_payload,
                 None, stamp,
                 event_id="closed_copy:%s:%d" % (session, revision + 1))
             control_conn.execute("COMMIT")
@@ -1323,8 +1415,12 @@ def close_session(control_conn, trace_conn, sid, log_path, custody_dir, *,
             raise
     except sqlite3.Error as exc:
         raise _store_refusal("close_session", exc) from None
-    return {"copy": {key: copy[key] for key in
-                     ("id", "path", "sha256", "bytes", "reused")},
+    returned = {key: copy[key] for key in
+                ("id", "path", "sha256", "bytes", "reused")}
+    if held:
+        returned.update({"state": "withheld", "incident": held.get("incident"),
+                         "why": held.get("why")})
+    return {"copy": returned,
             "count": info, "comparison": comparison,
             "session_counts": {"sid": session, "at": stamp,
                                "owner_messages": attribution.get("owner", 0),

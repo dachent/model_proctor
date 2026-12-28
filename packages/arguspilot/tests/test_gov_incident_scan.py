@@ -20,6 +20,7 @@ literal is written in this file.
 
 Run: python -m unittest discover -s packages/arguspilot/tests -p "test_gov_incident_scan.py" -v
 """
+import hashlib
 import json
 import os
 import sys
@@ -49,6 +50,26 @@ def synthetic():
     return "".join(["s", "k", "-", "live", "-"]) + tail
 
 
+def staging_folder(custody):
+    return Path(str(custody).rstrip("\\/") + ".staging")
+
+
+def staging_path(custody, sid):
+    return staging_folder(custody) / ("%s.log" % sid)
+
+
+def staged_files(custody):
+    folder = staging_folder(custody)
+    return sorted(one.name for one in folder.glob("*")) if folder.is_dir() else []
+
+
+def custody_files(custody):
+    folder = Path(custody)
+    if not folder.is_dir():
+        return []
+    return sorted(str(one) for one in folder.rglob("*") if one.is_file())
+
+
 class Base(GovCase):
     def session(self, sid, text):
         """A session's log, its trace, its row, and the end marker the tick reads."""
@@ -72,11 +93,12 @@ class Base(GovCase):
 
 
 class Scan(Base):
-    """A hit in the custody copy is one incident, and the lane is refused."""
+    """A hit in the staged bytes opens one incident, and nothing enters custody."""
 
     def test_a_synthetic_key_opens_one_incident_and_blocks_the_lane(self):
         sid = "sess-scan-hit"
-        self.session(sid, LOG + '{"text":"key %s"}\n' % synthetic())
+        key = synthetic()
+        log = self.session(sid, LOG + '{"text":"key %s"}\n' % key)
         governor = self.governor()
         report = self.tick(governor)
         closed = report.sessions[0]
@@ -84,14 +106,34 @@ class Scan(Base):
         scan = closed["scan"]
         self.assertEqual(scan["state"], "incident", scan)
         self.assertTrue(scan["rules"], scan)
-        # the file scanned is the custody copy this close took
-        self.assertTrue(gov_kit.plain(closed["copy"]["path"]).startswith(
-            gov_kit.plain(self.roots.custody) + os.sep), closed["copy"])
+        # STO-4: the scan ran BEFORE custody -- the copy is withheld, names the
+        # host's own log and its digest, and custody holds no byte of it
+        copy = closed["copy"]
+        self.assertEqual(copy["state"], "withheld", copy)
+        self.assertEqual(gov_kit.plain(copy["path"]), gov_kit.plain(log), copy)
+        self.assertEqual(copy["incident"], scan["incident"], copy)
+        self.assertEqual(copy["sha256"], hashlib.sha256(log.read_bytes()).hexdigest(),
+                         copy)
+        self.assertEqual(custody_files(self.roots.custody), [], "custody is not "
+                         "empty after a hit")
+        self.assertEqual(staged_files(self.roots.custody), [],
+                         "the staging file stays behind")
+        # the close still happened, and the owner-message comparison too
+        self.assertIn("match", closed["comparison"], closed["comparison"])
+        # the event says what was withheld, and never the hit's text
+        event = self.event(sid, "session_end:%")
+        self.assertNotIn(key, event, "the hit's text is in the event")
+        self.assertNotIn(key, json.dumps(incidents.open_incidents(
+            self.store_folder(), lane=LANE)), "the hit's text is in the incident")
 
         rows = incidents.open_incidents(self.store_folder(), lane=LANE)
         self.assertEqual(len(rows), 1, rows)
         self.assertEqual(rows[0]["id"], scan["incident"])
         self.assertEqual(rows[0]["session"], sid)
+        # the incident names the host's own log: a removed staging file would
+        # block nothing
+        self.assertEqual(gov_kit.plain(rows[0]["target"]), gov_kit.plain(log),
+                         rows)
 
         # the call dispatch makes before a start or a wake: the lane is blocked
         blocked = outbound_gate.lane_refusal(self.conn, LANE, op="decide",
@@ -110,6 +152,45 @@ class Scan(Base):
         self.tick(governor)
         self.assertEqual(len(incidents.open_incidents(self.store_folder(),
                                                       lane=LANE)), 1)
+
+    def event(self, sid, prefix):
+        row = self.conn.execute(
+            "SELECT payload FROM events WHERE entity_type='session' AND "
+            "entity_id=? AND id LIKE ? ORDER BY seq DESC LIMIT 1",
+            (sid, prefix)).fetchone()
+        return "" if row is None else str(row["payload"])
+
+    def test_a_staging_file_left_by_a_kill_is_reused_and_removed(self):
+        """A kill between the steps: the next close overwrites it, and a hit
+        withholds it -- no staging file stays behind for ever."""
+        sid = "sess-scan-kill"
+        log = self.session(sid, LOG + '{"text":"key %s"}\n' % synthetic())
+        stale = staging_path(self.roots.custody, sid)
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        stale.write_bytes(b"a half-written staging file from a killed tick")
+        governor = self.governor()
+        closed = self.tick(governor).sessions[0]
+        self.assertEqual(closed["copy"]["state"], "withheld", closed["copy"])
+        self.assertEqual(staged_files(self.roots.custody), [], "left behind")
+        self.assertEqual(custody_files(self.roots.custody), [])
+
+    def test_a_scan_that_could_not_be_made_withholds_the_copy_too(self):
+        """STO-4: custody of something that could not be scanned is not allowed."""
+        sid = "sess-scan-unreadable"
+        log = self.session(sid, LOG)
+        governor = self.governor()
+        # a policy the engine refuses: the scan is not made, and is not 'clean'
+        original = type(governor).page_policy
+        self.addCleanup(setattr, type(governor), "page_policy", original)
+        type(governor).page_policy = property(lambda _self: {"scan": "no-engine"})
+        closed = self.tick(governor).sessions[0]
+        self.assertEqual(closed["state"], "closed", closed)
+        self.assertEqual(closed["scan"]["state"], "refused", closed["scan"])
+        self.assertEqual(closed["copy"]["state"], "withheld", closed["copy"])
+        self.assertEqual(custody_files(self.roots.custody), [])
+        rows = incidents.open_incidents(self.store_folder(), lane=LANE)
+        self.assertEqual(len(rows), 1, rows)
+        self.assertEqual(rows[0]["rules"], ["scan_refused"], rows)
 
 
 class Clean(Base):
