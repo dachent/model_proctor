@@ -155,6 +155,24 @@ class PageSettle(GovCase):
                          "a settled row was looked at again: %s" % (again,))
 
 
+class AskHost:
+    """A code host that says the platform's answer is required (a stand-in).
+
+    Only Bitbucket's withdrawal declares `answer_required` in the product; the
+    window node needs that declaration to reach `_unanswered`, and it models the
+    fact rather than the platform.
+    """
+
+    def __init__(self):
+        self.inner = gov_kit.adapter_doubles.StrictCodeHost()
+
+    def answer_required(self, intent):
+        return True
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+
 class KindsSettle(GovCase):
     """LED-2#5 and LED-4#7: after **each kind** of remote write, and the window
     on a kind that is not a page.
@@ -252,24 +270,37 @@ class KindsSettle(GovCase):
         again = (self.tick(governor).dispatch or {}).get("settled_writes") or {}
         self.assertEqual(again.get("state"), "nothing_open", again)
 
-    def test_the_window_holds_on_a_comment_too(self):
-        """LED-4#7: the settle window, on a kind that is not a page."""
+    def test_the_age_window_is_reached_without_a_competing_lease(self):
+        """LED-4#7, rebuilt: `_unanswered`'s **age** rule (`remote_writes.py:1158`).
+
+        The write returned and its answer was never read, and no lease is claimed
+        (`body_ref` empty), so the row is doubt because of the clock alone: while
+        the answer is younger than `SETTLE_SECONDS` the settle will not call it
+        absent. `answer_required` is the host's own declaration (Bitbucket's
+        withdrawal); this stand-in declares it for the kind under test.
+        """
         governor = self.governor()
+        host = AskHost()
+        gated = governor.gate().gated_code_host(host)
         writer = self.writer(governor)
-        live = ifc.ProcessIdentity(os.getpid(),
-                                   ifc.process_creation_time(os.getpid()))
-        self.assertIsNotNone(live.created_at)
-        lease = self.lease(governor, who=live)
-        key = self.leave_open(
-            governor, writer, governor.tracker, "comment",
-            "bvh:comment:" + "e" * 16, TICKET, "a comment",
-            lambda body, k: governor._raw_tracker.comment(TICKET, body, k),
-            lease)
-        body = (self.tick(governor).dispatch or {}).get("settled_writes") or {}
-        entry = (body.get("settled") or [{}])[0]
-        self.assertEqual(entry.get("state"), "WRITTEN", body)
-        self.assertIn("lease_held", str(entry.get("reason")), body)
-        self.assertEqual(self.state_of(key), "WRITTEN", "the window did not hold")
+        key = "bvh:pr-open:" + "f" * 16
+        intent, how, _result = writer.begin(gated, kind="pr_open", target="1",
+                                            body="a change", key=key)
+        self.assertEqual(how, "new")
+        writer._returned(intent)              # the call returned, unread
+        row = self.conn.execute("SELECT body_ref, state FROM "
+                                "remote_write_intents WHERE key=?",
+                                (key,)).fetchone()
+        self.assertIsNone(row["body_ref"], "a lease was claimed")
+        outcomes = writer.reconcile(gated, keys=[key])
+        self.assertEqual(len(outcomes), 1, outcomes)
+        out = outcomes[0]
+        self.assertFalse(out.sent, out.why)
+        self.assertIn("under", out.why, out.why)
+        self.assertEqual(
+            self.conn.execute("SELECT state FROM remote_write_intents WHERE "
+                              "key=?", (key,)).fetchone()["state"],
+            "OUTCOME_UNKNOWN", out.why)
 
 
 if __name__ == "__main__":
