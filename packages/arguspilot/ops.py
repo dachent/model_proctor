@@ -258,6 +258,7 @@ def doctor(state_root, *, now=None, db_path=None, spool_root=None):
     return {"schema": SCHEMA, "verb": "doctor", "status": answer, "rows": rows,
             "clean": not not_clean, "not_clean": not_clean,
             "not_recorded": unrecorded, "exempt": exempt,
+            "reread": answer.get("reread"),
             "read_at": answer.get("read_at")}
 
 

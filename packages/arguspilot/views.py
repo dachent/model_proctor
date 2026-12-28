@@ -180,99 +180,96 @@ def _wal_module():
 def _status_body(conn, now):
     """The store's rows, read inside one bounded transaction (`wal.reader`)."""
     rows = []
-    try:
-        tick = _one(conn, "SELECT at, entity_id, payload FROM events "
-                          "WHERE entity_type='tick' ORDER BY seq DESC LIMIT 1")
-        if tick is None:
-            rows.append(_row("last_tick", "last completed tick", NOT_RECORDED,
-                             why="no tick event yet", step="S7a"))
-        else:
-            at = tick["at"]
+    tick = _one(conn, "SELECT at, entity_id, payload FROM events "
+                      "WHERE entity_type='tick' ORDER BY seq DESC LIMIT 1")
+    if tick is None:
+        rows.append(_row("last_tick", "last completed tick", NOT_RECORDED,
+                         why="no tick event yet", step="S7a"))
+    else:
+        at = tick["at"]
+        body = {}
+        try:
+            body = json.loads(tick["payload"] or "{}")
+        except ValueError:
             body = {}
-            try:
-                body = json.loads(tick["payload"] or "{}")
-            except ValueError:
-                body = {}
-            rows.append(_aged(_row("last_tick", "last completed tick", OK,
-                                   value=body.get("release_revision"), at=at),
-                              60, now))
-        tickets = _one(conn, "SELECT COUNT(DISTINCT entity_id) AS n FROM events "
-                             "WHERE entity_type='ticket'")["n"]
-        rows.append(_row("tickets", "tickets in the ledger", OK, value=tickets))
-        holds = _one(conn, "SELECT COUNT(*) AS n FROM owner_holds "
-                           "WHERE state IN ('held','active','pending')")["n"]
-        rows.append(_row("open_holds", "holds still held", OK, value=holds))
-        unknown = _one(conn, "SELECT COUNT(*) AS n FROM remote_write_intents "
-                             "WHERE state='OUTCOME_UNKNOWN'")["n"]
-        rows.append(_row("outcome_unknown", "open OUTCOME_UNKNOWN rows", OK,
-                         value=unknown))
-        held = _one(conn, "SELECT COUNT(*) AS n FROM leases "
-                          "WHERE state='held'")["n"]
-        rows.append(_row("leases_held", "leases held", OK, value=held))
-        incidents = _one(conn, "SELECT COUNT(*) AS n FROM incidents "
-                               "WHERE status='open'")["n"]
-        rows.append(_row("open_incidents", "open incidents", OK, value=incidents))
-        backup = _one(conn, "SELECT MAX(at) AS at, COUNT(*) AS n FROM backups")
-        if backup["n"] == 0:
-            rows.append(_row("backup", "last backup", NOT_RECORDED,
-                             why="no backup row", step="S2"))
-        else:
-            rows.append(_aged(_row("backup", "last backup", OK,
-                                   value=backup["n"], at=backup["at"]),
-                              90000, now))
-        usage = _one(conn, "SELECT reported_at, usage_state FROM usage "
-                           "WHERE usage_state='reported' "
-                           "ORDER BY reported_at DESC LIMIT 1")
-        if usage is None:
-            rows.append(_row("usage", "last usage reported", NOT_RECORDED,
-                             why="no reported usage row", step="S2"))
-        else:
-            rows.append(_aged(_row("usage", "last usage reported", OK,
-                                   value="reported", at=usage["reported_at"]),
-                              3600, now))
-        # OPS-1's two counts are readings when the store says they were read:
-        # the governor records every process it starts (`governor_start` /
-        # `governor_restart`) and one rate-limit read per tick
-        # (`code_host_429_read`). A zero is then a reading with its own time; a
-        # store where nothing recorded the count reads NOT_RECORDED, never a
-        # zero nobody wrote ("nobody recorded it" and "fresh" are two words).
-        process = _one(conn, "SELECT COUNT(*) AS n, MAX(at) AS at FROM events "
-                             "WHERE entity_type IN ('governor_start', "
-                             "'governor_restart')")
-        if not process["n"]:
-            rows.append(_row("governor_restarts", "governor restarts",
-                             NOT_RECORDED, step="S7b",
-                             why="no tick has stated the governor's restarts "
-                                 "yet"))
-        else:
-            restarts = _one(conn, "SELECT COUNT(*) AS n FROM events "
-                                  "WHERE entity_type='governor_restart'")["n"]
-            rows.append(_row("governor_restarts", "governor restarts", OK,
-                             value=restarts, at=process["at"]))
-        requests = _one(conn, "SELECT COUNT(*) AS n FROM remote_write_intents "
-                              "WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%S', "
-                              "'now','-1 hour')")
-        rows.append(_row("code_host_requests", "code-host requests (last hour)",
-                         OK, value=requests["n"]))
-        # a `code_host_429` row is one reading of a reply; `code_host_429_read`
-        # is the tick that met none and said so
-        read = _one(conn, "SELECT COUNT(*) AS n, MAX(at) AS at FROM events "
-                          "WHERE entity_type IN ('code_host_429', "
-                          "'code_host_429_read')")
-        if not read["n"]:
-            rows.append(_row("code_host_429",
-                             "code-host 429 replies (last hour)", NOT_RECORDED,
-                             step="S5",
-                             why="no tick has stated the code host's 429s yet"))
-        else:
-            replies = _one(conn, "SELECT COUNT(*) AS n FROM events "
-                                 "WHERE entity_type='code_host_429' AND at >= "
-                                 "strftime('%Y-%m-%dT%H:%M:%S','now','-1 hour')")
-            rows.append(_row("code_host_429",
-                             "code-host 429 replies (last hour)", OK,
-                             value=replies["n"], at=read["at"]))
-    except sqlite3.Error as exc:
-        raise ViewRefused("status", "store_unreadable", str(exc)) from None
+        rows.append(_aged(_row("last_tick", "last completed tick", OK,
+                               value=body.get("release_revision"), at=at),
+                          60, now))
+    tickets = _one(conn, "SELECT COUNT(DISTINCT entity_id) AS n FROM events "
+                         "WHERE entity_type='ticket'")["n"]
+    rows.append(_row("tickets", "tickets in the ledger", OK, value=tickets))
+    holds = _one(conn, "SELECT COUNT(*) AS n FROM owner_holds "
+                       "WHERE state IN ('held','active','pending')")["n"]
+    rows.append(_row("open_holds", "holds still held", OK, value=holds))
+    unknown = _one(conn, "SELECT COUNT(*) AS n FROM remote_write_intents "
+                         "WHERE state='OUTCOME_UNKNOWN'")["n"]
+    rows.append(_row("outcome_unknown", "open OUTCOME_UNKNOWN rows", OK,
+                     value=unknown))
+    held = _one(conn, "SELECT COUNT(*) AS n FROM leases "
+                      "WHERE state='held'")["n"]
+    rows.append(_row("leases_held", "leases held", OK, value=held))
+    incidents = _one(conn, "SELECT COUNT(*) AS n FROM incidents "
+                           "WHERE status='open'")["n"]
+    rows.append(_row("open_incidents", "open incidents", OK, value=incidents))
+    backup = _one(conn, "SELECT MAX(at) AS at, COUNT(*) AS n FROM backups")
+    if backup["n"] == 0:
+        rows.append(_row("backup", "last backup", NOT_RECORDED,
+                         why="no backup row", step="S2"))
+    else:
+        rows.append(_aged(_row("backup", "last backup", OK,
+                               value=backup["n"], at=backup["at"]),
+                          90000, now))
+    usage = _one(conn, "SELECT reported_at, usage_state FROM usage "
+                       "WHERE usage_state='reported' "
+                       "ORDER BY reported_at DESC LIMIT 1")
+    if usage is None:
+        rows.append(_row("usage", "last usage reported", NOT_RECORDED,
+                         why="no reported usage row", step="S2"))
+    else:
+        rows.append(_aged(_row("usage", "last usage reported", OK,
+                               value="reported", at=usage["reported_at"]),
+                          3600, now))
+    # OPS-1's two counts are readings when the store says they were read:
+    # the governor records every process it starts (`governor_start` /
+    # `governor_restart`) and one rate-limit read per tick
+    # (`code_host_429_read`). A zero is then a reading with its own time; a
+    # store where nothing recorded the count reads NOT_RECORDED, never a
+    # zero nobody wrote ("nobody recorded it" and "fresh" are two words).
+    process = _one(conn, "SELECT COUNT(*) AS n, MAX(at) AS at FROM events "
+                         "WHERE entity_type IN ('governor_start', "
+                         "'governor_restart')")
+    if not process["n"]:
+        rows.append(_row("governor_restarts", "governor restarts",
+                         NOT_RECORDED, step="S7b",
+                         why="no tick has stated the governor's restarts "
+                             "yet"))
+    else:
+        restarts = _one(conn, "SELECT COUNT(*) AS n FROM events "
+                              "WHERE entity_type='governor_restart'")["n"]
+        rows.append(_row("governor_restarts", "governor restarts", OK,
+                         value=restarts, at=process["at"]))
+    requests = _one(conn, "SELECT COUNT(*) AS n FROM remote_write_intents "
+                          "WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%S', "
+                          "'now','-1 hour')")
+    rows.append(_row("code_host_requests", "code-host requests (last hour)",
+                     OK, value=requests["n"]))
+    # a `code_host_429` row is one reading of a reply; `code_host_429_read`
+    # is the tick that met none and said so
+    read = _one(conn, "SELECT COUNT(*) AS n, MAX(at) AS at FROM events "
+                      "WHERE entity_type IN ('code_host_429', "
+                      "'code_host_429_read')")
+    if not read["n"]:
+        rows.append(_row("code_host_429",
+                         "code-host 429 replies (last hour)", NOT_RECORDED,
+                         step="S5",
+                         why="no tick has stated the code host's 429s yet"))
+    else:
+        replies = _one(conn, "SELECT COUNT(*) AS n FROM events "
+                             "WHERE entity_type='code_host_429' AND at >= "
+                             "strftime('%Y-%m-%dT%H:%M:%S','now','-1 hour')")
+        rows.append(_row("code_host_429",
+                         "code-host 429 replies (last hour)", OK,
+                         value=replies["n"], at=read["at"]))
     return rows
 
 
@@ -284,6 +281,16 @@ def _status_rows(root, db, now, spool_root=None, published=None):
     bound is a void reading, and a void reading is an unreadable status for
     every source, never half a status.
 
+    S3-O20: a void is read **once more** in a fresh transaction — the rollback
+    freed the log, so the second read holds it no longer than the bound — and a
+    second void is the status: unreadable, naming the bound and the seconds it
+    spent. `reread` is the first void's own text (or None): the second read must
+    not hide the first. Twice in the package runs the first read of a fresh
+    store was cut by the bound, and one stalled read should not become a status
+    with no numbers in it.
+
+    Returns `(rows, reread)`.
+
     `published` is the governor's own snapshot payload: the tracker and
     restriction reads are figures only the governor can observe, and it states
     them there (`tracker_read_at`, `restriction_read_at`).
@@ -292,14 +299,28 @@ def _status_rows(root, db, now, spool_root=None, published=None):
     published = published if isinstance(published, dict) else {}
     conn = _open(db)
     wal_module = _wal_module()
+    void = None
+    reread = None
     try:
-        with wal_module.reader(conn, "status",
-                               wal_module.DEFAULT_READ_BOUND_SECONDS) as read:
-            rows = read(lambda open_conn: _status_body(open_conn, now))
-    except Exception as exc:                   # noqa: BLE001 - one unreadable status
-        if isinstance(exc, (wal_module.ReadingVoid, sqlite3.Error)):
-            raise ViewRefused("status", "store_unreadable", str(exc)) from None
-        raise
+        for _attempt in (1, 2):
+            try:
+                with wal_module.reader(
+                        conn, "status",
+                        wal_module.DEFAULT_READ_BOUND_SECONDS) as read:
+                    rows = read(lambda open_conn: _status_body(open_conn, now))
+                reread = None if void is None else str(void)
+                break
+            except wal_module.ReadingVoid as exc:
+                if void is None:
+                    void = exc                # one more read, fresh transaction
+                    continue
+                refused = ViewRefused("status", "store_unreadable", str(exc))
+                refused.reread = str(void)
+                raise refused from None
+            except sqlite3.Error as exc:
+                refused = ViewRefused("status", "store_unreadable", str(exc))
+                refused.reread = None if void is None else str(void)
+                raise refused from None
     finally:
         conn.close()
     for name, bound in (("tracker_read", 120), ("restriction_read", 900)):
@@ -441,7 +462,7 @@ def _status_rows(root, db, now, spool_root=None, published=None):
         if source is not None:
             row["step"] = row.get("step") or source[3]
             row["module"] = row.get("module") or source[4]
-    return rows
+    return rows, reread
 
 
 def lanes(db, now):
@@ -488,8 +509,8 @@ def status(state_root, now=None, db_path=None, spool_root=None):
     snapshot = state_service.read_snapshot(
         root, now=reference.replace(tzinfo=None).strftime("%Y-%m-%dT%H:%M:%S"))
     try:
-        rows = _status_rows(root, db, reference, spool_root=spool_root,
-                            published=snapshot.payload)
+        rows, reread = _status_rows(root, db, reference, spool_root=spool_root,
+                                    published=snapshot.payload)
         rows.extend(probe_rows(root))
         by_lane = lanes(db, reference)
         snap = {"stale": bool(snapshot.stale), "reason": snapshot.reason,
@@ -500,9 +521,11 @@ def status(state_root, now=None, db_path=None, spool_root=None):
                 "rows": [_row(name, label, UNREADABLE, why=exc.detail,
                               step=step, module=module)
                          for name, label, _b, step, module in SOURCES],
+                "reread": getattr(exc, "reread", None),
                 "read_at": reference.strftime("%Y-%m-%dT%H:%M:%S")}
     return {"schema": SCHEMA, "snapshot": snap, "rows": rows,
-            "lanes": by_lane, "read_at": reference.strftime("%Y-%m-%dT%H:%M:%S")}
+            "lanes": by_lane, "reread": reread,
+            "read_at": reference.strftime("%Y-%m-%dT%H:%M:%S")}
 
 
 def probe_rows(state_root, path=None):
@@ -558,6 +581,9 @@ def render_status(answer):
     else:
         lines.append("SNAPSHOT: OK tick %s at %s"
                      % (snap.get("tick"), snap.get("tick_at")))
+    if answer.get("reread"):
+        lines.append("REREAD: the first read of the store was cut; the figures "
+                     "below are the second read (%s)" % answer["reread"])
     for row in answer["rows"]:
         when = row.get("at") or "(no stamp)"
         read = row.get("read_at") or answer.get("read_at") or "unread"
