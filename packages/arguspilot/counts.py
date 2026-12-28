@@ -504,6 +504,32 @@ def _row(script, corpus, rows, answer=None, expected=None):
     return row
 
 
+def _row_contents(lines):
+    """The rows as content: parsed, `mark` gone, order and blank lines indifferent.
+
+    A project's rows are compared with the control corpus's by what they *are*,
+    not by how they are spelled (r29, 1b): line ends, blank lines, the order of
+    the lines and the corpus's own labels make no difference — so the markless
+    copy the judge itself hands every candidate, or the same file with CRLF, is
+    the corpus's content and never a project's count.
+    """
+    out = []
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            out.append("raw:" + line.strip())
+            continue
+        if isinstance(row, dict):
+            row = {key: value for key, value in row.items() if key != "mark"}
+            out.append("row:" + json.dumps(row, sort_keys=True))
+        else:
+            out.append("raw:" + line.strip())
+    return sorted(out)
+
+
 def check_record(record, corpus, expected):
     """A typed count: the script first on the corpus, then on the project's rows."""
     if not isinstance(record, dict) or record.get("schema") != RECORD_SCHEMA:
@@ -546,13 +572,29 @@ def check_record(record, corpus, expected):
     except UnicodeDecodeError as exc:
         raise Refused("count_record_invalid",
                       "the record's rows are not UTF-8: %s" % exc) from None
-    # (c) the control corpus's own rows are never a project's count: by digest,
-    # whatever path or name the record gives them
-    if hashlib.sha256(raw).hexdigest() == sha256_file(corpus_rows):
+    if not any(line.strip() for line in lines):
+        # 1c: a file with no non-blank line is CTL-2's empty input — the same
+        # refusal as a zero-byte file, with its counts — never a count of zero
+        raise gate_base.InputRefused(
+            "inputs_incomplete", detail="rows: input_empty",
+            counts={"found": 1, "read": len(raw), "failed": 1, "skipped": 0},
+            name="rows")
+    # (c) the control corpus's own rows are never a project's count, by their
+    # **content**: the same rows with the labels gone, another line ending, a
+    # blank line or another order are the corpus's rows, whatever their path
+    try:
+        corpus_lines = Path(corpus_rows).read_text(
+            encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as exc:
         raise Refused("count_record_invalid",
-                      "the record's rows are the control corpus's own %s: the "
-                      "project's count is its own rows', never the corpus's"
-                      % ROWS_NAME)
+                      "the corpus's own rows cannot be read: %s"
+                      % type(exc).__name__) from None
+    if _row_contents(lines) == _row_contents(corpus_lines):
+        raise Refused("count_record_invalid",
+                      "the record's rows are the control corpus's own %s by "
+                      "content (labels aside, line ends, blanks and order "
+                      "indifferent): the project's count is its own rows', never "
+                      "the corpus's" % ROWS_NAME)
     # (c) a stated script sha256 must be the script's own digest
     stated = script.get("sha256") if isinstance(script, dict) else None
     if stated is not None:

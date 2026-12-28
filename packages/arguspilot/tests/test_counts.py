@@ -594,5 +594,50 @@ class JudgedByRows(Base):
         self.assertEqual(report(got)["code"], "count_record_invalid")
 
 
+    def test_the_corpus_rows_by_content_not_by_bytes_are_refused(self):
+        """1b: the markless copy is the corpus's content, and is no project's rows."""
+        lines = (CORPUS / "rows.jsonl").read_text(encoding="utf-8").splitlines()
+        markless = []
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                markless.append(line)
+                continue
+            if isinstance(row, dict):
+                row = {key: value for key, value in row.items() if key != "mark"}
+                markless.append(json.dumps(row, sort_keys=True))
+            else:
+                markless.append(line)
+        rows = self.rows_file("markless.jsonl", "\n".join(markless) + "\n")
+        record = self.folder() / "count.json"
+        record.write_text(json.dumps({
+            "schema": "bvh.counts.record/1", "script": {"path": str(GOOD)},
+            "rows": str(rows), "classes": ["unit", "integration"],
+            "total": 4, "per_class": {"unit": 3, "integration": 1},
+            "duplicate": 2, "contrary": 1, "unclassifiable": 3}),
+            encoding="utf-8")
+        got = run_counts("--corpus", str(CORPUS), "--record", str(record))
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        self.assertEqual(report(got)["code"], "count_record_invalid")
+
+    def test_a_rows_file_of_blank_lines_is_refused_with_its_counts(self):
+        """1c: no non-blank line is CTL-2's empty input, never a count of zero."""
+        rows = self.rows_file("blank.jsonl", "\n\n")
+        record = self.folder() / "count.json"
+        record.write_text(json.dumps({
+            "schema": "bvh.counts.record/1", "script": {"path": str(GOOD)},
+            "rows": str(rows), "classes": ["unit"],
+            "total": 0, "per_class": {}}), encoding="utf-8")
+        got = run_counts("--corpus", str(CORPUS), "--record", str(record))
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        answer = report(got)
+        self.assertEqual(answer["code"], "inputs_incomplete", answer)
+        self.assertIn("input_empty", answer["detail"])
+        self.assertEqual(answer["counts"]["failed"], 1, answer)
+
+
 if __name__ == "__main__":
     unittest.main()
