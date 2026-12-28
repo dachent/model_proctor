@@ -690,6 +690,8 @@ class Push(Base):
         """51: the hook's interpreter wrote core/__pycache__ into the project, and
         the next `git add -A` committed it; `python -B` in the hook is the fix."""
         for name in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX"):
+            if name in os.environ:
+                self.addCleanup(os.environ.__setitem__, name, os.environ[name])
             os.environ.pop(name, None)
         repo = self.project("no-bytecode")
         (repo / "fine.txt").write_text("an ordinary line\n", encoding="utf-8")
@@ -1345,6 +1347,47 @@ class Use(unittest.TestCase):
 
 
 class Cli(Base):
+    def test_no_command_leaves_bytecode_in_the_project(self):
+        """53: the four commands a person runs in a project write no __pycache__,
+        even with the environment's two names absent."""
+        import tempfile
+        for name in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX"):
+            if name in os.environ:
+                self.addCleanup(os.environ.__setitem__, name, os.environ[name])
+            os.environ.pop(name, None)
+        state = Path(tempfile.mkdtemp(prefix="cli-state-"))
+        self.addCleanup(shutil.rmtree, state, True)
+        os.environ["BVH_PATH_STATE"] = str(state)
+        self.addCleanup(os.environ.pop, "BVH_PATH_STATE", None)
+        (self.repo / "core").mkdir()
+        for module in ("hooks_check.py", "scan_engine.py"):
+            shutil.copy2(ROOT / "core" / module, self.repo / "core" / module)
+        self.set_hooks_path(".git/hooks")
+        self.write_hook("pre-push",
+                        (ROOT / ".githooks" / "pre-push").read_text(encoding="utf-8"))
+        git(["add", "-A"], self.repo)
+        git(["-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm",
+             "its own engine"], self.repo)
+
+        def run(*argv):
+            # the project's own module, the user's own interpreter
+            return subprocess.run(
+                [sys.executable, str(self.repo / "core" / "hooks_check.py"), *argv],
+                cwd=str(self.repo), capture_output=True, text=True, timeout=600)
+
+        for argv in (("--repo", str(self.repo), "--probe"),
+                     ("--repo", str(self.repo), "--record"),
+                     ("--repo", str(self.repo), "--certify"),
+                     ("--repo", str(self.repo))):
+            done = run(*argv)
+            status = git(["status", "--porcelain", "--ignored"], self.repo)
+            self.assertEqual(status.stdout.strip(), "",
+                             "%s left files:\n%s\n%s"
+                             % (" ".join(argv), status.stdout, done.stderr[-400:]))
+        # and the record it made is a passing one (53: the cache was the fault)
+        self.assertIsNone(json.loads(run("--repo", str(self.repo),
+                                         "--certify").stdout)["code"])
+
     def test_the_cli_exits_one_with_the_code(self):
         run = self.cli("--repo", str(self.repo))
         self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
