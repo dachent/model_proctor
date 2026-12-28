@@ -866,9 +866,8 @@ class FilesFrom(unittest.TestCase):
             if row["code"].startswith("files_from")]
 
     def good(self):
-        import hashlib
-        digest = hashlib.sha256(
-            (self.tmp / "hook.sh").read_bytes()).hexdigest()
+        mod = load()
+        digest = mod.source_digest((self.tmp / "hook.sh").read_bytes())
         return {"files_from": {".git/hooks/pre-push": "hook.sh"},
                 "files_from_digest": {"hook.sh": digest}}
 
@@ -883,6 +882,33 @@ class FilesFrom(unittest.TestCase):
             spec = self.good()
             spec["files_from"] = {".git/hooks/pre-push": source}
             self.assertIn(code, self.codes(spec), source)
+
+    def test_one_digest_whatever_the_line_endings(self):
+        """49: the digest is over CRLF-made-LF, or a checkout's spelling decides."""
+        mod = load()
+        lf = b"#!/bin/sh\nexit 0\n"
+        crlf = b"#!/bin/sh\r\nexit 0\r\n"
+        self.assertEqual(mod.source_digest(lf), mod.source_digest(crlf))
+        self.assertNotEqual(mod.source_digest(lf),
+                            mod.source_digest(b"#!/bin/sh\nexit 1\n"))
+
+    def test_a_named_file_is_written_with_lf(self):
+        """49: a hook written from a CRLF checkout still runs on Linux."""
+        import hashlib
+        (self.tmp / "crlf.sh").write_bytes(b"#!/bin/sh\r\nexit 0\r\n")
+        for args in (["add", "crlf.sh"],
+                     ["-c", "user.name=t", "-c", "user.email=t@e", "commit",
+                      "-qm", "crlf"]):
+            subprocess.run(["git", "-C", str(self.tmp), *args], check=True,
+                           capture_output=True)
+        mod = load()
+        spec = {"files_from": {".git/hooks/pre-push": "crlf.sh"},
+                "files_from_digest": {"crlf.sh": hashlib.sha256(
+                    b"#!/bin/sh\nexit 0\n").hexdigest()}}
+        import seed_runner
+        tree = seed_runner.build_tree(str(self.tmp / "tree"), spec, str(self.tmp))
+        with open(os.path.join(tree, ".git", "hooks", "pre-push"), "rb") as fh:
+            self.assertEqual(fh.read(), b"#!/bin/sh\nexit 0\n")
 
     def test_a_changed_named_file_does_not_leave_the_row_standing(self):
         spec = self.good()

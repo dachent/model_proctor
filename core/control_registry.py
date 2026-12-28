@@ -301,6 +301,22 @@ def markers(root):
     return found
 
 
+def lf_bytes(data):
+    """A file's bytes with CRLF made LF — the one spelling a digest is over.
+
+    git checks a file out with the line endings the workstation asks for, so
+    the same blob is CRLF here and LF on a runner; the writer and the checker
+    both use this, and a hook written from it runs on Linux too (49).
+    """
+    return data.replace(b"\r\n", b"\n")
+
+
+def source_digest(data):
+    """The sha256 a row's `files_from_digest` must hold for these bytes."""
+    import hashlib
+    return hashlib.sha256(lf_bytes(data)).hexdigest()
+
+
 def _files_from_problems(entry_id, spec, label, root, name, source):
     """47: a file a seed names is repository-relative, tracked, and pinned.
 
@@ -345,7 +361,7 @@ def _files_from_problems(entry_id, spec, label, root, name, source):
         refuse("files_from_untracked", f"{text} is not tracked by git")
     recorded = (spec.get("files_from_digest") or {}).get(text)
     with open(path, "rb") as handle:
-        actual = hashlib.sha256(handle.read()).hexdigest()
+        actual = source_digest(handle.read())
     if recorded != actual:
         refuse("files_from_changed",
                f"{text} is {actual}, the row names {recorded!r}")

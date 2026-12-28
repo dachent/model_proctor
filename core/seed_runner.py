@@ -208,7 +208,10 @@ def build_tree(workdir, spec, root=None):
                           "repository root; none was given")
     for name, source in (spec.get("files_from") or {}).items():
         with open(os.path.join(root, *str(source).split("/")), "rb") as fh:
-            write_file(os.path.join(tree, name), fh.read())
+            # 49: one spelling, LF: the same bytes the row's digest is over, and
+            # a sh script that runs on Linux
+            write_file(os.path.join(tree, name),
+                       control_registry.lf_bytes(fh.read()))
     for name, data in (spec.get("files_bytes") or {}).items():
         write_file(os.path.join(tree, name), bytes(data))
     return tree
