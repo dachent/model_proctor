@@ -64,7 +64,11 @@ CONTROLS = (
 
 FREEZE_SCHEMA = "bvh.inert-freeze/1"
 FREEZE_PATH = "docs/controls/inert.json"
-SEED_TIMEOUT = 120
+# A seed's start makes three real pushes (the probe: a bad commit under a
+# clean tip, the second family, the clean twin), so a launcher seed costs
+# 80-95 s on a loaded workstation and a fraction of that on a runner. The
+# limit is here for a hang, not for a cost (r50).
+SEED_TIMEOUT = 300
 ACTIVE_ENV = "BVH_SEED_RUNNER_ACTIVE"
 LONG_PREFIX = "\\\\?\\"
 TRACEBACK = "Traceback (most recent call last)"
