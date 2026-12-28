@@ -756,6 +756,12 @@ class Governor:
             tick = meter.tick(now=self.now())
         except ifc.InterfaceRefused as exc:
             return {"state": "refused", "code": exc.code, "detail": exc.detail}
+        except Exception as exc:               # noqa: BLE001 - one named fault
+            # STO-4 r18: a reading that fails for a type nobody listed is the
+            # cap's named fault, not the end of the tick
+            return {"state": "refused", "code": getattr(exc, "code", None)
+                    or type(exc).__name__,
+                    "detail": str(exc)[:300]}
         body = tick.as_dict()
         body["state"] = "held"
         body["reading"] = reading
@@ -811,6 +817,9 @@ class Governor:
             return planner.run(self, report, at=report.at)
         except planner.PlannerRefused as exc:
             return {"state": "refused", "code": exc.code, "detail": exc.detail}
+        except Exception as exc:               # noqa: BLE001 - one named fault
+            return {"state": "refused", "code": getattr(exc, "code", None)
+                    or type(exc).__name__, "detail": str(exc)[:300]}
 
     def _alarm(self, report):
         """R4/R12 on the tick's own counters: one page condition each (WIRE-B)."""
@@ -911,6 +920,9 @@ class Governor:
             removed = self.leases().sweep_trash(KEEP_TRASH_DAYS)
         except ifc.InterfaceRefused as exc:
             return {"state": "refused", "code": exc.code}
+        except Exception as exc:               # noqa: BLE001 - one named fault
+            return {"state": "refused", "code": getattr(exc, "code", None)
+                    or type(exc).__name__, "detail": str(exc)[:300]}
         return {"state": "swept", "removed": list(removed or ())}
 
     # -- S7b-3: the hour's backup and the log's ceiling ---------------------
@@ -1045,6 +1057,17 @@ class Governor:
             report.named.append({"page": opened["key"],
                                  "code": entry["code_"]})
             return entry
+        except Exception as exc:               # noqa: BLE001 - one named fault
+            # STO-4 r18: a page that fails for a type nobody listed is a named
+            # fault of this page, not the end of the tick: the stage that asked
+            # for the page has its own answer to give.
+            entry.update(state="refused",
+                         code_=getattr(exc, "code", None)
+                         or type(exc).__name__,
+                         detail=str(exc)[:600])
+            report.named.append({"page": opened["key"],
+                                 "code": entry["code_"]})
+            return entry
         entry.update(done.as_dict())
         return entry
 
@@ -1068,6 +1091,9 @@ class Governor:
             return {"state": "refused", "code": getattr(exc, "code",
                                                         type(exc).__name__),
                     "detail": str(exc)[:600], "key": key}
+        except Exception as exc:               # noqa: BLE001 - one named fault
+            return {"state": "refused", "code": getattr(exc, "code", None)
+                    or type(exc).__name__, "detail": str(exc)[:600], "key": key}
         return dict(done.as_dict(), code=code)
 
     # -- the record, the board --------------------------------------------
@@ -1314,6 +1340,8 @@ class Governor:
         and named: the next tick reads it again. A marker that opens but is not
         a marker is moved aside whole, and that condition is paged once.
         """
+        import dispatch
+        import owner_count
         done = []
         folder = Path(self.state) / "ended"
         if not folder.is_dir():
@@ -1342,21 +1370,53 @@ class Governor:
                     self._page_marker(marker.stem, report)
                 continue
             try:
+                # STO-4 r18: the id becomes a path (the marker's own name, the
+                # custody folder); a marker whose id is not one path component
+                # is set aside, named, and paged -- never used.
+                try:
+                    owner_count.session_component(body["sid"], "end_session")
+                except owner_count.CountRefused as exc:
+                    moved = self._aside_marker(marker, report)
+                    done.append({"sid": body["sid"], "state": "refused",
+                                 "code": exc.code,
+                                 "detail": str(exc)[:400]})
+                    self._page_session_refused(body["sid"], exc, report)
+                    continue
                 closed = self.end_session(body["sid"], body["log"],
                                           body["trace"], at=report.at)
-            except (GovRefused, ifc.InterfaceRefused,
-                    state_schema.SchemaRefused, OSError, ValueError) as exc:
-                done.append({"sid": body["sid"], "state": "failed",
+                done.append(closed)
+                if closed.get("state") in ("closed", "already_closed"):
+                    import dispatch
+                    dispatch.note_close_ask(self, closed.get("sid"),
+                                            at=report.at)
+                    self._release_marker(body["sid"], report)
+                    self._aside_marker(marker, report)
+            except Exception as exc:               # noqa: BLE001 - one session
+                # STO-4 r18: one session that cannot be closed is that session's
+                # row, not the end of the tick: the asks, the closing stage, the
+                # backup, the board and the beats still run, and the condition
+                # is paged once per session and code
+                done.append({"sid": body.get("sid"), "state": "failed",
                              "code": getattr(exc, "code", type(exc).__name__),
                              "detail": str(exc)[:400]})
-                continue
-            done.append(closed)
-            if closed.get("state") in ("closed", "already_closed"):
-                import dispatch
-                dispatch.note_close_ask(self, closed.get("sid"), at=report.at)
-                self._release_marker(body["sid"], report)
-                self._aside_marker(marker, report)
+                self._page_session_refused(body.get("sid"), exc, report)
         return done
+
+    def _page_session_refused(self, sid, exc, report):
+        """One page per session and refusal code (STO-4 r18).
+
+        The condition is kept while the refusal repeats and is cleared by the
+        first tick the close is not refused, the way every other condition is
+        (`pages.clear_conditions`).
+        """
+        import dispatch
+        code = getattr(exc, "code", None) or type(exc).__name__
+        dispatch.page_condition(
+            self, report, "session_close_refused",
+            [("session", str(sid or "")), ("code", str(code))],
+            "The session %r cannot be closed here (%s): its copy is not taken "
+            "and the close is retried on the next tick. The rest of the tick "
+            "goes on." % (str(sid or "")[:80], code), report.at)
 
     # -- a marker held open by another program (Z1) -----------------------
     def _marker_events(self, sid=None):
@@ -1500,6 +1560,9 @@ class Governor:
         import owner_input
         if not isinstance(sid, str) or not sid.strip():
             raise GovRefused("end_session", ifc.ARGUMENT_MISSING, "no session id")
+        # STO-4 r18: the id becomes a path (custody folder, marker name); one
+        # rule, in owner_count, before anything is written for it
+        owner_count.session_component(sid, "end_session")
         for name, value in (("log_path", log_path), ("trace_path", trace_path)):
             if not isinstance(value, str) or not os.path.isabs(value):
                 raise GovRefused("end_session", ifc.ARGUMENT_MISSING,
