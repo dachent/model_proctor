@@ -70,6 +70,7 @@ for _path in (_CORE, _HERE, _GOV):
         sys.path.insert(0, _path)
 
 import closure_store  # noqa: E402
+import closure_residual  # noqa: E402
 import closure_verdict  # noqa: E402
 import definitional as definitional_module  # noqa: E402
 import owner_rule  # noqa: E402
@@ -439,13 +440,17 @@ def _field(row, name):
     return getattr(row, name, None)
 
 
-def _owned(row):
-    """A residual row is settled when it names an open owning ticket."""
-    for name in ("owner_ticket", "owner"):
-        owner = _field(row, name)
-        if isinstance(owner, str) and owner.strip():
-            return True
-    return bool(_field(row, "owned"))
+def _owned(conn, row, ticket):
+    """A row is settled when it names another open ticket (CLO-3, r31).
+
+    One rule, P03's own (`closure_residual.owned_by`): the owner is a ticket the
+    store holds, is not the closing ticket and is not DONE. A bare `owned` flag,
+    the closing ticket itself, "TBD" or a ticket already DONE owns nothing.
+    """
+    owner = _field(row, "owner_ticket")
+    if not (isinstance(owner, str) and owner.strip()):
+        owner = _field(row, "owner")
+    return closure_residual.owned_by(conn, owner, ticket)
 
 
 def _describe(row):
@@ -832,7 +837,7 @@ class ClosureRecord:
                 "store never reads as no findings" % (ticket, reading.code),
                 counts=reading.counts)
         opened = [one for one in reading.rows if one.open]
-        unowned = [one for one in opened if not _owned(one)]
+        unowned = [one for one in opened if not _owned(self._conn, one, ticket)]
         if unowned:
             raise RecordRefused(
                 "issue", RESIDUAL_UNOWNED,
@@ -862,7 +867,7 @@ class ClosureRecord:
                 "issue", RESIDUAL_UNREADABLE,
                 "the residual set could not be read; a failed read is not an "
                 "empty one (CTL-2)", counts=counts)
-        unowned = [row for row in rows if not _owned(row)]
+        unowned = [row for row in rows if not _owned(self._conn, row, ticket)]
         if unowned:
             raise RecordRefused(
                 "issue", RESIDUAL_UNOWNED,

@@ -145,6 +145,13 @@ class Reading(GovCase):
         report = self.tick(self.answer("done_statuses", "unknown", ""))
         self.assert_refused(report, "done_statuses", "unknown")
 
+    def test_a_setting_stated_as_not_wanted_refuses_the_dispatch(self):
+        """CFG-2#3 (audit-neon #20): a mandatory setting the platform states as
+        not wanted refuses, with the setting named — at the tick, not only in
+        the preflight."""
+        report = self.tick(self.answer("done_statuses", "not_wanted", ""))
+        self.assert_refused(report, "done_statuses", "not_wanted")
+
     def test_a_drifted_done_set_refuses_the_dispatch(self):
         """MRG-4/CFG-2: the platform's done words are not the project's."""
         report = self.tick(self.answer("done_statuses", "present",
@@ -211,6 +218,94 @@ class Retried(GovCase):
         self.assertEqual(dispatch["settings"]["state"], "ok", dispatch["settings"])
         self.assertEqual(dispatch["settings"]["tries"].get("main"), 1,
                          dispatch["settings"].get("tries"))
+
+
+class Narrow(GovCase):
+    """MRG-4 R24: only a read that **could not be made** is retried each minute.
+
+    A refusal has five reasons; `unreadable`/`unknown` are a reading that did not
+    happen, and R24's "then once a minute" is theirs. A reading that answered —
+    `drifted`, `absent`, `not_wanted` — stands on the ten-minute cadence. The
+    scene counts the host's own reads, so "not due" is shown by no read, not by a
+    body that claims it.
+    """
+
+    def reading(self, governor, monkey="code"):
+        """A counter on the adapter that answers the settings."""
+        target = governor._raw_code_host if monkey == "code" \
+            else governor._raw_tracker
+        calls = {"n": 0}
+        if monkey == "code":
+            answers = target.read_settings
+
+            def read_settings(ref):
+                calls["n"] += 1
+                return answers(ref)
+        else:
+            answers = target.read_settings
+
+            def read_settings():
+                calls["n"] += 1
+                return answers()
+        target.read_settings = read_settings
+        return calls
+
+    def drifted(self, governor):
+        """A done set the platform states and the config does not: a read happened."""
+        tracker = governor._raw_tracker
+        answers = tracker.read_settings
+
+        def read_settings():
+            return [ifc.SettingView(one.name, "present", "Done\nWon't Do")
+                    if one.name == "done_statuses" else one
+                    for one in answers()]
+
+        tracker.read_settings = read_settings
+        return governor
+
+    def unreadable(self, governor):
+        host = governor._raw_code_host
+        answers = host.read_settings
+
+        def read_settings(ref):
+            if ref == "main":
+                raise ifc.InterfaceRefused("CodeHost", "read_settings",
+                                           ifc.ADAPTER_UNKNOWN,
+                                           "the host states nothing for main")
+            return answers(ref)
+
+        host.read_settings = read_settings
+        return governor
+
+    def test_a_drift_waits_the_ten_minute_interval(self):
+        governor = self.drifted(self.governor())
+        calls = self.reading(governor, "tracker")
+        first = self.tick(governor).dispatch["settings"]
+        self.assertEqual(first["state"], "refused", first)
+        self.assertEqual(first["reason"], "drifted", first)
+        after_first = calls["n"]
+        second = self.tick(governor).dispatch["settings"]
+        self.assertEqual(second["state"], "refused", second)
+        self.assertIn("bound 600s", second["why"], second)
+        self.assertEqual(calls["n"], after_first, "a drift was read again early")
+
+    def test_an_unreadable_reading_is_tried_again_after_a_minute(self):
+        governor = self.unreadable(self.governor())
+        calls = self.reading(governor, "code")
+        first = self.tick(governor).dispatch["settings"]
+        self.assertEqual(first["state"], "refused", first)
+        self.assertEqual(first["reason"], "unreadable", first)
+        after_first = calls["n"]
+        second = self.tick(governor).dispatch["settings"]
+        self.assertEqual(second["state"], "refused", second)
+        self.assertIn("bound 60s", second["why"], second)
+        self.assertEqual(calls["n"], after_first, "a minute had not passed")
+        # the minute passes: the reading is made again, with the one try
+        set_on_wiring(self, "SETTINGS_RETRY_S", 0)
+        third = self.tick(governor).dispatch["settings"]
+        self.assertEqual(third["state"], "refused", third)
+        self.assertGreater(calls["n"], after_first, "the retry was not made")
+        self.assertEqual(third["tries"].get("main"), 1, third.get("tries"))
 
 
 class Twin(GovCase):

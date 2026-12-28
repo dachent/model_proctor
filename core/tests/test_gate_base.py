@@ -167,6 +167,26 @@ class LongPath(Base):
         code, _ = self.mod.check_path(str(self.tmp / relative), is_windows=True)
         self.assertEqual(code, "input_long_path")
 
+    def test_a_long_path_through_the_reader_fails_with_its_counts(self):
+        """CTL-2#0 (reviewed-neon part 2): the wiring, not only check_path.
+
+        A long path passed to `read_inputs`/`read_required` fails before any I/O
+        and the report's counts name it: unwiring `check_path` from `_read`
+        leaves every other long-path test green.
+        """
+        long_path = "C:\\" + self.LONG
+        source = self.mod.Source("long", long_path, kind="json-object")
+        report = self.mod.read_inputs([source], is_windows=True)
+        self.assertFalse(report.ok(), report.as_dict())
+        result = report.row("long")
+        self.assertEqual(result.code, "input_long_path", result)
+        self.assertEqual(result.read_bytes, 0,
+                         "the long path was read before the check")
+        self.assertEqual(report.counts()["failed"], 1, report.counts())
+        with self.assertRaises(self.mod.InputRefused) as caught:
+            self.mod.read_required([source], is_windows=True)
+        self.assertEqual(caught.exception.code, "inputs_incomplete")
+
 
 class CountsTest(Base):
     def test_one_readable_file_among_unreadable_ones_fails_with_the_counts(self):

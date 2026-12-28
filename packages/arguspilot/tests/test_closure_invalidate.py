@@ -592,6 +592,29 @@ class Findings(Base):
         self.assertRefused(closure_invalidate.FINDING_MISSING, world.do_close,
                            findings_request=["F-1"])
 
+    def test_every_open_source_but_council_holds(self):
+        """r31 (13): plan CLO-3 R11 names the runner's or governor's findings --
+        review, disproof, CI warning -- and an unknown source holds too."""
+        for source in ("review", "disproof", "ci_warning", "somewhere-else"):
+            world = self.world()
+            world.issue()
+            self.open_finding(world, "F-2", source=source)
+            refused = self.assertRefused(closure_invalidate.FINDING_MISSING,
+                                         world.do_close,
+                                         findings_request=["F-1"])
+            self.assertIn("F-2", refused.detail)
+            self.assertEqual(world.ledger.current_state(world.conn, "ticket",
+                                                        TICKET), "INTEGRATE")
+            self.assertEqual(world.tracker.keys, {})
+
+    def test_the_findings_command_holds_every_source_but_council(self):
+        world = self.world()
+        world.issue()
+        self.open_finding(world, "F-2", source="ci_warning")
+        found = closure_invalidate.inventory(world.conn, TICKET, [])
+        self.assertEqual([one.finding_id for one in found.holding], ["F-2"])
+        self.assertEqual([one.finding_id for one in found.absent], ["F-2"])
+
     def test_an_unreadable_finding_store_refuses_close_with_counts(self):
         world = self.world()
         world.issue()
@@ -767,6 +790,28 @@ class Shipped(unittest.TestCase):
                                capture_output=True, text=True, timeout=120)
         self.assertEqual(named.returncode, 0, named.stderr)
         self.assertEqual(json.loads(named.stdout)["holding"], ["F-1"])
+
+    def test_the_findings_gate_holds_a_reviewer_s_finding_from_its_cli(self):
+        """r31 (13): the source the runner writes most (`review`) holds too."""
+        world = World()
+        self.addCleanup(world.close)
+        world.issue()
+        world.store.record_finding(world.conn, "F-7", TICKET, "review",
+                                   "the reviewer's finding",
+                                   owner_ticket=SECOND,
+                                   at=closure_record.SCENE_NOW)
+        env = dict(__import__("os").environ, TEMP=str(world.directory),
+                   TMP=str(world.directory), TMPDIR=str(world.directory),
+                   PYTHONIOENCODING="utf-8")
+        command = [sys.executable, str(REPO / "packages" / "arguspilot"
+                                       / "closure_invalidate.py"),
+                   "--db", str(world.path), "--ticket", TICKET, "--findings"]
+        refused = subprocess.run(command, cwd=str(world.directory), env=env,
+                                 capture_output=True, text=True, timeout=120)
+        self.assertEqual(refused.returncode, 1, refused.stderr)
+        body = json.loads(refused.stdout)
+        self.assertEqual(body["code"], closure_invalidate.FINDING_MISSING)
+        self.assertIn("F-7", body["detail"])
 
 
 if __name__ == "__main__":

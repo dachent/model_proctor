@@ -73,11 +73,15 @@ SETTINGS_JITTER_S = 5.0
 #: bounded by `settings_preflight.READING_DEADLINE_S` (60 s, tries and waits
 #: together), what was not read is UNKNOWN, and after the code host has spent
 #: the deadline once its other refs are not tried in that tick: a dead code host
-#: and a dead tracker cost the tick at most 60 s + 60 s = 120 s (measured over
-#: the real tick, 122 s with the waits: `test_gov_settings_gate.Hung`), and the
-#: stale-tick alarm (900 s) stays far away. Without the deadline the same tick
-#: costs 4 readings x 3 tries x 30 s = 360 s, and twice that when the cadence's
-#: own stamp could not be read (see `settings_clock` below).
+#: and a dead tracker cost the tick at most 60 s + 60 s = 120 s **plus the
+#: exchange in flight** (the deadline bounds the tries started, never a call
+#: already sent: 90 s + 90 s at worst with the shipped 30 s transport), measured
+#: over the real tick at 122 s with the waits (`test_gov_settings_gate.Hung`),
+#: and the stale-tick alarm (900 s) stays far away. Without the deadline the
+#: same tick costs 4 readings x 3 tries x 30 s = 360 s, and twice that when the
+#: cadence's own stamp could not be read (see `settings_clock` below).
+#: Only a reading that **could not be made** is retried once a minute; one that
+#: answered (drifted, absent, not_wanted) keeps the ten-minute interval.
 SETTINGS_TRIES = 3
 SETTINGS_WAIT_S = 1.0
 #: The wall clock a settings reading measures its deadline by (`gov/wiring.py`'s
@@ -239,7 +243,7 @@ class Project(object):
         if not due:
             return self._settings_body(last, "not_due", why)
         payload = (last or {}).get("payload") or {}
-        again = str(payload.get("state") or "") == "refused"
+        again = _unread_refusal(payload)
         tries = 1 if again else SETTINGS_TRIES
         wait = 0.0 if again else SETTINGS_WAIT_S
         try:
@@ -290,13 +294,15 @@ class Project(object):
         if -SETTINGS_JITTER_S <= age < 0:
             age = 0.0
         payload = last.get("payload") or {}
-        # MRG-4 R24: a reading that refused is tried again **once a minute**.
-        # The recorded payload is `settings_preflight`'s report (`ok` False and
-        # the refusals under `refused`); `state`/`reason` are what this module
-        # puts in *its* body, never what the store holds -- reading only those
-        # made every refusal wait the ten-minute interval.
-        retry = payload.get("ok") is False or (
-            str(payload.get("state") or "") == "refused")
+        # MRG-4 R24: a setting that **could not be read** is retried once a
+        # minute; a reading that answered stands on the ten-minute interval.
+        # `drifted`, `absent` and `not_wanted` are answers -- re-reading them
+        # each minute is a healthy host read every minute, and it re-judges a
+        # drift's grants against a cadence the plan does not set. The record is
+        # `settings_preflight`'s report: the reasons live in `refused`, and any
+        # entry of it that is unreadable/unknown makes the whole reading one
+        # that did not happen.
+        retry = _unread_refusal(payload)
         bound = SETTINGS_RETRY_S if retry else SETTINGS_INTERVAL_S
         if age < 0 or age >= bound:
             return True, "the last reading is %ss old (bound %ss)" % (
@@ -329,6 +335,17 @@ class Project(object):
 
     def _settings_body(self, last, state, why):
         payload = (last or {}).get("payload") or {}
+        if state == "not_due" and payload.get("ok") is True:
+            # a reading not yet due answers what the last good reading said: the
+            # dispatch goes on from the last GOOD reading until the reading that
+            # refuses it is made. A "not_due" state here would stop every start
+            # for the ten minutes after a reading that found nothing wrong.
+            return {"state": "ok", "why": why, "at": (last or {}).get("at"),
+                    "recorded": (last or {}).get("id"),
+                    "counted": payload.get("counted") or {},
+                    "refs": payload.get("refs") or [],
+                    "tries": payload.get("tries") or {},
+                    "optional": payload.get("optional") or []}
         body = {"state": state, "why": why, "at": (last or {}).get("at"),
                 "recorded": (last or {}).get("id")}
         if payload.get("ok") is False:
@@ -410,6 +427,23 @@ def _plain(value):
     if isinstance(value, (list, tuple)):
         return [_plain(item) for item in value]
     return value
+
+
+def _unread_refusal(payload):
+    """Is this recorded reading one that **could not be read**? (MRG-4 R24)
+
+    The record is `settings_preflight`'s report: its refusals are under
+    `refused`, each with a `reason`. `unreadable` and `unknown` mean the read did
+    not happen, and only those are retried once a minute; `drifted`, `absent` and
+    `not_wanted` are readings that answered, on the ten-minute interval. Any
+    entry makes the reading one that did not happen, not only the first: a run
+    can refuse `drifted` on one setting and `unreadable` on another.
+    """
+    for one in (payload.get("refused") or ()):
+        if isinstance(one, dict) and str(one.get("reason") or "") in (
+                "unreadable", "unknown"):
+            return True
+    return False
 
 
 def settings_clock(governor, at=None):

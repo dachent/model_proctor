@@ -280,14 +280,16 @@ class Contract(Base):
         got = run_counts("--corpus", str(CORPUS), "--script", str(peeker))
         self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
         self.assertEqual(report(got)["code"], "count_script_failed")
-        # and a script that prints constants is not the corpus's answer
+        # and a script that prints constants is not the corpus's answer: it
+        # cannot answer the derived corpus, whose answer no constant holds
         constant = out / "constant.py"
         constant.write_text(
             "import json\nprint(json.dumps({'rows': 8, 'per_class': {'unit': 2,"
             " 'integration': 1}, 'duplicate': 2, 'contrary': 1,"
             " 'unclassifiable': 2, 'total': 3}))\n", encoding="utf-8")
         got = run_counts("--corpus", str(CORPUS), "--script", str(constant))
-        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        self.assertEqual(report(got)["code"], "count_mis_total")
 
     def test_a_script_that_does_not_answer_is_not_registered(self):
         with tempfile.TemporaryDirectory(prefix="counts-run-") as scratch:
@@ -313,6 +315,150 @@ class Contract(Base):
                     self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
                     self.assertEqual(report(got)["code"], "count_script_failed")
                     self.assertFalse(register.exists())
+
+
+class CorpusMustBeFit(Base):
+    """17/18: a corpus with no awkward row proves nothing, so it is refused.
+
+    The control's own note: "a corpus with no awkward row cannot tell a
+    miscounting script from a counting one, so it is refused; one with all three
+    is not". The marks are the corpus's own labels, and the copy the script reads
+    carries none of them.
+    """
+
+    def corpus(self, name, rows, answer):
+        return corpus_copy(self.folder() / name, rows, dict(
+            {"schema": "bvh.counts.expected/1", "classes": ["unit"]}, **answer))
+
+    def test_a_corpus_of_plain_rows_is_refused(self):
+        thin = self.corpus("thin",
+                           '{"id": "c1", "class": "unit", "result": "pass"}\n'
+                           '{"id": "c2", "class": "unit", "result": "pass"}\n',
+                           {"rows": 2, "per_class": {"unit": 2}, "total": 2,
+                            "duplicate": 0, "contrary": 0, "unclassifiable": 0})
+        got = run_counts("--corpus", str(thin), "--script", str(GOOD),
+                         "--register", str(self.folder() / "row.json"))
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        self.assertEqual(report(got)["code"], "count_corpus_unfit")
+
+    def test_a_corpus_missing_one_awkward_shape_is_refused(self):
+        # a duplicate and an unclassifiable row, no contrary: still unfit
+        partial = self.corpus(
+            "partial",
+            '{"id": "c1", "class": "unit", "result": "pass"}\n'
+            '{"id": "c1", "class": "unit", "result": "pass", "mark": "duplicate"}\n'
+            '{"note": "not a row", "mark": "unclassifiable"}\n',
+            {"rows": 3, "per_class": {"unit": 1}, "total": 1,
+             "duplicate": 1, "contrary": 0, "unclassifiable": 1})
+        got = run_counts("--corpus", str(partial), "--script", str(GOOD))
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        self.assertEqual(report(got)["code"], "count_corpus_unfit")
+
+    def test_the_copy_the_script_reads_carries_no_mark(self):
+        # 19b: a script that takes the corpus's own labels as its work list
+        # is right while they are there, and has nothing to read once stripped
+        cheat = self.folder() / "marks.py"
+        cheat.write_text(
+            "import json, sys\n"
+            "classes = [one.strip() for one in open(sys.argv[2],"
+            " encoding='utf-8') if one.strip()]\n"
+            "rows = duplicate = contrary = unclassifiable = 0\n"
+            "per_class = {}\n"
+            "for line in open(sys.argv[1], encoding='utf-8'):\n"
+            "    if not line.strip():\n"
+            "        continue\n"
+            "    rows += 1\n"
+            "    try:\n"
+            "        row = json.loads(line)\n"
+            "    except ValueError:\n"
+            "        unclassifiable += 1\n"
+            "        continue\n"
+            "    if not isinstance(row, dict):\n"
+            "        unclassifiable += 1\n"
+            "        continue\n"
+            "    mark = row.get('mark')\n"
+            "    if mark == 'duplicate':\n"
+            "        duplicate += 1\n"
+            "    elif mark == 'contrary':\n"
+            "        contrary += 1\n"
+            "    elif mark == 'unclassifiable':\n"
+            "        unclassifiable += 1\n"
+            "    elif row.get('class') in classes:\n"
+            "        per_class[row['class']] = per_class.get(row['class'], 0) + 1\n"
+            "    else:\n"
+            "        unclassifiable += 1\n"
+            "print(json.dumps({'rows': rows, 'per_class': per_class,\n"
+            "                  'duplicate': duplicate, 'contrary': contrary,\n"
+            "                  'unclassifiable': unclassifiable,\n"
+            "                  'total': sum(per_class.values())}))\n",
+            encoding="utf-8")
+        got = run_counts("--corpus", str(CORPUS), "--script", str(cheat),
+                         "--register", str(self.folder() / "row.json"))
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        self.assertEqual(report(got)["code"], "count_mis_total")
+
+    def test_a_script_that_answers_the_corpus_but_not_a_derived_one_is_refused(self):
+        # 19a: the same rows with every second one left out, and our own answer
+        spreadsheet = self.folder() / "spreadsheet.py"
+        currency = {"rows": 8, "per_class": {"unit": 2, "integration": 1},
+                    "duplicate": 2, "contrary": 1, "unclassifiable": 2,
+                    "total": 3}
+        spreadsheet.write_text(
+            "import json, sys\n"
+            "rows = sum(1 for line in open(sys.argv[1], encoding='utf-8')"
+            " if line.strip())\n"
+            "print(json.dumps(%r if rows == 8 else"
+            " {'rows': rows, 'per_class': {}, 'duplicate': rows,"
+            " 'contrary': 0, 'unclassifiable': 0, 'total': 0}))\n"
+            % (currency,), encoding="utf-8")
+        got = run_counts("--corpus", str(CORPUS), "--script", str(spreadsheet),
+                         "--register", str(self.folder() / "row.json"))
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        answer = report(got)
+        self.assertEqual(answer["code"], "count_mis_total")
+        self.assertIn("derived", answer["detail"])
+        # the real script is right on both, and is registered
+        register = self.folder() / "good.json"
+        got = run_counts("--corpus", str(CORPUS), "--script", str(GOOD),
+                         "--register", str(register))
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        self.assertTrue(register.exists())
+
+    def test_the_project_answer_must_count_the_files_own_rows(self):
+        # 20: a dual-mode stub fabricates 999 on a one-row project file
+        out = self.folder()
+        stub = out / "stub.py"
+        stub.write_text(
+            "import json, sys\n"
+            "lines = [one for one in open(sys.argv[1], encoding='utf-8')"
+            " if one.strip()]\n"
+            "if any(('\"c' + str(one) + '\"') in ''.join(lines)"
+            " for one in range(9)):\n"
+            "    sys.path.insert(0, '@CORPUS@')\n"
+            "    import count_rows\n"
+            "    classes = [one.strip() for one in open(sys.argv[2],"
+            " encoding='utf-8') if one.strip()]\n"
+            "    print(json.dumps(count_rows.tally(sys.argv[1], classes),"
+            " sort_keys=True))\n"
+            "else:\n"
+            "    print(json.dumps({'rows': 999, 'per_class': {'unit': 999},"
+            " 'duplicate': 0, 'contrary': 0, 'unclassifiable': 0,"
+            " 'total': 999}))\n".replace("@CORPUS@", CORPUS.as_posix()),
+            encoding="utf-8")
+        rows = out / "project.jsonl"
+        rows.write_text('{"id": "p1", "class": "unit", "result": "pass"}\n',
+                        encoding="utf-8")
+        record = out / "count.json"
+        record.write_text(json.dumps({
+            "schema": "bvh.counts.record/1", "script": {"path": str(stub)},
+            "rows": str(rows), "classes": ["unit"],
+            "total": 999, "per_class": {"unit": 999}}), encoding="utf-8")
+        got = run_counts("--corpus", str(CORPUS), "--record", str(record),
+                         "--register", str(out / "registered.json"))
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        answer = report(got)
+        self.assertEqual(answer["code"], "count_mis_total")
+        self.assertIn("rows", answer["detail"])
 
 
 if __name__ == "__main__":

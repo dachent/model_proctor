@@ -215,6 +215,31 @@ class Drift(Base):
         self.assertEqual(clean.rows, ())
         self.assertEqual(clean.fine, ("PROJ-7",))
 
+    def test_a_route_on_a_ledger_done_ticket_is_flagged_when_the_tracker_is_unreadable(self):
+        """r31 (8): the ledger alone closes the ticket -- an unreadable tracker
+        is no reason to leave a requested route unflagged."""
+        world = self.world(ledger={"PROJ-7": "DONE"},
+                           tracker={"PROJ-7": "unreadable"})
+        report = world.check(routes=["PROJ-7"])
+        self.assertIn("closed_route", self.kinds(report))
+        self.assertEqual(report.flags, ("closed_route",))
+        self.assertFalse(report.ok)
+
+    def test_a_route_on_a_ledger_done_ticket_with_a_word_outside_the_lists_is_flagged(self):
+        world = self.world(ledger={"PROJ-7": "DONE"}, tracker={"PROJ-7": "Done"})
+        report = world.check(routes=["PROJ-7"])
+        self.assertIn("closed_route", self.kinds(report))
+        self.assertIn("unclassified", self.kinds(report))
+        self.assertTrue(report.flags)
+
+    def test_an_unreadable_ticket_is_not_ok(self):
+        """r31 (8): named and left alone is not the same as ok."""
+        world = self.world(ledger={"PROJ-7": "CODING"},
+                           tracker={"PROJ-7": "unreadable"})
+        report = world.check()
+        self.assertEqual(self.kinds(report), ["unreadable"])
+        self.assertFalse(report.ok, "an unreadable ticket came out as ok")
+
     def test_the_done_list_comes_from_the_project_config(self):
         # "Closed" is the project's done word here; the same tracker word is
         # workable under another config, and the flag follows the config
@@ -402,6 +427,25 @@ class Shipped(unittest.TestCase):
         clean = self.run_scene(twin)
         self.assertEqual(clean.returncode, 0, clean.stderr)
         self.assertTrue(json.loads(clean.stdout)["ok"])
+
+    def test_the_cli_flags_a_route_on_a_closed_ticket_it_cannot_read(self):
+        """r31 (8) at the shipped entry point: ledger DONE, tracker unreadable,
+        one route asked for -- a flag and exit 1, not ok."""
+        scene = {"case": "unreadable-route",
+                 "words": {"workable": WORKABLE_WORDS, "done": DONE_WORDS,
+                           "held": HELD_WORDS},
+                 "ledger": {"PROJ-7": "DONE"},
+                 "tickets": {"PROJ-7": "unreadable"},
+                 "routes": ["PROJ-7"]}
+        drawn = self.run_scene(scene)
+        self.assertEqual(drawn.returncode, 1, drawn.stderr)
+        body = json.loads(drawn.stdout)
+        self.assertEqual(body["code"], "closed_route")
+        self.assertFalse(body["ok"])
+        # the twin: the same unreadable ticket with no route is not ok either
+        quiet = self.run_scene(dict(scene, case="unreadable", routes=[]))
+        self.assertEqual(quiet.returncode, 1, quiet.stderr)
+        self.assertFalse(json.loads(quiet.stdout)["ok"])
 
 
 if __name__ == "__main__":

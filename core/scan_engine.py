@@ -57,12 +57,19 @@ POLICY_REFUSED = "policy_refused"
 _WORD = "KEY"      # a name in the join: no constant folding (54)
 
 RULES = (
-    ("aws-access-key-id", r"\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b"),
+    # 58: a letter or digit before a token is part of its name, `_` is a
+    # separator — `\b` misses `prod_sk-…` (an underscore is a word character),
+    # so every shaped rule uses look-arounds instead.
+    ("aws-access-key-id",
+     r"(?<![A-Za-z0-9])(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}(?![A-Za-z0-9])"),
     ("github-token",
-     r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})\b"),
-    ("openai-style-key", r"\bsk-[A-Za-z0-9_-]{20,}\b"),
-    ("slack-token", r"\bxox[abposr]-[A-Za-z0-9-]{10,}\b"),
-    ("google-api-key", r"\bAIza[0-9A-Za-z_-]{35}\b"),
+     r"(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})(?![A-Za-z0-9])"),
+    ("openai-style-key",
+     r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9])"),
+    ("slack-token",
+     r"(?<![A-Za-z0-9])xox[abposr]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9])"),
+    ("google-api-key",
+     r"(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9])"),
     ("private-key-block",
      r"-----BEGIN [A-Z ]*(?:RSA |EC |OPENSSH |DSA |ENCRYPTED )*PRIVATE KEY-----"),
     # the SSH Communications / SecureCRT shape: four dashes, spaces, a digit
@@ -74,7 +81,8 @@ RULES = (
     # assembled: this module must not carry the shape its own rule names
     ("pgp-private-key",
      r"-----BEGIN PGP PRIVATE " + _WORD + " BLOCK-----"),
-    ("bearer-token", r"(?i)\bbearer\s+(?P<value>[A-Za-z0-9._~+/=-]{20,})"),
+    ("bearer-token",
+     r"(?i)(?<![A-Za-z0-9])bearer\s+(?P<value>[A-Za-z0-9._~+/=-]{20,})"),
     # A closing quote or bracket between the name and the sign is part of the
     # name's form (JSON, a dict, a subscript), and a space may sit before it.
     ("aws-secret-access-key",
@@ -282,8 +290,12 @@ def _scan_one(text, allow, allow_markers, path, reviewed=None):
                 if _identifier_value(match, text, rule):
                     continue
             else:
+                # 58 (a): a marker frees a shaped match only as a WHOLE piece —
+                # its start, its end or between two separators — never a
+                # substring of the random part (`ghp_aaaaDUMMYaaaa` is a key).
                 window = text[start:end].lower()
-                if any(marker in window for marker in markers):
+                pieces = re.split(r"[^a-z0-9]+", window)
+                if any(marker in pieces for marker in markers):
                     continue
             if _reviewed(reviewed, path, rule, text[start:end]):
                 continue

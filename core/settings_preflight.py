@@ -141,6 +141,10 @@ DEFAULT_WAIT = 20.0
 #: cadence of 30 s (`gov/__init__.py`) and a stale-tick alarm at 900 s. So a
 #: reading ends at this deadline whatever the host does, what was not read is
 #: UNKNOWN, and the code host is not asked for its other refs in that tick.
+#: The deadline bounds the tries **started**: a call already sent is not
+#: interruptible, so a reading against a 30 s transport costs this much **plus
+#: the exchange in flight** -- 60 s + 30 s = 90 s at worst, which is what the
+#: tick measurement in `gov/wiring.py` shows.
 READING_DEADLINE_S = 60.0
 
 # The one reason a typed grant may cover (MRG-4's drift exception).
@@ -468,7 +472,9 @@ def _one_read(kind, ref, call, *, tries, wait, sleep, now=None, deadline=None):
 
     The tries and their waits share one deadline (`READING_DEADLINE_S` unless
     the caller names one): a host that does not answer cannot hold a tick for
-    3 x its transport's own budget.
+    3 x its transport's own budget. The deadline bounds the tries **started** --
+    a call already sent is not interruptible, so the reading costs the deadline
+    plus the exchange in flight (30 s with the shipped transport), 90 s at worst.
     """
     now = now or time.monotonic
     if deadline is None:
