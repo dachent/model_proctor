@@ -1,0 +1,11 @@
+{
+  "at": "2026-12-28T20:59:17Z",
+  "code": "count_corpus_unfit",
+  "control": "pub-1a-count-corpus-missing",
+  "ran": "python packages/arguspilot/counts.py --corpus <folder> --script scripts/count_rows.py --register <row.json> (S11f reviewer r9 confirming run at fefe0a78, exit 1)",
+  "refused": true,
+  "reviewer": "outside reader, other model family",
+  "schema": "bvh.controls.reviewed/1",
+  "seed_sha256": "c22a8ce839d6600719c97606232b957650fd4091b57030f3711bf88716cff5ff",
+  "violation": "After confirming all r5, r6, and r8 attacks (plain 2-row corpus, total=0 corpus, zero-undeclared-class corpus) are refused by the pinned-corpus digest check with count_corpus_unfit, tested unseen corpus-substitution violations against the LF-pinned corpus: (1) UTF-8 BOM prepended to rows.jsonl, (2) single trailing space added to expected.json, (3) swapped line order in classes.txt, (4) fit 11-row copy with one extra valid row and updated expected.json, (5) single-byte edit c7->c8 in rows.jsonl, and (6) missing rows.jsonl/classes.txt/expected.json; all exited 1 with count_corpus_unfit."
+}

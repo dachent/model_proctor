@@ -1,0 +1,11 @@
+{
+  "at": "2026-12-28T20:59:17Z",
+  "code": "closed_route",
+  "control": "ctl-s6-closed-route",
+  "ran": "python packages/arguspilot/closure_drift.py --scene <scene.json> (S11f reviewer r9 confirming run at fefe0a78, exit 1)",
+  "refused": true,
+  "reviewer": "outside reader, other model family",
+  "schema": "bvh.controls.reviewed/1",
+  "seed_sha256": "33506c211e19a852044591dcb9a993d26846156dda80b17892540372131ad73f",
+  "violation": "After confirming all r5, r6, and r8 attacks (ledger DONE + unreadable/'Done', ledger CODING + 'Done'/'Closed '/'On Hold', ledger PLAN_DRAFT/missing row, padded 'PROJ-7 ') are refused with closed_route/route_unjudged/route_refused, tested unseen route violations through closure_drift.py --scene: (1) control-whitespace padded route '\\tPROJ-7\\n' on DONE ticket, (2) ledger INTEGRATE with tracker 'Closed', (3) unroutable ledger state PLAN_PUBLISHED with workable tracker, (4) mixed route list [clean PROJ-7, DONE PROJ-8], and (5) route for a ticket absent from both ledger and tracker; all exited 1 with closed_route, route_refused, or unreadable."
+}
