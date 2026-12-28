@@ -217,5 +217,6 @@ def main(argv=None):
                           adapter=os.path.basename(args.adapter)), indent=2))
     return 0
 
+
 if __name__ == "__main__":
     sys.exit(main())

@@ -925,5 +925,6 @@ def main(argv=None):
     print(json.dumps(report, indent=2, sort_keys=True))
     return 0
 
+
 if __name__ == "__main__":
     sys.exit(main())
