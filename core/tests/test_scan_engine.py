@@ -116,6 +116,18 @@ class DetectionTest(unittest.TestCase):
         self.assertGreater(finding.column, 0)
         self.assertEqual(finding.length, len(key))
 
+    def test_the_published_example_pair_is_free_and_a_look_alike_is_not(self):
+        """59: AWS's documented pair is free as whole tokens, by name only."""
+        key = "AKIA" + "IOSFODNN7" + "EXAMPLE"
+        partner = "wJalr" + "XUtnFEMI" + "/K7MDENG" + "/bPxRfiCY" + "EXAMPLE" + "KEY"
+        self.assertEqual(self.mod.scan_text(key).rules, [])
+        self.assertEqual(self.mod.scan_text("creds " + partner).rules, [])
+        self.assertIn("aws-access-key-id", self.mod.scan_text(
+            "AKIA" + "IOSFODNN7" + "EXAMPLX").rules)
+        # a marker inside the random part is still a hit (58)
+        self.assertIn("github-token", self.mod.scan_text(
+            "ghp_" + "a" * 16 + "DUMMY" + "a" * 16).rules)
+
     def test_an_escaped_json_assignment_is_seen(self):
         """55 (8b): a `"api_key": "<value>"` inside a JSON string, escaped."""
         key = "%032x" % 0x0123456789abcdef0123456789abcdef

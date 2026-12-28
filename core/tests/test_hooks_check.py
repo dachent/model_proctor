@@ -728,6 +728,18 @@ class Push(Base):
         self.assertEqual(again.stdout.strip(), "",
                          "the refused push left files:\n" + again.stdout)
 
+    def test_a_refusal_names_the_way_out(self):
+        """59: a refusal by hits says where an accepted entry goes — always."""
+        repo = self.project("way-out")
+        (repo / "one.txt").write_text(self.SECRET, encoding="utf-8")
+        self.commit(repo, "a secret")
+        done = self.push(repo)
+        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+        out = done.stdout + done.stderr
+        self.assertIn(".bvh/scan-reviewed.json", out)
+        self.assertIn("reviewed", out)
+        self.assertIn("default branch", out)
+
     def test_a_clean_push_lands(self):
         repo = self.project("clean")
         (repo / "fine.txt").write_text("an ordinary line\n", encoding="utf-8")
