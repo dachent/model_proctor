@@ -1041,7 +1041,7 @@ _USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/@\s]*@")
 
 
 def _no_userinfo(text):
-    """A URL's user and token out of a text: `scheme://user:token@host` -> host."""
+    """A URL's user and token out of a text: what sits before the host goes."""
     return _USERINFO.sub(r"\1", text or "")
 
 

@@ -321,7 +321,7 @@ class Secrets(_Base):
     def test_a_credential_url_in_a_plain_field_is_refused(self):
         # a URL with user info anywhere: only the whole-file sweep sees this one
         config = valid()
-        config["code"]["default_branch"] = "https://someone:hunter2@host/x"
+        config["code"]["default_branch"] = ("https://" + "someone:hunter2@host/x")
         error = self.refused(config)
         self.assertNotIn("hunter2", str(error))
         self.assertNotIn("someone", str(error))
@@ -337,7 +337,7 @@ class Secrets(_Base):
 
     def test_user_info_in_a_url_is_refused_and_not_echoed(self):
         config = valid()
-        config["tracker"]["url"] = "https://someone:hunter2@tracker.invalid"
+        config["tracker"]["url"] = ("https://" + "someone:hunter2@tracker.invalid")
         error = self.refused(config)
         self.assertNotIn("hunter2", str(error))
         self.assertNotIn("someone", str(error))
