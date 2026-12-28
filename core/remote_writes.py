@@ -1734,6 +1734,27 @@ class RemoteWriter:
         return outcomes
 
     # -- drift -------------------------------------------------------------
+    def _own_account(self, adapter):
+        """The account our writes are made as: the tracker's own answer (LED-4#0).
+
+        `bot_account` (the constructor argument) is an explicit override for a
+        caller that already knows it; nothing in production passes one. The
+        account is otherwise what the adapter is *authenticated as* — the
+        shipped Jira adapter's `principal_account`, asked once per process, so a
+        tick reads nothing twice. `None` means it cannot be known: a keyless
+        object then cannot be told ours from another's, and the drift says so
+        instead of finding nothing.
+        """
+        if self.bot_account is not None:
+            return str(self.bot_account)
+        ask = getattr(adapter, "principal_account", None)
+        if not callable(ask):
+            return None
+        try:
+            return str(ask() or "").strip() or None
+        except Exception:                      # noqa: BLE001 - unknown, no guess
+            return None
+
     def drift(self, adapter, ticket_key):
         """What the remote holds that this store has no intent row for.
 
@@ -1743,6 +1764,12 @@ class RemoteWriter:
         unless this store holds a written object for that ticket, which an empty
         listing contradicts (`listing:emptied`, not read). `LISTING_UNREAD` is
         the closed list of the two.
+
+        A keyless object is judged against the account our writes go as, never a
+        config word (`_own_account`): one of ours without a key is
+        `comment:no-key`, another account's is ordinary, and an account that
+        cannot be read is `comment:identity-unknown` — not checked, never
+        "nothing found".
         """
         self._require_gated(adapter, "drift")
         findings = []
@@ -1782,15 +1809,19 @@ class RemoteWriter:
                         "reconcile" % ", ".join(keys[:3]))]
             return []
         by_key = {}
+        own = self._own_account(adapter)
+        identity_unknown = False
         for comment in comments:
             key = getattr(comment, "key", None)
             remote_id = str(getattr(comment, "comment_id", ""))
             if not key:
-                if self.bot_account is not None and \
-                        getattr(comment, "author_id", None) == self.bot_account:
+                if own is not None and \
+                        getattr(comment, "author_id", None) == own:
                     findings.append(Drift("", remote_id, "comment:no-key",
                                           "an object by the harness's own "
                                           "account without a key"))
+                elif own is None:
+                    identity_unknown = True
                 continue
             if isinstance(key, str) and key.startswith(KEY_PREFIX):
                 by_key.setdefault(key, []).append(remote_id)
@@ -1811,6 +1842,14 @@ class RemoteWriter:
                 findings.append(Drift(key, remote_ids[0], "comment:no-intent",
                                       "the object carries a key with no intent "
                                       "row: written outside this path"))
+        if identity_unknown:
+            # an object with no key that might be ours: the account our writes
+            # go as could not be read, so the judgement was not made — named,
+            # never "nothing found" (LED-4#0)
+            findings.append(Drift("", str(ticket_key), "comment:identity-unknown",
+                                  "the tracker's own account cannot be read, so "
+                                  "a keyless object cannot be told ours from "
+                                  "another's: not checked"))
         return findings
 
     # -- adopt: the way out of a restore that removed a row ------------------

@@ -1015,6 +1015,51 @@ class Drift(_Base):
         self.assertEqual([(found.remote_id, found.kind) for found in findings],
                          [("C-2", "comment:no-key")])
 
+    def test_the_adapters_own_account_is_the_bots_no_config_word(self):
+        """LED-4#0: no production writer sets `bot_account`; the adapter states it.
+
+        The identity is the account the tracker is authenticated as, asked once
+        per process on the shipped adapter, so nothing is read again per tick.
+        """
+        project = Project(Path(tempfile.mkdtemp(dir=self.tmp)))
+        self.addCleanup(project.close)
+
+        class Stated(Remote):
+            asked = 0
+
+            def read_comments(self, ticket):
+                return [ifc.Comment(comment_id="C-1", author_id="a person",
+                                    at="t", body="a question", key=None),
+                        ifc.Comment(comment_id="C-2", author_id="harness-bot",
+                                    at="t", body="ours", key=None)]
+
+            def principal_account(self):
+                Stated.asked += 1
+                return "harness-bot"
+
+        findings = project.writer.drift(
+            project.gate.gated_tracker(Stated(project.remote_path)), "PROJ-1")
+        self.assertEqual([(found.remote_id, found.kind) for found in findings],
+                         [("C-2", "comment:no-key")])
+
+    def test_an_account_that_cannot_be_read_is_not_checked_never_nothing(self):
+        """LED-4#0: an unreadable identity is named, never "nothing found"."""
+        project = Project(Path(tempfile.mkdtemp(dir=self.tmp)))
+        self.addCleanup(project.close)
+
+        class Unknown(Remote):
+            def read_comments(self, ticket):
+                return [ifc.Comment(comment_id="C-1", author_id="someone",
+                                    at="t", body="a question", key=None)]
+
+            def principal_account(self):
+                return ""
+
+        findings = project.writer.drift(
+            project.gate.gated_tracker(Unknown(project.remote_path)), "PROJ-1")
+        self.assertEqual([found.kind for found in findings],
+                         ["comment:identity-unknown"])
+
 
 class Crash(_Base):
     """A kill at every point leaves one object and one completed row."""

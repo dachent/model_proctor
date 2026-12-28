@@ -71,5 +71,54 @@ class Revisions(GovCase):
         self.assertIsNone(getattr(taken, "code", None), taken)
 
 
+class OwnAccount(GovCase):
+    """LED-4#0: drift tells our own account by the tracker's answer, at the tick."""
+
+    def reconcile(self, governor, request_id, ticket):
+        revision = int(governor.register().revision(ticket))
+        request = ifc.StateRequest(request_id=request_id, sid="ops",
+                                   verb="reconcile", register_revision=revision,
+                                   ticket_key=ticket,
+                                   payload={"tickets": [ticket]})
+        state_service.write_request(Path(governor.spool), request)
+        self.tick(governor)
+        return state_service.read_answer(Path(governor.spool), request.sid,
+                                         request.request_id)
+
+    def kinds(self, answer):
+        found = (answer.payload or {}).get("found") or []
+        return [one.get("why") for one in found
+                if str(one.get("why") or "").startswith("comment:")]
+
+    def say(self, governor, ticket, comment_id, author, body):
+        tracker = governor._raw_tracker           # the kit's own reach (gov_kit)
+        tracker.comments.setdefault(ticket, []).append(
+            ifc.Comment(comment_id=comment_id, author_id=author, at="t",
+                        body=body, key=None))
+
+    def test_our_own_keyless_comment_is_flagged_once_and_a_persons_is_not(self):
+        governor = self.governor()
+        # the account the tracker is authenticated as: the fake writes as its
+        # `author`, as the shipped adapter's "myself" call answers — never a
+        # config word, and nothing is read again per tick (asked once, cached)
+        ours = "harness-bot"
+        governor._raw_tracker.author = ours
+        self.say(governor, TICKET, "c-ours", ours, "no key here")
+        self.say(governor, TICKET, "c-person", "a person", "a question")
+        answer = self.reconcile(governor, "tick-o22-ours", TICKET)
+        self.assertTrue(answer.ok, answer)
+        self.assertEqual(self.kinds(answer).count("comment:no-key"), 1, answer)
+
+    def test_an_unreadable_identity_is_named_never_nothing_found(self):
+        governor = self.governor()
+        governor._raw_tracker.author = ""   # the platform cannot state it
+        self.say(governor, TICKET, "c-1", "someone", "a question")
+        answer = self.reconcile(governor, "tick-o22-unknown", TICKET)
+        self.assertTrue(answer.ok, answer)
+        kinds = self.kinds(answer)
+        self.assertIn("comment:identity-unknown", kinds, answer)
+        self.assertNotIn("comment:no-key", kinds, answer)
+
+
 if __name__ == "__main__":
     unittest.main()

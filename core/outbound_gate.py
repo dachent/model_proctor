@@ -739,9 +739,24 @@ class OutboundGate:
 class GatedTrackerAdapter:
     """TRK-2's tracker surface; the three writes are gated, the reads are not."""
 
+    #: The reads this proxy forwards beside the frozen interface, by name, and
+    #: nothing else: `principal_account` is the account the credential is
+    #: authenticated as, which `RemoteWriter.drift` asks to tell a keyless object
+    #: of ours from another account's (LED-4#0). A read, never gated; the shipped
+    #: reader caches its answer, so a tick does not ask twice.
+    BESIDE = ("principal_account",)
+
     def __init__(self, inner, gate):
         self._inner = inner
         self._gate = gate
+
+    def __getattr__(self, name):
+        # a name outside `BESIDE` is not reachable through the gate at all,
+        # which is what keeps an ungated write from being added by accident
+        inner = self.__dict__.get("_inner")
+        if name in type(self).BESIDE and inner is not None:
+            return getattr(inner, name)
+        raise AttributeError(name)
 
     def comment(self, key, body, intent_key):
         return self._inner.comment(
@@ -787,6 +802,7 @@ class GatedTrackerAdapter:
 
     def validate_delivery(self, key, expected):
         return self._inner.validate_delivery(key, expected)
+
 
 
 class GatedCodeHost:
