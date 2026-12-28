@@ -280,20 +280,36 @@ and you may edit, with these keys (the installer's `--credentials` and
   "family": "kimi-code",
   "credential_profile": "acme-governor",
   "profiles": {"acme-governor": ["pwsh", "-File", "C:/Tools/acme-cred.ps1", "governor"]},
-  "tracker_transport": "acme_hosts:tracker_from_profile",
+  "tracker_site": "https://acme.atlassian.net",
+  "tracker_account": "gov-bot@acme.example",
+  "tracker_credential_profile": "acme-jira",
+  "tracker_cloud_id": "acme-cloud-id",
   "code_transport": "acme_hosts:code_from_profile"
 }
 ```
 
 `family` is the adapter family the tick wires. `credential_profile` names a profile
 and `profiles` maps that name to the **argv that prints the credential at the call**
-— never a value, and nothing stores, logs or prints it. `tracker_transport`,
-`code_transport` and `session_transport` name this machine's transports as
-`module:attr`; a name that holds no colon, or a key outside those three, is
-refused. A family that is not `fake` needs a transport for each host it calls; the
-`fake` family takes the test stand-ins above instead.
+— never a value, and nothing stores, logs or prints it. The tracker is Jira Cloud
+REST v3 through the **shipped** transport: `tracker_site` is
+`https://<label>.atlassian.net`, `tracker_account` the API account's e-mail, and
+`tracker_credential_profile` names the profile whose command prints the API token
+(`tracker_credential` names a reader instead); `tracker_cloud_id` is optional and
+is what lets the settings read the automation rules. There is **no**
+`tracker_transport`: a factory is refused in production by the adapter's own
+guard, and the installer refuses the key by name. `code_transport` and
+`session_transport` name this machine's transports as `module:attr`; a name that
+holds no colon, or a key outside those two, is refused. A family that is not `fake`
+needs a transport for each host it calls; the `fake` family takes the test
+stand-ins above instead.
 
 ### The project it governs
+
+The project's `tracker` block may name `states`: the harness state to the
+project's own word (`{"DONE": "Done"}`). A state without an entry stands for
+itself; the adapter sends the platform's word on a transition and compares it on
+the way back, two harness states on one word are refused, and `DONE`'s word must
+be one of the project's `tracker.statuses.done`.
 
 `project` names the project's config file and `project_sha256` the digest that was
 accepted. With neither named, the store's own `<state-root>/init.json` record is
@@ -384,13 +400,25 @@ moment it is used, from the machine's own vault.
 ```
 
 * `--transports <transports-file>`: the `module:attr` names of this machine's
-  transport functions — `tracker_transport`, `code_transport`, and optionally
-  `session_transport`; nothing else is accepted:
+  transport functions — `code_transport`, and optionally `session_transport`;
+  nothing else is accepted, and `tracker_transport` is refused by name (the
+  tracker speaks the shipped Jira REST v3 transport):
 
 ```json
 {
-  "tracker_transport": "acme_hosts:tracker_from_profile",
   "code_transport": "acme_hosts:code_from_profile"
+}
+```
+
+* `--tracker <tracker-file>`: the tracker's own names — `tracker_site`,
+  `tracker_account`, `tracker_credential_profile` (a profile from
+  `--credentials`), and optionally `tracker_cloud_id`:
+
+```json
+{
+  "tracker_site": "https://acme.atlassian.net",
+  "tracker_account": "gov-bot@acme.example",
+  "tracker_credential_profile": "acme-jira"
 }
 ```
 

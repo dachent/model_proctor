@@ -347,7 +347,7 @@ class JiraHttpTransport:
 
     def __init__(self, transport, site, *, account="", credential=None,
                  page_size=COMMENT_PAGE, search_page=SEARCH_PAGE,
-                 project="", owner="", cloud_id=""):
+                 project="", owner="", owner_account="", cloud_id=""):
         if not callable(transport):
             raise ifc.InterfaceRefused(
                 INTERFACE, "start", ifc.ARGUMENT_MISSING,
@@ -375,6 +375,9 @@ class JiraHttpTransport:
         self.project = str(project or "").strip()
         self.owner = str(owner or "").strip()
         self.cloud_id = str(cloud_id or "").strip()
+        #: the owner's own accountId (r24 1): only this one counts as the
+        #: owner in a transition condition; a login name is no accountId
+        self._owner_account = str(owner_account or "").strip()
         for name, value in (("page_size", page_size), ("search_page", search_page)):
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ifc.InterfaceRefused(INTERFACE, "start",
@@ -408,13 +411,22 @@ class JiraHttpTransport:
             pair.encode("utf-8")).decode("ascii")
         return headers
 
-    def _request(self, method, path, *, call, body=None, query=()):
+    def _request(self, method, path, *, call, body=None, query=(),
+                 allow_empty=False):
+        return self._exchange(method, self._url(path, query), call, body=body,
+                              allow_empty=allow_empty)
+
+    def _request_url(self, method, url, *, call, body=None, allow_empty=False):
+        """One exchange against an absolute URL (the automation API's host)."""
+        return self._exchange(method, url, call, body=body,
+                              allow_empty=allow_empty)
+
+    def _exchange(self, method, url, call, *, body=None, allow_empty=False):
         sent = None
         if body is not None:
             sent = json.dumps(body).encode("utf-8")
         try:
-            reply = self._http(method, self._url(path, query),
-                               self._headers(body), sent)
+            reply = self._http(method, url, self._headers(body), sent)
         except ifc.InterfaceRefused:
             raise
         except Exception as exc:               # noqa: BLE001 - one named refusal
@@ -433,17 +445,20 @@ class JiraHttpTransport:
             except (UnicodeDecodeError, ValueError):
                 payload = None
         if 200 <= status < 300:
-            if payload is None:
+            if payload is None and not (allow_empty and not raw.strip()):
+                # r24 (2): Jira answers **204 with an empty body** to the two
+                # documented writes (PUT issue, POST transitions); an empty body
+                # is right there and a refusal for a read
                 raise ifc.InterfaceRefused(
                     INTERFACE, call, ifc.ADAPTER_UNKNOWN,
                     "the answer is not JSON; nothing is read from it")
-            return payload, reply
+            return (payload if payload is not None else {}), reply
         # r23 (12): the status comes first -- a 429's Retry-After is the header's,
         # whatever the body says (an HTML error page included)
         if status == 429:
             raise self._rate_limited(reply, call)
         raise self._refused(status, payload if isinstance(payload, dict) else {},
-                            call, path)
+                            call, urllib.parse.urlsplit(url).path or url)
 
     @staticmethod
     def _payload(reply, call):
@@ -627,20 +642,21 @@ class JiraHttpTransport:
             token = next_token
 
     def _bounded_jql(self, jql):
-        """The caller's JQL with this project bound on it (a bounded query).
+        """The caller's expression bound to this project, built from parts.
 
-        The endpoint requires a bounded query (`order by key` alone is not one);
-        a project restriction is the bound, and the caller's own expression is
-        kept inside it.
+        The endpoint requires a bounded query (`SearchAndReconcileRequestBean.jql`
+        in the OpenAPI), and r24 (7): the bound is always added and never inferred
+        from the caller's text -- a key that contains "project" or "order by" is
+        still wrapped. Without a project there is no bound and no search.
         """
-        text = str(jql or "").strip()
-        if self.project:
-            bound = 'project = "%s"' % self.project
-            if "project" not in text.lower():
-                text = "%s AND (%s)" % (bound, text) if text else bound
-        if "order by" not in text.lower():
-            text = (text + " ORDER BY updated DESC").strip()
-        return text
+        if not self.project:
+            raise ifc.InterfaceRefused(
+                INTERFACE, "search", ifc.ARGUMENT_MISSING,
+                "the tracker names no project: a search is always bounded by one")
+        inner = str(jql or "").strip()
+        bound = 'project = "%s"' % self.project.replace('"', '\\"')
+        query = "%s AND (%s)" % (bound, inner) if inner else bound
+        return query + " ORDER BY updated DESC"
 
     def comment(self, key, body):
         """Add comment, the body as ADF (REST v3 states the body in ADF)."""
@@ -693,7 +709,8 @@ class JiraHttpTransport:
                 "every transition of %s to %r needs the field(s) %s, and nothing "
                 "is sent without them" % (key, state, sorted(unmet)))
         self._request("POST", path, call="transition",
-                      body={"transition": {"id": str(chosen.get("id"))}})
+                      body={"transition": {"id": str(chosen.get("id"))}},
+                      allow_empty=True)
         return {"key": str(key), "state": str(state)}
 
     def set_field(self, key, field, value):
@@ -705,7 +722,8 @@ class JiraHttpTransport:
         schema = self._field_schema(key, field)
         sent = adf(str(value or "")) if self._takes_adf(schema) else value
         self._request("PUT", "/issue/%s" % urllib.parse.quote(str(key), safe=""),
-                      call="set_field", body={"fields": {str(field): sent}})
+                      call="set_field", body={"fields": {str(field): sent}},
+                      allow_empty=True)
         return {"key": str(key), "field": str(field)}
 
     def read_field(self, key, field):
@@ -742,13 +760,23 @@ class JiraHttpTransport:
         sent as the caller's text (a string), which the platform refuses by name
         if it wanted ADF.
         """
-        kind = str((schema or {}).get("type") or "")
-        custom = str((schema or {}).get("custom") or "")
-        if kind in ("description", "environment"):
+        if not isinstance(schema, dict) or not (schema.get("type")
+                                                or schema.get("system")
+                                                or schema.get("custom")):
+            raise ifc.InterfaceRefused(
+                INTERFACE, "set_field", ifc.ADAPTER_UNKNOWN,
+                "the field's schema cannot be read from editmeta, so its body "
+                "shape is not guessed")
+        system = str(schema.get("system") or "")
+        kind = str(schema.get("type") or "")
+        custom = str(schema.get("custom") or "")
+        # r24 (5): a system field's schema is {"type": "string", "system":
+        # "description"} -- the `system` name is what decides
+        if system in ("description", "environment"):
             return True
-        if kind == "textarea":
+        if kind == "textarea" or "textarea" in custom:
             return True
-        return "textarea" in custom
+        return False
 
     def history(self, key):
         """Get changelogs, every page; the status rows the adapter reads."""
@@ -777,9 +805,19 @@ class JiraHttpTransport:
                                  "by": author.get("accountId"),
                                  "at_ms": entry.get("created")})
             total = payload.get("total")
+            if isinstance(total, bool) or not isinstance(total, int):
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "history", ifc.ADAPTER_UNKNOWN,
+                    "the changelog of %s carries no total, so it is not known "
+                    "whole" % key)
             start += len(values)
-            if not values or not isinstance(total, int) or start >= total:
+            if start >= total:
                 return rows
+            if not values:
+                raise ifc.InterfaceRefused(
+                    INTERFACE, "history", ifc.ADAPTER_UNKNOWN,
+                    "the changelog of %s ended at %d of %d: not whole"
+                    % (key, start, total))
 
     def settings(self):
         """The project's settings, from the platform's own reads (r23 10, 11).
@@ -860,9 +898,74 @@ class JiraHttpTransport:
                 "the project's own id cannot be read, so its workflows are not")
         return found
 
+    def _owner_only_into(self, done):
+        """Per done status id: (state, value) from the workflow's conditions.
+
+        r24 (4): the response is `WorkflowSearchResponse` -- the statuses are its
+        **top-level** `statuses` (`JiraWorkflowStatus`: id, name, statusReference)
+        and each workflow's transitions point at them by `toStatusReference`; the
+        workflow list is already filtered by the `projectId` query (a
+        `JiraWorkflow` has no `projects` and no `isDefault`). r24 (3): a
+        transition's condition is the documented `system:restrict-issue-transition`
+        rule, whose parameters are comma lists (`accountIds`, `roleIds`,
+        `groupIds`, `permissionKeys`, `groupCustomFields`, `allowUserCustomFields`,
+        `denyUserCustomFields`), and its group's `operation` counts: ALL -- one
+        owner-only rule is enough; ANY -- every rule must be owner-only. A rule is
+        owner-only only when `accountIds` names the **owner's** account alone and
+        every other list is empty; the harness account in the list makes it open
+        (r24 1).
+        """
+        wanted = {str(one.get("id") or ""): str(one.get("name") or "")
+                  for one in done}
+        if not wanted:
+            return {}
+        out = {key: ("unknown", "") for key in wanted}
+        try:
+            project_id = self._project_id()
+            statuses, workflows = self._workflows(project_id)
+        except ifc.InterfaceRefused:
+            return out
+        by_reference = {}
+        for one in statuses:
+            if not isinstance(one, dict):
+                continue
+            reference = str(one.get("statusReference") or "")
+            if reference:
+                by_reference[reference] = one
+        seen = {key: [] for key in wanted}
+        for workflow in workflows:
+            if not isinstance(workflow, dict):
+                continue
+            for transition in workflow.get("transitions") or ():
+                if not isinstance(transition, dict):
+                    continue
+                reference = str(transition.get("toStatusReference") or "")
+                status = by_reference.get(reference)
+                if status is None:
+                    for key in wanted:
+                        seen[key].append(None)
+                    continue
+                target = str(status.get("id") or "")
+                if target not in seen:
+                    continue
+                seen[target].append(self._restricted_to_owner(transition))
+        for key, values in seen.items():
+            if not values or any(one is None for one in values):
+                out[key] = ("unknown", "")
+            elif all(one is True for one in values):
+                out[key] = ("present", "owner only")
+            else:
+                out[key] = ("absent", "")
+        return out
+
     def _workflows(self, project_id):
-        """`GET /workflows/search?expand=values.transitions`, every page."""
-        rows, start = [], 0
+        """`GET /workflows/search?expand=values.transitions`, every page.
+
+        r24 (4): an empty `values` before `isLast` is a refusal, never a shorter
+        list; the response's top-level `statuses` are returned beside the
+        workflows.
+        """
+        rows, statuses, start = [], [], 0
         while True:
             payload, _reply = self._request(
                 "GET", "/workflows/search", call="settings",
@@ -874,162 +977,148 @@ class JiraHttpTransport:
                 raise ifc.InterfaceRefused(
                     INTERFACE, "settings", ifc.ADAPTER_UNKNOWN,
                     "the workflow list is not a listing")
+            for one in payload.get("statuses") or ():
+                if isinstance(one, dict):
+                    statuses.append(one)
             rows.extend(values)
             start += len(values)
-            if payload.get("isLast") is True or not values:
-                return rows
-            if not payload.get("isLast") and payload.get("isLast") is False \
-                    and len(values) < self.page_size:
+            if payload.get("isLast") is True:
+                return statuses, rows
+            if not values:
                 raise ifc.InterfaceRefused(
                     INTERFACE, "settings", ifc.ADAPTER_UNKNOWN,
-                    "the workflow list stopped before its last page")
-
-    def _owner_only_into(self, done):
-        """Per done status id: (state, value) from the workflow's conditions.
-
-        `present` only when every transition into the status is one the owner
-        alone may use; `absent` when one is open to others; `unknown` when the
-        workflow cannot be read or a rule's shape is not one this call knows.
-        """
-        wanted = {str(one.get("id") or ""): str(one.get("name") or "")
-                  for one in done}
-        if not wanted:
-            return {}
-        out = {key: ("unknown", "") for key in wanted}
-        try:
-            project_id = self._project_id()
-            workflows = self._workflows(project_id)
-        except ifc.InterfaceRefused:
-            return out
-        seen = {key: [] for key in wanted}      # status id -> [restricted?]
-        for workflow in workflows:
-            if not isinstance(workflow, dict):
-                continue
-            projects = workflow.get("projects") or ()
-            assigned = any(isinstance(one, dict)
-                           and str(one.get("id") or "") == project_id
-                           for one in projects)
-            if not assigned and not workflow.get("isDefault"):
-                continue
-            by_id = {}
-            for one in workflow.get("statuses") or ():
-                if isinstance(one, dict):
-                    by_id[str(one.get("id") or "")] = one
-            for transition in workflow.get("transitions") or ():
-                if not isinstance(transition, dict):
-                    continue
-                target = self._target_status(transition, by_id)
-                if target is None:
-                    for key in wanted:
-                        seen[key].append(None)       # unmappable: doubt
-                    continue
-                if target not in seen:
-                    continue
-                seen[target].append(self._restricted_to_owner(transition))
-        for key, values in seen.items():
-            if not values:
-                out[key] = ("unknown", "")
-            elif any(one is None for one in values):
-                out[key] = ("unknown", "")
-            elif all(one is True for one in values):
-                out[key] = ("present", "owner only")
-            else:
-                out[key] = ("absent", "")
-        return out
-
-    @staticmethod
-    def _target_status(transition, by_id):
-        reference = str(transition.get("toStatusReference") or "")
-        if reference in by_id:
-            return reference
-        # a reference that is not an id: no mapping this call can trust
-        return None
+                    "the workflow list stopped at %d before its last page"
+                    % start)
 
     def _restricted_to_owner(self, transition):
         """Is this transition one only the owner's account may use?
 
-        True only for a condition group whose every rule is a user rule naming
-        the owner alone; False for no conditions or any rule naming a group, a
-        role, a permission or another user; None when a shape is not understood.
+        True for a condition group whose rules reduce to the owner alone under its
+        own operation; False when any way in names another user, a group, a role,
+        a permission or the harness account; None when a shape is not understood
+        (r24 1 and 3).
         """
         group = transition.get("conditions")
         if group is None:
             return False
-        rules = self._rules_of(group)
-        if rules is None or not rules:
-            return None if rules is None else False
-        owner = self.owner.casefold()
-        account = ""
-        try:
-            account = str(self.myself().get("accountId") or "").casefold()
-        except ifc.InterfaceRefused:
-            account = ""
-        for rule in rules:
-            key = str(rule.get("ruleKey") or "").lower()
-            parameters = rule.get("parameters") or {}
-            values = [str(one).casefold() for one in _flatten(parameters)
-                      if str(one).strip()]
-            if "user" not in key or "group" in key or "role" in key \
-                    or "permission" in key:
-                return False
-            if not values or not all(one in (owner, account) for one in values):
-                return False
-        return True
+        owner = self.owner_account()
+        if not owner:
+            return None            # no owner accountId: nobody can be proved alone
+        return self._group_is_owner_only(group, owner)
 
-    def _rules_of(self, group, depth=0):
-        """Every rule of a condition group, nested groups included, or None."""
+    def _group_is_owner_only(self, group, owner, depth=0):
         if depth > 8 or not isinstance(group, dict):
             return None
-        out = []
-        for one in group.get("conditions") or ():
-            if not isinstance(one, dict):
-                return None
-            out.append(one)
+        operation = str(group.get("operation") or "ALL").upper()
+        answers = []
+        for rule in group.get("conditions") or ():
+            answers.append(self._rule_is_owner_only(rule, owner))
         for nested in group.get("conditionGroups") or ():
-            inner = self._rules_of(nested, depth + 1)
-            if inner is None:
-                return None
-            out.extend(inner)
-        return out
+            answers.append(self._group_is_owner_only(nested, owner, depth + 1))
+        if not answers:
+            return False
+        if any(one is None for one in answers):
+            return None
+        if operation == "ANY":
+            return all(one is True for one in answers)
+        return any(one is True for one in answers)
+
+    def _rule_is_owner_only(self, rule, owner):
+        """One `system:restrict-issue-transition` rule: owner alone, or open.
+
+        The harness account (`myself`) in the list is never the owner (r24 1);
+        a rule that names anything else -- a group, a role, a permission, an
+        allow-list -- is open. A rule whose shape is not the documented one is
+        unknown.
+        """
+        if not isinstance(rule, dict):
+            return None
+        key = str(rule.get("ruleKey") or "")
+        if key != "system:restrict-issue-transition":
+            return None
+        parameters = rule.get("parameters")
+        if not isinstance(parameters, dict):
+            return None
+        accounts = [str(one).strip() for one in
+                    _as_list(parameters.get("accountIds")) if str(one).strip()]
+        others = []
+        for name in ("roleIds", "groupIds", "permissionKeys", "groupCustomFields",
+                     "allowUserCustomFields", "denyUserCustomFields"):
+            others.extend(str(one).strip() for one in _as_list(parameters.get(name))
+                          if str(one).strip())
+        if others or len(accounts) != 1 or accounts[0] != owner:
+            return False
+        harness = ""
+        try:
+            harness = str(self.myself().get("accountId") or "")
+        except ifc.InterfaceRefused:
+            harness = ""
+        if harness and accounts[0] == harness:
+            return False
+        return True
 
     def _automations(self):
-        """`transition_automations_off` from the automation API, or unknown."""
+        """`transition_automations_off` from the automation API, or unknown.
+
+        r24 (9): read through the one exchange (the token check and the status
+        order the rest of the transport uses), every page (`nextPage`), and the
+        rules of other projects left out by their own scope. An answer that
+        cannot be read that way is `unknown`, never `present`; an enabled rule of
+        this project is `absent`.
+        """
+        unknown = {"name": "transition_automations_off", "state": "unknown",
+                   "value": ""}
         if not self.cloud_id:
-            return {"name": "transition_automations_off", "state": "unknown",
-                    "value": ""}
+            return unknown
         url = ("https://api.atlassian.com/automation/public/jira/%s/rest/v1/"
                "rule/summary" % urllib.parse.quote(self.cloud_id, safe=""))
-        token = str(self._credential() or "").strip()
-        headers = {"Accept": "application/json",
-                   "Authorization": "Basic " + base64.b64encode(
-                       ("%s:%s" % (self.account, token)).encode("utf-8")
-                   ).decode("ascii")}
-        try:
-            reply = self._http("GET", url, headers, None)
-        except Exception:                      # noqa: BLE001 - unknown, no guess
-            return {"name": "transition_automations_off", "state": "unknown",
-                    "value": ""}
-        status = int(getattr(reply, "status", 0) or 0)
-        raw = getattr(reply, "body", b"") or b""
-        if status != 200 or not raw.strip():
-            return {"name": "transition_automations_off", "state": "unknown",
-                    "value": ""}
-        try:
-            body = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
-            return {"name": "transition_automations_off", "state": "unknown",
-                    "value": ""}
-        rules = body.get("rules") if isinstance(body, dict) else None
-        if not isinstance(rules, list):
-            return {"name": "transition_automations_off", "state": "unknown",
-                    "value": ""}
-        enabled = [one for one in rules if isinstance(one, dict)
-                   and str(one.get("state") or "").upper() == "ENABLED"]
+        rules, pages = [], 0
+        while url and pages < 50:
+            try:
+                payload, _reply = self._request_url("GET", url, call="settings")
+            except ifc.InterfaceRefused:
+                return unknown
+            found = payload.get("rules") if isinstance(payload, dict) else None
+            if not isinstance(found, list):
+                return unknown
+            rules.extend(one for one in found if isinstance(one, dict))
+            url = str(payload.get("nextPage") or "")
+            pages += 1
+        mine = self._automation_rules_of_project(rules)
+        if mine is None:
+            return unknown
+        enabled = [one for one in mine
+                   if str(one.get("state") or "").upper() == "ENABLED"]
         if enabled:
             return {"name": "transition_automations_off", "state": "absent",
                     "value": "%d enabled" % len(enabled)}
         return {"name": "transition_automations_off", "state": "present",
                 "value": "no enabled rule"}
+
+    def _automation_rules_of_project(self, rules):
+        """The rules whose own scope is this project, or None when it is unknown."""
+        ours = str(self.project or "").casefold()
+        out = []
+        for one in rules:
+            scope = one.get("scope") if isinstance(one.get("scope"), dict) else {}
+            project = one.get("project") if isinstance(one.get("project"),
+                                                       dict) else {}
+            named = str(scope.get("project") or project.get("key")
+                        or project.get("id") or "").casefold()
+            if not named:
+                out.append(one)           # a global rule applies here
+                continue
+            if named == ours:
+                out.append(one)
+        return out
+    def owner_account(self):
+        """The owner's accountId as the config named it, or "" (r24 1).
+
+        Only an accountId can be the owner in a transition condition: a login or
+        a display name is not one, and no condition is read as owner-only against
+        it -- the caller states an unknown instead.
+        """
+        return self._owner_account
 
     def myself(self):
         """Get current user: the account a write is made as (AUT-2)."""
@@ -1037,6 +1126,52 @@ class JiraHttpTransport:
         body = payload if isinstance(payload, dict) else {}
         return {"accountId": str(body.get("accountId") or
                                  body.get("account_id") or "")}
+
+def _state_map(states):
+    """`tracker.states` as {harness state: platform word} (r24 10).
+
+    A harness state without an entry stands for itself; two harness states on one
+    platform word are refused, because the way back (the ticket's word compared
+    to the state a note names, in `lookup_by_key`) could not tell them apart.
+    """
+    if states is None:
+        return {}
+    if not isinstance(states, dict):
+        raise ifc.InterfaceRefused(INTERFACE, "start", ifc.ARGUMENT_MISSING,
+                                   "tracker.states is an object of state -> word")
+    out = {}
+    for harness, word in states.items():
+        if harness not in schema.TICKET_STATES:
+            raise ifc.InterfaceRefused(
+                INTERFACE, "start", ifc.SCHEMA_REFUSED,
+                "%r is not a harness state %s" % (harness,
+                                                  list(schema.TICKET_STATES)))
+        if not isinstance(word, str) or not word.strip():
+            raise ifc.InterfaceRefused(
+                INTERFACE, "start", ifc.ARGUMENT_MISSING,
+                "the word for %r is a non-empty text" % (harness,))
+        out[str(harness)] = word.strip()
+    seen = {}
+    for harness, word in out.items():
+        if word.casefold() in seen:
+            raise ifc.InterfaceRefused(
+                INTERFACE, "start", ifc.SCHEMA_REFUSED,
+                "%s and %s both stand on %r: the ticket's own word could not say "
+                "which one it is" % (seen[word.casefold()], harness, word))
+        seen[word.casefold()] = harness
+    return out
+
+
+def _as_list(value):
+    """A documented comma list as a list: "a,b" or ["a", "b"] alike."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [one.strip() for one in value.split(",") if one.strip()]
+    if isinstance(value, (list, tuple)):
+        return [str(one) for one in value]
+    return []
+
 
 def _flatten(value, depth=0):
     """Every text inside a rule's parameters, in a stable order."""
@@ -1264,7 +1399,7 @@ class JiraTrackerAdapter:
     def __init__(self, transport=None, *, blocks_link_config=None,
                  done_statuses=None, plan_max_chars=32767, seed=None,
                  site=None, account="", credential=None, project="",
-                 owner="", cloud_id=""):
+                 owner="", owner_account="", cloud_id="", states=None):
         if transport is None:
             # the shipped transport: Jira Cloud REST v3 over the one HTTP seam
             import http_transport
@@ -1300,6 +1435,11 @@ class JiraTrackerAdapter:
                 "accepted only while ARGUS_SELFTEST carries this module's own "
                 "token (C0)")
         self._transport = transport
+        if owner_account:
+            setter = getattr(transport, "_owner_account", None)
+            if setter is not None:
+                transport._owner_account = str(owner_account).strip()
+        self._states = _state_map(states)
         self._bot = (getattr(transport, "scene", {}) or {}).get("bot", "agent")
         self._blocks = blocks_link(blocks_link_config)
         self._done = _statuses(done_statuses)
@@ -1315,6 +1455,30 @@ class JiraTrackerAdapter:
                 INTERFACE, "start", ifc.ADAPTER_REFUSED,
                 "field_unsupported: this transport cannot read or write a field, and "
                 "the adapter says so before any write rather than on the first one")
+
+    def _platform_word(self, state):
+        """The platform's word for a harness state (r24 10).
+
+        `tracker.states` maps a harness state to the project's own word ("DONE"
+        -> "Done"); a state without an entry stands for itself.
+        """
+        return self._states.get(str(state), str(state))
+
+    def lookup_on(self, ticket, intent_key):
+        """One ticket's own comments, for this key (not the frozen interface, r24 11).
+
+        The enhanced search is documented as not read-after-write, so a comment
+        written a moment ago may not appear in it; the ledger knows the ticket of
+        every intent, and this reads that ticket's comments **whole** -- the path
+        that ends the double write after a settle window. The answer is the same
+        kinds `lookup_by_key` gives: a `Found`, `KEY_LOOKUP_MISSING`, or doubt.
+        """
+        if not _text(ticket).strip() or not _text(intent_key).strip():
+            raise ifc.InterfaceRefused(INTERFACE, "lookup_on",
+                                       ifc.ARGUMENT_MISSING,
+                                       "a ticket and an intent key are required")
+        rows = self._listing_of(str(ticket), "lookup_on")
+        return self._found_in(rows, intent_key, "lookup_on")
 
     def contract_seed(self):
         """The keys this fixture declares: the adapter's own, then the transport's."""
@@ -1521,36 +1685,10 @@ class JiraTrackerAdapter:
             raise ifc.InterfaceRefused(INTERFACE, "lookup_by_key",
                                        ifc.ARGUMENT_MISSING, "no intent key")
         row = self._row_for_key(intent_key)
-        body = _body_of(row)
-        note = _note_of(body, intent_key)
-        kind = kind_of_body(note)
-        if kind is None:
-            raise ifc.InterfaceRefused(INTERFACE, "lookup_by_key",
-                                       ifc.ADAPTER_UNKNOWN,
-                                       "the object carrying %s names no kind"
-                                       % intent_key)
-        remote_id = _comment_id(row.get("id"))
-        if kind == "transition":
-            key, state = _transition_of(note)
-            held = self.read_ticket(key)
-            if held.state != state and not self._we_moved_it(key, state):
-                raise ifc.InterfaceRefused(
-                    INTERFACE, "lookup_by_key", ifc.ADAPTER_UNKNOWN,
-                    "the note for %s is on %s but the status is %r, not %r, and the "
-                    "history does not show our change: begun, not done"
-                    % (intent_key, key, held.state, state))
-            return ifc.Found(key=intent_key, remote_id=remote_id, kind=kind,
-                             body_hash=_digest(body))
-        if kind == "field":
-            key, field = _field_of(note)
-            current = self.read_field(key, field)
-            return ifc.Found(key=intent_key, remote_id=remote_id, kind=kind,
-                             body_hash=_digest(current.value or ""))
-        return ifc.Found(key=intent_key, remote_id=remote_id, kind=kind,
-                         body_hash=_digest(body))
+        return self._found_in([row], intent_key, "lookup_by_key")
 
     def _mover(self):
-        """Our own account (r23 8): myself's accountId, else the scene's bot."""
+        """Our own account (r24 8): myself's accountId, else the scene's bot."""
         try:
             answered = str(self.principal_account() or "")
         except ifc.InterfaceRefused:
@@ -1562,10 +1700,11 @@ class JiraTrackerAdapter:
         mover = self._mover()
         if not mover:
             return False
+        word = self._platform_word(state)
         for row in self._history(key):
             if _text(row.get("field")).lower() != "status":
                 continue
-            if _text(row.get("to")) != state:
+            if _text(row.get("to")) != word:
                 continue
             if _text(row.get("by")) == mover:
                 return True
@@ -1598,6 +1737,10 @@ class JiraTrackerAdapter:
             raise ifc.InterfaceRefused(INTERFACE, call, ifc.ADAPTER_UNKNOWN,
                                        "the search answer is not a listing, so %s "
                                        "is not known to be absent" % intent_key)
+        return self._one_carrier(rows, intent_key, call)
+
+    def _one_carrier(self, rows, intent_key, call):
+        """The one row carrying this whole key, or a typed refusal."""
         carries = [row for row in rows
                    if intent_key_in(_body_of(row)) == intent_key]
         if not carries:
@@ -1610,6 +1753,37 @@ class JiraTrackerAdapter:
                 % (len(carries), intent_key,
                    ", ".join(sorted(_comment_id(row.get("id")) for row in carries))))
         return carries[0]
+
+    def _found_in(self, rows, intent_key, call):
+        """The one row carrying this whole key, as the `Found` its kind gives."""
+        row = self._one_carrier(rows, intent_key, call)
+        body = _body_of(row)
+        note = _note_of(body, intent_key)
+        kind = kind_of_body(note)
+        if kind is None:
+            raise ifc.InterfaceRefused(INTERFACE, call, ifc.ADAPTER_UNKNOWN,
+                                       "the object carrying %s names no kind"
+                                       % intent_key)
+        remote_id = _comment_id(row.get("id"))
+        if kind == "transition":
+            key, state = _transition_of(note)
+            held = self.read_ticket(key)
+            if held.state != self._platform_word(state) \
+                    and not self._we_moved_it(key, state):
+                raise ifc.InterfaceRefused(
+                    INTERFACE, call, ifc.ADAPTER_UNKNOWN,
+                    "the note for %s is on %s but the status is %r, not %r, and "
+                    "the history does not show our change: begun, not done"
+                    % (intent_key, key, held.state, self._platform_word(state)))
+            return ifc.Found(key=intent_key, remote_id=remote_id, kind=kind,
+                             body_hash=_digest(body))
+        if kind == "field":
+            key, field = _field_of(note)
+            current = self.read_field(key, field)
+            return ifc.Found(key=intent_key, remote_id=remote_id, kind=kind,
+                             body_hash=_digest(current.value or ""))
+        return ifc.Found(key=intent_key, remote_id=remote_id, kind=kind,
+                         body_hash=_digest(body))
 
     def _spent_field(self, intent_key, row):
         """(ticket, field, value) of the field note in this row, or None."""
@@ -1690,26 +1864,27 @@ class JiraTrackerAdapter:
                 "statuses are other words needs a mapping this build does not "
                 "carry)" % (state, list(schema.TICKET_STATES)))
         note = transition_note(key, state, source_id)
+        word = self._platform_word(state)
         ticket = self.read_ticket(key)
-        ours_before = ticket.state != state and self._we_moved_it(key, state)
-        if ticket.state != state and not ours_before:
+        ours_before = ticket.state != word and self._we_moved_it(key, state)
+        if ticket.state != word and not ours_before:
             try:
-                self._transport.transition(key, state)
+                self._transport.transition(key, word)
             except Exception as exc:
                 raise _refused("transition", ifc.ADAPTER_REFUSED, exc, key) from None
             held = self.read_ticket(key)
-            if held.state != state:
+            if held.state != word:
                 return ifc.Delivery(
                     "mismatch", key=intent_key, read_back=held.state,
                     mismatch="the change did not land: the state reads %r, not %r, "
-                             "and no note is posted" % (held.state, state))
+                             "and no note is posted" % (held.state, word))
         remote_id = self._note_with_key(key, intent_key)
         if remote_id is None:
             remote_id = self._post(key, note, intent_key, "transition").remote_id
         held = self.read_ticket(key)
         return ifc.Delivery("read_back", key=intent_key, remote_id=remote_id,
                             read_back=held.state,
-                            mismatch=None if held.state == state else
+                            mismatch=None if held.state == word else
                             "the state was changed after this write: it reads %r"
                             % (held.state,))
 

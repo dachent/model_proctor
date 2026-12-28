@@ -335,7 +335,8 @@ class Writes(Base):
     def test_a_rich_field_is_written_as_adf_and_a_text_field_as_text(self):
         transport = self.transport([
             (path_has("/issue/TEST-1/editmeta"), Reply(200, {"fields": {
-                "description": {"schema": {"type": "description"}},
+                "description": {"schema": {"type": "string",
+                                           "system": "description"}},
                 "summary": {"schema": {"type": "string"}}}})),
             (path_has("/issue/TEST-1", ("PUT",)), Reply(204))])
         transport.set_field("TEST-1", "description", "a description")
@@ -354,6 +355,138 @@ class Writes(Base):
                            lambda: transport.set_field("TEST-1", "summary", "x"),
                            ifc.REQUEST_INVALID)
         self.assertIn("409", str(exc))
+
+
+class Bodies(Base):
+    def test_a_204_with_no_body_is_a_write_that_landed(self):
+        """r24 (2): PUT issue and POST transitions answer 204 with no body."""
+        transport = self.transport([
+            (path_has("/issue/TEST-1/editmeta"), Reply(200, {"fields": {
+                "summary": {"schema": {"type": "string"}}}})),
+            (path_has("/issue/TEST-1", ("PUT",)), Reply(204, b"")),
+            (path_has("/issue/TEST-1/transitions", ("GET",)), Reply(200, {
+                "transitions": [{"id": "31", "to": {"name": "DONE"},
+                                 "fields": {}}]})),
+            (path_has("/issue/TEST-1/transitions", ("POST",)), Reply(204, b""))])
+        transport.set_field("TEST-1", "summary", "a summary")
+        transport.transition("TEST-1", "DONE")
+        self.assertEqual([one["method"] for one in self.seam.calls],
+                         ["GET", "PUT", "GET", "POST"])
+
+    def test_a_read_with_an_empty_body_is_still_a_refusal(self):
+        transport = self.transport([(path_has("/issue/TEST-1"), Reply(200, b""))])
+        self.refused(transport, lambda: transport.view("TEST-1"),
+                     ifc.ADAPTER_UNKNOWN)
+
+    def test_the_body_shape_follows_the_schema_s_system(self):
+        transport = self.transport([
+            (path_has("/issue/TEST-1/editmeta"), Reply(200, {"fields": {
+                "description": {"schema": {"type": "string",
+                                           "system": "description"}},
+                "summary": {"schema": {"type": "string"}}}})),
+            (path_has("/issue/TEST-1", ("PUT",)), Reply(204, b""))])
+        transport.set_field("TEST-1", "description", "a description")
+        transport.set_field("TEST-1", "summary", "a summary")
+        puts = [one for one in self.seam.calls if one["method"] == "PUT"]
+        self.assertEqual(puts[0]["body"]["fields"]["description"]["type"], "doc")
+        self.assertEqual(puts[1]["body"]["fields"]["summary"], "a summary")
+
+    def test_an_unreadable_schema_is_a_refusal(self):
+        transport = self.transport([(path_has("/issue/TEST-1/editmeta"),
+                                     Reply(200, {"fields": {}}))])
+        self.refused(transport,
+                     lambda: transport.set_field("TEST-1", "summary", "x"),
+                     ifc.ADAPTER_UNKNOWN)
+        self.assertEqual([one["method"] for one in self.seam.calls], ["GET"])
+
+    def test_the_search_is_bound_even_when_the_key_says_project(self):
+        seen = {}
+
+        def search():
+            seen["body"] = self.seam.calls[-1]["body"]
+            return Reply(200, {"isLast": True, "issues": []})
+
+        transport = self.transport([(path_has("/search/jql", ("POST",)), search)])
+        transport.search('text ~ "bvh:project:order by:1"')
+        jql = seen["body"]["jql"]
+        self.assertTrue(jql.startswith('project = "TEST" AND ('), jql)
+        self.assertIn('text ~ "bvh:project:order by:1"', jql)
+        self.assertTrue(jql.endswith("ORDER BY updated DESC"), jql)
+
+    def test_no_project_is_no_search(self):
+        transport = self.transport([(path_has("/search/jql", ("POST",)),
+                                     Reply(200, {"isLast": True, "issues": []}))],
+                                   project="")
+        self.refused(transport, lambda: transport.search('text ~ "x"'),
+                     ifc.ARGUMENT_MISSING)
+        self.assertEqual(self.seam.calls, [])
+
+    def test_a_changelog_page_that_stops_early_is_a_refusal(self):
+        answers = {0: {"values": [{"items": []}], "total": 3},
+                   1: {"values": [], "total": 3}}
+
+        def answer():
+            start = int(self.seam.calls[-1]["url"].split("startAt=")[1].split("&")[0])
+            return Reply(200, answers[start])
+
+        transport = self.transport([(path_has("/issue/TEST-1/changelog"), answer)])
+        self.refused(transport, lambda: transport.history("TEST-1"),
+                     ifc.ADAPTER_UNKNOWN)
+
+
+class Wiring(Base):
+    def test_the_state_map_sends_the_project_s_word(self):
+        """r24 (10): DONE -> "Done" on the way out, compared back by the word."""
+        states = ["In Progress", "Done", "Done", "Done"]
+        transport = self.transport([
+            (lambda m, u: "/transitions" in u and m == "GET", Reply(200, {
+                "transitions": [{"id": "31", "to": {"name": "Done"},
+                                 "fields": {}}]})),
+            (lambda m, u: "/transitions" in u and m == "POST", Reply(204, b"")),
+            (lambda m, u: "/comment" in u and m == "GET", Reply(200, {
+                "comments": [], "total": 0, "startAt": 0})),
+            (lambda m, u: "/comment" in u and m == "POST",
+             Reply(201, {"id": "10001"})),
+            (lambda m, u: "/changelog" in u and m == "GET",
+             Reply(200, {"values": [], "total": 0})),
+            (lambda m, u: u.split("?")[0].endswith("/issue/TEST-1")
+             and m == "GET",
+             lambda: Reply(200, issue_body(
+                 status={"name": states.pop(0) if states else "Done"})))])
+        adapter = jira_adapter.JiraTrackerAdapter(
+            transport=transport, done_statuses=["Done"],
+            states={"DONE": "Done"})
+        delivery = adapter.transition("TEST-1", "DONE", "jira:comment:1",
+                                      "bvh:transition:abc")
+        self.assertEqual(delivery.read_back, "Done")
+        post = [one for one in self.seam.calls
+                if one["method"] == "POST" and "/transitions" in one["url"]]
+        self.assertEqual(len(post), 1, self.seam.calls)
+        note = [one for one in self.seam.calls
+                if one["method"] == "POST" and "/comment" in one["url"]]
+        self.assertTrue(note, self.seam.calls)
+
+    def test_two_states_on_one_word_are_refused(self):
+        transport = self.transport([(path_has("/issue/TEST-1"),
+                                     Reply(200, issue_body()))])
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            jira_adapter.JiraTrackerAdapter(
+                transport=transport, states={"DONE": "Done", "REVIEW": "Done"})
+        self.assertEqual(caught.exception.code, ifc.SCHEMA_REFUSED)
+
+    def test_lookup_on_reads_the_ticket_s_own_comments(self):
+        transport = self.transport([(
+            path_has("/issue/TEST-1/comment"), Reply(200, {
+                "comments": [comment(1, "comment: a note" + chr(10)
+                                     + "bvh:comment:abc")],
+                "total": 1, "startAt": 0}))])
+        adapter = jira_adapter.JiraTrackerAdapter(transport=transport)
+        found = adapter.lookup_on("TEST-1", "bvh:comment:abc")
+        self.assertEqual(found.kind, "comment")
+        self.assertEqual(found.remote_id, "1")
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            adapter.lookup_on("TEST-1", "bvh:comment:missing")
+        self.assertEqual(caught.exception.code, ifc.KEY_LOOKUP_MISSING)
 
 
 class Limits(Base):
@@ -382,52 +515,100 @@ class Settings(Base):
                 status("In Progress", "indeterminate", "10002")]},
             {"name": "Bug", "statuses": [status("Done", "done", "10001")]}])
 
-    def workflows(self, conditions=None):
-        transition = {"id": "31", "name": "Finish", "toStatusReference": "10001",
-                      "conditions": conditions}
-        return Reply(200, {"values": [
-            {"id": {"name": "a workflow"}, "isDefault": True,
-             "projects": [{"id": "7"}],
-             "statuses": [{"id": "10001", "name": "Done"},
-                          {"id": "10002", "name": "In Progress"}],
-             "transitions": [transition]}], "isLast": True})
+    #: The workflow search's response: its **top-level** `statuses` carry the
+    #: statusReference -> id mapping (r24 4), and `values` holds the workflows,
+    #: already filtered by projectId.
+    def workflows(self, conditions=None, operation="ALL", reference="ref-done"):
+        transition = {"id": "31", "name": "Finish",
+                      "toStatusReference": reference,
+                      "conditions": {"operation": operation,
+                                     "conditions": conditions or [],
+                                     "conditionGroups": []}}
+        return Reply(200, {
+            "isLast": True,
+            "statuses": [{"id": "10001", "name": "Done",
+                          "statusReference": "ref-done",
+                          "statusCategory": "DONE"},
+                         {"id": "10002", "name": "In Progress",
+                          "statusReference": "ref-progress",
+                          "statusCategory": "IN_PROGRESS"}],
+            "values": [{"id": "wf-1", "name": "a workflow",
+                        "statuses": [{"statusReference": "ref-done"},
+                                     {"statusReference": "ref-progress"}],
+                        "transitions": [transition]}]})
 
-    def base(self, conditions):
+    def base(self, conditions=None, operation="ALL", reference="ref-done",
+             owner_account="the-owner-account"):
         return self.transport([
             (path_has("/project/TEST/statuses"), self.statuses()),
             (lambda method, url: url.endswith("/rest/api/3/project/TEST"),
              Reply(200, {"id": "7", "key": "TEST"})),
-            (path_has("/workflows/search"), self.workflows(conditions)),
+            (path_has("/workflows/search"),
+             self.workflows(conditions, operation, reference)),
             (lambda method, url: url.endswith("/rest/api/3/myself"),
-             Reply(200, {"accountId": "the-owner"}))])
+             Reply(200, {"accountId": "the-harness-account"}))],
+            owner="the-owner", owner_account=owner_account)
+
+    @staticmethod
+    def rule(account_ids="the-owner-account", **extra):
+        parameters = {"accountIds": account_ids}
+        parameters.update(extra)
+        return {"ruleKey": "system:restrict-issue-transition",
+                "parameters": parameters}
 
     def test_the_done_set_comes_from_the_project_s_statuses(self):
-        rows = {one["name"]: one for one in self.base(None).settings()}
+        rows = {one["name"]: one for one in self.base().settings()}
         self.assertEqual(rows["done_statuses"]["value"], "Done")
         self.assertEqual(rows["done_statuses"]["state"], "present")
         self.assertEqual(rows["smart_commits_off"]["state"], "unknown")
         self.assertEqual(rows["transition_automations_off"]["state"], "unknown")
 
     def test_no_condition_is_absent(self):
-        rows = {one["name"]: one for one in self.base(None).settings()}
+        rows = {one["name"]: one for one in self.base().settings()}
         self.assertEqual(rows["owner_only:Done"]["state"], "absent")
 
-    def test_a_rule_naming_the_owner_alone_is_present(self):
-        conditions = {"operation": "ALL", "conditions": [
-            {"ruleKey": "userIsInGroup", "parameters": {}}],
-            "conditionGroups": []}
-        # a group rule is not the owner alone
-        rows = {one["name"]: one for one in self.base(conditions).settings()}
-        self.assertEqual(rows["owner_only:Done"]["state"], "absent")
-
-    def test_a_user_rule_naming_the_owner_is_present(self):
-        conditions = {"operation": "ALL",
-                      "conditions": [{"ruleKey": "restrictToUser",
-                                      "parameters": {"users": ["the-owner"]}}],
-                      "conditionGroups": []}
-        rows = {one["name"]: one for one in self.base(conditions).settings()}
+    def test_the_documented_rule_naming_the_owner_alone_is_present(self):
+        rows = {one["name"]: one for one in
+                self.base([self.rule()]).settings()}
         self.assertEqual(rows["owner_only:Done"]["state"], "present")
         self.assertEqual(rows["owner_only:Done"]["value"], "owner only")
+
+    def test_the_harness_account_in_the_list_is_absent(self):
+        """r24 (1): the agent's own account is never 'owner only'."""
+        rows = {one["name"]: one for one in
+                self.base([self.rule("the-owner-account,the-harness-account")])
+                .settings()}
+        self.assertEqual(rows["owner_only:Done"]["state"], "absent")
+
+    def test_the_harness_account_alone_is_absent(self):
+        rows = {one["name"]: one for one in
+                self.base([self.rule("the-harness-account")]).settings()}
+        self.assertEqual(rows["owner_only:Done"]["state"], "absent")
+
+    def test_a_group_in_the_rule_is_absent(self):
+        rows = {one["name"]: one for one in
+                self.base([self.rule(groupIds="a-group")]).settings()}
+        self.assertEqual(rows["owner_only:Done"]["state"], "absent")
+
+    def test_no_owner_account_is_unknown_by_name(self):
+        """r24 (10): a `tracker.owner` that is no accountId proves nothing."""
+        rows = {one["name"]: one for one in
+                self.base([self.rule()], owner_account="").settings()}
+        self.assertEqual(rows["owner_only:Done"]["state"], "unknown")
+
+    def test_any_needs_every_rule_and_all_needs_one(self):
+        open_rule = self.rule("someone-else")
+        rows = {one["name"]: one for one in
+                self.base([self.rule(), open_rule], operation="ANY").settings()}
+        self.assertEqual(rows["owner_only:Done"]["state"], "absent")
+        rows = {one["name"]: one for one in
+                self.base([self.rule(), open_rule], operation="ALL").settings()}
+        self.assertEqual(rows["owner_only:Done"]["state"], "present")
+
+    def test_a_reference_that_cannot_be_mapped_is_unknown(self):
+        rows = {one["name"]: one for one in
+                self.base([self.rule()], reference="ref-unknown").settings()}
+        self.assertEqual(rows["owner_only:Done"]["state"], "unknown")
 
     def test_a_workflow_read_that_fails_is_unknown(self):
         transport = self.transport([
@@ -439,16 +620,47 @@ class Settings(Base):
         self.assertEqual(rows["owner_only:Done"]["state"], "unknown")
         self.assertEqual(rows["done_statuses"]["state"], "present")
 
+    def test_a_workflow_page_that_stops_early_is_a_refusal(self):
+        transport = self.transport([
+            (path_has("/project/TEST/statuses"), self.statuses()),
+            (lambda method, url: url.endswith("/rest/api/3/project/TEST"),
+             Reply(200, {"id": "7", "key": "TEST"})),
+            (path_has("/workflows/search"),
+             Reply(200, {"isLast": False, "values": [], "statuses": []}))])
+        rows = {one["name"]: one for one in transport.settings()}
+        self.assertEqual(rows["owner_only:Done"]["state"], "unknown")
+
     def test_a_project_status_list_that_cannot_be_read_names_nothing_present(self):
         transport = self.transport([(path_has("/project/TEST/statuses"),
                                      Reply(200, {"nope": True}))])
         self.refused(transport, transport.settings, ifc.ADAPTER_UNKNOWN)
 
-    def test_the_cloud_id_reads_the_automations_and_a_failure_is_unknown(self):
-        transport = self.base(None)
+    def test_the_automations_go_through_the_exchange_scoped_and_paged(self):
+        rules = [{"state": "DISABLED", "scope": {"project": "TEST"}},
+                 {"state": "ENABLED", "project": {"key": "OTHER"}}]
+        pages = [{"rules": rules, "nextPage": "https://api.atlassian.com/automation/next"},
+                 {"rules": [{"state": "DISABLED", "scope": {"project": "TEST"}}]}]
+
+        def next_page():
+            return Reply(200, pages.pop(0))
+
+        transport = self.base()
         transport.cloud_id = "a-cloud-id"
+        transport._http = Seam([
+            (path_has("/project/TEST/statuses"), self.statuses()),
+            (lambda method, url: url.endswith("/rest/api/3/project/TEST"),
+             Reply(200, {"id": "7", "key": "TEST"})),
+            (path_has("/workflows/search"), self.workflows()),
+            (lambda method, url: url.endswith("/rest/api/3/myself"),
+             Reply(200, {"accountId": "the-harness-account"})),
+            (lambda method, url: "api.atlassian.com" in url, next_page)])
         rows = {one["name"]: one for one in transport.settings()}
-        self.assertEqual(rows["transition_automations_off"]["state"], "unknown")
+        self.assertEqual(rows["transition_automations_off"]["state"], "present")
+        calls = [one for one in transport._http.calls
+                 if "api.atlassian.com" in one["url"]]
+        self.assertEqual(len(calls), 2, calls)
+        for one in calls:
+            self.assertIn("Authorization", one["headers"])
 
 
 class Myself(Base):

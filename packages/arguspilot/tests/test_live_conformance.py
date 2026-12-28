@@ -100,6 +100,80 @@ class Build(unittest.TestCase):
         self.assertEqual(call["url"], SITE + "/rest/api/3/myself")
         self.assertTrue(call["headers"]["Authorization"].startswith("Basic "))
 
+    def test_the_guard_lets_a_search_post_through(self):
+        """r24 (6): the enhanced search is a POST and a read."""
+        seen = []
+
+        class Seam2:
+            def __call__(inner, method, url, headers, body=None):
+                seen.append((method, url))
+                return Reply(200, b"{}")
+
+        ok = live_conformance.ProjectGuard(Seam2(), "TEST")
+        ok("POST", SITE + "/rest/api/3/search/jql", {},
+           b'{"jql": "project = TEST"}')
+        self.assertEqual(len(seen), 1, seen)
+
+    def test_the_probe_round_trips_one_ticket(self):
+        """r24 (12): read, comment, find it again, read back; a transition too."""
+        calls = []
+
+        class Found:
+            key = "bvh:conformance:abc"
+            remote_id = "10001"
+            kind = "comment"
+
+        class Delivery:
+            remote_id = "10001"
+            read_back = "a conformance note"
+            mismatch = None
+
+        class View:
+            state = "In Progress"
+            title = "a ticket"
+
+        class Setting:
+            def __init__(self, name, state):
+                self.name, self.state, self.value = name, state, ""
+
+        class Adapter:
+            def read_ticket(self, ticket):
+                calls.append(("read", ticket))
+                return View()
+
+            def comment(self, ticket, body, key):
+                calls.append(("comment", ticket, key))
+                return Delivery()
+
+            def lookup_on(self, ticket, key):
+                calls.append(("lookup_on", ticket, key))
+                return Found()
+
+            def read_comments(self, ticket):
+                calls.append(("read_comments", ticket))
+                one = type("C", (), {})()
+                one.key = calls[1][2] if len(calls) > 1 else ""
+                return [one]
+
+            def transition(self, ticket, state, source, key):
+                calls.append(("transition", ticket, state))
+                return Delivery()
+
+            def read_settings(self):
+                calls.append(("settings",))
+                return [Setting("done_statuses", "present")]
+
+        out = live_conformance.probe(Adapter(), "TEST-1",
+                                     transition_to="DONE")
+        self.assertEqual(out["ticket"], "TEST-1")
+        self.assertEqual(out["comments_with_key"], 1)
+        self.assertEqual(out["read_after"], "In Progress")
+        self.assertEqual([one[0] for one in calls],
+                         ["read", "comment", "lookup_on", "read_comments",
+                          "transition", "read", "settings"])
+        self.assertEqual(calls[4][2], "DONE")
+        self.assertEqual(out["settings"][0]["name"], "done_statuses")
+
     def test_the_live_transport_is_the_shipped_http_one_behind_the_guard(self):
         adapter, _project = live_conformance.build({
             "live": True, "site": SITE, "project": "TEST",
