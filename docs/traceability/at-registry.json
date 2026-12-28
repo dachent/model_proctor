@@ -2225,17 +2225,10 @@
         {
           "text": "a failed schema change brings the old release back",
           "test": [
-            "core/tests/test_backup_recipe.py::SchemaChange.test_the_old_file_stays_after_a_failed_migration"
+            "core/tests/test_backup_recipe.py::SchemaChange.test_the_old_file_stays_after_a_failed_migration",
+            "core/tests/test_backup_recipe.py::SchemaChange.test_a_migration_that_writes_before_it_fails_leaves_the_old_file_untouched"
           ],
-          "checked_by": {
-            "review": "second-abde.md",
-            "row": "row 30",
-            "words": "`test_state_commands.py::Revisions.test_a_change_on_ticket_a_leaves_b_valid` — a P-A advance leaves a P-B request at the carried revision `ok` with its own action; `test_backup_recipe.py::SchemaChange.test_the_old_file_stays_after_a_failed_migration` — byte-identical old file, no `upgrade` copy left",
-            "test_hash": [
-              "e500f3dd908b39b67e96f9d722e80ce55a0d081afdc7a9de4eb7daae3a3c7596"
-            ]
-          },
-          "note": "re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged"
+          "note": "re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; named at n61 (audit-ja2 LED-2#1): a migration that writes a table and then fails is now the scene (`test_backup_recipe.SchemaChange.test_a_migration_that_writes_before_it_fails_leaves_the_old_file_untouched`), but the auditor's cut alone (`copy = path`) leaves it green: SQLite rolls the failed DDL back, so the copy is not observable through behaviour even when the original is the destination. Seen by me: green under the cut. named — the copy needs an observable (a hook or a write outside the transaction) before a cut can red it"
         },
         {
           "text": "a change on ticket A leaves a request for ticket B valid",

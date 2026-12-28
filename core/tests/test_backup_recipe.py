@@ -80,6 +80,36 @@ class SchemaChange(Base):
         self.assertEqual(store.connection().execute(
             "SELECT COUNT(*) FROM backups").fetchone()[0], 1)
 
+    def test_a_migration_that_writes_before_it_fails_leaves_the_old_file_untouched(self):
+        """LED-2#1 (audit-ja2): a copy that is written before the failure.
+
+        The broken migration here creates a table and then fails, so a migration
+        run on the original would leave that table behind: the byte comparison
+        and the table check can tell the copy from the original.
+        """
+        self.store()
+        prepared = backup.prepare(self.db, at=NOW,
+                                  backups_dir=self.tmp / "backups")
+        before = sha256(self.db)
+        partial = tuple(schema.CONTROL_MIGRATIONS) + (
+            schema.Migration(self.NEXT, "writes, then fails",
+                             ("CREATE TABLE half (a TEXT)",
+                              "CREATE TABLE events (x)")),)
+        record = backup.change_schema(self.db, partial, at=NOW,
+                                      prepared=prepared)
+        self.assertFalse(record.ok, record)
+        self.assertEqual(sha256(self.db), before,
+                         "a migration that wrote before failing changed the old "
+                         "file: the copy is the original")
+        conn = sqlite3.connect(str(self.db))
+        try:
+            names = {row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+        finally:
+            conn.close()
+        self.assertNotIn("half", names,
+                         "the half-applied table is in the old release's file")
+
     def test_a_successful_change_leaves_the_original_and_a_new_file(self):
         self.store()
         prepared = backup.prepare(self.db, at=NOW,
