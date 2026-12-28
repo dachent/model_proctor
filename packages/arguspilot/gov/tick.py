@@ -68,6 +68,10 @@ import state_schema  # noqa: E402
 INTERFACE = "Governor"
 LOCK_PREFIX = "Global\\bvh-governor-"
 TICK_SECONDS = 30
+#: STO-4: the lane an incident is opened on when the closing session has none.
+#: It answers to no lane, so it blocks none by lane -- and the incident page
+#: lists every open incident, so a hit in a lane-less session is still visible.
+NO_LANE = "(session with no lane)"
 EXIT_OK = 0
 EXIT_REFUSED = 2
 KEEP_TRASH_DAYS = 14
@@ -196,6 +200,9 @@ class TickReport:
     moved_aside: list = field(default_factory=list)
     named: list = field(default_factory=list)
     heartbeat: dict = field(default_factory=dict)
+    #: STO-4: the staging folder swept this tick (`removed`, and an `error` when
+    #: the sweep itself could not be made).
+    staging: dict = field(default_factory=dict)
     elapsed_ns: int = 0
     refused: dict = field(default_factory=dict)
 
@@ -207,7 +214,7 @@ class TickReport:
                  "sessions", "pages", "incidents", "turns", "standing",
                  "closure_drift", "planner", "alarm", "conditions", "drain",
                  "moved_aside", "named", "heartbeat", "asks", "closing",
-                 "elapsed_ns", "refused")}
+                 "staging", "elapsed_ns", "refused")}
 
 
 def _path(config, name, required):
@@ -312,6 +319,24 @@ class Governor:
         self.host = self.adapters.session_host
         self._wire_seats()
         self._wire_checks()
+        # STO-4: the start sweeps this project's own staging folder too, so a
+        # close killed under a previous governor leaves nothing behind for ever
+        self._sweep_staging()
+
+    def _sweep_staging(self):
+        """STO-4: this project's staging folder, swept of dead closes' files.
+
+        Only this project's folder (`<custody>/.staging`), only files no close of
+        this process is writing now, and only ones older than
+        `owner_count.STAGING_AGE_S`: a live close in another process is left
+        alone. A sweep that cannot be made is named, never fatal to the tick.
+        """
+        try:
+            import owner_count
+            return {"removed": owner_count.sweep_staging(self.custody)}
+        except Exception as exc:               # noqa: BLE001 - named, not fatal
+            return {"removed": [], "error": "%s: %s" % (
+                type(exc).__name__, str(exc)[:200])}
 
     def _wire_seats(self):
         """S7a-C's seat table, when this config carries one (P5 into P2).
@@ -503,6 +528,9 @@ class Governor:
 
     def _tick(self, report):
         report.env = self._environment()
+        # STO-4: a close killed between staging and its outcome leaves a file in
+        # this project's own staging folder and nothing else would remove it
+        report.staging = self._sweep_staging()
         self._conditions_seen = []
         try:
             self._store()
@@ -1543,33 +1571,35 @@ class Governor:
     def _screen_copy(self, path, sid, lane, log_path, at=None):
         """STO-4: scan the staged bytes of a closing session; a hit blocks its lane.
 
-        `path` is the staging file `copy_to_custody` wrote outside custody;
-        `log_path` is the host's own log, and it is the **target the incident
-        names** — a staging file is removed the moment the scan is done, and an
-        incident that named it would block nothing. `incidents.scan_transcript`
-        opens the incident for the lane the session belonged to, and
-        `outbound_gate.lane_refusal` (which `dispatch` asks before a start and
-        before a wake) then refuses that lane. The incident's own page is the
-        tick's incident step, one per open incident. A copy that cannot be
-        scanned opens the incident too: custody of something that could not be
-        scanned is not allowed either way.
+        `path` is the staging file `copy_to_custody` wrote inside this project's
+        staging folder; `log_path` is the host's own log, and it is the **target
+        the incident names** — a staging file is removed the moment the scan is
+        done, and an incident that named it would block nothing.
+        `incidents.scan_transcript` opens the incident for the lane the session
+        belonged to, and `outbound_gate.lane_refusal` (which `dispatch` asks
+        before a start and before a wake) then refuses that lane. The incident's
+        own page is the tick's incident step, one per open incident.
+
+        A session with **no lane** is scanned all the same: a clean copy goes
+        into custody as any other, and a hit is opened on `NO_LANE`, a name no
+        lane answers to, so the incident is visible (the incident page lists
+        every open one) and the copy is withheld. A copy that cannot be scanned
+        opens the incident too: custody of something that could not be scanned is
+        not allowed either way.
         """
         import incidents
         folder = os.path.dirname(os.path.abspath(self.db))
-        if lane is None:
-            return {"state": "refused", "code": ifc.ARGUMENT_MISSING,
-                    "detail": "the session names no lane, so an incident on it "
-                              "would block none"}
+        who = lane or NO_LANE
         try:
             incident = incidents.scan_transcript(
-                folder, path, lane, session=sid, policy=self.page_policy,
+                folder, path, who, session=sid, policy=self.page_policy,
                 at=at, target=str(log_path))
         except Exception as exc:               # noqa: BLE001 - a named refusal
             code = getattr(exc, "code", None) or "scan_refused"
             detail = "%s: %s" % (type(exc).__name__, str(exc)[:400])
             try:
                 opened = incidents.open_incident(
-                    folder, lane, str(log_path), ("scan_refused",),
+                    folder, who, str(log_path), ("scan_refused",),
                     session=sid, at=at)
                 incident_id = opened.get("id")
             except Exception as again:         # noqa: BLE001 - the store's own

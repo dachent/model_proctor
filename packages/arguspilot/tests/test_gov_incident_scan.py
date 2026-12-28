@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 import unittest
 import uuid
 from pathlib import Path
@@ -37,7 +38,9 @@ from gov_kit import GovCase  # noqa: E402
 
 import incidents  # noqa: E402
 import outbound_gate  # noqa: E402
+import owner_count  # noqa: E402
 import state_schema  # noqa: E402
+import tick  # noqa: E402
 
 LANE = "s7a/lane-a"
 LOG = ('{"type": "context.append_message", "message": {"role": "user", '
@@ -51,16 +54,14 @@ def synthetic():
 
 
 def staging_folder(custody):
-    return Path(str(custody).rstrip("\\/") + ".staging")
-
-
-def staging_path(custody, sid):
-    return staging_folder(custody) / ("%s.log" % sid)
+    """STO-4: inside this project's own custody root, on custody's own volume."""
+    return Path(custody) / owner_count.STAGING_DIR
 
 
 def staged_files(custody):
     folder = staging_folder(custody)
-    return sorted(one.name for one in folder.glob("*")) if folder.is_dir() else []
+    return sorted(one.name for one in folder.glob("*.log")) if \
+        folder.is_dir() else []
 
 
 def custody_files(custody):
@@ -71,7 +72,7 @@ def custody_files(custody):
 
 
 class Base(GovCase):
-    def session(self, sid, text):
+    def session(self, sid, text, lane=LANE):
         """A session's log, its trace, its row, and the end marker the tick reads."""
         log = self.roots.tmp / sid / "wire.jsonl"
         log.parent.mkdir(parents=True, exist_ok=True)
@@ -80,7 +81,7 @@ class Base(GovCase):
         state_schema.open_trace(trace, create=True).close()
         self.conn.execute(
             "INSERT INTO sessions(sid, name, state, lane) VALUES(?, ?, 'active', "
-            "?)", (sid, ">> %s" % LANE, LANE))
+            "?)", (sid, ">> %s" % LANE, lane))
         self.conn.commit()
         folder = Path(self.roots.state) / "ended"
         folder.mkdir(parents=True, exist_ok=True)
@@ -90,6 +91,13 @@ class Base(GovCase):
 
     def store_folder(self):
         return str(Path(self.roots.db).parent)
+
+    def event(self, sid, prefix):
+        row = self.conn.execute(
+            "SELECT payload FROM events WHERE entity_type='session' AND "
+            "entity_id=? AND id LIKE ? ORDER BY seq DESC LIMIT 1",
+            (sid, prefix)).fetchone()
+        return "" if row is None else str(row["payload"])
 
 
 class Scan(Base):
@@ -153,26 +161,20 @@ class Scan(Base):
         self.assertEqual(len(incidents.open_incidents(self.store_folder(),
                                                       lane=LANE)), 1)
 
-    def event(self, sid, prefix):
-        row = self.conn.execute(
-            "SELECT payload FROM events WHERE entity_type='session' AND "
-            "entity_id=? AND id LIKE ? ORDER BY seq DESC LIMIT 1",
-            (sid, prefix)).fetchone()
-        return "" if row is None else str(row["payload"])
-
-    def test_a_staging_file_left_by_a_kill_is_reused_and_removed(self):
-        """A kill between the steps: the next close overwrites it, and a hit
-        withholds it -- no staging file stays behind for ever."""
-        sid = "sess-scan-kill"
-        log = self.session(sid, LOG + '{"text":"key %s"}\n' % synthetic())
-        stale = staging_path(self.roots.custody, sid)
-        stale.parent.mkdir(parents=True, exist_ok=True)
-        stale.write_bytes(b"a half-written staging file from a killed tick")
-        governor = self.governor()
-        closed = self.tick(governor).sessions[0]
-        self.assertEqual(closed["copy"]["state"], "withheld", closed["copy"])
-        self.assertEqual(staged_files(self.roots.custody), [], "left behind")
-        self.assertEqual(custody_files(self.roots.custody), [])
+    def test_the_start_sweeps_a_dead_closes_staged_file(self):
+        """Finding 6: what a killed close left is swept by the start; a running
+        close's file (young) is not, and a hit leaves none of its own."""
+        folder = staging_folder(self.roots.custody)
+        folder.mkdir(parents=True, exist_ok=True)
+        dead = folder / ("dead-session.1-aaaa.log")
+        dead.write_bytes(b"a killed close's bytes")
+        old = time.time() - 2 * owner_count.STAGING_AGE_S
+        os.utime(dead, (old, old))
+        live = folder / ("live-session.2-bbbb.log")
+        live.write_bytes(b"a close writing now")
+        self.governor()
+        self.assertFalse(dead.exists(), "the start did not sweep")
+        self.assertTrue(live.is_file(), "a live close's file was swept")
 
     def test_a_scan_that_could_not_be_made_withholds_the_copy_too(self):
         """STO-4: custody of something that could not be scanned is not allowed."""
@@ -191,6 +193,50 @@ class Scan(Base):
         rows = incidents.open_incidents(self.store_folder(), lane=LANE)
         self.assertEqual(len(rows), 1, rows)
         self.assertEqual(rows[0]["rules"], ["scan_refused"], rows)
+
+
+class NoLane(Base):
+    """STO-4 r17 finding 4: a session with no lane is scanned all the same.
+
+    A clean copy goes into custody as any other close's; a hit has no lane to
+    block, so it is opened on `tick.NO_LANE` — visible on the incident page,
+    which lists every open incident — and the copy is withheld.
+    """
+
+    def test_a_clean_lane_less_log_goes_into_custody(self):
+        sid = "sess-no-lane-clean"
+        log = self.session(sid, LOG, lane=None)
+        closed = self.tick(self.governor()).sessions[0]
+        self.assertEqual(closed["state"], "closed", closed)
+        self.assertEqual(closed["scan"]["state"], "clean", closed["scan"])
+        self.assertNotEqual(closed["copy"].get("state"), "withheld",
+                            closed["copy"])
+        placed = Path(closed["copy"]["path"])
+        self.assertTrue(placed.is_file(), closed["copy"])
+        self.assertEqual(hashlib.sha256(placed.read_bytes()).hexdigest(),
+                         closed["copy"]["sha256"])
+        self.assertEqual(len(custody_files(self.roots.custody)), 1)
+
+    def test_a_hit_in_a_lane_less_session_is_paged_and_withheld(self):
+        key = synthetic()
+        sid = "sess-no-lane-hit"
+        log = self.session(sid, LOG + '{"text":"key %s"}\n' % key, lane=None)
+        governor = self.governor()
+        closed = self.tick(governor).sessions[0]
+        self.assertEqual(closed["scan"]["state"], "incident", closed["scan"])
+        self.assertEqual(closed["copy"]["state"], "withheld", closed["copy"])
+        rows = incidents.open_incidents(self.store_folder())
+        self.assertEqual(len(rows), 1, rows)
+        self.assertEqual(rows[0]["lane"], tick.NO_LANE, rows)
+        self.assertEqual(rows[0]["id"], closed["scan"]["incident"], rows)
+        self.assertEqual(custody_files(self.roots.custody), [])
+        self.assertEqual(staged_files(self.roots.custody), [])
+        self.assertNotIn(key, self.event(sid, "session_end:%"))
+        # visible: the incident page names it on the next tick
+        nxt = self.tick(governor)
+        pages = [one for one in nxt.pages if one.get("code") == "open_incident"]
+        self.assertEqual(len(pages), 1, nxt.pages)
+        self.assertEqual(pages[0]["state"], "delivered", pages)
 
 
 class Clean(Base):
