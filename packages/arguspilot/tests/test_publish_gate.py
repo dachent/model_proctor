@@ -572,6 +572,36 @@ class Shapes(Base):
         self.assertEqual(answer["code"], "inputs_incomplete")
         self.assertEqual(answer["counts"]["failed"], 1)
 
+    def test_a_count_is_judged_by_count_rows_on_the_gates_own_path(self):
+        """r28: the gate's count check is the module's own counter, field by field.
+
+        The script is right on the corpus and keeps the LAST duplicate's class;
+        the project's rows hold a cross-class duplicate, so the script's split is
+        wrong where `count_rows` is right — and the gate refuses it, naming the
+        count's own code.
+        """
+        import test_counts
+        work = Path(self.out()) if not os.path.isdir(self.out()) else \
+            Path(self.out())
+        work.mkdir(parents=True, exist_ok=True)
+        buggy = work / "buggy.py"
+        buggy.write_text(test_counts.JudgedByRows.BUGGY_LAST_CLASS,
+                         encoding="utf-8", newline="\n")
+        rows = work / "project.jsonl"
+        rows.write_text('{"id": "p1", "class": "unit", "result": "pass"}\n'
+                        '{"id": "p1", "class": "integration", "result": "pass"}\n',
+                        encoding="utf-8", newline="\n")
+        count = {"schema": "bvh.counts.record/1",
+                 "corpus": {"path": str(test_counts.CORPUS)},
+                 "script": {"path": str(buggy)}, "rows": str(rows),
+                 "classes": ["unit", "integration"],
+                 "total": 1, "per_class": {"integration": 1}}
+        with self.assertRaises(publish_gate.Refused) as caught:
+            publish_gate._count_checked(count, str(test_counts.CORPUS), None)
+        self.assertEqual(caught.exception.code, "publish_count_unchecked")
+        self.assertIn("count_mis_total", caught.exception.detail)
+        self.assertIn("per_class", caught.exception.detail)
+
     def test_a_stale_permission_is_removed_by_a_refusal(self):
         # ruling 8: it is removed first, before the work.
         out = self.out()

@@ -75,7 +75,7 @@ class Corpus(unittest.TestCase):
         self.assertTrue(report["registered"])
         self.assertEqual((report["rows"], report["duplicate"], report["contrary"],
                           report["unclassifiable"], report["total"]),
-                         (8, 2, 1, 2, 3))
+                         (10, 2, 1, 3, 4))
         self.assertTrue((self.tmp / "row.json").is_file())
 
     def test_a_corpus_that_disagrees_with_its_own_rows_is_refused(self):
@@ -89,7 +89,7 @@ class Corpus(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(report["code"], "count_corpus_unfit")
 
-    def test_a_corpus_whose_rows_are_marked_wrongly_is_refused(self):
+    def test_a_corpus_whose_rows_disagree_with_its_answer_is_refused(self):
         """PUB-1a (audit-ja): the corpus's own marks are counted, not trusted.
 
         One plain row marked `duplicate` keeps every total adding up (rows 8,
@@ -98,9 +98,10 @@ class Corpus(unittest.TestCase):
         """
         corpus = copy_corpus(self.tmp / "corpus")
         rows = (corpus / "rows.jsonl").read_text(encoding="utf-8").splitlines()
-        first = json.loads(rows[0])
-        first["mark"] = "duplicate"
-        rows[0] = json.dumps(first)
+        # a row changed under the same answer: c4 loses its second result, so the
+        # contrary is gone and the corpus's own answer no longer holds (r28: the
+        # marks are a reader's labels; the rows are what is counted)
+        rows = [line for line in rows if '"c4"' not in line]
         (corpus / "rows.jsonl").write_text("\n".join(rows) + "\n",
                                            encoding="utf-8", newline="\n")
         code, report = run_counts(["--corpus", str(corpus), "--script",
@@ -146,11 +147,21 @@ class Shop:
         document = {"schema": "bvh.publish.pipeline/1", "publish": publish}
         return publish_gate.validate_config(document), document
 
+    def project_rows(self):
+        """The project's own rows: never the control corpus's own file (r28)."""
+        path = self.dir / "project-rows.jsonl"
+        path.write_text('{"id": "p1", "class": "unit", "result": "pass"}\n'
+                        '{"id": "p2", "class": "integration", "result": "fail"}\n',
+                        encoding="utf-8", newline="\n")
+        return path
+
     def count_record(self, corpus=None):
-        """A `bvh.counts.record/1` the named corpus's script measures."""
+        """A `bvh.counts.record/1`: the script's answer on the project's rows."""
         folder = Path(corpus or self.corpus)
-        _f, classes, rows, _expected = counts.read_corpus(folder)
-        answer = counts.run_script(self.script, rows, classes)
+        _f, classes, _corpus_rows, _expected = counts.read_corpus(folder)
+        rows = self.project_rows()
+        lines = rows.read_text(encoding="utf-8").splitlines()
+        answer = counts.count_rows(lines, classes)
         return {"schema": counts.RECORD_SCHEMA,
                 "script": {"path": str(self.script)},
                 "corpus": {"path": str(folder)},
@@ -209,8 +220,8 @@ class PublishCount(unittest.TestCase):
         self.assertTrue(publish)
         self.assertFalse(parked)
         self.assertEqual(code, "publish_allowed")
-        self.assertEqual(permission["count"]["total"], 3)
-        self.assertEqual(permission["count"]["rows"], 8)
+        self.assertEqual(permission["count"]["total"], 2)
+        self.assertEqual(permission["count"]["rows"], 2)
 
     def test_a_count_measured_on_another_corpus_is_refused(self):
         other = copy_corpus(self.shop.dir / "elsewhere" / "corpus")
