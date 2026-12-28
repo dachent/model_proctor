@@ -498,10 +498,37 @@ def _count_checked(count, declared, run_path):
         raise Refused("publish_count_unchecked",
                       "the count was measured on %s, not on the corpus the config "
                       "at main names (%s)" % (named, tail))
+    # r29 (1d): the project's rows are bound to the judged tree, never to the
+    # process's own folder — a relative path resolves against the run's tree, and
+    # a path outside that tree is refused (what was counted must be a file the
+    # merge carries, not whatever the caller's cwd happened to hold)
+    count = dict(count)
+    rows = count.get("rows")
+    if isinstance(rows, str) and rows.strip():
+        tree = Path(os.path.abspath(str(run_path))).parent \
+            if run_path is not None else None
+        if not Path(rows).is_absolute():
+            if tree is None:
+                raise Refused("publish_count_unchecked",
+                              "the count's rows %r are relative and the run's own "
+                              "path is unknown" % (rows,))
+            rows = str((tree / rows).resolve())
+            count["rows"] = rows
+        if tree is not None:
+            root = tree.resolve()
+            here = Path(rows).resolve()
+            if here != root and root not in here.parents:
+                raise Refused("publish_count_unchecked",
+                              "the count's rows %s are outside the judged tree %s: "
+                              "the rows that were counted are not the merge's"
+                              % (here, root))
     try:
         _folder, _classes, _rows, expected = counts.read_corpus(target)
         row = counts.check_record(count, target, expected)
     except counts.Refused as exc:
+        raise Refused("publish_count_unchecked",
+                      "%s: %s" % (exc.code, exc.detail)) from None
+    except gate_base.InputRefused as exc:
         raise Refused("publish_count_unchecked",
                       "%s: %s" % (exc.code, exc.detail)) from None
     return {"script": row["script"]["path"].replace("\\", "/"),
