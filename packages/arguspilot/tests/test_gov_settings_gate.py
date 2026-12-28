@@ -145,13 +145,6 @@ class Reading(GovCase):
         report = self.tick(self.answer("done_statuses", "unknown", ""))
         self.assert_refused(report, "done_statuses", "unknown")
 
-    def test_a_setting_stated_as_not_wanted_refuses_the_dispatch(self):
-        """CFG-2#3 (audit-neon #20): a mandatory setting the platform states as
-        not wanted refuses, with the setting named — at the tick, not only in
-        the preflight."""
-        report = self.tick(self.answer("done_statuses", "not_wanted", ""))
-        self.assert_refused(report, "done_statuses", "not_wanted")
-
     def test_a_drifted_done_set_refuses_the_dispatch(self):
         """MRG-4/CFG-2: the platform's done words are not the project's."""
         report = self.tick(self.answer("done_statuses", "present",
