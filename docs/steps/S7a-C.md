@@ -46,7 +46,10 @@ revision is authorized again):
    partial folder to `<rev>`; write `config.json` (absolute paths, the adapter
    family) and `release-manifest.json` — so the manifest describes what is on disk;
 3. **lock** it (`scripts/lock_release.py`) and prove it: a write, a delete and a
-   rename of a real release file, each refused; **only access denied (WinError 5)
+   rename of a real release file, each refused, **and the script's own two
+   tries** — the login's write and the OWNER RIGHTS file's — both refused, or
+   `set` is false and its reason names the try that was not; **only access denied
+   (WinError 5)
    counts**, and a success is put back or the install refuses. The lock record —
    including the deny entries that existed before — is stored in
    `<gov>/locks/<rev>.json`, which `remove --state` reads;

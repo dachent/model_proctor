@@ -196,9 +196,10 @@ class ThreeTries(unittest.TestCase):
                             ["write_attempted"], (name, result))
             self.assertIn(outcomes[name], ("refused", "possible", "not_attempted"),
                           (name, result))
-        # set is only a refusal, and a refusal is reported as one
-        self.assertEqual(result["set"],
-                         result["probe"]["outcome"] == "refused", result)
+        # set is both refusals (56): the login's write and the OWNER RIGHTS file
+        both = (result["probe"]["outcome"] == "refused"
+                and result["owner_probe"]["outcome"] == "refused")
+        self.assertEqual(result["set"], both, result)
         if result["set"]:
             self.assertEqual(result["reason"], "", result)
             with self.assertRaises(PermissionError):
@@ -208,6 +209,32 @@ class ThreeTries(unittest.TestCase):
             self.assertTrue(result["reason"], result)
             self.assertIn("elevated", result["reason"], result)
         json_module.dumps(outcomes)               # the report's own shape
+
+    def test_an_owner_rights_write_that_is_not_refused_is_not_a_lock(self):
+        """56 (STO-1 R24, plan's third try): OWNER RIGHTS full control that can
+        still write means the lock is not set, and the reason says which try."""
+        real = self.mod.probe_write
+        owner_path = str(self.release / "owner-rights.txt")
+
+        def probe(path):
+            if str(path) == owner_path:
+                return {"target": str(path), "operation": "write",
+                        "write_attempted": True, "method": "append",
+                        "outcome": "possible", "detail": "the write went through"}
+            return real(path)
+
+        self.mod.probe_write = probe
+        try:
+            result = self.mod.set_lock(self.release)
+            self.locked = True
+            self.previous = result.get("previous")
+        finally:
+            self.mod.probe_write = real
+        self.assertEqual(result["probe"]["outcome"], "refused", result)
+        self.assertEqual(result["owner_probe"]["outcome"], "possible", result)
+        self.assertFalse(result["set"], result)
+        self.assertIn("OWNER RIGHTS", result["reason"])
+        self.assertIn("possible", result["reason"])
 
 
 class ReleaseLockTest(unittest.TestCase):
