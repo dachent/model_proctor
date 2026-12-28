@@ -99,7 +99,7 @@ STATUS_GROUPS = ("workable", "done", "held")
 #: Every key the `kimi-code` block reads; anything else is refused by name.
 OPTIONS = ("family", "project", "project_sha256", "tracker_transport",
            "tracker_site", "tracker_account", "tracker_credential",
-           "tracker_credential_profile",
+           "tracker_credential_profile", "tracker_cloud_id",
            "code_transport",
            "code_credential", "credential_profile", "credential_profiles",
            "session_root", "session_token", "session_transport",
@@ -505,12 +505,14 @@ def _accepted(config, options, mine):
 def _tracker(project, words, options):
     """`JiraTrackerAdapter`: the REST v3 transport, the project's own link and words.
 
-    The site and the account are **names** (`tracker_site`/`tracker_account`, or
-    the project's `tracker.url`/`tracker.owner`); the API token is a *reader* —
-    `tracker_credential`, or a profile's command in the machine's own mapping
-    (`tracker_credential_profile`, then `credential_profile`) — printed by that
-    command into this process's memory and put only in a request's Authorization
-    header. No secret is read from the config, the environment, a log or argv.
+    r23: the site, the account and the token are **named, never inferred**. The
+    site is `tracker_site` (only `https://<label>.atlassian.net` passes the
+    transport's own rule); the account is `tracker_account`, the API account's
+    e-mail, and never the project's `tracker.owner` (that is the person, not the
+    API account); the token is a reader -- `tracker_credential`, or a profile's
+    command named by `tracker_credential_profile` in the machine's own map. There
+    is no fallback to the code host's profile and no request without a token: a
+    missing reader or account is a refusal here, at start.
     """
     import jira_adapter
     import project_config
@@ -522,18 +524,38 @@ def _tracker(project, words, options):
             % (kind, list(KINDS)))
     declared = project.get("tracker") if isinstance(project, dict) else None
     declared = declared if isinstance(declared, dict) else {}
-    site = str(options.get("tracker_site") or declared.get("url") or "").strip()
-    account = str(options.get("tracker_account") or declared.get("owner")
-                  or "").strip()
+    site = str(options.get("tracker_site") or "").strip()
+    if not site:
+        raise AdapterRefused(
+            "build", ifc.ARGUMENT_MISSING,
+            "the tracker names no site: tracker_site is "
+            "https://<label>.atlassian.net (the project's tracker.url is read by "
+            "nothing here, and no default is invented)")
+    account = str(options.get("tracker_account") or "").strip()
+    if not account:
+        raise AdapterRefused(
+            "build", ifc.ARGUMENT_MISSING,
+            "the tracker names no account: tracker_account is the API account's "
+            "e-mail (never the project's tracker.owner, which is a person)")
     credential = _tracker_credential(options)
+    if credential is None:
+        raise AdapterRefused(
+            "build", ifc.ARGUMENT_MISSING,
+            "the tracker names no credential: tracker_credential (a reader) or "
+            "tracker_credential_profile (a name in the machine's map); the code "
+            "host's profile is not used for the tracker")
+    project_key = str(declared.get("project") or "").strip()
     injected = _resolve(options.get("tracker_transport"), "tracker_transport")
     try:
         # the raw adapter; the tick hands it out via gate.gated_tracker(...)
         return jira_adapter.JiraTrackerAdapter(  # tick: gate.gated_tracker
             transport=injected,
-            site=site or None,
+            site=site,
             account=account,
             credential=credential,
+            project=project_key,
+            owner=str(declared.get("owner") or "").strip(),
+            cloud_id=str(options.get("tracker_cloud_id") or "").strip(),
             blocks_link_config=project_config.adapter_link(project),
             done_statuses=words["done"])
     except RuntimeError as exc:
@@ -545,7 +567,8 @@ def _tracker(project, words, options):
 
 
 def _tracker_credential(options):
-    """A reader for the tracker's API token, or None when the site needs none."""
+    """A reader for the tracker's API token: its own key or profile, never the
+    code host's (r23 1)."""
     given = options.get("tracker_credential")
     if given is not None:
         reader = _resolve(given, "tracker_credential")
@@ -553,16 +576,15 @@ def _tracker_credential(options):
             raise AdapterRefused("build", ifc.ARGUMENT_MISSING,
                                  "tracker_credential is a reader, not a value")
         return reader
-    profile = options.get("tracker_credential_profile") \
-        or options.get("credential_profile")
+    profile = options.get("tracker_credential_profile")
     if not profile or not isinstance(profile, str):
         return None
     profiles = _profiles(options.get("credential_profiles"))
     if profile not in profiles:
         raise AdapterRefused(
             "build", ifc.ADAPTER_REFUSED,
-            "credential profile %r is named and the machine's mapping holds no "
-            "command for it (profiles it holds: %s)"
+            "tracker credential profile %r is named and the machine's mapping "
+            "holds no command for it (profiles it holds: %s)"
             % (profile, sorted(profiles)))
     return _reader(profile, profiles[profile])
 
