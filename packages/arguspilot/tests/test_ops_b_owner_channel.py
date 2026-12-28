@@ -677,6 +677,195 @@ class OwnerChannel(GovCase):
         self.assertEqual(self.Rec.record_hash, "d" * 64)
         self.assertIn(done_ask.done_line(TICKET, self.Rec.record_hash), page)
 
+    def test_23_every_no_page_return_is_a_quiet_no_page(self):
+        """r38: every early return of `done_page_or_why` is one pair.
+
+        `closing._page` unpacks it, so a three-value return (two of them stood in
+        the ruling-unreadable and the unproved-item paths) kills the tick with a
+        ValueError. Each path, through closing's own call, answers "" and raises
+        nothing.
+        """
+        import closing
+        import closure_record
+        import closure_verdict
+        import item_receipts
+        import owner_rule
+        import owner_channel as channel
+        governor = self._governor()
+
+        def raiser(*a, **k):
+            raise RuntimeError("the reader is down")
+
+        def pick(value):
+            return value if callable(value) else (lambda *a, **k: value)
+
+        base = {
+            "is_current": lambda *a, **k: (True, ""),
+            "acceptance_text": lambda body, rule=None, **k: "The words.",
+            "items_for": lambda g, t, rule=None: (
+                {"ticket": t, "tree": "T", "items": [
+                    {"text": "the suite passes", "proof": ["t::one"],
+                     "receipt": "R-1"}]}, None),
+            "assess": lambda conn, verdict_id: type(
+                "V", (), {"usable": True, "verdict_id": verdict_id,
+                          "sprint": "s2"})(),
+            "latest": lambda conn, sprint: {"id": self.Rec.verdict_id},
+            "for_ticket": lambda g, t, items: {"state": "none"},
+            "parse": None,
+            "closure": None,
+            "council": None,
+            "tracker": None,
+            "record": self.Rec(),
+        }
+
+        def run(**over):
+            values = dict(base, **over)
+            saved = (closure_record.is_current,
+                     closure_record.acceptance_text,
+                     item_receipts.items_for, closure_verdict.assess,
+                     closure_verdict.latest_verdict, owner_rule.for_ticket,
+                     closure_record.parse_acceptance,
+                     closure_record.ClosureRecord, channel._council_findings,
+                     governor._raw_tracker)
+            try:
+                closure_record.is_current = pick(values["is_current"])
+                closure_record.acceptance_text = pick(values["acceptance_text"])
+                item_receipts.items_for = pick(values["items_for"])
+                closure_verdict.assess = pick(values["assess"])
+                closure_verdict.latest_verdict = pick(values["latest"])
+                owner_rule.for_ticket = pick(values["for_ticket"])
+                if values["parse"] is not None:
+                    closure_record.parse_acceptance = pick(values["parse"])
+                if values["closure"] is not None:
+                    class Bad(object):
+                        def __init__(self, *a, **k):
+                            pass
+
+                        def verbatim_rule(self, *a, **k):
+                            raise RuntimeError("no rule")
+                    closure_record.ClosureRecord = Bad
+                if values["council"] is not None:
+                    channel._council_findings = lambda g, t: values["council"]
+                if values["tracker"] is not None:
+                    class NoTracker(object):
+                        def read_ticket(self, key):
+                            raise RuntimeError("the tracker is down")
+                    governor._raw_tracker = NoTracker()
+                # exactly the unpacking closing's own call does: a three-value
+                # return raises ValueError here, where the tick would die
+                text, why = channel.done_page_or_why(governor, TICKET,
+                                                     values["record"])
+                return text, why, closing._page(governor, TICKET,
+                                                values["record"])
+            finally:
+                (closure_record.is_current, closure_record.acceptance_text,
+                 item_receipts.items_for, closure_verdict.assess,
+                 closure_verdict.latest_verdict, owner_rule.for_ticket,
+                 closure_record.parse_acceptance, closure_record.ClosureRecord,
+                 channel._council_findings, governor._raw_tracker) = saved
+
+        cases = [
+            ("no record", {"record": None}),
+            ("tracker unreadable", {"tracker": True}),
+            ("acceptance unparsable", {"parse": raiser}),
+            ("owner rule unreadable", {"for_ticket": {"state": "unreadable"}}),
+            ("owner rule ambiguous", {"for_ticket": {"state": "ambiguous"}}),
+            ("ruling unreadable", {"for_ticket": {"state": "found",
+                                                 "ruling_id": "R-1"},
+                                   "closure": True}),
+            ("verdict unreadable", {"assess": raiser}),
+            ("latest verdict unreadable", {"latest": raiser}),
+            ("verdict not usable", {"assess": type(
+                "U", (), {"usable": False, "verdict_id": "V-1",
+                          "sprint": "s2"})()}),
+            ("latest verdict moved", {"latest": {"id": "V-2"}}),
+            ("record read fails", {"is_current": raiser}),
+            ("record not current", {"is_current": (False, "the text moved")}),
+            ("items unreadable", {"items_for": ({"ticket": TICKET}, "why")}),
+            ("no items", {"items_for": ({"ticket": TICKET, "items": []}, None)}),
+            ("item unproved", {"items_for": ({"ticket": TICKET, "items": [
+                {"text": "x", "proof": [], "receipt": "R"}]}, None)}),
+            ("acceptance text unreadable", {"acceptance_text": raiser}),
+            ("council unreadable", {"council": ((), "unreadable")}),
+            ("page too long", {"acceptance_text": "a" * (channel.PAGE_LIMIT + 1)}),
+        ]
+        for name, over in cases:
+            with self.subTest(case=name):
+                text, why, page = run(**over)
+                self.assertEqual(text, "", name)
+                self.assertEqual(page, "", name)
+
+    def test_24_the_page_limit_is_one_character(self):
+        """r38: exactly the tracker's limit is a page; one more is none."""
+        import closing
+        import owner_channel
+        governor = self._governor()
+        # the page is the parts around the acceptance text; size the text so the
+        # joined page lands exactly on the limit, then one over it
+        probe = self.page_with(governor, acceptance="x")
+        fixed = len(probe) - 1
+        fits = "x" * (owner_channel.PAGE_LIMIT - fixed)
+        self.assertEqual(len(self.page_with(governor, acceptance=fits)),
+                         owner_channel.PAGE_LIMIT)
+        self.assertEqual(closing._page(governor, TICKET, self.Rec()), "")
+        over = "x" * (owner_channel.PAGE_LIMIT - fixed + 1)
+        self.assertEqual(self.page_with(governor, acceptance=over), "",
+                         "a page over the limit was asked")
+
+    def test_25_the_incident_is_opened_once_and_closed_when_the_page_fits(self):
+        """r38: one incident per page that cannot fit, closed when it fits."""
+        import closing
+        import contextlib
+        import incidents_store
+        import owner_channel
+        governor = self._governor()
+        too_long = "a" * (owner_channel.PAGE_LIMIT + 1)
+
+        @contextlib.contextmanager
+        def sized(text):
+            import closure_record
+            import closure_verdict
+            import item_receipts
+            import owner_rule
+            saved = (closure_record.is_current, closure_record.acceptance_text,
+                     item_receipts.items_for, closure_verdict.assess,
+                     closure_verdict.latest_verdict, owner_rule.for_ticket)
+            try:
+                self._verdict_reads(closure_verdict, owner_rule)
+                closure_record.is_current = lambda *a, **k: (True, "")
+                closure_record.acceptance_text = (lambda body, rule=None, **k:
+                                                  text)
+                item_receipts.items_for = lambda g, t, rule=None: (
+                    {"ticket": t, "tree": "T", "items": [
+                        {"item": "A1", "number": 1, "text": "the suite passes",
+                         "proof": ["tests/test_alpha.py::test_one"],
+                         "receipt": "R-1", "problem": None, "detail": None}]},
+                    None)
+                closure_verdict.assess = lambda conn, verdict_id: type(
+                    "Usable", (), {"usable": True, "verdict_id": verdict_id,
+                                   "codes": (), "sprint": "s2"})()
+                yield
+            finally:
+                (closure_record.is_current, closure_record.acceptance_text,
+                 item_receipts.items_for, closure_verdict.assess,
+                 closure_verdict.latest_verdict,
+                 owner_rule.for_ticket) = saved
+
+        def open_rows():
+            return [one for one in
+                    incidents_store.open_incidents(
+                        governor.store().connection())
+                    if str(one.get("lane")) == closing.PAGE_INCIDENT_LANE
+                    and str(one.get("target")) == TICKET]
+
+        with sized(too_long):
+            self.assertEqual(closing._page(governor, TICKET, self.Rec()), "")
+            self.assertEqual(closing._page(governor, TICKET, self.Rec()), "")
+        self.assertEqual(len(open_rows()), 1, open_rows())
+        with sized("The words."):
+            self.assertTrue(closing._page(governor, TICKET, self.Rec()))
+        self.assertEqual(open_rows(), [], "the incident outlived the page that fits")
+
     def test_16_no_page_when_the_text_moved_or_an_item_is_unproved(self):
         import closure_record
         import closure_verdict

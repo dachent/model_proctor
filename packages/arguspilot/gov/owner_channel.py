@@ -636,7 +636,7 @@ def done_page_or_why(governor, ticket, record):
                 governor.store(), governor.tracker, governor.register()
             ).verbatim_rule(answer["ruling_id"])[0]
         except Exception:                      # noqa: BLE001 - no rule
-            return "", None, None
+            return "", None
     try:
         verdict = closure_verdict.assess(governor.store().connection(),
                                          record.verdict_id)
@@ -658,7 +658,7 @@ def done_page_or_why(governor, ticket, record):
         return "", None
     for one in items["items"]:
         if not one.get("proof") or not one.get("receipt"):
-            return "", None, None                     # an item nobody proved is not asked
+            return "", None          # an item nobody proved is not asked
     try:
         text = closure_record.acceptance_text(body, rule)
     except Exception:                          # noqa: BLE001 - no text
