@@ -13,10 +13,21 @@ The row form: a row is `{"id": ..., "class": ..., "result": ...}`; a row that
 stands for an awkward shape carries `"mark": "duplicate" | "contrary" |
 "unclassifiable"`. The tool counts those marks itself and refuses a corpus whose
 `expected.json` disagrees with its own rows (`count_corpus_unfit`): a corpus that
-cannot tell a miscounting script from a counting one proves nothing. The candidate
-is handed a **copy of the rows** in a scratch folder of its own, under a neutral
-name, with that folder as its working directory and a clean environment — never
-the corpus's path, its folder, or its answer.
+cannot tell a miscounting script from a counting one proves nothing. So a corpus
+must carry **at least one row of each awkward shape**; one with none, or with
+one shape missing, is refused. The candidate is handed a **copy of the rows**
+in a scratch folder of its own, under a neutral name, **with every `mark`
+stripped**, with that folder as its working directory and a clean environment —
+never the corpus's path, its folder, its answer or its labels.
+
+**Two corpora.** The script is judged twice: on the corpus and on a **derived**
+one — the same rows with every second row left out, a fixed positional rule —
+whose answer this module computes itself. A script that prints the corpus's
+totals is right on the first and wrong on the second, and is refused. A script
+that tells a control corpus from a project's own rows by their content (and not
+by their labels alone) still passes; that is the named limit of a judge that
+reads no intent. The project's own answer must state the row count the file
+really holds, so a fabricated total for a one-row file is refused.
 
 **The contract every registered script implements.** Each row is accounted
 exactly once, in this order:
@@ -204,6 +215,13 @@ def read_corpus(corpus):
             raise Refused("count_corpus_unfit",
                           "the corpus says %d %s row(s); its own rows are marked "
                           "%d" % (expected[shape], shape, counted))
+    for shape in SHAPES:
+        if marks[shape] < 1:
+            # the control's own note: a corpus with no awkward row cannot tell a
+            # miscounting script from a counting one, so it is refused
+            raise Refused("count_corpus_unfit",
+                          "the corpus holds no %s row; one without it proves "
+                          "nothing about a script" % shape)
     if plain + sum(marks.values()) != expected["rows"]:
         raise Refused("count_corpus_unfit",
                       "the corpus names %d rows; it holds %d"
@@ -217,20 +235,107 @@ def read_corpus(corpus):
     return folder, classes, folder / ROWS_NAME, expected
 
 
-def run_script(script, rows, classes):
+def strip_marks(lines):
+    """The rows with the corpus's own labels gone: what the script is handed.
+
+    `mark` is the corpus's cheat sheet for the tool, not part of a row: a script
+    that tallies it counts the label instead of the data (neon 19b, 20). A line
+    that is not a JSON object is kept exactly as it stands, so an awkward row
+    stays awkward after the label is gone.
+    """
+    out = []
+    for line in lines:
+        if not line.strip():
+            out.append(line)
+            continue
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            out.append(line)
+            continue
+        if isinstance(row, dict) and "mark" in row:
+            row = {key: value for key, value in row.items() if key != "mark"}
+            out.append(json.dumps(row, sort_keys=True))
+        else:
+            out.append(line)
+    return out
+
+
+def derive(lines):
+    """Every second row of the list, counting from the first: a derived corpus.
+
+    The rule is positional on purpose: its answer cannot be read off the
+    corpus's own document, and a script that prints constants passes the corpus
+    and fails here (neon 19a).
+    """
+    return [line for index, line in enumerate(lines) if index % 2 == 0]
+
+
+def count_rows(lines, classes):
+    """The contract's own answer over these rows, counted here (PUB-1a).
+
+    The docstring's order, once: an unreadable line, a repeat id, a contrary id,
+    an undeclared class, then one count per remaining representative. This is
+    the judge's own answer for a derived corpus; a script is never its own
+    expectation.
+    """
+    ids, unclassifiable, duplicates, rows = {}, 0, 0, 0
+    for line in lines:
+        if not line.strip():
+            continue
+        rows += 1
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            unclassifiable += 1
+            continue
+        if not isinstance(row, dict) or not all(
+                isinstance(row.get(key), str) and row.get(key)
+                for key in ("id", "class", "result")):
+            unclassifiable += 1
+            continue
+        known = ids.get(row["id"])
+        if known is None:
+            ids[row["id"]] = {"class": row["class"], "results": {row["result"]}}
+            continue
+        duplicates += 1
+        known["results"].add(row["result"])
+    contrary, per_class = 0, {}
+    for one in ids.values():
+        if len(one["results"]) > 1:
+            contrary += 1
+        elif one["class"] not in classes:
+            unclassifiable += 1
+        else:
+            per_class[one["class"]] = per_class.get(one["class"], 0) + 1
+    return {"rows": rows, "per_class": per_class, "duplicate": duplicates,
+            "contrary": contrary, "unclassifiable": unclassifiable,
+            "total": sum(per_class.values())}
+
+
+def run_script(script, rows, classes, lines=None):
     """One candidate script's answer, from a copy of the rows alone (B4, B8).
 
-    The child gets a fresh scratch folder holding a copy of the rows and of the
-    class list under neutral names, that folder as its working directory, and a
-    clean environment; the corpus's folder, the expected answer and every path to
-    them appear in no argument, no variable and no cwd.
+    The child gets a fresh scratch folder holding a **markless** copy of the rows
+    and of the class list under neutral names, that folder as its working
+    directory, and a clean environment; the corpus's folder, the expected answer
+    and every path to them appear in no argument, no variable and no cwd.
+    `lines` is the list to copy (a derived corpus); otherwise the file is read.
     """
     path = _absolute(script)
     if not path.is_file():
         raise Refused("count_script_missing", "no count script at %s" % script)
+    if lines is None:
+        try:
+            lines = Path(rows).read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError) as exc:
+            raise Refused("count_script_failed",
+                          "the rows at %s cannot be read: %s"
+                          % (rows, type(exc).__name__)) from None
     work = Path(tempfile.mkdtemp(prefix="counts-run-"))
     try:
-        shutil.copyfile(_absolute(rows), work / "input.jsonl")
+        (work / "input.jsonl").write_text(
+            "\n".join(strip_marks(lines)) + "\n", encoding="utf-8", newline="\n")
         (work / "classes.txt").write_text("\n".join(classes) + "\n", encoding="utf-8",
                                           newline="\n")
         env = git_env()
@@ -303,11 +408,35 @@ def differences(answer, expected):
     return out
 
 
+def derived_differences(script, rows, classes):
+    """The script on the same rows with every second one left out (neon 19a).
+
+    The corpus proves the script; this proves the corpus was read: the derived
+    answer is computed **here**, never taken from the corpus's document, so a
+    script that prints the corpus's totals passes the corpus and fails this.
+    A script that tells a control corpus from a project's rows by their content
+    still passes: a content-blind judge is the limit of this check, and a
+    project's own rows are counted by their own total (below).
+    """
+    try:
+        lines = Path(rows).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise Refused("count_script_failed",
+                      "the rows at %s cannot be read: %s"
+                      % (rows, type(exc).__name__)) from None
+    kept = derive(lines)
+    answer = run_script(script, rows, classes, lines=kept)
+    return ["derived %s" % one for one in differences(answer,
+                                                      count_rows(kept, classes))]
+
+
 def registration(script, corpus, expected):
     """Register one script: it must count the control corpus correctly."""
     _folder, classes, rows, _expected = read_corpus(corpus)
     answer = run_script(script, rows, classes)
     found = differences(answer, expected)
+    if not found:
+        found = derived_differences(script, rows, classes)
     if found:
         raise Refused("count_mis_total", "; ".join(found))
     return _row(script, corpus, rows, answer=answer)
@@ -349,9 +478,12 @@ def check_record(record, corpus, expected):
                       "the record names no rows of the project: a count that "
                       "counted nothing of the project is the corpus's own answer")
     _folder, corpus_classes, corpus_rows, _expected = read_corpus(corpus)
-    # 1. the script counts the control corpus as the corpus says it should
+    # 1. the script counts the control corpus as the corpus says it should, and
+    #    the same rows with every second one left out, whose answer is ours
     on_corpus = run_script(path, corpus_rows, corpus_classes)
     found = differences(on_corpus, expected)
+    if not found:
+        found = derived_differences(path, corpus_rows, corpus_classes)
     if found:
         raise Refused("count_mis_total", "; ".join(found))
     # 2. then the same script counts the project's own rows
@@ -362,9 +494,21 @@ def check_record(record, corpus, expected):
                       "the record's classes are not a list of names")
     rows_path = _absolute(rows)
     answer = run_script(path, rows_path, classes)
+    # 2b. its row count is the file's own real count, never the record's word:
+    #     a script that fabricates a total for a one-row file is refused (20)
+    try:
+        real = len([one for one in rows_path.read_text(
+            encoding="utf-8").splitlines() if one.strip()])
+    except (OSError, UnicodeDecodeError) as exc:
+        raise Refused("count_record_invalid",
+                      "the record's rows cannot be read: %s"
+                      % type(exc).__name__) from None
+    apart = []
+    if answer["rows"] != real:
+        apart.append("rows: the script counted %r; %s holds %d"
+                     % (answer["rows"], rows, real))
     # 3. the record must say what that run said
     measured = {part: answer[part] for part in CHECKED}
-    apart = []
     for part in CHECKED:
         if part not in TYPED_REQUIRED and part not in record:
             continue

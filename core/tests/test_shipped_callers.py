@@ -87,6 +87,9 @@ NAMED = {
         SKILL, "traceability_report.py --plan <plan.md>"),
     "core/gate_calibration.py": (
         SKILL, "gate_calibration.py --record <record.json>"),
+    "core/serial_run.py": (
+        SKILL, "core/serial_run.py --repo <target> --list "
+               "docs/controls/serial.json"),
     "core/conformance.py": (
         SKILL, "conformance.py --interface <name> --adapter <path.py:Class>"),
     "packages/arguspilot/counts.py": (

@@ -147,6 +147,13 @@ root and a different `control.db`.
   `python core/gate_calibration.py --record <record.json>`
 - **Before a count goes into a pull request body or a sprint manifest**:
   `python packages/arguspilot/counts.py --corpus <corpus-dir> --script <script>`
+- **When a test goes on the `serial` list** (it failed under load and passed
+  alone, and a lane added it to `docs/controls/serial.json` in a commit): the
+  target's CI runs that list alone, after the other tests, as its own job —
+  `python core/serial_run.py --repo <target> --list docs/controls/serial.json --out <artifact folder>/serial-run.json --command '["python", "-m", "pytest", "-q", "{test}"]'`
+  — and its record (`<artifact folder>/serial-run.json`, named to the gate in
+  `BVH_SERIAL_RUN`, never committed) is what the flip gate reads: green alone
+  decides, red alone is a failure, no record leaves it undecided.
 - **The lead's act, before the bootstrap regime is closed** (not a lane's): the
   lead runs `python core/retroactive_audit.py --records <records.json>` and reads
   the report; a lane hands the records over, it does not close the regime.
