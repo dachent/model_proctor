@@ -2652,6 +2652,50 @@ class WholeWay(_Base):
         self.assertTrue(done["sessions"][0]["coverage_complete"])
 
 
+class Ids(_Registered):
+    """STO-4 r18: a session id is one path component, refused by name otherwise.
+
+    The id is a folder under the custody root, the staging file's name and the
+    marker's file name; `..` walks out of the root (where the agent writes),
+    `.staging` writes a "copy" into the folder no reader scans, `CON` is not a
+    folder here. One rule (`session_component`), every caller.
+    """
+
+    BAD = ("..", ".", ".staging", ".hidden", "x.", "a/b", "a\\b", "a b",
+           "CON", "con.txt", "COM1", "lpt9", "nul", "x" * 129, "a:b", "a*")
+
+    def test_the_rule_refuses_each_shape_by_name(self):
+        for sid in self.BAD:
+            with self.subTest(sid=sid):
+                with self.assertRaises(owner_count.CountRefused) as caught:
+                    owner_count.session_component(sid)
+                self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID,
+                                 (sid, caught.exception))
+                self.assertIn("one path component", str(caught.exception))
+
+    def test_a_plain_component_is_accepted(self):
+        for sid in ("sess-1", "a_b.c", "00000000-1111-2222-3333-444444444444",
+                    "S1.lane-2"):
+            self.assertEqual(owner_count.session_component(sid), sid)
+
+    def test_no_path_is_written_for_a_refused_id(self):
+        self.log([prompt("m-1")])
+        escape = self.tmp / "escape"
+        for sid in ("../escape", ".staging"):
+            with self.subTest(sid=sid):
+                with self.assertRaises(owner_count.CountRefused) as caught:
+                    owner_count.copy_to_custody(self.control, sid, self.log_path,
+                                                self.custody, screen=clean)
+                self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
+                with self.assertRaises(owner_count.CountRefused) as caught:
+                    owner_count.close_session(self.control, self.tconn, sid,
+                                              self.log_path, self.custody,
+                                              screen=clean)
+                self.assertEqual(caught.exception.code, ifc.REQUEST_INVALID)
+        self.assertFalse(escape.exists(), "a copy was written outside custody")
+        self.assertEqual(self.copies(), [])
+
+
 class Staging(_Registered):
     """STO-4 r17: one staging name per close, this project's own folder only,
     the bytes placed are the bytes screened, and a dead close's file is swept.
@@ -2772,6 +2816,45 @@ class Staging(_Registered):
         self.assertEqual(caught.exception.code, "scan_required")
         self.assertEqual(self.files_in_staging(), [])
         self.assertEqual(self.copies(), [])
+
+    def test_a_live_closes_file_is_held_by_its_lock_not_by_its_age(self):
+        """Finding 1: a close in another process is found by its lock (r18)."""
+        staging = owner_count._staging_path(self.custody, SESSION)
+        staging.write_bytes(b"another process's close, still running")
+        stale = time.time() - 10 * owner_count.STAGING_AGE_S
+        os.utime(staging, (stale, stale))
+        holder = owner_count._hold(staging)        # what the other close holds
+        try:
+            self.assertEqual(owner_count.sweep_staging(self.custody), [],
+                             "a live close's file was swept by its age")
+            self.assertTrue(staging.is_file())
+        finally:
+            owner_count._release(holder, owner_count._lock_path(staging))
+        self.assertEqual([Path(one).name for one in
+                          owner_count.sweep_staging(self.custody)],
+                         [staging.name], "a dead close's file was not swept")
+
+    def test_a_close_leaves_no_lock_file_behind(self):
+        self.log([prompt("m-1")])
+        placed = owner_count.copy_to_custody(self.control, SESSION,
+                                             self.log_path, self.custody,
+                                             screen=clean)
+        self.assertTrue(Path(placed["path"]).is_file())
+        folder = self.custody / owner_count.STAGING_DIR
+        self.assertEqual(sorted(one.name for one in folder.glob("*")), [],
+                         "a staging or lock file stayed")
+
+    def test_a_folder_that_cannot_be_made_leaves_no_staged_copy(self):
+        """Finding 2: the key goes with every refusal, not only a place's."""
+        self.log([prompt("m-1")])
+        self.custody.mkdir(parents=True, exist_ok=True)
+        (self.custody / SESSION).write_bytes(b"a file where the folder must be")
+        with self.assertRaises(owner_count.CountRefused) as caught:
+            owner_count.copy_to_custody(self.control, SESSION, self.log_path,
+                                        self.custody, screen=clean)
+        self.assertIn(caught.exception.code,
+                      ("custody_unwritable", "staging_unusable"))
+        self.assertEqual(self.files_in_staging(), [], "the staged copy stayed")
 
     def test_a_withheld_close_is_no_closed_copy_and_no_custody_folder(self):
         """Finding 4's readers: the host's own folder is never taken for custody."""

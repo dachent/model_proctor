@@ -93,6 +93,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sqlite3
 import time
 import urllib.parse
@@ -135,7 +136,7 @@ REFUSALS = ("log_missing", "log_empty", "log_unreadable", "log_truncated",
             # STO-4: the staged copy of a close (its folder, the bytes read
             # back, and the refusal to place anything that was not screened)
             "staging_unusable", "staging_unreadable", "staging_changed",
-            "scan_required")
+            "scan_required", "staging_held")
 
 
 class CountRefused(RuntimeError):
@@ -698,14 +699,137 @@ def _staging_path(custody_dir, session):
         session, os.getpid(), uuid.uuid4().hex[:12]))
 
 
+#: A session id is **one path component** of the custody tree: the folder under
+#: the root, the staging file's name, and the marker's file name all come from
+#: it. Letters, digits, `-`, `_` and `.` only; never `.`/`..`, never leading or
+#: trailing `.` (the staging folder is `.staging`), no reserved Windows device
+#: name, and no longer than this.
+SESSION_ID_MAX = 128
+_SESSION_CHARS = re.compile(r"^[A-Za-z0-9._-]+$")
+_RESERVED_NAMES = frozenset(
+    ["CON", "PRN", "AUX", "NUL"]
+    + ["COM%d" % number for number in range(1, 10)]
+    + ["LPT%d" % number for number in range(1, 10)])
+
+
+def session_component(sid, call="copy_to_custody"):
+    """The session id as **one path component**, or a refusal by name.
+
+    `../escape` walks out of the custody root (where the agent can write, which
+    is the one thing custody prevents), `.staging` writes a "copy" into the
+    folder no custody reader scans, and `CON` cannot be a folder on this
+    platform. One rule, every caller: `copy_to_custody`, `close_session`, the
+    marker the tick reads, and `Governor.end_session`.
+    """
+    text = _text(sid, call, "session id")
+    why = None
+    if len(text) > SESSION_ID_MAX:
+        why = "is longer than %d characters" % SESSION_ID_MAX
+    elif text in (".", ".."):
+        why = "is a parent, not a folder of its own"
+    elif text.startswith("."):
+        why = ("starts with '.', which is the staging folder's own name or a "
+               "hidden name")
+    elif text.endswith("."):
+        why = "ends with '.'"
+    elif not _SESSION_CHARS.match(text):
+        why = "is not letters, digits, '-', '_' and '.' only"
+    elif text.split(".", 1)[0].upper() in _RESERVED_NAMES:
+        why = "is a reserved device name on this platform"
+    if why:
+        raise CountRefused(
+            ifc.REQUEST_INVALID, call,
+            "the session id %r %s: a session is one path component of the "
+            "custody tree" % (text[:80], why))
+    return text
+
+
+def _lock_path(staging):
+    return Path(str(staging) + ".lock")
+
+
+def _hold(staging):
+    """The lock file a close holds open, so no sweep can take its staged file.
+
+    A module set of paths is one process's; another process's live close is
+    found by the lock it holds, not by a clock. On Windows the lock is a byte
+    range on the open file and every other process's attempt to take it fails;
+    elsewhere it is `flock`.
+    """
+    lock = _lock_path(staging)
+    try:
+        handle = open(sweeper.extended_path(lock), "a+b")
+    except OSError as exc:
+        raise CountRefused("staging_unusable", "copy_to_custody",
+                           f"{lock}: {type(exc).__name__}") from None
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        handle.close()
+        raise CountRefused("staging_held", "copy_to_custody",
+                           f"{lock}: another close holds it "
+                           f"({type(exc).__name__})") from None
+    return handle
+
+
+def _release(handle, lock=None):
+    """Let go of a lock handle, drop the lock file; a gone one is fine."""
+    if handle is None:
+        return None
+    try:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        handle.close()
+    except OSError:
+        pass
+    if lock is not None:
+        try:
+            os.unlink(sweeper.extended_path(lock))
+        except OSError:
+            pass
+
+
+def _can_take(staging, *, now, max_age_s):
+    """Can a sweep take this staged file? Only when no close holds its lock."""
+    if os.path.abspath(str(staging)) in _IN_FLIGHT:
+        return False
+    try:
+        age = float(now) - os.stat(sweeper.extended_path(staging)).st_mtime
+    except OSError:
+        return False
+    if age < float(max_age_s):
+        return False
+    try:
+        handle = _hold(staging)
+    except CountRefused:
+        return False
+    _release(handle, _lock_path(staging))
+    return True
+
+
 def sweep_staging(custody_dir, *, now=None, max_age_s=STAGING_AGE_S):
     """Remove a dead close's staged file; never one a close is writing now.
 
     The governor's start and every tick call this for its own project's folder
     only: a close killed between staging and its outcome leaves a file that no
-    `_discard` reaches, and nothing else would ever remove it. A name this
-    process is writing is skipped by name; another process's live close is
-    skipped by age. Returns the paths it removed.
+    `_discard` reaches, and nothing else would ever remove it. A close still
+    running is found by **its lock**, not by a clock: a file this process writes
+    is skipped by name, one another process holds is skipped because its lock
+    cannot be taken, and the age stays as the second condition -- a file whose
+    close died is taken only after `STAGING_AGE_S`. Returns the paths it removed.
     """
     folder = Path(custody_dir) / STAGING_DIR
     if not folder.is_dir():
@@ -713,8 +837,18 @@ def sweep_staging(custody_dir, *, now=None, max_age_s=STAGING_AGE_S):
     moment = time.time() if now is None else float(now)
     removed = []
     for one in sorted(folder.glob("*.log")):
-        path = os.path.abspath(str(one))
-        if path in _IN_FLIGHT:
+        if not _can_take(one, now=moment, max_age_s=max_age_s):
+            continue
+        try:
+            os.unlink(sweeper.extended_path(one))
+        except OSError:
+            continue
+        removed.append(os.path.abspath(str(one)))
+    # a lock file whose log is gone is a dead close's too: taken only when it is
+    # old and nobody holds it, so a close that has not written its log yet is safe
+    for one in sorted(folder.glob("*.lock")):
+        log = Path(str(one)[:-len(".lock")])
+        if log.exists():
             continue
         try:
             age = moment - os.stat(sweeper.extended_path(one)).st_mtime
@@ -723,10 +857,10 @@ def sweep_staging(custody_dir, *, now=None, max_age_s=STAGING_AGE_S):
         if age < float(max_age_s):
             continue
         try:
-            os.unlink(sweeper.extended_path(one))
-        except OSError:
+            handle = _hold(log)
+        except CountRefused:
             continue
-        removed.append(path)
+        _release(handle, one)
     return removed
 
 
@@ -759,6 +893,14 @@ def _discard(staging):
     except OSError as exc:
         raise CountRefused("custody_unwritable", "copy_to_custody",
                            f"{staging}: {type(exc).__name__}") from None
+
+
+def _discard_quiet(staging):
+    """The same, in a `finally`: a failure here never masks the close's own."""
+    try:
+        os.unlink(sweeper.extended_path(staging))
+    except OSError:
+        return None
 
 
 def _withheld(source, digest, size, info, *, why, incident=None, detail="",
@@ -1250,7 +1392,7 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
     host's own log path, never the hit's text. A place that fails removes the
     staging file and names the failure, so the next tick tries the close again.
     """
-    session = _text(sid, "copy_to_custody", "session id")
+    session = session_component(sid, "copy_to_custody")
     source = _checked_path(log_path, "copy_to_custody")
     try:
         known = control_conn.execute("SELECT 1 FROM sessions WHERE sid=?",
@@ -1296,13 +1438,16 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
             "no screener was named: nothing is placed in custody unscanned")
     digest = hashlib.sha256(raw).hexdigest()
 
-    # STO-4: one staging file per close, in this project's own folder; the
-    # screen reads these bytes, the bytes are hashed again, then they are placed.
+    # STO-4: one staging file per close, in this project's own folder; the lock
+    # file beside it is held open, so no sweep elsewhere can take it; the screen
+    # reads these bytes, the bytes are hashed again, then they are placed.
     staging = _staging_path(custody_dir, session)
     handle = os.path.abspath(str(staging))
     _IN_FLIGHT.add(handle)
+    holder = None
     try:
         _write_copy(staging, raw, source)
+        holder = _hold(staging)
         info = None
         role_counts = None
         try:
@@ -1315,7 +1460,6 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
             role_counts = json.dumps({"refused": exc.code}, sort_keys=True)
         outcome = screen(str(staging)) or {}
         if not isinstance(outcome, dict) or outcome.get("state") != "clean":
-            _discard(staging)
             return _withheld(
                 source, digest, len(raw), info,
                 why=outcome.get("code") or (
@@ -1325,11 +1469,9 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
         try:
             placed = _digest_of(staging)
         except CountRefused as exc:
-            _discard(staging)
             return _withheld(source, digest, len(raw), info, why=exc.code,
                              detail=exc.detail or "")
         if placed != digest:
-            _discard(staging)
             return _withheld(
                 source, digest, len(raw), info, why="staging_changed",
                 detail="the staged file is not the bytes that were read and "
@@ -1378,18 +1520,16 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
                     "custody_copy_exists", "copy_to_custody",
                     f"{destination} holds other bytes; custody is append-only")
             reused = True
-            _discard(staging)
         else:
-            try:
-                _place(staging, destination)
-            except CountRefused:
-                # the staged bytes go with the failure: a key left beside a
-                # refusal is the one thing finding 5 named, and the next tick
-                # retries the close from the host's own log
-                _discard(staging)
-                raise
+            _place(staging, destination)
     finally:
+        # STO-4 r18: one way out, so every path that does not place -- a hit, a
+        # scan that could not be made, a staged file that changed, a folder that
+        # cannot be made, a refused place, a raise of any kind -- leaves no
+        # staged bytes behind. A placed file is already gone, so it is a no-op.
+        _release(holder, _lock_path(staging))
         _IN_FLIGHT.discard(handle)
+        _discard_quiet(staging)
 
     _remove_temp_prefixes(Path(destination).parent, raw)
     if info is not None:
@@ -1479,7 +1619,7 @@ def close_session(control_conn, trace_conn, sid, log_path, custody_dir, *,
     the number the oracle is compared with**. `mismatch` is 1 when that by-id
     comparison fails, and 0 only when it holds.
     """
-    session = _text(sid, "close_session", "session id")
+    session = session_component(sid, "close_session")
     copy = copy_to_custody(control_conn, session, log_path, custody_dir,
                            at=at, reader=reader, screen=screen)
     info = copy["count"] if copy["count"] is not None \
