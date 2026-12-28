@@ -142,6 +142,18 @@ class OwnAccount(GovCase):
                    if one["name"] == "owner_account")
         self.assertEqual(row["state"], views.UNKNOWN, row)
         self.assertIn("writes with the owner's account", row.get("why") or "")
+        # J-c (2): a permanent UNKNOWN must not keep the doctor red — a named,
+        # exempt row with its reason, and the state still readable
+        import ops
+        doctor = ops.doctor(str(self.roots.state), db_path=str(self.roots.db))
+        names = [one["name"] for one in doctor["not_clean"]]
+        self.assertNotIn("owner_account", names, doctor["not_clean"])
+        exempt = {one["name"]: one["reason"] for one in doctor["exempt"]}
+        self.assertIn("owner_account", exempt, exempt)
+        self.assertIn("owner's own account", exempt["owner_account"])
+        kept = next(one for one in doctor["status"]["rows"]
+                    if one["name"] == "owner_account")
+        self.assertEqual(kept["state"], views.UNKNOWN, kept)
 
 
 if __name__ == "__main__":
