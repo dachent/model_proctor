@@ -31,6 +31,7 @@ import tier as tier_module  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import pr_words  # noqa: E402
 import inventory as inventory_module  # noqa: E402
+import project_config  # noqa: E402
 import refusal  # noqa: E402
 
 INTERFACE = "Evaluator"
@@ -50,9 +51,11 @@ MARKERS = (
      "fix/fixes/fixed, resolve/resolves/resolved, with a colon, a repository or "
      "an address before the number)"),
     ("smart_commit",
-     re.compile(r"\b[A-Z][A-Z0-9]+-\d+\s+#(?:comment|time|[A-Za-z][A-Za-z0-9_-]+)"
-                r"\b"),
-     "Jira: processing smart commits (KEY-1 #<transition>, #comment, #time)"),
+     re.compile(r"\b(?:%s)\s+#(?:comment|time|[A-Za-z][A-Za-z0-9_-]+)\b"
+                % project_config.KEY_PATTERNS["jira"]),
+     "Jira: processing smart commits (KEY-1 #<transition>, #comment, #time); the "
+     "key is read from project_config.KEY_PATTERNS, the one place a project key "
+     "is spelled (r39: an underscore in the key, `PROJ_A-12 #resolve`, is a key)"),
     ("skip_ci", re.compile(r"\[skip[ -]ci\]|\[ci[ -]skip\]|\[no[ -]ci\]|"
                            r"\[skip[ -]actions\]|\[actions[ -]skip\]|"
                            r"\*\*\*NO_CI\*\*\*|"

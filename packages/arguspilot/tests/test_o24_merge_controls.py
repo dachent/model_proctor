@@ -227,6 +227,49 @@ class SkipWords(Base):
         self.assertIn("skip_ci", one.codes, one.text())
 
 
+class SmartKey(Base):
+    """r39 (1): a project key is spelled once, in project_config.KEY_PATTERNS."""
+
+    def cli(self, scene):
+        path = self.write("scene.json", scene)
+        return run(str(PKG / "bar" / "bar_evaluator.py"), "check", "--scene",
+                   str(path))
+
+    def green(self, **over):
+        return self.scene(run={"status": "success",
+                               "jobs": ["suites:success", "registry:success"],
+                               "started_at": "2026-12-24T10:00:00Z"},
+                          approvals=["owner-acct", "gov-bot"], **over)
+
+    def test_an_underscore_key_is_a_smart_commit(self):
+        for text in ("PROJ_A-12 #resolve", "PROJ_A-12 #comment fixed",
+                     "PROJA-12 #resolve"):
+            with self.subTest(message=text):
+                done = self.cli(self.green(commit_message=text))
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn("smart_commit", document(done)["codes"])
+
+    def test_the_marker_reads_the_one_key_pattern(self):
+        import project_config
+        patterns = [one.pattern for name, one, _o in evaluator.MARKERS
+                    if name == "smart_commit"]
+        self.assertTrue([one for one in patterns
+                         if project_config.KEY_PATTERNS["jira"] in one],
+                        patterns)
+        self.assertFalse([one for one in patterns if r"[A-Z0-9]+-\d+" in one],
+                         "a second key pattern is spelled in the marker")
+
+    def test_the_governor_path_reads_the_same_message(self):
+        import decision
+        scene = self.green(commit_message="PROJ_A-12 #resolve")
+        host = suite.SceneHost(scene)
+        read, bar, _unread, _stock = decision.read_all(
+            host, host.number, suite.stores_for(scene, host),
+            cfg={"contains": None})
+        one = evaluator.evaluate(read, bar)
+        self.assertIn("smart_commit", one.codes, one.text())
+
+
 class TheStateTable(EarlierRuns):
     """r34 (1): one table of job states, each with its class.
 
