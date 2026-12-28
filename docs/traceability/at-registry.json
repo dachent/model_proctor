@@ -1396,18 +1396,10 @@
           "text": "empty and long-path input fail with count",
           "test": [
             "core/tests/test_gate_base.py::EmptyInput.test_an_empty_file_fails_with_its_counts",
-            "core/tests/test_gate_base.py::LongPath.test_an_unprefixed_long_path_fails_before_any_io"
+            "core/tests/test_gate_base.py::LongPath.test_an_unprefixed_long_path_fails_before_any_io",
+            "core/tests/test_gate_base.py::LongPath.test_a_long_path_through_the_reader_fails_with_its_counts"
           ],
-          "note": "the empty input fails with its counts; the long path fails before any IO",
-          "checked_by": {
-            "review": "second-s3a.md",
-            "row": "reading CTL-2#0",
-            "words": "**AGREE.** `test_gate_base.py::EmptyInput::test_an_empty_file_fails_with_its_counts` (an empty file is `input_empty`, the counts are found 1 / read 0 / failed 1, and `require` raises `inputs_incomplete` carrying the counts) and `::LongPath::test_an_unprefixed_long_path_fails_before_any_io` (`input_long_path` with MAX_PATH named, before any IO). `gate_base` is the module the clause names. Red without the rule: an empty file reads as an empty object and the long path reaches the filesystem.",
-            "test_hash": [
-              "52d421aaa12b907c7dd87f3bcd2533e7dcb41924e06b47397a53ceb6c7495625",
-              "52d421aaa12b907c7dd87f3bcd2533e7dcb41924e06b47397a53ceb6c7495625"
-            ]
-          }
+          "note": "the empty input fails with its counts; the long path fails before any IO; named at n63 (reviewed-neon part 2, CTL-2#0): a long path through the reader (`read_inputs`/`read_required`) fails with its counts and is not read — seen red by me (1 failure) with `check_path` unwired from `gate_base._read`; named for the last reading"
         },
         {
           "text": "one readable file among unreadable ones fails with the counts",
