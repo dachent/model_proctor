@@ -50,6 +50,61 @@ INTERFACE = "TrackerAdapter"
 EXIT_OK = 0
 EXIT_REFUSED = 2
 DEFAULT_BLOCKS = {"name": "Blocks", "direction": "inward"}
+BASE = "/rest/api/3"
+
+
+class ProjectGuard:
+    """Every write outside the owner's test project is refused at the seam.
+
+    r23 (17): the frozen suite's keys are not the owner's project, so a live run
+    must not be able to write `PROJ-1` (or any other key) on the owner's site. A
+    write (POST/PUT/DELETE/PATCH) passes only when it is a create **in** the named
+    project or touches an issue whose key carries the project's prefix; every
+    other write is refused by name here, before the platform sees it. Reads pass.
+    """
+
+    def __init__(self, seam, project):
+        if not callable(seam):
+            raise SystemExit("the write guard stands on a callable seam")
+        if not str(project or "").strip():
+            raise SystemExit("the write guard needs the project it may write in")
+        self._seam = seam
+        self.project = str(project).strip().upper()
+
+    def __call__(self, method, url, headers, body=None):
+        if str(method).upper() in ("POST", "PUT", "DELETE", "PATCH"):
+            if not self._inside(str(url), body):
+                raise ifc_guard(
+                    "guard", ifc_request_invalid(),
+                    "%s %s is outside the owner's test project %s: nothing is "
+                    "written" % (method, url.split("?")[0], self.project))
+        return self._seam(method, url, headers, body)
+
+    def _inside(self, url, body):
+        path = url.split("?")[0]
+        if BASE + "/issue" in path and path.endswith("/issue"):
+            try:
+                payload = json.loads((body or b"{}").decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                return False
+            fields = (payload or {}).get("fields") or {}
+            project = (fields.get("project") or {}).get("key")
+            return str(project or "").upper() == self.project
+        marker = BASE + "/issue/"
+        if marker in path:
+            key = path.split(marker, 1)[1].split("/", 1)[0]
+            return key.upper().startswith(self.project + "-")
+        return False
+
+
+def ifc_guard(call, code, detail):
+    """The guard's refusal, typed as the interface's own (the transport re-raises)."""
+    return ifc.InterfaceRefused("TrackerAdapter", call, code, detail)
+
+
+def ifc_request_invalid():
+    return ifc.REQUEST_INVALID
+
 
 
 def _profiles(path):
@@ -106,16 +161,25 @@ def build(argv, *, seam=None):
     reader = _reader(options["credential_profile"],
                      _profiles(options.get("profiles")))
     if seam is None:
-        # the shipped path: the adapter builds its own HTTP v3 transport
+        # the shipped path: the adapter builds its own HTTP v3 transport, and the
+        # write guard stands on the seam in front of it
+        import http_transport
+        guarded = ProjectGuard(http_transport.HTTPTransport(), options["project"])
+        transport = jira_adapter.JiraHttpTransport(
+            guarded, site=options["site"], account=options["account"],
+            credential=reader, project=options["project"],
+            owner=str(options.get("owner") or ""),
+            cloud_id=str(options.get("cloud_id") or ""))
         return jira_adapter.JiraTrackerAdapter(
-            transport=None, site=options["site"], account=options["account"],
-            credential=reader,
+            transport=transport,
             blocks_link_config=options.get("blocks_link") or DEFAULT_BLOCKS,
             done_statuses=options.get("done_statuses") or ["DONE"]), \
             options["project"]
     transport = jira_adapter.JiraHttpTransport(
-        seam, site=options["site"], account=options["account"],
-        credential=reader)
+        ProjectGuard(seam, options["project"]),
+        site=options["site"], account=options["account"], credential=reader,
+        project=options["project"], owner=str(options.get("owner") or ""),
+        cloud_id=str(options.get("cloud_id") or ""))
     adapter = jira_adapter.JiraTrackerAdapter(
         transport=transport,
         blocks_link_config=options.get("blocks_link") or DEFAULT_BLOCKS,
@@ -124,14 +188,25 @@ def build(argv, *, seam=None):
 
 
 def run(adapter, project, *, verbose=False):
-    """The whole frozen suite once, as one unittest test; `(rc, body)`."""
+    """The halves of the frozen suite a live run may make, once; `(rc, body)`.
+
+    r23 (17), honestly: the write-bearing valid CALLS (`check_return_types`) and
+    the five scenarios write an issue the suite seeds under **fixed** keys
+    (`PROJ-…`); on the owner's site those are not the owner's project, and the
+    seam guard refuses them by name. So the live run is the set of calls that do
+    not write: every frozen method's presence, and every documented refusal
+    (which refuses on its arguments before a write). What needs a seeded world --
+    the success calls and the scenarios -- is run against E2E-A's double, which
+    is where a whole platform exists.
+    """
 
     class Contract(unittest.TestCase):
-        def test_the_live_adapter_passes_the_frozen_suite(self):
+        def test_the_live_adapter_speaks_the_frozen_surface(self):
             self.assertTrue(str(project or "").strip(),
                             "a live run names its test project")
-            contract_suite.check_interface(self, INTERFACE, impl=adapter,
-                                           expect="implemented")
+            contract_suite.check_method_set(self, INTERFACE, adapter)
+            contract_suite.check_documented_refusals(self, INTERFACE, adapter,
+                                                     expect="implemented")
 
     suite = unittest.TestLoader().loadTestsFromTestCase(Contract)
     stream = sys.stderr if verbose else open(os.devnull, "w", encoding="utf-8")
@@ -166,6 +241,12 @@ def main(argv=None):
                         help="a JSON file of name -> argv (commands, no values)")
     parser.add_argument("--blocks-link", dest="blocks_link", default="",
                         help='the project\'s dependency link, "<name>/<direction>"')
+    parser.add_argument("--owner", default="",
+                        help="the owner's account (the one who alone may move a "
+                             "ticket to a done status); settings reads it") 
+    parser.add_argument("--cloud-id", dest="cloud_id", default="",
+                        help="the site's cloud id, for the automation API; "
+                             "without it the automations stay unknown")
     parser.add_argument("--done-statuses", dest="done_statuses", default="",
                         help="comma-separated done statuses (the project's words)")
     parser.add_argument("-v", "--verbose", action="store_true")
