@@ -415,16 +415,7 @@
             "packages/arguspilot/tests/test_gov_scope_gate.py::ScopeText.test_a_scope_document_that_moved_stops_the_start_naming_it",
             "packages/arguspilot/tests/test_gov_scope_gate.py::ScopeText.test_the_scope_text_the_pin_approved_lets_the_item_start"
           ],
-          "checked_by": {
-            "review": "second-holes7.md",
-            "row": "row 15",
-            "words": "`test_gov_scope_gate.py:245` (the pinned text lets the item start), `:253` (a document that moved stops it with `SCOPE_CHANGED`, the scope id as subject, one page), `:279` (a target of another repository is not judged by the pin) — all through `self.tick(governor)`. `gov/scope_gate.py:161-180` reads",
-            "test_hash": [
-              "68c5284f83048180d1ac95c7d3fa0b571039ea7812aa5a4a62bff374194af626",
-              "68c5284f83048180d1ac95c7d3fa0b571039ea7812aa5a4a62bff374194af626"
-            ]
-          },
-          "note": "mutation red (audit-1): `if not approved:` → `if False:`; the S6 leg of the same clause"
+          "note": "mutation red (audit-1): `if not approved:` → `if False:`; the S6 leg of the same clause; named at n69 after O29 r37: \"the owner's own text is never cut; a page that cannot fit is no page\" changed the owner-channel rule this part rests on — a fresh reading is needed (J-a)"
         },
         {
           "text": "and a transcript line or governor prompt creates no approval",
