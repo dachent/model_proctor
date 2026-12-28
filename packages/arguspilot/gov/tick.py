@@ -1329,7 +1329,16 @@ class Governor:
 
     # -- the session-end pair ---------------------------------------------
     def ended_marker(self, sid):
-        return Path(self.state) / "ended" / ("%s.json" % sid)
+        """The marker's own file: its path name, or the literal one an earlier
+        close wrote for a capital id (found, never duplicated)."""
+        import owner_count
+        folder = Path(self.state) / "ended"
+        named = folder / ("%s.json" % owner_count.path_name(sid))
+        literal = folder / ("%s.json" % sid)
+        if os.path.normcase(str(named)) != os.path.normcase(str(literal)) \
+                and literal.is_file() and not named.exists():
+            return literal
+        return named
 
     def _sessions(self, report):
         """The session-end pair, one marker at a time (W9).
