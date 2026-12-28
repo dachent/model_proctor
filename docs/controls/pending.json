@@ -1435,7 +1435,7 @@
         "serial_entry_duplicate"
       ],
       "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_serial_entry_duplicate",
-      "reason": "S3-O31: the node raises exactly serial_entry_duplicate on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
     },
     {
       "id": "ctl-quarantine-serial-list-unreadable",
@@ -1446,7 +1446,7 @@
         "serial_list_unreadable"
       ],
       "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_serial_list_unreadable",
-      "reason": "S3-O31: the node raises exactly serial_list_unreadable on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
     },
     {
       "id": "ctl-remote-writes-illegal-transition",
@@ -3623,7 +3623,7 @@
         "scan_required"
       ],
       "acceptance_test": "core/tests/test_owner_count.py::Codes::test_scan_required_is_the_code_of_a_close_with_no_screener",
-      "reason": "S5 r21 wrote the exact node; the row cannot leave pending: core/owner_count.py ships no __main__ and core/control_registry.py:466 refuses an entry point without one"
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
     },
     {
       "id": "ctl-owner-count-staging-held",
@@ -3634,7 +3634,7 @@
         "staging_held"
       ],
       "acceptance_test": "core/tests/test_owner_count.py::Codes::test_staging_held_is_the_code_of_a_file_another_close_holds",
-      "reason": "S5 r21 wrote the exact node; the row cannot leave pending: core/owner_count.py ships no __main__ and core/control_registry.py:466 refuses an entry point without one"
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
     },
     {
       "id": "ctl-owner-count-staging-unreadable",
@@ -3645,7 +3645,7 @@
         "staging_unreadable"
       ],
       "acceptance_test": "core/tests/test_owner_count.py::Codes::test_staging_unreadable_is_the_code_of_a_staged_file_that_changed",
-      "reason": "S5 r21 wrote the exact node; the row cannot leave pending: core/owner_count.py ships no __main__ and core/control_registry.py:466 refuses an entry point without one"
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
     },
     {
       "id": "ctl-owner-count-staging-unusable",
@@ -3656,7 +3656,7 @@
         "staging_unusable"
       ],
       "acceptance_test": "core/tests/test_owner_count.py::Codes::test_staging_unusable_is_the_code_of_a_root_that_cannot_hold_it",
-      "reason": "S5 r21 wrote the exact node; the row cannot leave pending: core/owner_count.py ships no __main__ and core/control_registry.py:466 refuses an entry point without one"
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
     },
     {
       "id": "ctl-quarantine-serial-run-other-head",
@@ -3667,7 +3667,7 @@
         "serial_run_other_head"
       ],
       "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_serial_run_other_head",
-      "reason": "S3-O31: the node raises exactly serial_run_other_head on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
     },
     {
       "id": "ctl-quarantine-serial-run-other-list",
@@ -3678,7 +3678,7 @@
         "serial_run_other_list"
       ],
       "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_serial_run_other_list",
-      "reason": "S3-O31: the node raises exactly serial_run_other_list on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
     },
     {
       "id": "ctl-quarantine-serial-run-tracked",
@@ -3689,7 +3689,7 @@
         "serial_run_tracked"
       ],
       "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_serial_run_tracked",
-      "reason": "S3-O31: the node raises exactly serial_run_tracked on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
     },
     {
       "id": "ctl-quarantine-serial-run-unbound",
@@ -3700,7 +3700,7 @@
         "serial_run_unbound"
       ],
       "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_serial_run_unbound",
-      "reason": "S3-O31: the node raises exactly serial_run_unbound on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
     },
     {
       "id": "ctl-quarantine-serial-run-undecided",
@@ -3711,7 +3711,7 @@
         "serial_run_undecided"
       ],
       "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_serial_run_undecided",
-      "reason": "S3-O31: the node raises exactly serial_run_undecided on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
     },
     {
       "id": "ctl-quarantine-serial-run-unreadable",
@@ -3722,7 +3722,7 @@
         "serial_run_unreadable"
       ],
       "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_serial_run_unreadable",
-      "reason": "S3-O31: the node raises exactly serial_run_unreadable on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
     },
     {
       "id": "ctl-serial-run-serial-archive-failed",
@@ -3733,7 +3733,7 @@
         "serial_archive_failed"
       ],
       "acceptance_test": "core/tests/test_quarantine_codes.py::SerialRunCodes::test_serial_archive_failed",
-      "reason": "S3-O31: the node raises exactly serial_archive_failed on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
     },
     {
       "id": "ctl-serial-run-serial-command-failed",
@@ -3744,7 +3744,7 @@
         "serial_command_failed"
       ],
       "acceptance_test": "core/tests/test_quarantine_codes.py::SerialRunCodes::test_serial_command_failed",
-      "reason": "S3-O31: the node raises exactly serial_command_failed on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
     },
     {
       "id": "ctl-serial-run-serial-command-invalid",
@@ -3755,7 +3755,7 @@
         "serial_command_invalid"
       ],
       "acceptance_test": "core/tests/test_quarantine_codes.py::SerialRunCodes::test_serial_command_invalid",
-      "reason": "S3-O31: the node raises exactly serial_command_invalid on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
     },
     {
       "id": "ctl-serial-run-serial-commit-missing",
@@ -3766,7 +3766,7 @@
         "serial_commit_missing"
       ],
       "acceptance_test": "core/tests/test_quarantine_codes.py::SerialRunCodes::test_serial_commit_missing",
-      "reason": "S3-O31: the node raises exactly serial_commit_missing on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
     },
     {
       "id": "ctl-serial-run-serial-entry-not-under-head",
@@ -3777,7 +3777,7 @@
         "serial_entry_not_under_head"
       ],
       "acceptance_test": "core/tests/test_quarantine_codes.py::SerialRunCodes::test_serial_entry_not_under_head",
-      "reason": "S3-O31: the node raises exactly serial_entry_not_under_head on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
     },
     {
       "id": "ctl-serial-run-serial-record-unwritable",
@@ -3788,7 +3788,7 @@
         "serial_record_unwritable"
       ],
       "acceptance_test": "core/tests/test_quarantine_codes.py::SerialRunCodes::test_serial_record_unwritable",
-      "reason": "S3-O31: the node raises exactly serial_record_unwritable on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
     },
     {
       "id": "ctl-serial-run-serial-repo-unreadable",
@@ -3799,7 +3799,7 @@
         "serial_repo_unreadable"
       ],
       "acceptance_test": "core/tests/test_quarantine_codes.py::SerialRunCodes::test_serial_repo_unreadable",
-      "reason": "S3-O31: the node raises exactly serial_repo_unreadable on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
     },
     {
       "id": "ctl-serial-run-serial-run-timeout",
@@ -3810,7 +3810,7 @@
         "serial_run_timeout"
       ],
       "acceptance_test": "core/tests/test_quarantine_codes.py::SerialRunCodes::test_serial_run_timeout",
-      "reason": "S3-O31: the node raises exactly serial_run_timeout on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
+      "reason": "audit-jc6: the node below is proven — the code's own literal replaced, the named node alone `FAILED (failures=1)`; the row stays pending until the module ships an entry point"
     }
   ]
 }
