@@ -100,6 +100,11 @@ def _reply(status, payload=None, headers=()):
     return Reply(status, body, tuple(headers))
 
 
+def _public(row):
+    """A comment as the platform serves it: the double's own sequence removed."""
+    return {key: value for key, value in row.items() if not key.startswith("_")}
+
+
 class JiraHttpDouble:
     """One Jira Cloud site's REST v3, answering the hosts' transport callable."""
 
@@ -129,6 +134,16 @@ class JiraHttpDouble:
         self.account = "agent"
         self.required_headers = ("Authorization",)
         self.calls = []
+        #: Search is not read-after-write (the OpenAPI file on `POST
+        #: /search/jql`: "Recent updates might not be immediately visible in the
+        #: returned search results"): a comment is visible to a search only once
+        #: its sequence is at or below this floor, which `advance()` moves. The
+        #: comment read (`GET .../comment`) has no such floor and shows it at
+        #: once.
+        self.search_floor = 0
+        #: A gateway that answers an HTML page instead of JSON (a misdirected
+        #: address or an outage page), as a 502.
+        self.bad_gateway = False
         self._comment_id = 1000
         self._seed = {}
         if world is not None:
@@ -173,11 +188,17 @@ class JiraHttpDouble:
                  "body": one.get("body_adf") if one.get("body_adf") is not None
                  else adf(one.get("body") or "")}
                 for index, one in enumerate(ticket.get("comments") or ())]
+            for index, row in enumerate(self._comment_rows[key]):
+                row["_seq"] = 0        # seeded history, visible to a search
             self._comment_id = 1000 + max(
                 [len(self._comment_rows[key]) - 1, 0])
             self._history_rows[key] = [dict(one) for one in
                                        ticket.get("history") or ()]
         return self
+
+    def advance(self):
+        """Let a search see what has been written: the platform catches up."""
+        self.search_floor = self._comment_id
 
     def seed(self):
         return dict(self._seed)
@@ -185,6 +206,11 @@ class JiraHttpDouble:
     # -- the callable ------------------------------------------------------
     def __call__(self, method, url, headers, body=None):
         parts = urlsplit(str(url))
+        if self.bad_gateway:
+            self.calls.append((method, parts.path))
+            return Reply(502, b"<html><body><h1>502 Bad Gateway</h1>"
+                              b"<p>An outage page, not JSON.</p></body></html>",
+                         (("Content-Type", "text/html"),))
         self.calls.append((method, parts.path))
         if isinstance(headers, dict):
             given = {str(key).lower() for key in headers}
@@ -195,6 +221,9 @@ class JiraHttpDouble:
             return _reply(401, {"errorMessages": ["Unauthorized"]})
         if parts.scheme != "https":
             return _reply(400, {"errorMessages": ["https only"]})
+        if self.bad_gateway:
+            return _reply(502, None,
+                          (("Content-Type", "text/html"),))
         if self.rate_limited > 0:
             self.rate_limited -= 1
             return _reply(429, {"errorMessages": []},
@@ -270,11 +299,50 @@ class JiraHttpDouble:
                 .get("key")) not in self.hidden_links]
         return _reply(200, found)
 
+    #: The JQL this double understands: `field operator "value"`, optionally
+    #: followed by `order by`. The OpenAPI file on `jql`: "this parameter
+    #: requires a **bounded query**. A bounded query is a query with a search
+    #: restriction" — `order by key desc` is its own example of an unbounded one,
+    #: and a bare key has no restriction at all.
+    OPERATORS = ("not in", "!~", "!=", ">=", "<=", "~", "=", ">", "<", "in")
+
+    @classmethod
+    def _bounded(cls, jql):
+        """(field, operator, value) of the one restriction, or None if unbounded."""
+        head = " ".join(str(jql or "").split())
+        if not head:
+            return None
+        head = head.split(" order by ")[0].strip()
+        padded = " %s " % head
+        for operator in cls.OPERATORS:
+            marker = " %s " % operator
+            if marker in padded:
+                field, _sep, value = padded.partition(marker)
+                field, value = field.strip(), value.strip()
+                if not field or not value:
+                    return None
+                if value.startswith('"') and value.endswith('"'):
+                    return field, operator, value.strip('"')
+                if operator in ("in", "not in") and value.startswith("(") \
+                        and value.endswith(")"):
+                    first = value[1:-1].split(",")[0].strip().strip('"')
+                    if first:
+                        return field, operator, first
+                return None
+        return None
+
     def _search_jql(self, sent):
         jql = str(sent.get("jql") or "")
-        needle = jql.split('"')[1] if '"' in jql else jql
+        clause = self._bounded(jql)
+        if clause is None:
+            # 400: not a query the platform would run
+            return _reply(400, {"errorMessages": [
+                "The JQL query is not a bounded, well-formed query: %r" % (jql,)]})
+        _field, _operator, needle = clause
         keys = [key for key in sorted(self.issues)
                 if needle and any(needle in text_of(one["body"])
+                                  and int(one.get("_seq") or 0)
+                                  <= self.search_floor
                                   for one in self._comment_rows.get(key, ()))]
         fields = sent.get("fields") or []
         size = int(sent.get("maxResults") or self.page)
@@ -287,8 +355,14 @@ class JiraHttpDouble:
             body = {"summary": issue["fields"]["summary"],
                     "status": issue["fields"]["status"]}
             if "comment" in fields:
-                body["comment"] = {"comments": copy.deepcopy(
-                    self._comment_rows.get(key, []))}
+                # the field is a *part*: its own `total` and its first page,
+                # never the whole list (the comment field's own shape)
+                visible = [_public(one)
+                           for one in self._comment_rows.get(key, [])
+                           if int(one.get("_seq") or 0) <= self.search_floor]
+                body["comment"] = {
+                    "comments": visible[:self.comment_page],
+                    "total": len(visible), "maxResults": self.comment_page}
             rows.append({"id": issue["id"], "key": key, "fields": body})
         answer = {"issues": rows, "isLast": start + len(chunk) >= len(keys)}
         if not answer["isLast"]:
@@ -303,7 +377,8 @@ class JiraHttpDouble:
         rows = self._comment_rows.get(key, [])
         return _reply(200, {"startAt": start, "maxResults": size,
                             "total": len(rows),
-                            "comments": copy.deepcopy(rows[start:start + size])})
+                            "comments": [_public(one)
+                                         for one in rows[start:start + size]]})
 
     def _post_comment(self, key, sent):
         if key not in self.issues:
@@ -315,7 +390,8 @@ class JiraHttpDouble:
         self._comment_id += 1
         row = {"id": str(self._comment_id),
                "author": {"accountId": self.account},
-               "created": "2026-12-20T10:00:00", "body": document}
+               "created": "2026-12-20T10:00:00", "body": document,
+               "_seq": self._comment_id}
         self._comment_rows.setdefault(key, []).append(row)
         return _reply(201, copy.deepcopy(row))
 

@@ -107,6 +107,66 @@ class Search(Base):
         self.assertIn("comment", payload["issues"][0]["fields"])
 
 
+class Strictness(Base):
+    """r34: what a real Jira refuses, refused — the OpenAPI file's own words."""
+
+    def test_a_bare_key_is_not_a_jql_query(self):
+        status, body, _reply = self.call(self.double(), "POST", "/search/jql",
+                                         body={"jql": "PROJ-1"})
+        self.assertEqual(status, 400)
+        self.assertIn("bounded", body["errorMessages"][0])
+
+    def test_an_unbounded_order_by_is_not_a_query(self):
+        status, _body, _reply = self.call(self.double(), "POST", "/search/jql",
+                                          body={"jql": "order by key desc"})
+        self.assertEqual(status, 400)
+
+    def test_a_bounded_query_is_answered(self):
+        status, payload, _reply = self.call(
+            self.double(), "POST", "/search/jql",
+            body={"jql": 'comment ~ "bvh:seeded-plan" order by key',
+                  "fields": ["comment"], "maxResults": 10})
+        self.assertEqual(status, 200)
+        self.assertEqual([one["key"] for one in payload["issues"]], ["PROJ-1"])
+
+    def test_search_is_not_read_after_write_and_the_comment_read_is(self):
+        double = self.double()
+        _status, row, _reply = self.call(
+            double, "POST", "/issue/PROJ-2/comment",
+            body={"body": jira_double.adf("bvh:fresh-comment")})
+        self.assertTrue(row["id"])
+        # the comment read sees it at once
+        _status, page, _reply = self.call(double, path="/issue/PROJ-2/comment")
+        self.assertEqual(page["total"], 1)
+        # the search does not, until the platform's clock moves
+        body = {"jql": 'comment ~ "bvh:fresh-comment"', "maxResults": 10}
+        _status, payload, _reply = self.call(double, "POST", "/search/jql",
+                                             body=dict(body))
+        self.assertEqual(payload["issues"], [])
+        double.advance()
+        _status, payload, _reply = self.call(double, "POST", "/search/jql",
+                                             body=dict(body))
+        self.assertEqual([one["key"] for one in payload["issues"]], ["PROJ-2"])
+
+    def test_a_search_hits_comment_field_is_a_part_with_its_total(self):
+        status, payload, _reply = self.call(
+            self.double(), "POST", "/search/jql",
+            body={"jql": 'comment ~ "bvh:seeded-plan"',
+                  "fields": ["comment"], "maxResults": 10})
+        self.assertEqual(status, 200)
+        part = payload["issues"][0]["fields"]["comment"]
+        self.assertEqual(sorted(part), ["comments", "maxResults", "total"])
+        self.assertEqual(part["total"], 1)
+
+    def test_a_gateway_page_is_502_with_an_html_body(self):
+        double = self.double()
+        double.bad_gateway = True
+        reply = double("GET", API + "/myself", [AUTH])
+        self.assertEqual(reply.status, 502)
+        self.assertTrue(reply.body.startswith(b"<html>"))
+        self.assertEqual(reply.header("Content-Type"), "text/html")
+
+
 class Issues(Base):
     """GET/PUT /rest/api/3/issue/{key}."""
 
