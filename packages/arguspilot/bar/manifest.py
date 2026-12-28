@@ -89,6 +89,15 @@ def python_ok(one, running=None):
     if have is None or want is None:
         return refusal.make("environment_failure", str(running),
                             "a version this module cannot read")
+    if len(want) < 2:
+        # CTL-1 R11 / the reviewer's row 2: "3" is a prefix of every Python 3,
+        # so it pins nothing. A manifest that names no minor version is refused
+        # as an environment failure: the prepush cannot say which 3.x it means.
+        return refusal.make(
+            "environment_failure", "python %s, the manifest's %s" % (running, wanted),
+            "the manifest names no minor version (%r): at least major.minor is "
+            "required, and the push is refused rather than run on any 3.x"
+            % (wanted,))
     same = have[:len(want)] == want
     if not same:
         return refusal.make("environment_failure",
