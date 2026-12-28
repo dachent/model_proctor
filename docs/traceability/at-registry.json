@@ -18,7 +18,15 @@
           "test": [
             "core/tests/test_ab_refusals.py::GitHalf.test_manifest_missing_no_manifest_at_either_end"
           ],
-          "note": "mutation red (audit-1): the refusal → `return {\"suites\": [\"mutated\"]}`; the A/B refuses without a manifest at either end, as AR1-46 does; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; named at n63: S3-N8 r31 changed done_ask/closure_record/closure_residual (four closing controls held where they were read as pass); this part's rule is one of them — a fresh reading is needed (J-c)"
+          "note": "mutation red (audit-1): the refusal → `return {\"suites\": [\"mutated\"]}`; the A/B refuses without a manifest at either end, as AR1-46 does; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; named at n63: S3-N8 r31 changed done_ask/closure_record/closure_residual (four closing controls held where they were read as pass); this part's rule is one of them — a fresh reading is needed (J-c)",
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-ja4.md",
+            "row": "AB-1#0",
+            "words": "**HOLDS**",
+            "test_hash": [
+              "96d817b94d4a0429aee09f1b2aaa23b5781ddb0c28f638b09c660f5ab95b0b53"
+            ]
+          }
         },
         {
           "text": "Done without A/B verdict or waiver refused",
@@ -26,7 +34,16 @@
             "packages/arguspilot/tests/test_done_ask.py::Verdict.test_a_done_without_a_verdict_or_a_waiver_is_refused",
             "packages/arguspilot/tests/test_closure_record.py::Verdict"
           ],
-          "note": "re-read at the S3-N1 r24 merge: the named node is untouched (r24 changed core/remote_writes.py and core/outbound_gate.py, which these tests import and hash; the parts' own carriers did not change); re-hashed; re-read at the S3-train11 join: the named node is unchanged (only added nodes beside it, or a hashed core module the test imports); re-hashed; mutation red (audit-1): the guard → `if False: pass`; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at the S3-O19/S3-O18 join: the cap and lease rules changed in GOV-6/STO-2, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at the S3-N6 r26 join (2892ed20): core/lease_store.py and core/cap_meter.py changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; re-read after the n62 join (O22 r24: a shared login is one named state): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; named at n63: S3-N8 r31 changed done_ask/closure_record/closure_residual (four closing controls held where they were read as pass); this part's rule is one of them — a fresh reading is needed (J-c)"
+          "note": "re-read at the S3-N1 r24 merge: the named node is untouched (r24 changed core/remote_writes.py and core/outbound_gate.py, which these tests import and hash; the parts' own carriers did not change); re-hashed; re-read at the S3-train11 join: the named node is unchanged (only added nodes beside it, or a hashed core module the test imports); re-hashed; mutation red (audit-1): the guard → `if False: pass`; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at the S3-O19/S3-O18 join: the cap and lease rules changed in GOV-6/STO-2, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at the S3-N6 r26 join (2892ed20): core/lease_store.py and core/cap_meter.py changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; re-read after the n62 join (O22 r24: a shared login is one named state): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; named at n63: S3-N8 r31 changed done_ask/closure_record/closure_residual (four closing controls held where they were read as pass); this part's rule is one of them — a fresh reading is needed (J-c); re-read after n66 (the AB-1#10 node joined the same file): the named method(s) show the same clause; re-hashed",
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-ja4.md",
+            "row": "AB-1#1",
+            "words": "**HOLDS**",
+            "test_hash": [
+              "fc98fac47f98a4e13750e8bb607d0074d629fdfe3c009fa2e461bc3264a5f096",
+              "a8e0ad482387912b9a1d2af4a7c042273be0b2192643660ef742e23a5fd6d781"
+            ]
+          }
         },
         {
           "text": "R14 (sprint A/B): a stale A, a changed test file with no declaration, and a re-run after a FAIL give no PASS",
@@ -55,7 +72,18 @@
             "core/tests/test_ab_acceptance2.py::G2ModeAndId.test_a_chmod_in_silence_is_an_undeclared_change",
             "core/tests/test_ab_acceptance2.py::G3Declarations.test_a_changed_body_with_no_declaration_is_an_undeclared_change"
           ],
-          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); mutation red (audit-1): the whole guard → `if False:`; a pinned summary of another attempt is not believed (pinned_summary_foreign); re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; n59: the citation widened to the node the auditor saw red (audit-jc.md row 2); the clause is now shown by every node it names; named at n63: S3-N8 r31 changed done_ask/closure_record/closure_residual (four closing controls held where they were read as pass); this part's rule is one of them — a fresh reading is needed (J-c)"
+          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); mutation red (audit-1): the whole guard → `if False:`; a pinned summary of another attempt is not believed (pinned_summary_foreign); re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; n59: the citation widened to the node the auditor saw red (audit-jc.md row 2); the clause is now shown by every node it names; named at n63: S3-N8 r31 changed done_ask/closure_record/closure_residual (four closing controls held where they were read as pass); this part's rule is one of them — a fresh reading is needed (J-c)",
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-ja4.md",
+            "row": "AB-1#3",
+            "words": "**HOLDS**",
+            "test_hash": [
+              "3fb3141e95e144a24831a37b91786ac52c7ed693f8d2daea17a23e350df14025",
+              "a917c0406e9d3e6f5a6f2eed3dabfba6c0e0fb42594e5acb7f36f11a8d5d0021",
+              "583a95f99e7fb31a5b688abb645cf1da2d9cc596cee1061ceb841c844f7e2fcc",
+              "583a95f99e7fb31a5b688abb645cf1da2d9cc596cee1061ceb841c844f7e2fcc"
+            ]
+          }
         },
         {
           "text": "a compare that finds the planted difference in one path and misses a second gives NOT_MEASURED",
@@ -63,7 +91,16 @@
           "test": [
             "core/tests/test_sprint_ab.py::PlantedNotTried.test_one_of_two_planted_paths_missed_is_not_measured",
             "core/tests/test_sprint_ab.py::PlantedNotTried.test_a_comparison_blind_to_every_planted_path_is_not_measured"
-          ]
+          ],
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-ja4.md",
+            "row": "AB-1#4",
+            "words": "**HOLDS** — the verdict-level node S7b-1 added reds where my r12 reading of the helper-only node could not",
+            "test_hash": [
+              "3fb3141e95e144a24831a37b91786ac52c7ed693f8d2daea17a23e350df14025",
+              "3fb3141e95e144a24831a37b91786ac52c7ed693f8d2daea17a23e350df14025"
+            ]
+          }
         },
         {
           "text": "no declared output change and B equal to A gives NO OUTPUT CHANGE",
@@ -130,29 +167,54 @@
           "test": [
             "packages/arguspilot/tests/test_ab_spec.py::LastRuns.test_last_runs_never_ended_well_is_named_before_the_sprint"
           ],
-          "note": "mutation red (audit-1): first the compare-stage call site only (`if named:`) → **green**; then the root: `if any(_good_en...; LastRuns names a project whose last runs never ended well before the sprint; named at n63: S3-N8 r31 changed done_ask/closure_record/closure_residual (four closing controls held where they were read as pass); this part's rule is one of them — a fresh reading is needed (J-c)"
+          "note": "mutation red (audit-1): first the compare-stage call site only (`if named:`) → **green**; then the root: `if any(_good_en...; LastRuns names a project whose last runs never ended well before the sprint; named at n63: S3-N8 r31 changed done_ask/closure_record/closure_residual (four closing controls held where they were read as pass); this part's rule is one of them — a fresh reading is needed (J-c)",
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-ja4.md",
+            "row": "AB-1#9",
+            "words": "**HOLDS**",
+            "test_hash": [
+              "64cbbf7670132b3b9847f038fcfd666b72441336d4ea857aeeb1b1c47f1f73b1"
+            ]
+          }
         },
         {
           "text": "Done without verdict or waiver refused",
           "test": [
             "packages/arguspilot/tests/test_done_ask.py::Verdict.test_a_done_without_a_verdict_or_a_waiver_is_refused",
-            "packages/arguspilot/tests/test_closure_record.py::Verdict"
+            "packages/arguspilot/tests/test_closure_record.py::Verdict",
+            "packages/arguspilot/tests/test_closure_record.py::Current.test_a_record_naming_no_verdict_and_no_waiver_is_not_current"
           ],
-          "note": "re-read at the S3-N1 r24 merge: the named node is untouched (r24 changed core/remote_writes.py and core/outbound_gate.py, which these tests import and hash; the parts' own carriers did not change); re-hashed; re-read at the S3-train11 join: the named node is unchanged (only added nodes beside it, or a hashed core module the test imports); re-hashed; n25 (neon audit-1 hole that is not one): the audit cut `closure_record.is_current`'s no-verdict/no-waiver branch and stayed green; that record cannot exist (issue_record refuses it: record_incomplete), so the branch is unreachable defence. The rule's carrier is `done_ask._closing_verdict`, and switching it off reds this part's named test (test_done_ask.Verdict, Ran 4, FAILED 1); re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at the S3-O19/S3-O18 join: the cap and lease rules changed in GOV-6/STO-2, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at the S3-N6 r26 join (2892ed20): core/lease_store.py and core/cap_meter.py changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; re-read after the n62 join (O22 r24: a shared login is one named state): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; named at n63: S3-N8 r31 changed done_ask/closure_record/closure_residual (four closing controls held where they were read as pass); this part's rule is one of them — a fresh reading is needed (J-c)"
+          "note": "re-read at the S3-N1 r24 merge: the named node is untouched (r24 changed core/remote_writes.py and core/outbound_gate.py, which these tests import and hash; the parts' own carriers did not change); re-hashed; re-read at the S3-train11 join: the named node is unchanged (only added nodes beside it, or a hashed core module the test imports); re-hashed; n25 (neon audit-1 hole that is not one): the audit cut `closure_record.is_current`'s no-verdict/no-waiver branch and stayed green; that record cannot exist (issue_record refuses it: record_incomplete), so the branch is unreachable defence. The rule's carrier is `done_ask._closing_verdict`, and switching it off reds this part's named test (test_done_ask.Verdict, Ran 4, FAILED 1); re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at the S3-O19/S3-O18 join: the cap and lease rules changed in GOV-6/STO-2, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at the S3-N6 r26 join (2892ed20): core/lease_store.py and core/cap_meter.py changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; re-read after the n62 join (O22 r24: a shared login is one named state): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; named at n63: S3-N8 r31 changed done_ask/closure_record/closure_residual (four closing controls held where they were read as pass); this part's rule is one of them — a fresh reading is needed (J-c); n66 (audit-ja4, HOLE): `is_current`'s own branch now has its node — a record an older release wrote, naming no verdict and no waiver, is not current; seen red by me (1 failure) with `elif not tuple(record.waiver_ids or ()):` -> `elif False:`; named until a reader sees it red"
         },
         {
           "text": "dirty run non-comparable",
           "test": [
             "packages/arguspilot/tests/test_ab_spec.py::Comparability"
           ],
-          "note": "mutation red (audit-1): `if dirty:` → `if False: pass`; named at n63: S3-N8 r31 changed done_ask/closure_record/closure_residual (four closing controls held where they were read as pass); this part's rule is one of them — a fresh reading is needed (J-c)"
+          "note": "mutation red (audit-1): `if dirty:` → `if False: pass`; named at n63: S3-N8 r31 changed done_ask/closure_record/closure_residual (four closing controls held where they were read as pass); this part's rule is one of them — a fresh reading is needed (J-c)",
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-ja4.md",
+            "row": "AB-1#11",
+            "words": "**HOLDS**",
+            "test_hash": [
+              "64cbbf7670132b3b9847f038fcfd666b72441336d4ea857aeeb1b1c47f1f73b1"
+            ]
+          }
         },
         {
           "text": "disable refused",
           "test": [
             "packages/arguspilot/tests/test_ab_spec.py::Policy.test_a_config_that_disables_ab_is_refused"
           ],
-          "note": "mutation red (audit-1): the branch → `if dotted == \"enabled\": continue` + dead `if`; named at n63: S3-N8 r31 changed done_ask/closure_record/closure_residual (four closing controls held where they were read as pass); this part's rule is one of them — a fresh reading is needed (J-c)"
+          "note": "mutation red (audit-1): the branch → `if dotted == \"enabled\": continue` + dead `if`; named at n63: S3-N8 r31 changed done_ask/closure_record/closure_residual (four closing controls held where they were read as pass); this part's rule is one of them — a fresh reading is needed (J-c)",
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-ja4.md",
+            "row": "AB-1#12",
+            "words": "**HOLDS**",
+            "test_hash": [
+              "64cbbf7670132b3b9847f038fcfd666b72441336d4ea857aeeb1b1c47f1f73b1"
+            ]
+          }
         },
         {
           "text": "stand beside the script's verdict",
@@ -161,14 +223,32 @@
             "core/tests/test_sprint_ab.py::Brief.test_the_brief_carries_the_trusted_verdict_beside_the_scripts",
             "packages/arguspilot/tests/test_ab_verdict.py::Brief.test_the_pinned_summary_and_the_host_runs_are_printed_beside_it",
             "packages/arguspilot/tests/test_ab_verdict.py::Brief.test_the_three_witnesses_are_read_together_and_a_disagreement_fails"
-          ]
+          ],
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-ja4.md",
+            "row": "AB-1#13",
+            "words": "**HOLDS**",
+            "test_hash": [
+              "3fb3141e95e144a24831a37b91786ac52c7ed693f8d2daea17a23e350df14025",
+              "c139ae326e87086b46c7006747f4c3111cc69d60f3f31544af163423f9fd4033",
+              "c139ae326e87086b46c7006747f4c3111cc69d60f3f31544af163423f9fd4033"
+            ]
+          }
         },
         {
           "text": "gives NOT_MEASURED",
           "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); mutation red (audit-1): `if not result.planted_checked:` → `if False:`; S3-O8: a comparison blind to every planted path leaves the check untried and the verdict is NOT_MEASURED with planted_not_tried, never NO OUTPUT CHANGE; named at n63: S3-N8 r31 changed done_ask/closure_record/closure_residual (four closing controls held where they were read as pass); this part's rule is one of them — a fresh reading is needed (J-c)",
           "test": [
             "core/tests/test_sprint_ab.py::PlantedNotTried.test_a_comparison_blind_to_every_planted_path_is_not_measured"
-          ]
+          ],
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-ja4.md",
+            "row": "AB-1#14",
+            "words": "**HOLDS**",
+            "test_hash": [
+              "3fb3141e95e144a24831a37b91786ac52c7ed693f8d2daea17a23e350df14025"
+            ]
+          }
         },
         {
           "text": "a stale A, a changed test file with no declaration",
@@ -197,7 +277,18 @@
             "packages/arguspilot/tests/test_ab_verdict.py::Brief.test_the_pinned_summary_and_the_host_runs_are_printed_beside_it",
             "core/tests/test_ab_acceptance.py::PinnedCheck.test_a_pinned_list_that_differs_from_ours_is_a_fail",
             "core/tests/test_sprint_ab.py::Brief.test_the_brief_carries_the_trusted_verdict_beside_the_scripts"
-          ]
+          ],
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-ja4.md",
+            "row": "AB-1#16",
+            "words": "**HOLDS**",
+            "test_hash": [
+              "c139ae326e87086b46c7006747f4c3111cc69d60f3f31544af163423f9fd4033",
+              "c139ae326e87086b46c7006747f4c3111cc69d60f3f31544af163423f9fd4033",
+              "a917c0406e9d3e6f5a6f2eed3dabfba6c0e0fb42594e5acb7f36f11a8d5d0021",
+              "3fb3141e95e144a24831a37b91786ac52c7ed693f8d2daea17a23e350df14025"
+            ]
+          }
         }
       ]
     },
@@ -611,13 +702,13 @@
           "test": [
             "packages/arguspilot/tests/test_closure_record.py::Verbatim.test_a_proxy_receipt_for_the_owner_rule_item_is_refused"
           ],
-          "note": "re-read at the S3-N1 r24 merge: the named node is untouched (r24 changed core/remote_writes.py and core/outbound_gate.py, which these tests import and hash; the parts' own carriers did not change); re-hashed; J read it again at 99b0dea5 (reread-J-a.md, row AUT-7#5): half 1 `candidates = by_item.get(canonical_text(text_one)) or []` → `or rows` (any receipt binds any item); half 2 the naming `% (\"the owner's rule\" if rule and rule in unbound` → `\"an item\"`; n25 (neon audit-1 not measured): the cited node is the clean twin and does not carry `refused`; the proxy node is cited instead, with the two carriers that refuse it — `_bind`'s proof-hash check and its `unbound` raise — and both off red it (Verbatim Ran 2, ERROR 1); named until a second reader; the verbatim rule carried as the acceptance text; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at the S3-O19/S3-O18 join: the cap and lease rules changed in GOV-6/STO-2, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at the S3-N6 r26 join (2892ed20): core/lease_store.py and core/cap_meter.py changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; re-read after the n62 join (O22 r24: a shared login is one named state): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after the n63 joins (O24 r17, O23 r18, N8 r31): the Done and closing modules changed in N8, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read after the n64 joins (O25 r59, O26 r26): the shared-state and scan rules moved, not this clause's carrier; re-hashed",
+          "note": "re-read at the S3-N1 r24 merge: the named node is untouched (r24 changed core/remote_writes.py and core/outbound_gate.py, which these tests import and hash; the parts' own carriers did not change); re-hashed; J read it again at 99b0dea5 (reread-J-a.md, row AUT-7#5): half 1 `candidates = by_item.get(canonical_text(text_one)) or []` → `or rows` (any receipt binds any item); half 2 the naming `% (\"the owner's rule\" if rule and rule in unbound` → `\"an item\"`; n25 (neon audit-1 not measured): the cited node is the clean twin and does not carry `refused`; the proxy node is cited instead, with the two carriers that refuse it — `_bind`'s proof-hash check and its `unbound` raise — and both off red it (Verbatim Ran 2, ERROR 1); named until a second reader; the verbatim rule carried as the acceptance text; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at the S3-O19/S3-O18 join: the cap and lease rules changed in GOV-6/STO-2, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at the S3-N6 r26 join (2892ed20): core/lease_store.py and core/cap_meter.py changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; re-read after the n62 join (O22 r24: a shared login is one named state): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after the n63 joins (O24 r17, O23 r18, N8 r31): the Done and closing modules changed in N8, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read after the n64 joins (O25 r59, O26 r26): the shared-state and scan rules moved, not this clause's carrier; re-hashed; re-read after n66 (the AB-1#10 node joined the same file): the named method(s) show the same clause; re-hashed",
           "checked_by": {
             "review": "reread-J-a.md",
             "row": "row AUT-7#5",
             "words": "half 1 `candidates = by_item.get(canonical_text(text_one)) or []` → `or rows` (any receipt binds any item); half 2 the naming `% (\"the owner's rule\" if rule and rule in unbound` → `\"an item\"`",
             "test_hash": [
-              "64b523268bc64d3604cc1e0cc645751c3bea2da6ffd8d83794391a474c5ecd2b"
+              "a8e0ad482387912b9a1d2af4a7c042273be0b2192643660ef742e23a5fd6d781"
             ]
           }
         },
@@ -632,11 +723,11 @@
             "row": "row 5",
             "words": "`closure_record.issue` calls `verbatim_rule` (owner/verbatim check) and `acceptance_text(body, rule)`, binds a receipt to `VERBATIM_ITEM`, and hashes the notice's words appended (`\"- \" + GREEN + \"\\n\" + RULE`): the proxy-receipt case is `ITEM_UNBOUND` naming the owner's rule with nothing written, and",
             "test_hash": [
-              "64b523268bc64d3604cc1e0cc645751c3bea2da6ffd8d83794391a474c5ecd2b",
-              "64b523268bc64d3604cc1e0cc645751c3bea2da6ffd8d83794391a474c5ecd2b"
+              "a8e0ad482387912b9a1d2af4a7c042273be0b2192643660ef742e23a5fd6d781",
+              "a8e0ad482387912b9a1d2af4a7c042273be0b2192643660ef742e23a5fd6d781"
             ]
           },
-          "note": "re-read at the S3-N1 r24 merge: the named node is untouched (r24 changed core/remote_writes.py and core/outbound_gate.py, which these tests import and hash; the parts' own carriers did not change); re-hashed; re-read at the S3-train11 join: the named node is unchanged (only added nodes beside it, or a hashed core module the test imports); re-hashed; n25 (neon audit-1 not measured): the two carriers are `_bind`'s proof-hash check and its `unbound` raise; both off, the proxy node reds (Verbatim Ran 2, ERROR 1); the proxy receipt and the hash, through the record's scene; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at the S3-O19/S3-O18 join: the cap and lease rules changed in GOV-6/STO-2, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at the S3-N6 r26 join (2892ed20): core/lease_store.py and core/cap_meter.py changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; re-read after the n62 join (O22 r24: a shared login is one named state): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after the n63 joins (O24 r17, O23 r18, N8 r31): the Done and closing modules changed in N8, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read after the n64 joins (O25 r59, O26 r26): the shared-state and scan rules moved, not this clause's carrier; re-hashed"
+          "note": "re-read at the S3-N1 r24 merge: the named node is untouched (r24 changed core/remote_writes.py and core/outbound_gate.py, which these tests import and hash; the parts' own carriers did not change); re-hashed; re-read at the S3-train11 join: the named node is unchanged (only added nodes beside it, or a hashed core module the test imports); re-hashed; n25 (neon audit-1 not measured): the two carriers are `_bind`'s proof-hash check and its `unbound` raise; both off, the proxy node reds (Verbatim Ran 2, ERROR 1); the proxy receipt and the hash, through the record's scene; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at the S3-O19/S3-O18 join: the cap and lease rules changed in GOV-6/STO-2, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at the S3-N6 r26 join (2892ed20): core/lease_store.py and core/cap_meter.py changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; re-read after the n62 join (O22 r24: a shared login is one named state): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after the n63 joins (O24 r17, O23 r18, N8 r31): the Done and closing modules changed in N8, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read after the n64 joins (O25 r59, O26 r26): the shared-state and scan rules moved, not this clause's carrier; re-hashed; re-read after n66 (the AB-1#10 node joined the same file): the named method(s) show the same clause; re-hashed"
         }
       ]
     },
@@ -846,7 +937,16 @@
             "packages/arguspilot/tests/test_closure_invalidate.py::Amend.test_an_amended_item_clears_the_record_and_refuses_done",
             "packages/arguspilot/tests/test_closure_invalidate.py::Amend.test_the_current_record_twin_closes"
           ],
-          "note": "re-read at the S3-N1 r24 merge: the named node is untouched (r24 changed core/remote_writes.py and core/outbound_gate.py, which these tests import and hash; the parts' own carriers did not change); re-hashed; re-read at the S3-train11 join: the named node is unchanged (only added nodes beside it, or a hashed core module the test imports); re-hashed; mutation red (audit-1): `if wanted != given:` → `if False:`; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at the S3-O19/S3-O18 join: the cap and lease rules changed in GOV-6/STO-2, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at the S3-N6 r26 join (2892ed20): core/lease_store.py and core/cap_meter.py changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; re-read after the n62 join (O22 r24: a shared login is one named state): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; named at n63: S3-N8 r31 changed done_ask/closure_record/closure_residual (four closing controls held where they were read as pass); this part's rule is one of them — a fresh reading is needed (J-c)"
+          "note": "re-read at the S3-N1 r24 merge: the named node is untouched (r24 changed core/remote_writes.py and core/outbound_gate.py, which these tests import and hash; the parts' own carriers did not change); re-hashed; re-read at the S3-train11 join: the named node is unchanged (only added nodes beside it, or a hashed core module the test imports); re-hashed; mutation red (audit-1): `if wanted != given:` → `if False:`; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at the S3-O19/S3-O18 join: the cap and lease rules changed in GOV-6/STO-2, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at the S3-N6 r26 join (2892ed20): core/lease_store.py and core/cap_meter.py changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; re-read after the n62 join (O22 r24: a shared login is one named state): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; named at n63: S3-N8 r31 changed done_ask/closure_record/closure_residual (four closing controls held where they were read as pass); this part's rule is one of them — a fresh reading is needed (J-c)",
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-ja4.md",
+            "row": "CLO-1#2",
+            "words": "**HOLDS**",
+            "test_hash": [
+              "c3dab2d21805e9e1b54b6ee1ea1237089f32876a4e1ba2650fda758cc19a437f",
+              "c3dab2d21805e9e1b54b6ee1ea1237089f32876a4e1ba2650fda758cc19a437f"
+            ]
+          }
         },
         {
           "text": "an acceptance text changed while the governor is down withdraws the ask at the next start",
@@ -856,7 +956,18 @@
             "packages/arguspilot/tests/test_gov_closing_way.py::TextMoved.test_a_changed_text_withdraws_the_ask_and_does_not_close",
             "packages/arguspilot/tests/test_gov_dispatch.py::Complete.test_a_moved_branch_withdraws_the_ask"
           ],
-          "note": "re-read at the S3-N1 r24 merge: the named node is untouched (r24 changed core/remote_writes.py and core/outbound_gate.py, which these tests import and hash; the parts' own carriers did not change); re-hashed; re-read at the S3-train11 join: the named node is unchanged (only added nodes beside it, or a hashed core module the test imports); re-hashed; mutation red (audit-1): the same; the withdrawal is the start check's own CLI; the gate refuses the stale record (the reader's hole 12); re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at the S3-O19/S3-O18 join: the cap and lease rules changed in GOV-6/STO-2, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at the S3-N6 r26 join (2892ed20): core/lease_store.py and core/cap_meter.py changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; re-read after the n62 join (O22 r24: a shared login is one named state): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; named at n63: S3-N8 r31 changed done_ask/closure_record/closure_residual (four closing controls held where they were read as pass); this part's rule is one of them — a fresh reading is needed (J-c)"
+          "note": "re-read at the S3-N1 r24 merge: the named node is untouched (r24 changed core/remote_writes.py and core/outbound_gate.py, which these tests import and hash; the parts' own carriers did not change); re-hashed; re-read at the S3-train11 join: the named node is unchanged (only added nodes beside it, or a hashed core module the test imports); re-hashed; mutation red (audit-1): the same; the withdrawal is the start check's own CLI; the gate refuses the stale record (the reader's hole 12); re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at the S3-O19/S3-O18 join: the cap and lease rules changed in GOV-6/STO-2, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at the S3-N6 r26 join (2892ed20): core/lease_store.py and core/cap_meter.py changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; re-read after the n62 join (O22 r24: a shared login is one named state): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; named at n63: S3-N8 r31 changed done_ask/closure_record/closure_residual (four closing controls held where they were read as pass); this part's rule is one of them — a fresh reading is needed (J-c)",
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-ja4.md",
+            "row": "CLO-1#3",
+            "words": "**HOLDS**",
+            "test_hash": [
+              "c3dab2d21805e9e1b54b6ee1ea1237089f32876a4e1ba2650fda758cc19a437f",
+              "fc98fac47f98a4e13750e8bb607d0074d629fdfe3c009fa2e461bc3264a5f096",
+              "28b8c6e3acfa29933d55217f079109f93c066fd4781c1f3c9751960f3efbb129",
+              "83e9008c593442b07c20bdc02bd1e028b8c8fa67271132b12479575564ce745c"
+            ]
+          }
         }
       ]
     },
@@ -1075,14 +1186,7 @@
           "test": [
             "packages/arguspilot/tests/test_publish_gate.py::PositiveControl.test_a_park_claim_without_a_positive_control_is_refused"
           ],
-          "checked_by": {
-            "review": "second-abde.md",
-            "row": "row 39",
-            "words": "`test_publish_gate.py::PositiveControl.test_a_park_claim_without_a_positive_control_is_refused` — a probe-only claim, this run's own permission and a hand-typed receipt each give exit 1 `publish_claim_unproven`, and the clean run publishes (`code == 0`)",
-            "test_hash": [
-              "89f215c66e002d318530ca8138a689d47e530cd1e5d55b679f2e596c8c0cfb07"
-            ]
-          }
+          "note": "named at n66: S3-O28 r28 changed the counts rule (the corpus's marks are labels; the rows are what is counted) — a fresh reading is needed (J-a)"
         }
       ]
     },
@@ -1436,15 +1540,7 @@
           "test": [
             "packages/arguspilot/tests/test_s11f_b.py::Calibration.test_a_gate_that_passes_what_the_platform_rejected_is_not_calibrated"
           ],
-          "note": "the S4 step row states the rule the 5 row abbreviates; train 8 built it; for a second reader; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at the S3-O17 merge (f13ef20b): the registry gate and the seed runner changed, not this clause's carrier; the named method(s) show the same clause; re-hashed; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed",
-          "checked_by": {
-            "review": "second-t8.md",
-            "row": "row 11",
-            "words": "`test_s11f_b.py:268::Calibration::test_a_gate_that_passes_what_the_platform_rejected_is_not_calibrated` takes the shipped record, flips the one `platform: rejected` sample to `local: accepted`, and asserts the blocking gate is not calibrated with `calibration_missed_rejection` — the rule in `core/gate_calibration.py::evaluate` (the counts and the verdict), which is the function the shipped CLI and the registry run. Delete the missed-rejection counting and the gate stays calibrated — red.",
-            "test_hash": [
-              "e4ff9cadb063425dc462dd3ea3bbc27ef2e656834154dfa6fdba399b54b604ad"
-            ]
-          }
+          "note": "the S4 step row states the rule the 5 row abbreviates; train 8 built it; for a second reader; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at the S3-O17 merge (f13ef20b): the registry gate and the seed runner changed, not this clause's carrier; the named method(s) show the same clause; re-hashed; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; named at n66: S3-O28 r28 changed the counts rule (the corpus's marks are labels; the rows are what is counted) — a fresh reading is needed (J-a)"
         }
       ]
     },
@@ -2029,7 +2125,16 @@
             "core/tests/test_backup_recipe.py::SchemaChange.test_the_old_file_stays_after_a_failed_migration",
             "core/tests/test_backup_recipe.py::SchemaChange.test_a_migration_that_writes_before_it_fails_leaves_the_old_file_untouched"
           ],
-          "note": "re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; named at n61 (audit-ja2 LED-2#1): a migration that writes a table and then fails is now the scene (`test_backup_recipe.SchemaChange.test_a_migration_that_writes_before_it_fails_leaves_the_old_file_untouched`), but the auditor's cut alone (`copy = path`) leaves it green: SQLite rolls the failed DDL back, so the copy is not observable through behaviour even when the original is the destination. Seen by me: green under the cut. named — the copy needs an observable (a hook or a write outside the transaction) before a cut can red it"
+          "note": "re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; named at n61 (audit-ja2 LED-2#1): a migration that writes a table and then fails is now the scene (`test_backup_recipe.SchemaChange.test_a_migration_that_writes_before_it_fails_leaves_the_old_file_untouched`), but the auditor's cut alone (`copy = path`) leaves it green: SQLite rolls the failed DDL back, so the copy is not observable through behaviour even when the original is the destination. Seen by me: green under the cut. named — the copy needs an observable (a hook or a write outside the transaction) before a cut can red it",
+          "checked_by": {
+            "review": "docs/traceability/reviews/audit-ja4.md",
+            "row": "LED-2#1",
+            "words": "**LED-2#1 = HOLDS**, with the note the Lead asked for: the promise is held by the\ncopy **or** the rollback, and either alone suffices; only with both gone does the\nold file carry the half-applied table. The scene is the one S7b-1 wrote, and it\ndoes tell the two apart — under the double cut, not under the copy cut alone.",
+            "test_hash": [
+              "5d5a2dc8f47fb864831b7deb0cee75b6b1aeb1bcbef2f97cba0277e1ac594d84",
+              "5d5a2dc8f47fb864831b7deb0cee75b6b1aeb1bcbef2f97cba0277e1ac594d84"
+            ]
+          }
         },
         {
           "text": "a change on ticket A leaves a request for ticket B valid",
@@ -3002,32 +3107,15 @@
           "test": [
             "packages/arguspilot/tests/test_s11f_b.py::PublishCount"
           ],
-          "note": "mutation red (audit-3): `if run[\"count\"] is None:` → `if False:`; train 8 made the gate judge the typed count; for a second reader; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at the S3-O17 merge (f13ef20b): the registry gate and the seed runner changed, not this clause's carrier; the named method(s) show the same clause; re-hashed; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed",
-          "checked_by": {
-            "review": "second-t8.md",
-            "row": "row 21",
-            "words": "`test_s11f_b.py:168::PublishCount` builds a real shop (config at a commit, a count corpus) and drives the publish gate's own `decide`: a config that names a count and a run with no count is refused `publish_count_unchecked` (`:181`); a typed count on the named corpus publishes with `count.total == 3` and `rows == 8` (`:186`); a count measured on another corpus is refused with the corpus named; totals the script disagrees with are refused with `count_mis_total`; a count that is not a record is `publish_invalid` through `validate_run` (`:213`); a config that names no count publishes without one (`:218`). `decide`/`validate_run` are the CLI's own (`publish_gate.py:511`, `:269`, `:672`). Delete the count ask in `decide` and the first test publishes — red.",
-            "test_hash": [
-              "e4ff9cadb063425dc462dd3ea3bbc27ef2e656834154dfa6fdba399b54b604ad"
-            ]
-          }
+          "note": "mutation red (audit-3): `if run[\"count\"] is None:` → `if False:`; train 8 made the gate judge the typed count; for a second reader; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at the S3-O17 merge (f13ef20b): the registry gate and the seed runner changed, not this clause's carrier; the named method(s) show the same clause; re-hashed; re-read after n60's new nodes (test_paths/test_s11f_b gained cases): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; named at n66: S3-O28 r28 changed the counts rule (the corpus's marks are labels; the rows are what is counted) — a fresh reading is needed (J-a)"
         },
         {
           "text": "R11: a script that mis-totals the control corpus (duplicates, contrary and unclassifiable rows) is not registered",
           "test": [
             "packages/arguspilot/tests/test_s11f_b.py::Corpus",
-            "packages/arguspilot/tests/test_s11f_b.py::Corpus.test_a_corpus_whose_rows_are_marked_wrongly_is_refused"
+            "packages/arguspilot/tests/test_s11f_b.py::Corpus.test_a_corpus_whose_rows_disagree_with_its_answer_is_refused"
           ],
-          "note": "mutation red (audit-3): `if found:` → `if False:` (the corpus branch, `return _row(...)` below it); train 8 registered the shipped counting script; for a second reader; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at the S3-O17 merge (f13ef20b): the registry gate and the seed runner changed, not this clause's carrier; the named method(s) show the same clause; re-hashed; named at n60 (audit-ja row PUB-1a#1): a corpus whose own marks are wrong while every total still adds up is refused only by the per-shape count; `Corpus.test_a_corpus_whose_rows_are_marked_wrongly_is_refused` is that scene (seen red, 1 failure, with `if counted != expected[shape]:` -> `if False:`); named until the auditor sees it red; n64: J-a's audit-ja3 saw this node red under his own cut (HOLDS); checked on that reading",
-          "checked_by": {
-            "review": "docs/traceability/reviews/audit-ja3.md",
-            "row": "PUB-1a#1",
-            "words": "**HOLDS** — the node S7b-1 wrote for exactly this cut",
-            "test_hash": [
-              "e4ff9cadb063425dc462dd3ea3bbc27ef2e656834154dfa6fdba399b54b604ad",
-              "e4ff9cadb063425dc462dd3ea3bbc27ef2e656834154dfa6fdba399b54b604ad"
-            ]
-          }
+          "note": "mutation red (audit-3): `if found:` → `if False:` (the corpus branch, `return _row(...)` below it); train 8 registered the shipped counting script; for a second reader; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at the S3-O17 merge (f13ef20b): the registry gate and the seed runner changed, not this clause's carrier; the named method(s) show the same clause; re-hashed; named at n60 (audit-ja row PUB-1a#1): a corpus whose own marks are wrong while every total still adds up is refused only by the per-shape count; `Corpus.test_a_corpus_whose_rows_are_marked_wrongly_is_refused` is that scene (seen red, 1 failure, with `if counted != expected[shape]:` -> `if False:`); named until the auditor sees it red; n64: J-a's audit-ja3 saw this node red under his own cut (HOLDS); checked on that reading; n66: S3-O28 r28 renamed the node and changed the scene (the marks are labels, the rows are counted) — `Corpus.test_a_corpus_whose_rows_disagree_with_its_answer_is_refused`; the node J-a saw red no longer exists, so the part is named again until a reader sees the new one red"
         }
       ]
     },
@@ -3215,15 +3303,7 @@
           "test": [
             "packages/arguspilot/tests/test_publish_gate.py::Gate.test_a_seeded_failed_run_publishes_nothing"
           ],
-          "checked_by": {
-            "review": "second-abde.md",
-            "row": "row 42",
-            "words": "`test_publish_gate.py::Gate.test_a_seeded_failed_run_publishes_nothing` — exit 1 `publish_gate_failed`, `publish False`, no credential, nothing written; the twin writes `publish.json` with the artifact's sha/bytes and main's config commit; `Credential.test_a_pr_branch_pipeline_gets_no_publish_creden",
-            "test_hash": [
-              "89f215c66e002d318530ca8138a689d47e530cd1e5d55b679f2e596c8c0cfb07"
-            ]
-          },
-          "note": "mutation red (audit-3): `if row[\"status\"] == \"fail\":` → `if False:`"
+          "note": "mutation red (audit-3): `if row[\"status\"] == \"fail\":` → `if False:`; named at n66: S3-O28 r28 changed the counts rule (the corpus's marks are labels; the rows are what is counted) — a fresh reading is needed (J-a)"
         }
       ]
     },

@@ -401,6 +401,31 @@ class Current(Base):
         self.assertFalse(ok)
         self.assertIn("was not read", why)
 
+    def test_a_record_naming_no_verdict_and_no_waiver_is_not_current(self):
+        """AB-1#10 (audit-ja4): `is_current`'s own no-verdict/no-waiver branch.
+
+        A record written by an older release names neither a verdict nor a
+        waiver; the Done gate and `closing._fresh` read `is_current`, and the
+        record is not the record for this ticket. The cut (`elif False:`) makes
+        that record current and this node red.
+        """
+        world = self.world()
+        issued = world.issue()
+        # a record an older release wrote: the current store refuses to create
+        # one (`record_incomplete`), so the row is the shape itself
+        import closure_store
+        legacy = closure_store.Record(
+            ticket_key=TICKET, revision=issued.record.revision,
+            action="issued", acceptance_text_hash=issued.record.acceptance_text_hash,
+            landed_commit=issued.record.landed_commit, verdict_id=None,
+            waiver_ids=(), items=(), record_hash="0" * 64,
+            issued_at="2026-12-01T00:00:00Z", issued_by="governor",
+            source_id=issued.record.source_id, reason="", serial=0)
+        ok, why = closure_record.is_current(legacy, BODY, None, RULE,
+                                            conn=world.conn)
+        self.assertFalse(ok, "a record with no verdict and no waiver is current")
+        self.assertIn("no verdict and no waiver", why)
+
 
 class Mutants(Base):
     """One named test per mutant of review 1 that lands in this module (C8)."""
