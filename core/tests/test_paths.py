@@ -355,6 +355,29 @@ class DirectWriteProbeTest(PathsEnv):
         self.assertEqual(rec["method"], "write", rec)
         self.assertTrue(rec["write_attempted"], rec)
 
+    def test_a_root_recorded_possible_really_wrote(self):
+        """`possible` is the write's own answer: the probe file is written.
+
+        STO-1#2 (audit-ja): a probe that never writes and still says `possible`
+        satisfies the record's shape and nothing else — the write is observed
+        here, so it cannot be skipped in silence.
+        """
+        from unittest import mock
+        self.paths.ensure_roots(role=self.paths.ROLE_OWNER)
+        root = self.paths.roots()["sandbox"]
+        real = Path.write_text
+        seen = []
+
+        def counting(target, *args, **kwargs):
+            seen.append(str(target))
+            return real(target, *args, **kwargs)
+
+        with mock.patch.object(Path, "write_text", counting):
+            rec = self.paths.probe_write(root)
+        self.assertEqual(rec["outcome"], "possible", rec)
+        self.assertTrue(seen, "the probe recorded `possible` and wrote nothing")
+        self.assertTrue(seen[0].startswith(str(root)), seen)
+
     def test_global_probe_never_writes(self):
         records = self.paths.probe_roots(include_global=True)
         for rec in records:

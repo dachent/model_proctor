@@ -89,6 +89,25 @@ class Corpus(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(report["code"], "count_corpus_unfit")
 
+    def test_a_corpus_whose_rows_are_marked_wrongly_is_refused(self):
+        """PUB-1a (audit-ja): the corpus's own marks are counted, not trusted.
+
+        One plain row marked `duplicate` keeps every total adding up (rows 8,
+        accounted 8) and only the per-shape count can refuse it — so a
+        per-shape check that is skipped cannot hide here.
+        """
+        corpus = copy_corpus(self.tmp / "corpus")
+        rows = (corpus / "rows.jsonl").read_text(encoding="utf-8").splitlines()
+        first = json.loads(rows[0])
+        first["mark"] = "duplicate"
+        rows[0] = json.dumps(first)
+        (corpus / "rows.jsonl").write_text("\n".join(rows) + "\n",
+                                           encoding="utf-8", newline="\n")
+        code, report = run_counts(["--corpus", str(corpus), "--script",
+                                   str(COUNT_SCRIPT)])
+        self.assertEqual(code, 1, report)
+        self.assertEqual(report["code"], "count_corpus_unfit")
+
     def test_a_script_that_mis_totals_is_not_registered(self):
         wrong = self.tmp / "wrong.py"
         wrong.write_text(
