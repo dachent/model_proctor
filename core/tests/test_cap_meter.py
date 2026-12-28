@@ -547,6 +547,48 @@ class Terms(MeterCase):
             meter.request_slot("lane-a", "sess-z", "agent", 600)
 
 
+class SameSecond(MeterCase):
+    """GOV-6 (S3-O19): the reading, not the second, orders a start.
+
+    Two ticks can fall in one second and record two readings with one `at`. A
+    slot taken by the first tick and ended again — the lane was lost and the
+    settle freed it — is *before* the second reading even though
+    `taken_at == reading_at`. Charging it refused the replacement start of a
+    lane lost and restarted inside one second on GitHub's runner, where the
+    ticks of `test_gov_seat_change` share a second; the slot records the reading
+    it was taken under, so the order is a fact and not a guess.
+    """
+
+    def _reading(self, meter, starts):
+        """A fresh reading in the clock's current second (the clock does not move)."""
+        return meter.record_reading(
+            reading(ram_bytes=starts * GB,
+                    free_bytes=quota.DISK_FLOOR
+                    + max(starts, 1) * quota.WORKTREE_LEASE_BYTES))
+
+    def test_an_ended_start_in_the_readings_own_second_does_not_eat_the_cap(self):
+        meter = self.meter(dict(CONFIG, provider_max_in_flight=1))
+        self._reading(meter, 1)
+        first = meter.request_slot("lane-a", "sess-a", "agent", 600)
+        self.leases.release_slot(first.slot_id, "sess-a")
+        self._reading(meter, 1)               # a new reading, the same second
+        second = meter.request_slot("lane-a", "sess-b", "agent", 600)
+        self.assertTrue(second.slot_id, second)
+        self.assertEqual([slot.session_id for slot in self.leases.held_slots()],
+                         ["sess-b"])
+
+    def test_a_held_start_in_the_readings_own_second_still_eats_the_cap(self):
+        meter = self.meter(dict(CONFIG, provider_max_in_flight=1))
+        self._reading(meter, 1)
+        meter.request_slot("lane-a", "sess-a", "agent", 600)
+        self._reading(meter, 1)
+        with self.assertRaises(ifc.InterfaceRefused) as caught:
+            meter.request_slot("lane-a", "sess-b", "agent", 600)
+        self.assertEqual(caught.exception.code, ifc.CAP_EXCEEDED)
+        self.assertEqual([slot.session_id for slot in self.leases.held_slots()],
+                         ["sess-a"])
+
+
 class Store(MeterCase):
     """A store that cannot be used refuses; no raw error escapes."""
 
@@ -772,9 +814,10 @@ class Slots(MeterCase):
             def __getattr__(self, name):
                 return getattr(real, name)
 
-            def acquire_slot(self, lane, session, agent, ttl, lease_id=None):
+            def acquire_slot(self, lane, session, agent, ttl, lease_id=None,
+                             note=None):
                 real.acquire_slot("lane-b", "sess-other", "agent", 600)
-                return real.acquire_slot(lane, session, agent, ttl)
+                return real.acquire_slot(lane, session, agent, ttl, note=note)
 
         meter._leases = Racing()
         with self.assertRaises(ifc.InterfaceRefused) as caught:
@@ -793,11 +836,12 @@ class Slots(MeterCase):
             def __getattr__(self, name):
                 return getattr(real, name)
 
-            def acquire_slot(self, lane, session, agent, ttl, lease_id=None):
+            def acquire_slot(self, lane, session, agent, ttl, lease_id=None,
+                             note=None):
                 calls["acquire"] += 1
                 if calls["acquire"] == 1:
                     real.acquire_slot("lane-b", "sess-other", "agent", 600)
-                return real.acquire_slot(lane, session, agent, ttl)
+                return real.acquire_slot(lane, session, agent, ttl, note=note)
 
             def release_slot(self, slot_id, session_id):
                 calls["release"] += 1
