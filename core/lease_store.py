@@ -2118,12 +2118,17 @@ class LeaseStore:
             return "not a real folder"
         return None
 
-    def acquire_slot(self, lane, session_id, agent, ttl_seconds, lease_id=None):
+    def acquire_slot(self, lane, session_id, agent, ttl_seconds, lease_id=None,
+                     note=None):
         """One slot of the dynamic cap (GOV-6).
 
         `lease_held` (this session holds a slot), `argument_missing` (no lane or
         session; a `lease_id` that is not a held lease — should-fix 6),
-        `lock_held`. The slot records the `session` lease it belongs to: the
+        `lock_held`. `note` is what the caller knows about the slot's origin and
+        is written with the row: the cap meter records the reading the start was
+        taken under, so two starts in one second are still ordered by fact and
+        not by a timestamp that cannot tell them apart (S3-O19). The slot
+        records the `session` lease it belongs to: the
         `lease_id` the caller names, or the held lease of kind `session` whose
         scope is this session id, compared with the same case-folded rule the
         key uses (should-fix 9). Both lookups run inside the transaction that
@@ -2135,6 +2140,8 @@ class LeaseStore:
                                        "a slot names its lane and its session")
         lane = _text(lane, "acquire_slot", "a lane")
         session_id = _text(session_id, "acquire_slot", "a session")
+        if note is not None:
+            note = _text(note, "acquire_slot", "a note")
         ttl = self._ttl(ttl_seconds, "acquire_slot")
         now = self._now()
         slot_id = "slot-" + uuid.uuid4().hex
@@ -2158,10 +2165,11 @@ class LeaseStore:
             try:
                 conn.execute(
                     "INSERT INTO slot_leases(id, lane, session_id, agent, "
-                    "lease_id, taken_at, ends_at, state) VALUES(?, ?, ?, ?, ?, "
-                    "?, ?, 'held')",
+                    "lease_id, taken_at, ends_at, state, note) VALUES(?, ?, ?, "
+                    "?, ?, ?, ?, 'held', ?)",
                     (slot_id, lane, session_id, agent, link, now,
-                     self._ends_at(now, ttl, "acquire_slot") if ttl else None))
+                     self._ends_at(now, ttl, "acquire_slot") if ttl else None,
+                     note))
             except sqlite3.IntegrityError as exc:
                 raise (self._conflict("acquire_slot", exc) or exc) from None
         return self._slot(slot_id)
