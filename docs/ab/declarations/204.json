@@ -44,6 +44,10 @@
     "kind": "changed"
   },
   {
+    "test": "core/tests/test_outbound_writes.py",
+    "kind": "changed"
+  },
+  {
     "test": "core/tests/test_paths.py",
     "kind": "changed"
   },
