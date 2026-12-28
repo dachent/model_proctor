@@ -339,6 +339,38 @@ class Findings(unittest.TestCase):
         names = [entry[1] for entry in bed.host.checks]
         self.assertIn(approval.FINDINGS_CHECK, names)
 
+    def test_the_same_finding_as_a_failing_test_turns_required_ci_red(self):
+        """COU-4 R12, plan line 430's third clause: the finding blocks as CI, not
+        as a council row.
+
+        A green head with the finding open and no failing test is approved and
+        the finding is listed; once the finding's own case exists as a test that
+        fails in required CI on the head, the run is red and no approval stands
+        (the finding is still listed for the owner's merge decision).
+        """
+        bed = Bed(self)
+        finding = "the finding's case added as a failing test"
+        listed = approval.post_findings(bed.gated, bed.read().pr, [finding],
+                                        writer=bed.writer)
+        self.assertEqual(listed.state, "approved", listed.as_dict())
+        self.assertIn(approval.FINDINGS_CHECK,
+                      [entry[1] for entry in bed.host.checks])
+        # the same head, the run CI makes of it once the case is a test: red
+        bed.host.runs = {"run-c": ifc.RunView(
+            "run-c", HEAD, "failure",
+            jobs=("suites:failure", "registry:success"),
+            started_at="2026-12-24T11:30:00Z")}
+        verdict = bed.verdict()
+        self.assertFalse(verdict.approved, verdict.text())
+        codes = sorted({one.code for one in verdict.reasons})
+        self.assertEqual(codes, ["job_not_success", "run_not_success"],
+                         "the refusal is not the red run's own: %r" % (codes,))
+        one = approval.approve_one(bed.gated, bed.read(), verdict,
+                                   writer=bed.writer,
+                                   outcome_path=bed.outcome, settle=30)
+        self.assertEqual(one.state, "refused")
+        self.assertEqual(bed.host.approvals, {})
+
     def test_a_council_pass_on_a_red_pr_gives_nothing(self):
         """The council's PASS is recorded evidence beside the run; the read decides.
 
