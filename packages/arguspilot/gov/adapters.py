@@ -22,12 +22,13 @@ for is refused **at start, by name**: a `tracker.kind` other than `jira`, a
 `code.host` outside the bar's two, a missing credential. The code host's
 transport is the one the block names, or the shipped `gov/http_transport.py`.
 
-Credentials are names here, never values: the tracker goes through
-`jira_plan._live_acli` (which admits the real `acli` and an injected one only
-under its own selftest token, and keeps its own sign-in), the session host reads
-the host's bearer from the token file beside its instance record at use time, and
-a code host takes a `credential` reader. The reader for a named profile is the
-governor's own machine-local mapping — a profile's name to an **argv list that
+Credentials are names here, never values: the tracker is Jira Cloud REST v3 over
+`gov/http_transport.py`, with its site and account as names and its API token a
+**reader** (`tracker_credential`, or a named profile's command), the session host
+reads the host's bearer from the token file beside its instance record at use
+time, and a code host takes a `credential` reader. The reader for a named profile
+is the governor's own machine-local mapping — a profile's name to an **argv list
+that
 prints the credential** — run at the moment of the call: its one line lives in
 memory for that call only, is never stored, logged, put in an environment
 variable, an error text or a record, and its stderr is never repeated. A timeout,

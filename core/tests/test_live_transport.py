@@ -45,6 +45,9 @@ BUILT = {
     # once (gov/tick.py's tracker/code_host properties, the one call path)
     "packages/arguspilot/gov/adapters.py:_tracker": "gate.gated_tracker, by "
                                                     "the tick",
+    # the owner's live conformance run: `--live --project <throwaway>` is the
+    # permission, there is no governor and no gate around it
+    "packages/arguspilot/live_conformance.py:build": "the owner's live run, no gate",
 }
 
 

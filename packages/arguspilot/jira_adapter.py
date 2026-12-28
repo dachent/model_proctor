@@ -1,5 +1,5 @@
-"""Jira tracker adapter: the `TrackerAdapter` of `core/interfaces.py`, over the
-port's live calls.
+"""Jira tracker adapter: the `TrackerAdapter` of `core/interfaces.py`, over Jira
+Cloud's REST v3 (the transport below, on the one callable HTTP seam).
 
 arguspilot source: dachent/argus-pilot@591a5e2873262a1f1e14dc4b31e4882d6aea9321
 source path: src/jira_plan.py (the live read path; this module adds the tracker
