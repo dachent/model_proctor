@@ -214,7 +214,11 @@ class ThreeTries(unittest.TestCase):
         """56 (STO-1 R24, plan's third try): OWNER RIGHTS full control that can
         still write means the lock is not set, and the reason says which try."""
         real = self.mod.probe_write
-        owner_path = str(self.release / "owner-rights.txt")
+        # 66: the owner try is made on a shipped file of the release, not on a
+        # file only tests made
+        owner_path = str(self.release / "release-manifest.json")
+        (self.release / "release-manifest.json").write_text(
+            "{}\n", encoding="utf-8")
 
         def probe(path):
             if str(path) == owner_path:
@@ -233,8 +237,12 @@ class ThreeTries(unittest.TestCase):
         self.assertEqual(result["probe"]["outcome"], "refused", result)
         self.assertEqual(result["owner_probe"]["outcome"], "possible", result)
         self.assertFalse(result["set"], result)
-        self.assertIn("OWNER RIGHTS", result["reason"])
+        self.assertIn("owner holds", result["reason"])
         self.assertIn("possible", result["reason"])
+        # the try changed no byte of the file it probed
+        self.assertEqual(
+            (self.release / "release-manifest.json").read_text(encoding="utf-8"),
+            "{}\n")
 
 
 class ReleaseLockTest(unittest.TestCase):

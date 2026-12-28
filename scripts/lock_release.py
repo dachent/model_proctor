@@ -386,6 +386,21 @@ def remove_lock(release, principal=None, previous=None):
     return rows
 
 
+def _owner_target(release, targets):
+    """The file the OWNER RIGHTS try is made on, or None (66).
+
+    A shipped file of the release itself: the manifest when there is one, else
+    the first file the deny ACE was applied to. `probe_write` appends nothing,
+    so the try leaves the file as it found it.
+    """
+    files = [path for path, ok in targets.items()
+             if ok and os.path.isfile(path)]
+    preferred = str(Path(release) / "release-manifest.json")
+    if preferred in files:
+        return preferred
+    return files[0] if files else None
+
+
 def set_lock(release, principal=None):
     """Apply the lock and decide whether it counts as set (a write was refused)."""
     principal = principal or current_principal()
@@ -395,9 +410,16 @@ def set_lock(release, principal=None):
         record["reason"] = record["error"]
         return record
     record["probe"] = probe_write(release)
-    owner_file = Path(release) / "owner-rights.txt"
-    record["owner_probe"] = (probe_write(owner_file) if owner_file.is_file()
-                             else {"outcome": "not_attempted", "write_attempted": False})
+    # 66: the second try (the login as OWNER RIGHTS) is made on what a real
+    # release has — a shipped file, appended to with nothing, so the probe
+    # changes no byte whether it is refused or allowed. Only tests ever made
+    # `owner-rights.txt`, and on a normal machine the lock then never counted.
+    owner_file = _owner_target(release, record.get("targets") or {})
+    record["owner_probe"] = (probe_write(owner_file) if owner_file is not None
+                             else {"outcome": "not_attempted",
+                                   "write_attempted": False,
+                                   "detail": "the release holds no file to "
+                                             "probe as the owner"})
     refused = record["probe"]["outcome"] == "refused"
     # 56 (STO-1 R24): a lock is set only when BOTH tries were refused — the
     # login's own write and the OWNER RIGHTS file's (the plan's third try); a
@@ -414,7 +436,7 @@ def set_lock(release, principal=None):
                             "an elevated context bypasses the deny")
     else:
         outcome = record["owner_probe"].get("outcome") or "not_attempted"
-        record["reason"] = ("the OWNER RIGHTS file was not refused after the lock "
+        record["reason"] = ("the file the owner holds was not refused after the lock "
                             f"(owner probe {outcome}); an elevated context bypasses "
                             "the deny")
     return record
