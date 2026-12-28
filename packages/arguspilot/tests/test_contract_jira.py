@@ -300,11 +300,11 @@ class OverTheSeam(Base):
         import jira_adapter
         double = self.double()
         seeds = jira_double.suite_world()["seed"]
+        # the shipped construction: the callable, the site and account as names,
+        # and the token from a reader (S5's `JiraHttpTransport` wraps the callable)
         return jira_adapter.JiraTrackerAdapter(
-            transport=jira_adapter.JiraHttpTransport(
-                double, self.SITE, account="agent@example.invalid",
-                credential=lambda: "token"),
-            seed=seeds)
+            transport=double, site=self.SITE, account="agent@example.invalid",
+            credential=lambda: "token", seed=seeds)
 
     #: The one scenario Jira REST cannot answer, and why — see
     #: `test_the_tracker_conditions_are_read_as_far_as_rest_goes`.
