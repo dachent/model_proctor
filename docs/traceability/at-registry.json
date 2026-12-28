@@ -684,17 +684,11 @@
         {
           "text": "self-comparing measurement refused",
           "test": [
-            "packages/arguspilot/tests/test_gov_ruling_ask.py::NotDiscriminating.test_one_value_for_every_candidate_is_refused_and_not_shown"
+            "packages/arguspilot/tests/test_gov_ruling_ask.py::NotDiscriminating.test_one_value_for_every_candidate_is_refused_and_not_shown",
+            "core/tests/test_definitional.py::Measurement.test_a_measurement_that_answers_by_the_candidate_name_is_refused",
+            "core/tests/test_definitional.py::Measurement.test_an_answer_that_follows_the_third_name_is_refused"
           ],
-          "note": "n25 (neon audit-1 not measured): the ask's own carrier `ask._measurement_check` (`len(set(map(str, ...))) < 2`) plus the two core carriers; all three off, NotDiscriminating reds (Ran 1, FAILED 1). The core's two alone never reach this node; the ask's own check, which no test asserted before (the reader's gap); train 8 built it; for a second reader; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged",
-          "checked_by": {
-            "review": "second-t8.md",
-            "row": "row 3",
-            "words": "`test_gov_ruling_ask.py:88::NotDiscriminating::test_one_value_for_every_candidate_is_refused_and_not_shown` registers a ruling whose two candidates measure `1` and `\"1\"`, ticks, and asserts `ask_measurement_not_discriminating` in the refused rows, `asked == []` and no page. The rule is `ask.py:652-656` (`_measurement_check`: fewer than two distinct printed results), inside `filter_ask`, and the twin `Discriminating` (`:104`) shows a discriminating measurement is asked. Delete the branch and the ask is delivered — red.",
-            "test_hash": [
-              "2c49fd662de7600278fb18083735564d407fd7dabf5bb0ef4fa733b8b82d991e"
-            ]
-          }
+          "note": "n25 (neon audit-1 not measured): the ask's own carrier `ask._measurement_check` (`len(set(map(str, ...))) < 2`) plus the two core carriers; all three off, NotDiscriminating reds (Ran 1, FAILED 1). The core's two alone never reach this node; the ask's own check, which no test asserted before (the reader's gap); train 8 built it; for a second reader; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; named at n59 (finding 17): the cited `NotDiscriminating` (ask.py) stays green when the four discriminating checks are off in core/definitional.py; the rule's own nodes are `test_definitional.py::Measurement.test_a_measurement_that_answers_by_the_candidate_name_is_refused` and `::test_an_answer_that_follows_the_third_name_is_refused` — seen red (Ran 25, FAILED 2) under that cut by S7b-1, named until the auditor sees them red."
         },
         {
           "text": "conditional adjudication stays OPEN",
@@ -1758,7 +1752,7 @@
             "packages/arguspilot/tests/test_wire_turn.py::TurnEnd.test_a_foreign_turn_halts",
             "packages/arguspilot/tests/test_standing_rules.py::Language.test_a_foreign_turn_halts_and_counts_a_model_fault"
           ],
-          "note": "the second reader's correction: the earlier pair cannot go red for the wiring (the fixture seeds no register, so the default policy answers); the red node is Languages' own; this row waits for a fresh second reading; the tick shows the notice; the counter half is Language's",
+          "note": "the second reader's correction: the earlier pair cannot go red for the wiring (the fixture seeds no register, so the default policy answers); the red node is Languages' own; this row waits for a fresh second reading; the tick shows the notice; the counter half is Language's; n59 (audit-ja): the halt half is the tick's `TurnEnd.test_a_foreign_turn_halts` (red under the halt cut); the \"counted as a model fault\" half is `test_standing_rules.py::Language.test_a_foreign_turn_halts_and_counts_a_model_fault`",
           "checked_by": {
             "review": "second-t8.md",
             "row": "row 12",
@@ -3377,7 +3371,7 @@
               "2e54d73db63f6d31ce6bb0ad8085e35c2cf735d467fe2cfcefc0911bbf414479"
             ]
           },
-          "note": "mutation red (audit-3): `path.write_bytes(document)` → `path.write_bytes(document[:40])`"
+          "note": "mutation red (audit-3): `path.write_bytes(document)` → `path.write_bytes(document[:40])`; n59 (audit-ja): \"arrives whole\" is the file-level `test_brief.py` (red when the last byte is dropped); the \"digest read back\" half is not shown by it — a digest that is never read from the file stays green"
         },
         {
           "text": "CRLF and LF checkouts give one hash",
@@ -3859,7 +3853,7 @@
             "core/tests/test_paths.py::DirectWriteProbeTest.test_every_root_recorded",
             "core/tests/test_paths.py::DirectWriteProbeTest.test_a_refused_write_is_recorded_as_refused"
           ],
-          "note": "J read it again at 99b0dea5 (reread-J-b.md, row STO-3#2): a) both success records (write and write+delete) made `unknown`; b) a failed write recorded `possible`; n25 (neon audit-3 hole, same node as STO-1#2/#7): the fabricated `possible` probe passed; the denied-write node is added and reds it; named until a second reader; re-read at n24 after the core/tests/test_paths.py edits: the named method was re-read and still shows the clause, now with the probe's `possible` per ensured root and the honest unknown for an absent one",
+          "note": "J read it again at 99b0dea5 (reread-J-b.md, row STO-3#2): a) both success records (write and write+delete) made `unknown`; b) a failed write recorded `possible`; n25 (neon audit-3 hole, same node as STO-1#2/#7): the fabricated `possible` probe passed; the denied-write node is added and reds it; named until a second reader; re-read at n24 after the core/tests/test_paths.py edits: the named method was re-read and still shows the clause, now with the probe's `possible` per ensured root and the honest unknown for an absent one; n59 (audit-ja): the two halves are shown by two nodes — `test_every_root_recorded` accepts a fabricated record only for the \"probed\" wording, and `test_a_refused_write_is_recorded_as_refused` reds when the record is fabricated (the \"recorded\" wording)",
           "checked_by": {
             "review": "reread-J-b.md",
             "row": "row STO-3#2",
