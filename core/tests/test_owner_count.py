@@ -1402,24 +1402,20 @@ class Invariant(_Registered):
         self.assertIn("cannot be listed", " ".join(result["reasons"]))
 
     def test_a_temp_file_is_read_and_removed_only_for_a_prefix(self):
-        """V1b: `.tmp-` is read like any file; the next close removes a prefix."""
+        """V1b: `.tmp-` is read like any file; the next close removes a prefix.
+
+        STO-4 stages outside custody, so a torn write no longer lands in the
+        session's folder; the recovery rule is unchanged for the `.tmp-` files an
+        older close (or a kill outside the staging path) left there, and the file
+        is built here the way such a kill left it.
+        """
         self.capture(self.p())
         self.close(self.p())
         self.log(self.p2())
-        replace = owner_count.os.replace
-        unlink = owner_count.os.unlink
-        owner_count.os.replace = lambda *a: (_ for _ in ()).throw(
-            KeyboardInterrupt())
-        owner_count.os.unlink = lambda *a: None
-        try:
-            with self.assertRaises(KeyboardInterrupt):
-                self.close()
-        finally:
-            owner_count.os.replace = replace
-            owner_count.os.unlink = unlink
-        temporaries = [item for item in (self.custody / SESSION).iterdir()
-                       if item.name.startswith(".tmp-")]
-        self.assertTrue(temporaries)
+        body = Path(self.log_path).read_bytes()
+        folder = self.custody / SESSION
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / ".tmp-0123456789abcdef").write_bytes(body)
         result = self.pass_over(["m-1"])
         self.assertFalse(result["complete"])
         self.assertIn("m-2 is in", " ".join(result["reasons"]),
@@ -1818,16 +1814,18 @@ class Folder(_Registered):
         """A close killed after its file, before its row: the folder is scanned."""
         self.capture(self.p())
         self.log(self.p2())
-        original = owner_count.read_log
+        # STO-4: the file reaches custody after the scan; the kill that leaves a
+        # file with no row is now between the placement and the row
+        original = owner_count._remove_temp_prefixes
 
         def boom(*args, **kwargs):
             raise KeyboardInterrupt
-        owner_count.read_log = boom
+        owner_count._remove_temp_prefixes = boom
         try:
             with self.assertRaises(KeyboardInterrupt):
                 self.close()
         finally:
-            owner_count.read_log = original
+            owner_count._remove_temp_prefixes = original
         self.assertEqual(self.copies(), [], "the kill left no row")
         self.assertIsNone(owner_count._closed_copy(self.control, SESSION))
         result = self.pass_over(["m-1"])
@@ -1950,14 +1948,16 @@ class Folder(_Registered):
 
     def test_a_note_with_no_file_and_no_row_is_replaced(self):
         self.capture(self.p())
-        original = owner_count._write_copy
-        owner_count._write_copy = lambda *args: (_ for _ in ()).throw(
+        # STO-4 moved the write: the bytes are staged outside custody, and the
+        # placement is what leaves the note without its file
+        original = owner_count._place
+        owner_count._place = lambda *args: (_ for _ in ()).throw(
             KeyboardInterrupt())
         try:
             with self.assertRaises(KeyboardInterrupt):
                 self.deep_close(self.tmp / "first")
         finally:
-            owner_count._write_copy = original
+            owner_count._place = original
         self.assertEqual(self.note()["payload"]["folder"],
                          owner_count._real_path(self.tmp / "first" / SESSION))
         self.assertEqual(self.copies(), [])
@@ -1970,14 +1970,15 @@ class Folder(_Registered):
 
     def test_a_note_with_a_file_is_not_replaced(self):
         self.capture(self.p())
-        original = owner_count.read_log
-        owner_count.read_log = lambda *args, **kwargs: (_ for _ in ()).throw(
-            KeyboardInterrupt())
+        # a kill after the placement and before the row: the file is in custody
+        original = owner_count._remove_temp_prefixes
+        owner_count._remove_temp_prefixes = lambda *args: (
+            _ for _ in ()).throw(KeyboardInterrupt())
         try:
             with self.assertRaises(KeyboardInterrupt):
                 self.deep_close(self.tmp / "first")
         finally:
-            owner_count.read_log = original
+            owner_count._remove_temp_prefixes = original
         self.assertTrue(self.files_in(self.tmp / "first" / SESSION),
                         "the kill left its file")
         with self.assertRaises(owner_count.CountRefused) as caught:
@@ -2134,14 +2135,14 @@ class Folder(_Registered):
 
     def test_a_note_whose_folder_cannot_be_read_is_not_replaced(self):
         self.capture(self.p())
-        original = owner_count._write_copy
-        owner_count._write_copy = lambda *args: (_ for _ in ()).throw(
+        original = owner_count._place
+        owner_count._place = lambda *args: (_ for _ in ()).throw(
             KeyboardInterrupt())
         try:
             with self.assertRaises(KeyboardInterrupt):
                 self.deep_close(self.tmp / "first")
         finally:
-            owner_count._write_copy = original
+            owner_count._place = original
         self.assertIsNotNone(self.note())
         self.assertEqual(self.copies(), [], "no file and no row")
         real = os.scandir

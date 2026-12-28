@@ -1473,10 +1473,22 @@ class Governor:
             owner_input.capture(trace, sid, log_path, at=stamp, final=True)
         finally:
             trace.close()
+        # STO-4: the scanner runs on the bytes BEFORE custody. `close_session`
+        # stages them outside custody and hands this call the staging path; a
+        # hit or a scan that could not be made leaves custody untouched.
+        lane = self._session_lane(conn, sid)
+        scan = {}
+
+        def screen(path):
+            scan.clear()
+            scan.update(self._screen_copy(path, sid, lane, log_path, at=stamp))
+            return scan
+
         trace = state_schema.open_trace(trace_path)
         try:
             closed = owner_count.close_session(conn, trace, sid, log_path,
-                                               self.custody, at=stamp)
+                                               self.custody, at=stamp,
+                                               screen=screen)
         finally:
             trace.close()
         # the close names the run this session carried, so a lane made again
@@ -1500,47 +1512,50 @@ class Governor:
         # reads as ENDED and what W5 refuses to wake.
         conn.execute("UPDATE sessions SET state='closed' WHERE sid=?", (sid,))
         conn.commit()
-        # STO-4: the custody copy the close took is the transcript this tick
-        # takes over, and the one entry point STO-4 names is run on it here --
-        # before this it was copied and never read
+        # STO-4: the one entry point STO-4 names has run on the bytes before
+        # they were placed; the close says whether the copy was kept or withheld
         return dict(body, state="closed",
-                    scan=self._scan_copy(closed.get("copy") or {}, sid,
-                                         at=stamp))
+                    scan=scan or {"state": "not_scanned",
+                                  "code": ifc.ADAPTER_UNKNOWN,
+                                  "detail": "the close took no copy to scan"})
 
-    def _scan_copy(self, copy, sid, at=None):
-        """STO-4: scan the custody copy of a closed session; a hit blocks its lane.
-
-        `incidents.scan_transcript` opens the incident for the lane the session
-        belonged to, and `outbound_gate.lane_refusal` (which `dispatch` asks
-        before a start and before a wake) then refuses that lane. The incident's
-        own page is the tick's incident step, one per open incident. A copy that
-        cannot be scanned opens the incident too: custody of something that could
-        not be scanned is not allowed either way.
-        """
-        import incidents
-        path = copy.get("path")
-        conn = self._store().connection()
+    def _session_lane(self, conn, sid):
         row = conn.execute("SELECT lane FROM sessions WHERE sid=?",
                            (sid,)).fetchone()
         lane = row["lane"] if row is not None else None
-        if not isinstance(path, str) or not path:
-            return {"state": "not_scanned", "code": ifc.ADAPTER_UNKNOWN,
-                    "detail": "the close named no custody copy to scan"}
-        if not isinstance(lane, str) or not lane.strip():
-            return {"state": "not_scanned", "code": ifc.ARGUMENT_MISSING,
+        return lane if isinstance(lane, str) and lane.strip() else None
+
+    def _screen_copy(self, path, sid, lane, log_path, at=None):
+        """STO-4: scan the staged bytes of a closing session; a hit blocks its lane.
+
+        `path` is the staging file `copy_to_custody` wrote outside custody;
+        `log_path` is the host's own log, and it is the **target the incident
+        names** — a staging file is removed the moment the scan is done, and an
+        incident that named it would block nothing. `incidents.scan_transcript`
+        opens the incident for the lane the session belonged to, and
+        `outbound_gate.lane_refusal` (which `dispatch` asks before a start and
+        before a wake) then refuses that lane. The incident's own page is the
+        tick's incident step, one per open incident. A copy that cannot be
+        scanned opens the incident too: custody of something that could not be
+        scanned is not allowed either way.
+        """
+        import incidents
+        folder = os.path.dirname(os.path.abspath(self.db))
+        if lane is None:
+            return {"state": "refused", "code": ifc.ARGUMENT_MISSING,
                     "detail": "the session names no lane, so an incident on it "
                               "would block none"}
-        folder = os.path.dirname(os.path.abspath(self.db))
         try:
             incident = incidents.scan_transcript(
                 folder, path, lane, session=sid, policy=self.page_policy,
-                at=at)
+                at=at, target=str(log_path))
         except Exception as exc:               # noqa: BLE001 - a named refusal
             code = getattr(exc, "code", None) or "scan_refused"
             detail = "%s: %s" % (type(exc).__name__, str(exc)[:400])
             try:
                 opened = incidents.open_incident(
-                    folder, lane, path, ("scan_refused",), session=sid, at=at)
+                    folder, lane, str(log_path), ("scan_refused",),
+                    session=sid, at=at)
                 incident_id = opened.get("id")
             except Exception as again:         # noqa: BLE001 - the store's own
                 return {"state": "refused", "code": code, "detail": detail,

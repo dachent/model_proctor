@@ -40,8 +40,9 @@ class Session(GovCase):
         log.write_text(LOG, encoding="utf-8")
         trace = log.parent / "trace.db"
         state_schema.open_trace(trace, create=True).close()
-        self.conn.execute("INSERT INTO sessions(sid, name, state) VALUES(?, ?, "
-                          "'active')", (sid, ">> s7a/lane-a"))
+        self.conn.execute("INSERT INTO sessions(sid, name, state, lane) VALUES("
+                          "?, ?, 'active', ?)",
+                          (sid, ">> s7a/lane-a", "s7a/lane-a"))
         self.conn.commit()
         folder = Path(self.roots.state) / "ended"
         folder.mkdir(parents=True, exist_ok=True)
