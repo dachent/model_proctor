@@ -387,7 +387,7 @@ def hook_digest(path):
 # module would otherwise compare its hook with itself. A test keeps this equal
 # to `.githooks/pre-push`.
 HARNESS_HOOK_SHA256 = (
-    "abe5052e05824e3d9c1ae48ab0d34d4af3cb7598a36bc552516334a1cdc5ca7c")
+    "38674985a78049f38b0f97c68e0dcfeede4838da7c07e307d1b5e195e4bc4379")
 
 
 def check(repo, hook="pre-push"):
