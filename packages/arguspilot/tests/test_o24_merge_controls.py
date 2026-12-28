@@ -243,8 +243,13 @@ class SmartKey(Base):
 
     def test_an_underscore_key_is_a_smart_commit(self):
         for text in ("PROJ_A-12 #resolve", "PROJ_A-12 #comment fixed",
-                     "PROJA-12 #resolve"):
-            with self.subTest(message=text):
+                     "PROJA-12 #resolve",
+                     # r40: Jira's key length is the administrator's, so the
+                     # marker must be at least as wide: 11, 40 and 200 characters
+                     "ABCDEFGHIJK-1 #close",
+                     "P" * 40 + "-1 #close",
+                     "P" * 200 + "-1 #close"):
+            with self.subTest(message=text[:30]):
                 done = self.cli(self.green(commit_message=text))
                 self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                 self.assertIn("smart_commit", document(done)["codes"])
@@ -258,6 +263,9 @@ class SmartKey(Base):
                         patterns)
         self.assertFalse([one for one in patterns if r"[A-Z0-9]+-\d+" in one],
                          "a second key pattern is spelled in the marker")
+        self.assertFalse([one for one in patterns if r"{0,9}" in one
+                          or r"{1,10}" in one],
+                         "the marker carries a length the platform does not")
 
     def test_the_governor_path_reads_the_same_message(self):
         import decision
