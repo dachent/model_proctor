@@ -450,8 +450,10 @@ class Reader:
                 # CTL-1 R11: the count the value states, never the digits glued
                 # together; where the project onboarded a count, a value this
                 # module cannot read as one is unknown, and an unknown is never
-                # clean. A setting that states no count (an owner-only rule's
-                # "owner only") is judged by its own words, as before.
+                # clean. The count is read **first** and the rest of the value is
+                # compared as it was: `strict: True; required: 1` becoming
+                # `strict: False; required: 1` is a change of the rule, though
+                # the count is the same.
                 count = stated_count(value)
                 wanted_count = stated_count(want_value)
                 if count == 0:
@@ -471,13 +473,7 @@ class Reader:
                             "setting_changed", "%s %s" % (ref, name),
                             "onboarded %r (%d), now %r (%d)"
                             % (want_value, wanted_count, value, count)))
-                    continue
-                if want_value is not None and value != want_value:
-                    out.append(refusal.make("setting_changed",
-                                            "%s %s" % (ref, name),
-                                            "onboarded %r, now %r"
-                                            % (want_value, value)))
-                continue
+                        continue
             if want_value is not None and state == "present" and value != want_value:
                 out.append(refusal.make("setting_changed", "%s %s" % (ref, name),
                                         "onboarded %r, now %r"

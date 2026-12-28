@@ -219,9 +219,23 @@ class StatedCount(Base):
         self.assertIn("setting_absent", document(done).get("reasons", [{}])[0].get("code", ""))
         self.assertIn("release/1", done.stdout)
 
-    def test_the_count_matches_though_the_words_differ(self):
-        done = self.cli(self.settings(refs={"main": [
-            ["required_checks", "present", "required: 2 (rule 9)"]]}))
+    def test_a_changed_word_beside_an_equal_count_is_still_a_drift(self):
+        """The count is read first; the rest of the value is compared as before."""
+        done = self.cli(self.settings(
+            expected={"main": {"required_checks": ["present",
+                                                   "strict: True; required: 1"]}},
+            refs={"main": [["required_checks", "present",
+                            "strict: False; required: 1"]]}))
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("setting_changed", document(done).get("reasons", [{}])[0]
+                      .get("code", ""))
+
+    def test_the_same_words_and_count_are_clean(self):
+        done = self.cli(self.settings(
+            expected={"main": {"required_checks": ["present",
+                                                   "strict: True; required: 1"]}},
+            refs={"main": [["required_checks", "present",
+                            "strict: True; required: 1"]]}))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_the_governor_path_reads_the_same_texts(self):
@@ -237,6 +251,15 @@ class StatedCount(Base):
                                                            "required: 2"]}})
                 one = reader.tick(now=1000.0, refs=("main",))
                 self.assertIn(code, one.codes, (value, one.as_dict()))
+
+    def test_the_governor_path_sees_a_changed_word_beside_an_equal_count(self):
+        reader = drift_module.Reader(
+            read=lambda ref: [ifc.SettingView(
+                "required_checks", "present", "strict: False; required: 1")],
+            expected={"main": {"required_checks": ["present",
+                                                   "strict: True; required: 1"]}})
+        one = reader.tick(now=1000.0, refs=("main",))
+        self.assertIn("setting_changed", one.codes, one.as_dict())
 
 
 class IntoMain(Base):
