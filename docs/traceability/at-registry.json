@@ -886,17 +886,11 @@
         {
           "text": "a mandatory setting that is absent, stated as not wanted, unreadable or drifted refuses dispatch with the setting named",
           "test": [
-            "packages/arguspilot/tests/test_gov_settings_gate.py::Reading.test_a_reading_about_the_tracker_refuses_too"
+            "packages/arguspilot/tests/test_gov_settings_gate.py::Reading.test_a_reading_about_the_tracker_refuses_too",
+            "packages/arguspilot/tests/test_gov_settings_gate.py::Reading.test_an_absent_setting_refuses_the_dispatch",
+            "packages/arguspilot/tests/test_gov_settings_gate.py::Reading.test_a_drifted_done_set_refuses_the_dispatch"
           ],
-          "checked_by": {
-            "review": "second-holes7.md",
-            "row": "row 21",
-            "words": "the same seam as row 10: `test_gov_settings_gate.py` ticks a governor whose `main` reading is unreadable and asserts the target is undispatched with the setting, reason and ref named plus the page; `gov/dispatch.py:1110` is the `wiring.settings_gate` call. The row's own words (\"the dispatch seam thi",
-            "test_hash": [
-              "01e7a061b3b88645da016005600bdef14a78465d67221568e835a2317b6c326a"
-            ]
-          },
-          "note": "mutation red (audit-1): the same; the S-PLN leg of the same seam; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; re-read after the n60 joins (N7 r15, O21, O18 r56): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed"
+          "note": "mutation red (audit-1): the same; the S-PLN leg of the same seam; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed; re-read after the n60 joins (N7 r15, O21, O18 r56): core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; named at n61 (audit-neon #20): `absent` and `drifted` are the two Reading nodes; `not_wanted` is shown by `test_settings_preflight.py::Mandatory` at the preflight only — no governor-tick node exists for it; for the last reading"
         },
         {
           "text": "an optional setting stated as not wanted is reported with its observed state, not as enforced, and the project runs",
@@ -1284,18 +1278,10 @@
           "text": "bar cases in S5 row; import scan",
           "test": [
             "packages/arguspilot/tests/test_no_council_import.py",
-            "packages/arguspilot/tests/test_bar_suite.py::Council"
+            "packages/arguspilot/tests/test_bar_suite.py::Council",
+            "packages/arguspilot/tests/test_bar_approval.py::Findings"
           ],
-          "note": "mutation red (audit-1): `evaluate` in `bar/bar_evaluator.py` now calls `council_packet.make({})`; already registered before this work; second reading (row 8, DISAGREE): the missing bar-cases half is cited (the scan half stays the file); named",
-          "checked_by": {
-            "review": "second-t8b.md",
-            "row": "reading COU-4#1",
-            "words": "**AGREE.** The claim that carries a test is the scan: `test_bar_suite.py::Council` runs the bar's own shipped verb (`bar/cli.py council` → `council_imports`, `packages/arguspilot/bar/cli.py:246-286`) over the bar package and gets `found == []`; its self-check plants `import council_verify` in a temporary root and gets exit 1, `council_read`; and a third static scan of `bar/*.py` finds no council name. `test_no_council_import.py` carries the closure from the six entry points **plus `bar/cli`** and now resolves relative imports (`package_of`, the `imports(node, module)` level handling) — the hole my first reading named. The bar's verb also catches the relative form, because it scans every dotted *symbol* name (`from . import council_verify` yields `.council_verify`). Red without the rule: delete `_council_name` and both the self-check and the planted case fail. The clause's first half (\"bar cases in S5 row\") is a placement of the bar's cases in another row, not a claim a test can show — said here so the reader does not look for a node for it.",
-            "test_hash": [
-              "b68c219115f0e5592cd7e052f670609ab968108be95d60d59fdf114e117acaf2",
-              "55cb2ce48f44476d41c67d0b6f2f2e759678ad4481de161c0495ddf21307de3d"
-            ]
-          }
+          "note": "mutation red (audit-1): `evaluate` in `bar/bar_evaluator.py` now calls `council_packet.make({})`; already registered before this work; second reading (row 8, DISAGREE): the missing bar-cases half is cited (the scan half stays the file); named; named at n61 (audit-neon #26): the import scan and the Findings cases are cited; the third bar case (\"the same finding added as a failing test turns required CI red\") still has no node; for the last reading"
         },
         {
           "text": "bar cases in S5 row; import scan",
@@ -2806,15 +2792,17 @@
         {
           "text": "the failing PR ejected and the rest merged",
           "test": [
-            "packages/arguspilot/tests/test_wire_d.py::LandThroughTheTick.test_a_conflicting_pr_is_ejected_and_the_rest_lands"
+            "packages/arguspilot/tests/test_wire_d.py::LandThroughTheTick.test_a_conflicting_pr_is_ejected_and_the_rest_lands",
+            "core/tests/test_merge_train.py::EjectTest.test_third_pr_ejected_with_its_dependent_and_the_rest_land"
           ],
-          "note": "the land through the tick (the reader's own gap); train 8 built it; for a second reader",
+          "note": "the land through the tick (the reader's own gap); train 8 built it; for a second reader; n61: the citation is the eject the rule names (audit-ja2: red under the same cut)",
           "checked_by": {
-            "review": "second-t8.md",
-            "row": "row 19",
-            "words": "`test_wire_d.py:277::LandThroughTheTick::test_a_conflicting_pr_is_ejected_and_the_rest_lands` drives `Hook.tick` over a real bare remote with `land: True`: two PRs enter the queue, pr/2 edits the same line, the first tick starts the shipped train script, the next reads its report — the batch is `landed`, pr/2's decision names `conflict`, `merges == [1]`, exactly one push to a `train/…` ref, pr/1's change is on that ref in the remote, and the read-back is on base. Remove the eject-and-recompose rule and the batch either lands both or fails — `landed == [[1]]` red.",
+            "review": "docs/traceability/reviews/audit-ja2.md",
+            "row": "the tally",
+            "words": "test_third_pr_ejected_with_its_dependent_and_the_rest_land",
             "test_hash": [
-              "01f0574021684ed6ac6c65cdea8ad3ccedab3872a87b31fe9573c2bf0724954b"
+              "01f0574021684ed6ac6c65cdea8ad3ccedab3872a87b31fe9573c2bf0724954b",
+              "2edd776993d0870fdcd8a0381a7270bb6de6c3aca21a6a68a16c7f9a704b47c4"
             ]
           }
         },
@@ -3859,18 +3847,7 @@
             "core/tests/test_incidents.py::IncidentLifecycleTest.test_the_lane_holding_it_is_blocked",
             "core/tests/test_incidents.py::IncidentLifecycleTest.test_custody_for_the_blocked_lane_is_refused"
           ],
-          "note": "re-read at the S3-N1 r24 merge: the named node is untouched (r24 changed core/remote_writes.py and core/outbound_gate.py, which these tests import and hash; the parts' own carriers did not change); re-hashed; J read it again at 99b0dea5 (reread-J-b.md, row STO-4#1): a) `if True: return None` — no incident on any hit; b) `except LaneBlocked: pass` — a blocked lane's custody allowed; n25 (neon audit-3 hole): the cited pair is the negative side; `open_incidents` returning [] left them green. The positive nodes are added (the lane holding it is blocked; custody for it is refused) and that mutation reds IncidentLifecycleTest 7 failures; named until a second reader; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged",
-          "checked_by": {
-            "review": "reread-J-b.md",
-            "row": "row STO-4#1",
-            "words": "a) `if True: return None` — no incident on any hit; b) `except LaneBlocked: pass` — a blocked lane's custody allowed",
-            "test_hash": [
-              "1919bdf3a60db206c04eeb5d88dfe59cd3e1875caba1ac3a105bda0dd304d754",
-              "1919bdf3a60db206c04eeb5d88dfe59cd3e1875caba1ac3a105bda0dd304d754",
-              "1919bdf3a60db206c04eeb5d88dfe59cd3e1875caba1ac3a105bda0dd304d754",
-              "1919bdf3a60db206c04eeb5d88dfe59cd3e1875caba1ac3a105bda0dd304d754"
-            ]
-          }
+          "note": "re-read at the S3-N1 r24 merge: the named node is untouched (r24 changed core/remote_writes.py and core/outbound_gate.py, which these tests import and hash; the parts' own carriers did not change); re-hashed; J read it again at 99b0dea5 (reread-J-b.md, row STO-4#1): a) `if True: return None` — no incident on any hit; b) `except LaneBlocked: pass` — a blocked lane's custody allowed; n25 (neon audit-3 hole): the cited pair is the negative side; `open_incidents` returning [] left them green. The positive nodes are added (the lane holding it is blocked; custody for it is refused) and that mutation reds IncidentLifecycleTest 7 failures; named until a second reader; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; named at n61 (lead's ruling): partly until S5 r16 (the scan before custody lands)"
         },
         {
           "text": "synthetic key in host transcript -> incident, custody blocked",
