@@ -42,6 +42,16 @@ LANE = ">> s1/ledger"
 CORPUS = ROOT / "harnesses" / "kimi-code" / "replay" / "behaviour"
 
 
+def clean(path):
+    """STO-4's screener: `close_session`/`copy_to_custody` now require one.
+
+    A close that is not screened is refused (`scan_required`), so every place
+    this file closes a session names a stand-in that answers clean; the scenes
+    that show the refusal and the hit pass their own.
+    """
+    return {"state": "clean"}
+
+
 def sha(text):
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
@@ -182,6 +192,7 @@ class _Base(unittest.TestCase):
     def close(self, records=None, **kwargs):
         if records is not None:
             self.log(records)
+        kwargs.setdefault("screen", clean)
         return owner_count.close_session(
             self.control, self.tconn, SESSION, self.log_path, self.custody,
             **kwargs)
@@ -728,9 +739,9 @@ class Custody(_Registered):
     def test_the_copy_is_named_by_its_digest_and_hashed(self):
         self.log([prompt("m-1")])
         first = owner_count.copy_to_custody(self.control, SESSION, self.log_path,
-                                           self.custody)
+                                           self.custody, screen=clean)
         second = owner_count.copy_to_custody(self.control, SESSION, self.log_path,
-                                             self.custody)
+                                             self.custody, screen=clean)
         self.assertFalse(first["reused"])
         self.assertTrue(second["reused"])
         self.assertIn(first["sha256"], Path(first["path"]).name)
@@ -750,7 +761,8 @@ class Custody(_Registered):
 
         with self.assertRaises(owner_count.CountRefused) as caught:
             owner_count.copy_to_custody(self.control, SESSION, self.log_path,
-                                        self.custody, reader=reader)
+                                        self.custody, reader=reader,
+                                        screen=clean)
         self.assertEqual(caught.exception.code, "log_changed_during_copy")
         self.assertEqual(self.copies(), [])
 
@@ -790,7 +802,7 @@ class Custody(_Registered):
         folder.mkdir(parents=True)
         (folder / ".tmp-deadbeef").write_bytes(b"half a copy")
         first = owner_count.copy_to_custody(self.control, SESSION, self.log_path,
-                                           self.custody)
+                                           self.custody, screen=clean)
         self.assertTrue(Path(first["path"]).is_file())
         self.assertTrue((folder / ".tmp-deadbeef").is_file())
 
@@ -800,7 +812,7 @@ class Custody(_Registered):
         folder.mkdir(parents=True)
         (folder / "main.jsonl").write_bytes(b"twenty bytes, half a")
         first = owner_count.copy_to_custody(self.control, SESSION, self.log_path,
-                                           self.custody)
+                                           self.custody, screen=clean)
         self.assertTrue(Path(first["path"]).is_file())
         self.assertEqual((folder / "main.jsonl").read_bytes(),
                          b"twenty bytes, half a")
@@ -812,7 +824,7 @@ class Custody(_Registered):
         destination.mkdir(parents=True)
         with self.assertRaises(owner_count.CountRefused) as caught:
             owner_count.copy_to_custody(self.control, SESSION, self.log_path,
-                                        self.custody)
+                                        self.custody, screen=clean)
         self.assertEqual(caught.exception.code, "custody_unwritable")
 
     def test_other_bytes_at_the_digest_name_are_not_overwritten(self):
@@ -824,7 +836,7 @@ class Custody(_Registered):
         destination.write_bytes(b"someone else's copy")
         with self.assertRaises(owner_count.CountRefused) as caught:
             owner_count.copy_to_custody(self.control, SESSION, self.log_path,
-                                        self.custody)
+                                        self.custody, screen=clean)
         self.assertEqual(caught.exception.code, "custody_copy_exists")
         self.assertEqual(destination.read_bytes(), b"someone else's copy")
 
@@ -833,7 +845,7 @@ class Custody(_Registered):
         hold = _hold(self, self.log_path)
         with self.assertRaises(owner_count.CountRefused) as caught:
             owner_count.copy_to_custody(self.control, SESSION, self.log_path,
-                                        self.custody)
+                                        self.custody, screen=clean)
         self.assertEqual(caught.exception.code, "log_locked")
         hold()
 
@@ -850,7 +862,7 @@ class Custody(_Registered):
         self.control.commit()
         with self.assertRaises(owner_count.CountRefused) as caught:
             owner_count.copy_to_custody(self.control, SESSION, self.log_path,
-                                        self.custody)
+                                        self.custody, screen=clean)
         self.assertEqual(caught.exception.code, ifc.REQUEST_ID_REUSED)
 
     def test_the_count_runs_on_the_copy_and_records_both_sides(self):
@@ -1139,9 +1151,9 @@ class Pass(_Registered):
         self.log([prompt("p-1", "go", at=1000)])
         owner_input.capture(self.tconn, SESSION, self.log_path)
         owner_count.close_session(self.control, self.tconn, SESSION,
-                                  self.log_path, self.custody)
+                                  self.log_path, self.custody, screen=clean)
         owner_count.close_session(self.control, other_conn, other,
-                                  self.log_path, self.custody)
+                                  self.log_path, self.custody, screen=clean)
         result = owner_count.evidence_pass(
             self.control,
             [{"session": SESSION, "trace": self.trace},
@@ -1692,7 +1704,8 @@ class Others(_Registered):
         cust = self.tmp / ("custody-" + session)
         log = write_log(self.tmp / "elsewhere" / (session + ".jsonl"), records)
         owner_input.capture(conn, session, log, final=True)
-        owner_count.close_session(self.control, conn, session, log, cust)
+        owner_count.close_session(self.control, conn, session, log, cust,
+                                  screen=clean)
         ids = [record.get("promptId") for record in records]
         return {"session": session, "trace": trace, "custody": cust,
                 "ids": [one for one in ids if one]}
@@ -1799,7 +1812,8 @@ class Folder(_Registered):
         self.log(self.p2())
         with self.assertRaises(owner_count.CountRefused) as caught:
             owner_count.close_session(self.control, self.tconn, SESSION,
-                                      self.log_path, self.tmp / "custody2")
+                                      self.log_path, self.tmp / "custody2",
+                                      screen=clean)
         self.assertEqual(caught.exception.code, "custody_folder_changed")
         self.assertIn(str(self.custody / SESSION), str(caught.exception.detail))
         other = self.tmp / "custody2" / SESSION
@@ -1859,7 +1873,7 @@ class Folder(_Registered):
 
     def deep_close(self, root):
         return owner_count.close_session(self.control, self.tconn, SESSION,
-                                         self.log_path, root)
+                                         self.log_path, root, screen=clean)
 
     def files_in(self, folder):
         try:
@@ -1873,12 +1887,16 @@ class Folder(_Registered):
         self.capture(self.p())
         with self.assertRaises(owner_count.CountRefused) as caught:
             self.deep_close(self.tmp / "afile" / "custody")
-        self.assertEqual(caught.exception.code, "custody_unwritable")
+        # STO-4: the first thing a close makes is its staging folder *inside*
+        # the root, so a root that cannot hold it is refused there, by name --
+        # before the folder's note and before anything of the log is staged
+        self.assertEqual(caught.exception.code, "staging_unusable")
+        self.assertIn(".staging", str(caught.exception), caught.exception)
         self.assertIsNone(self.note(), "a refusal before the proof leaves no note")
         if not Path("Q:/").exists():
             with self.assertRaises(owner_count.CountRefused) as caught:
                 self.deep_close(Path("Q:/nodrive/custody"))
-            self.assertEqual(caught.exception.code, "custody_unwritable")
+            self.assertEqual(caught.exception.code, "staging_unusable")
             self.assertIsNone(self.note())
         self.deep_close(self.custody)
         self.assertEqual(self.note()["payload"]["folder"],
@@ -2192,7 +2210,7 @@ class Deep(_Registered):
 
     def close_into(self, root):
         return owner_count.close_session(self.control, self.tconn, SESSION,
-                                         self.log_path, root)
+                                         self.log_path, root, screen=clean)
 
     def stray(self, root, body):
         return write_custody_stray(root, body)
@@ -2588,7 +2606,8 @@ class Store(_Registered):
         self.log([prompt("m-1")])
         with self.assertRaises(owner_count.CountRefused) as caught:
             owner_count.copy_to_custody(self.control, "not-imported",
-                                        self.log_path, self.custody)
+                                        self.log_path, self.custody,
+                                        screen=clean)
         self.assertEqual(caught.exception.code, ifc.REQUEST_NOT_BOUND)
 
     def test_a_locked_control_store_is_lock_held(self):
@@ -2631,6 +2650,145 @@ class WholeWay(_Base):
         done = self.pass_over(["p-gov-1", "m-own-1", "m-sib-1"])
         self.assertTrue(done["complete"], done["reasons"])
         self.assertTrue(done["sessions"][0]["coverage_complete"])
+
+
+class Staging(_Registered):
+    """STO-4 r17: one staging name per close, this project's own folder only,
+    the bytes placed are the bytes screened, and a dead close's file is swept.
+
+    `judge/second-s3x.md` findings 1, 2, 3, 5, 6 and 7 — each mechanism is held
+    here at the seam the finding named, and the lane-less close (finding 4) is
+    the tick's own node in `test_gov_incident_scan`.
+    """
+
+    def files_in_staging(self, root=None):
+        folder = Path(root or self.custody) / owner_count.STAGING_DIR
+        return sorted(one.name for one in folder.glob("*.log")) if \
+            folder.is_dir() else []
+
+    def test_one_staging_name_per_close_never_two(self):
+        first = owner_count._staging_path(self.custody, SESSION)
+        second = owner_count._staging_path(self.custody, SESSION)
+        self.assertNotEqual(first, second, "two closes shared one staging name")
+        for one in (first, second):
+            self.assertTrue(one.name.startswith(SESSION + "."), one.name)
+        self.assertEqual(os.path.normcase(str(first.parent)),
+                         os.path.normcase(str(self.custody / owner_count.STAGING_DIR)))
+
+    def test_a_second_close_of_the_session_cannot_change_what_the_first_places(self):
+        """Finding 1's run, at the seam: two stagings, two names, one placement."""
+        self.log([prompt("m-1")])
+        real = owner_count.copy_to_custody
+        seen = {}
+
+        def screen(path):
+            if not seen:
+                seen["first"] = str(path)
+                # a second close of the same session stages other bytes and
+                # withholds them; the first must still place exactly its own
+                real(self.control, SESSION, self.log_path, self.custody,
+                     screen=lambda _p: {"state": "incident",
+                                        "incident": "INC-other"})
+            return {"state": "clean"}
+
+        placed = real(self.control, SESSION, self.log_path, self.custody,
+                      screen=screen)
+        body = Path(placed["path"]).read_bytes()
+        self.assertEqual(hashlib.sha256(body).hexdigest(), placed["sha256"])
+        self.assertNotEqual(seen["first"], placed["path"], "one staging path")
+        self.assertEqual(self.files_in_staging(), [], "a staging file stayed")
+
+    def test_the_sweep_is_this_projects_folder_and_never_its_parent(self):
+        """Findings 2 and 3: the old geometry (a sibling `.staging`) is untouched."""
+        other = self.tmp / "other-project"
+        other.mkdir()
+        theirs = other / owner_count.STAGING_DIR
+        theirs.mkdir()
+        running = theirs / (SESSION + ".1-dead.log")
+        running.write_bytes(b"another project's running close")
+        old = time.time() - 2 * owner_count.STAGING_AGE_S
+        os.utime(running, (old, old))
+        sibling = self.tmp / "custody.staging"
+        sibling.mkdir()
+        dead_sibling = sibling / ("%s.log" % SESSION)
+        dead_sibling.write_bytes(b"the old geometry's file")
+        os.utime(dead_sibling, (old, old))
+
+        self.log([prompt("m-1")])
+        self.close()
+        self.assertEqual(owner_count.sweep_staging(self.custody), [])
+        self.assertTrue(running.is_file(), "another project's file was swept")
+        self.assertTrue(dead_sibling.is_file(), "the parent was globbed")
+
+    def test_the_sweep_takes_a_dead_closes_file_and_leaves_a_live_one(self):
+        """Finding 6: what a killed close left is removed; a running one is not."""
+        folder = owner_count.staging_folder(self.custody)
+        dead = folder / ("%s.1-aaaa.log" % SESSION)
+        dead.write_bytes(b"a killed close's bytes")
+        old = time.time() - 2 * owner_count.STAGING_AGE_S
+        os.utime(dead, (old, old))
+        fresh = folder / ("%s.2-bbbb.log" % SESSION)
+        fresh.write_bytes(b"a close writing now")
+        held = folder / ("%s.3-cccc.log" % SESSION)
+        held.write_bytes(b"this process's own close")
+        os.utime(held, (old, old))
+        owner_count._IN_FLIGHT.add(os.path.abspath(str(held)))
+        try:
+            removed = owner_count.sweep_staging(self.custody)
+        finally:
+            owner_count._IN_FLIGHT.discard(os.path.abspath(str(held)))
+        self.assertEqual([Path(one).name for one in removed], [dead.name])
+        self.assertTrue(fresh.is_file(), "a live close's file was swept")
+        self.assertTrue(held.is_file(), "an in-flight file was swept")
+
+    def test_a_failed_place_removes_the_staged_copy_and_the_next_close_places(self):
+        """Finding 5: the bytes go with the failure; the close can be retried."""
+        self.log([prompt("m-1")])
+        original = owner_count._place
+
+        def refused(staging, destination):
+            raise owner_count.CountRefused(
+                "custody_unwritable", "copy_to_custody", str(destination))
+        owner_count._place = refused
+        try:
+            with self.assertRaises(owner_count.CountRefused) as caught:
+                owner_count.copy_to_custody(self.control, SESSION, self.log_path,
+                                            self.custody, screen=clean)
+        finally:
+            owner_count._place = original
+        self.assertEqual(caught.exception.code, "custody_unwritable")
+        self.assertEqual(self.files_in_staging(), [], "the staged bytes stayed")
+        placed = owner_count.copy_to_custody(self.control, SESSION,
+                                             self.log_path, self.custody,
+                                             screen=clean)
+        self.assertTrue(Path(placed["path"]).is_file())
+
+    def test_a_close_with_no_screener_is_refused_by_name(self):
+        """Finding 7: nothing is placed in custody unscanned, ever."""
+        self.log([prompt("m-1")])
+        with self.assertRaises(owner_count.CountRefused) as caught:
+            owner_count.copy_to_custody(self.control, SESSION, self.log_path,
+                                        self.custody)
+        self.assertEqual(caught.exception.code, "scan_required")
+        self.assertEqual(self.files_in_staging(), [])
+        self.assertEqual(self.copies(), [])
+
+    def test_a_withheld_close_is_no_closed_copy_and_no_custody_folder(self):
+        """Finding 4's readers: the host's own folder is never taken for custody."""
+        self.log([prompt("m-1")])
+        closed = owner_count.close_session(
+            self.control, self.tconn, SESSION, self.log_path, self.custody,
+            screen=lambda _p: {"state": "incident", "incident": "INC-held"})
+        self.assertEqual(closed["copy"]["state"], "withheld", closed["copy"])
+        self.assertEqual(closed["copy"]["path"], str(self.log_path))
+        self.assertIsNone(owner_count._closed_copy(self.control, SESSION))
+        self.assertIsNone(owner_count._newest_copy(self.control, SESSION))
+        self.assertEqual(owner_count._custody_folders(
+            owner_count._closed_copy(self.control, SESSION), []), [])
+        self.assertEqual(self.copies(), [])
+        self.assertEqual([one for one in (
+            self.custody / SESSION).iterdir()] if (self.custody / SESSION).is_dir()
+            else [], [])
 
 
 if __name__ == "__main__":

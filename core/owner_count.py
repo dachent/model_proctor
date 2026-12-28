@@ -94,6 +94,7 @@ import json
 import math
 import os
 import sqlite3
+import time
 import urllib.parse
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -130,7 +131,11 @@ MAX_TIME_MS = 4102444800000
 REFUSALS = ("log_missing", "log_empty", "log_unreadable", "log_truncated",
             "log_locked", "log_refused", "log_changed_during_copy",
             "log_rewritten", "custody_copy_exists", "custody_unwritable",
-            "custody_folder_changed", "copy_changed")
+            "custody_folder_changed", "copy_changed",
+            # STO-4: the staged copy of a close (its folder, the bytes read
+            # back, and the refusal to place anything that was not screened)
+            "staging_unusable", "staging_unreadable", "staging_changed",
+            "scan_required")
 
 
 class CountRefused(RuntimeError):
@@ -648,31 +653,81 @@ def _destination(folder, source, digest):
     return Path(folder) / ("%s.%s" % (source.name, digest))
 
 
-def _sweep_staging(parent, session, keep):
-    """Remove a killed close's staging file for this session, at any root here.
+#: STO-4's staging folder, **inside** the custody root. A sibling of the root lies
+#: on the parent's volume, not custody's (a junction or a mount makes `os.replace`
+#: cross a volume), and with the custody root at a drive root the sibling became
+#: drive-relative (`C:.staging`) while the sweep globbed the drive itself. Inside
+#: the root, the folder is on custody's own volume whatever the root is; custody's
+#: readers never list the root -- they scan the folders a note or a row names --
+#: and backup and export read the store's folders and the rows, never this one.
+#: A root this folder cannot be made in is refused by name (`staging_unusable`).
+STAGING_DIR = ".staging"
+#: A staged file younger than this may belong to a close still in flight; one
+#: older is a dead close's (a killed or hung governor) and the sweep removes it.
+STAGING_AGE_S = 600.0
+#: The staging files this process is writing right now: its sweep never takes them.
+_IN_FLIGHT = set()
 
-    A close killed between staging and its outcome leaves `<root>.staging/
-    <session>.log`; the next close of that session — even into another custody
-    root under the same parent — removes it rather than leaving a copy behind
-    for ever. Only this session's own name is touched.
+
+def staging_folder(custody_dir):
+    """This project's own staging folder, inside its custody root, or a refusal.
+
+    The root is the project's; the sweep and the staging look only here, never at
+    a sibling, never at the root's parent. A root that cannot hold the folder --
+    a file where the root should be, a refused write -- is refused by name.
     """
-    for folder in Path(parent).glob("*.staging"):
-        if not folder.is_dir():
-            continue
-        for one in folder.glob("%s.log" % session):
-            if os.path.abspath(str(one)) == os.path.abspath(str(keep)):
-                continue
-            try:
-                os.unlink(sweeper.extended_path(one))
-            except OSError:
-                continue
+    folder = Path(custody_dir) / STAGING_DIR
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise CountRefused("staging_unusable", "copy_to_custody",
+                           f"{folder}: {type(exc).__name__}") from None
+    if not folder.is_dir():
+        raise CountRefused("staging_unusable", "copy_to_custody",
+                           f"{folder}: not a folder")
+    return folder
 
 
 def _staging_path(custody_dir, session):
-    """STO-4's staging file: outside the custody root, same disk, named from the
-    session. A sibling with a suffix rather than a subfolder, so nothing under
-    the custody root ever holds bytes no scan has read."""
-    return Path(str(custody_dir).rstrip("\\/") + ".staging") / ("%s.log" % session)
+    """One name per **close**: the session plus a part no other close shares.
+
+    Two closes of one session (a repair script beside a tick, a resumed lane)
+    write two files, and each places exactly the bytes its own screen read.
+    """
+    return staging_folder(custody_dir) / ("%s.%d-%s.log" % (
+        session, os.getpid(), uuid.uuid4().hex[:12]))
+
+
+def sweep_staging(custody_dir, *, now=None, max_age_s=STAGING_AGE_S):
+    """Remove a dead close's staged file; never one a close is writing now.
+
+    The governor's start and every tick call this for its own project's folder
+    only: a close killed between staging and its outcome leaves a file that no
+    `_discard` reaches, and nothing else would ever remove it. A name this
+    process is writing is skipped by name; another process's live close is
+    skipped by age. Returns the paths it removed.
+    """
+    folder = Path(custody_dir) / STAGING_DIR
+    if not folder.is_dir():
+        return []
+    moment = time.time() if now is None else float(now)
+    removed = []
+    for one in sorted(folder.glob("*.log")):
+        path = os.path.abspath(str(one))
+        if path in _IN_FLIGHT:
+            continue
+        try:
+            age = moment - os.stat(sweeper.extended_path(one)).st_mtime
+        except OSError:
+            continue
+        if age < float(max_age_s):
+            continue
+        try:
+            os.unlink(sweeper.extended_path(one))
+        except OSError:
+            continue
+        removed.append(path)
+    return removed
 
 
 def _place(staging, destination):
@@ -685,6 +740,16 @@ def _place(staging, destination):
                            f"{destination}: {type(exc).__name__}") from None
 
 
+def _digest_of(path):
+    """The bytes of a staged file, as the place will see them."""
+    try:
+        with open(sweeper.extended_path(path), "rb") as stream:
+            return hashlib.sha256(stream.read()).hexdigest()
+    except OSError as exc:
+        raise CountRefused("staging_unreadable", "copy_to_custody",
+                           f"{path}: {type(exc).__name__}") from None
+
+
 def _discard(staging):
     """Remove a staging file; one already gone is the answer (a kill, a reuse)."""
     try:
@@ -694,6 +759,25 @@ def _discard(staging):
     except OSError as exc:
         raise CountRefused("custody_unwritable", "copy_to_custody",
                            f"{staging}: {type(exc).__name__}") from None
+
+
+def _withheld(source, digest, size, info, *, why, incident=None, detail="",
+              rules=()):
+    """The copy record of bytes custody does not hold (STO-4).
+
+    It names the host's own log and the bytes' digest -- never the hit's text --
+    and the close still happens: the comparison and the counts are the close's,
+    the copy is withheld.
+    """
+    if info is not None:
+        # the bytes counted are the host's own log's, read from the staging
+        # copy; the record names the artifact, not a file that is gone
+        info = dict(info, path=str(source))
+    return {"id": None, "path": str(source), "sha256": digest, "bytes": size,
+            "reused": False, "count": info,
+            "withheld": {"state": "withheld", "incident": incident,
+                         "why": why, "detail": str(detail)[:400],
+                         "rules": list(rules or ())}}
 
 
 def _write_copy(destination, raw, source):
@@ -847,12 +931,18 @@ def _last_control_event(control_conn, session, control):
 
 
 def _closed_copy(control_conn, session):
-    """THE CLOSED COPY: the copy of the last close, by event seq, or None."""
+    """THE CLOSED COPY: the copy of the last close, by event seq, or None.
+
+    A close whose copy was **withheld** (STO-4: a hit, or a scan that could not
+    be made) keeps no copy, so its event is not a closed copy: it records the
+    host's own log path for the record, and returning it would make `_newest_copy`
+    and `_custody_folders` treat the agent's own folder as custody.
+    """
     event = _last_control_event(control_conn, session, "closed_copy")
     if event is None:
         return None
     payload = event["payload"]
-    if not payload.get("sha256"):
+    if payload.get("state") == "withheld" or not payload.get("sha256"):
         return None
     return {"id": payload.get("id") or "closed:%s" % payload["sha256"],
             "path": payload.get("path"), "sha256": payload["sha256"],
@@ -1150,13 +1240,15 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
     an agent-written log grows, and a log that changed inside is `log_rewritten`
     with both copies kept.
 
-    STO-4: the bytes are written to a **staging file outside custody** (a sibling
-    folder of the custody root, same disk, named from the session), `screen`
-    reads exactly those bytes, and only a clean answer moves them into custody.
-    A hit, or a scan that could not be made, leaves nothing in custody and the
-    caller is told the copy is withheld: the incident id, the digest and the
-    host's own log path, never the hit's text. A kill between the steps leaves
-    the staging name behind; the next close of the same session overwrites it.
+    STO-4: `screen` is required. The bytes are written to a **staging file inside
+    this project's own staging folder** (`<custody>/.staging`, on custody's own
+    volume, read by no custody reader), `screen` reads exactly those bytes, the
+    bytes are hashed again **right before the place**, and only then are they
+    moved into custody under their digest. A hit, a scan that could not be made,
+    or a staged file that is no longer those bytes leaves nothing in custody and
+    the caller is told the copy is withheld: the incident id, the digest and the
+    host's own log path, never the hit's text. A place that fails removes the
+    staging file and names the failure, so the next tick tries the close again.
     """
     session = _text(sid, "copy_to_custody", "session id")
     source = _checked_path(log_path, "copy_to_custody")
@@ -1196,83 +1288,108 @@ def copy_to_custody(control_conn, sid, log_path, custody_dir, *, at=None,
             f"{after.st_size} after")
     if not raw:
         raise CountRefused("log_empty", "copy_to_custody", str(source))
+    if screen is None:
+        # STO-4: nothing enters custody unscanned. A caller that names no
+        # screener has no refusal to trip over otherwise (audit finding 7).
+        raise CountRefused(
+            "scan_required", "copy_to_custody",
+            "no screener was named: nothing is placed in custody unscanned")
     digest = hashlib.sha256(raw).hexdigest()
 
-    # STO-4: stage outside custody, scan exactly these bytes, then place.
+    # STO-4: one staging file per close, in this project's own folder; the
+    # screen reads these bytes, the bytes are hashed again, then they are placed.
     staging = _staging_path(custody_dir, session)
-    _sweep_staging(Path(custody_dir).parent, session, staging)
-    _write_copy(staging, raw, source)
-    info = None
-    role_counts = None
+    handle = os.path.abspath(str(staging))
+    _IN_FLIGHT.add(handle)
     try:
-        info = read_log(staging, final=True)
-        role_counts = json.dumps({"records": info["records"],
-                                  "user_records": info["user_records"],
-                                  "distinct_ids": info["count"]}, sort_keys=True)
-    except CountRefused as exc:
-        role_counts = json.dumps({"refused": exc.code}, sort_keys=True)
-    outcome = None if screen is None else screen(str(staging))
-    if outcome is not None and outcome.get("state") != "clean":
-        _discard(staging)
-        if info is not None:
-            # the bytes counted are the host's own log's, read from the staging
-            # copy; the record names the artifact, not a file that is gone
-            info = dict(info, path=str(source))
-        return {"id": None, "path": str(source), "sha256": digest,
-                "bytes": len(raw), "reused": False, "count": info,
-                "withheld": {"state": "withheld",
-                             "incident": outcome.get("incident"),
-                             "why": outcome.get("code") or (
-                                 "hit" if outcome.get("state") == "incident"
-                                 else "scan_refused"),
-                             "detail": str(outcome.get("detail") or "")[:400],
-                             "rules": list(outcome.get("rules") or ())}}
-
-    destination = None
-    folder = _prepare_folder(Path(custody_dir) / session)
-    destination = _destination(folder, source, digest)
-    stamp = _stamp(at)
-    try:
-        control_conn.execute("BEGIN IMMEDIATE")
+        _write_copy(staging, raw, source)
+        info = None
+        role_counts = None
         try:
-            in_force = _custody_folder_in_force(control_conn, session)
-            if in_force is None:
-                _record_custody_folder(control_conn, session, folder, stamp)
-            elif not _same_folder(in_force, folder):
-                if _folder_holds_nothing(in_force) and not _folder_named_by_a_row(
-                        control_conn, session, in_force):
-                    _record_custody_folder(control_conn, session, folder, stamp)
-                else:
-                    raise CountRefused(
-                        "custody_folder_changed", "copy_to_custody",
-                        f"the custody folder of session {session} is "
-                        f"{_real_path(in_force)}; a close writes only there")
-            control_conn.execute("COMMIT")
-        except BaseException:
+            info = read_log(staging, final=True)
+            role_counts = json.dumps({"records": info["records"],
+                                      "user_records": info["user_records"],
+                                      "distinct_ids": info["count"]},
+                                     sort_keys=True)
+        except CountRefused as exc:
+            role_counts = json.dumps({"refused": exc.code}, sort_keys=True)
+        outcome = screen(str(staging)) or {}
+        if not isinstance(outcome, dict) or outcome.get("state") != "clean":
+            _discard(staging)
+            return _withheld(
+                source, digest, len(raw), info,
+                why=outcome.get("code") or (
+                    "hit" if outcome.get("state") == "incident" else "scan_refused"),
+                incident=outcome.get("incident"),
+                detail=outcome.get("detail") or "", rules=outcome.get("rules"))
+        try:
+            placed = _digest_of(staging)
+        except CountRefused as exc:
+            _discard(staging)
+            return _withheld(source, digest, len(raw), info, why=exc.code,
+                             detail=exc.detail or "")
+        if placed != digest:
+            _discard(staging)
+            return _withheld(
+                source, digest, len(raw), info, why="staging_changed",
+                detail="the staged file is not the bytes that were read and "
+                       "screened; nothing was placed")
+
+        destination = None
+        folder = _prepare_folder(Path(custody_dir) / session)
+        destination = _destination(folder, source, digest)
+        stamp = _stamp(at)
+        try:
+            control_conn.execute("BEGIN IMMEDIATE")
             try:
-                control_conn.execute("ROLLBACK")
-            except sqlite3.Error:
-                pass
-            raise
-    except sqlite3.Error as exc:
-        raise _store_refusal("copy_to_custody", exc) from None
+                in_force = _custody_folder_in_force(control_conn, session)
+                if in_force is None:
+                    _record_custody_folder(control_conn, session, folder, stamp)
+                elif not _same_folder(in_force, folder):
+                    if _folder_holds_nothing(in_force) and not _folder_named_by_a_row(
+                            control_conn, session, in_force):
+                        _record_custody_folder(control_conn, session, folder,
+                                               stamp)
+                    else:
+                        raise CountRefused(
+                            "custody_folder_changed", "copy_to_custody",
+                            f"the custody folder of session {session} is "
+                            f"{_real_path(in_force)}; a close writes only there")
+                control_conn.execute("COMMIT")
+            except BaseException:
+                try:
+                    control_conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                raise
+        except sqlite3.Error as exc:
+            raise _store_refusal("copy_to_custody", exc) from None
 
-    reused = False
-    if os.path.exists(sweeper.extended_path(destination)):
-        try:
-            with open(sweeper.extended_path(destination), "rb") as stream:
-                existing = stream.read()
-        except OSError as exc:
-            raise CountRefused("custody_unwritable", "copy_to_custody",
-                               f"{destination}: {type(exc).__name__}") from None
-        if hashlib.sha256(existing).hexdigest() != digest:
-            raise CountRefused(
-                "custody_copy_exists", "copy_to_custody",
-                f"{destination} holds other bytes; custody is append-only")
-        reused = True
-        _discard(staging)
-    else:
-        _place(staging, destination)
+        reused = False
+        if os.path.exists(sweeper.extended_path(destination)):
+            try:
+                with open(sweeper.extended_path(destination), "rb") as stream:
+                    existing = stream.read()
+            except OSError as exc:
+                raise CountRefused("custody_unwritable", "copy_to_custody",
+                                   f"{destination}: {type(exc).__name__}") from None
+            if hashlib.sha256(existing).hexdigest() != digest:
+                raise CountRefused(
+                    "custody_copy_exists", "copy_to_custody",
+                    f"{destination} holds other bytes; custody is append-only")
+            reused = True
+            _discard(staging)
+        else:
+            try:
+                _place(staging, destination)
+            except CountRefused:
+                # the staged bytes go with the failure: a key left beside a
+                # refusal is the one thing finding 5 named, and the next tick
+                # retries the close from the host's own log
+                _discard(staging)
+                raise
+    finally:
+        _IN_FLIGHT.discard(handle)
 
     _remove_temp_prefixes(Path(destination).parent, raw)
     if info is not None:
