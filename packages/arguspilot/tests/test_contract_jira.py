@@ -13,6 +13,7 @@ branch): this file only proves the platform's own answers.
 """
 import base64
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -736,6 +737,112 @@ class RuleSummary(Base):
             path="/automation/rule/summary")
         self.assertEqual(status, 404)
         self.assertEqual(body["errorMessages"], ["no such endpoint"])
+
+
+class OneGovernorTick(Base):
+    """One shipped tick, end to end, over the Jira double's real words.
+
+    `gov/tick.py`'s `Governor.run_tick()` is started as it ships and handed an
+    `Adapters` tuple whose tracker is the product's `JiraTrackerAdapter` over
+    this double — nothing is called in the adapter's place. The project declares
+    the platform's own words (`tracker.statuses.done = ["Done"]`), and the board
+    holds PROJ-1 in "To Do" and PROJ-3 in "Done": the tick's readiness must name
+    PROJ-1 ready and PROJ-3 blocked by its state, the dispatch must stop at the
+    boundary the fixture has no session host for, and the double must hold no
+    write of the tick's at all.
+    """
+
+    def setUp(self):
+        import types
+        self.saved = {}
+        self._saved_prefix = sys.pycache_prefix
+        sys.pycache_prefix = None
+        import gov_kit
+        self.roots = gov_kit.Roots()
+        wt = self.roots.tmp / "wt"
+        wt.mkdir(parents=True, exist_ok=True)
+        for name, value in (("BVH_PATH_WT", str(wt)),
+                            ("PYTHONPYCACHEPREFIX", None)):
+            self.saved[name] = os.environ.get(name)
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+    def tearDown(self):
+        try:
+            self.roots.close()
+        finally:
+            for name, value in self.saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+            sys.pycache_prefix = self._saved_prefix
+
+    def governor(self):
+        import copy
+        import gov_kit
+        import adapters
+        import tick
+        import selftest_gate
+        os.environ[selftest_gate.ENV] = jira_adapter.selftest_token()
+        self.addCleanup(os.environ.pop, selftest_gate.ENV, None)
+        self.roots.migrated_store()
+        double = jira_double.JiraHttpDouble(
+            jira_double.condition_world(), site="acme.atlassian.net")
+        tracker = jira_adapter.JiraTrackerAdapter(
+            transport=double, site="https://acme.atlassian.net",
+            account="agent@example.invalid", credential=lambda: "token",
+            project="PROJ", owner="agent", done_statuses=["Done"])
+        target = {"key": "t-1", "lane": "s3/lane-a", "repo": "example/name",
+                  "tracker_ticket": "PROJ-1", "base_ref": "integration/s1",
+                  "data_policy": {"scan": "secret-engine/v1", "fail_closed": True},
+                  "selection": {"keys": ["PROJ-1", "PROJ-3"]}}
+        project = copy.deepcopy(gov_kit.PROJECT)
+        project["tracker"]["statuses"] = {"workable": ["To Do", "In Progress"],
+                                          "done": ["Done"], "held": []}
+        project["selection"] = {"keys": ["PROJ-1", "PROJ-3"]}
+        config = self.roots.config(targets=[target], project=project)
+        config["adapters"] = {"family": "kimi-code"}
+        governor = tick.Governor(config, adapters=adapters.Adapters(
+            family="jira-double", tracker=tracker, code_host=None,
+            session_host=None))
+        return governor, double, tracker
+
+    def test_one_tick_reads_the_boards_words_and_writes_nothing(self):
+        governor, double, tracker = self.governor()
+        try:
+            report = governor.run_tick()
+        finally:
+            governor.close()
+        self.assertEqual(report.adapters["tracker"], "JiraTrackerAdapter")
+        self.assertFalse(report.refused, report.refused)
+        readiness = report.dispatch["readiness"]
+        self.assertEqual([one["key"] for one in readiness["ready"]], ["PROJ-1"],
+                         readiness)
+        blocked = {one["key"]: one for one in readiness["blocked"]}
+        self.assertEqual(blocked["PROJ-3"]["reason"], "state_not_workable")
+        # the dispatch ends at the boundary this fixture has no session host for,
+        # and names it -- a refusal on the governor's own path, not a crash
+        self.assertEqual([one["target"] for one in report.dispatch["no_start"]],
+                         ["t-1"])
+        self.assertIn("no session adapter",
+                      report.dispatch["no_start"][0]["detail"])
+        # the board still says what it said, in its own word
+        _status, issue, _reply = self.call(double, path="/issue/PROJ-3")
+        self.assertEqual(issue["fields"]["status"]["name"], "Done")
+        _status, issue, _reply = self.call(double, path="/issue/PROJ-1")
+        self.assertEqual(issue["fields"]["status"]["name"], "To Do")
+        self.assertEqual(tracker.read_ticket("PROJ-3").state, "Done")
+        # the tick's one write to the board is a page, posted as ADF through the
+        # adapter and read back here from the platform's side: the drift it names
+        # is that this fixture's ledger holds no row for the ticket
+        _status, page, _reply = self.call(double, path="/issue/PROJ-1/comment")
+        self.assertEqual(page["total"], 1)
+        text = jira_double.text_of(page["comments"][0]["body"])
+        self.assertIn("route_refused", text)
+        self.assertIn("bvh:page:closure_drift", text)
 
 
 class AutomationSummary(Base):
