@@ -797,6 +797,96 @@ class GeneratedSet(JudgedByRows):
         answer = report(got)
         self.assertIn(answer["code"], ("count_mis_total", "count_script_failed"))
 
+    FOLD = (
+        "import json, sys\n"
+        "import unicodedata\n"
+        "classes = [@CLASS@ for one in open(sys.argv[2], encoding='utf-8')"
+        " if one.strip()]\n"
+        "ids = {}\n"
+        "unclassifiable = duplicates = rows = 0\n"
+        "for line in open(sys.argv[1], encoding='utf-8'):\n"
+        "    if not line.strip():\n"
+        "        continue\n"
+        "    rows += 1\n"
+        "    try:\n"
+        "        row = json.loads(line)\n"
+        "    except ValueError:\n"
+        "        unclassifiable += 1\n"
+        "        continue\n"
+        "    if not isinstance(row, dict) or not all(\n"
+        "            isinstance(row.get(key), str) and row.get(key)\n"
+        "            for key in ('id', 'class', 'result')):\n"
+        "        unclassifiable += 1\n"
+        "        continue\n"
+        "    key = @KEY@\n"
+        "    name = @NAME@\n"
+        "    known = ids.get(key)\n"
+        "    if known is None:\n"
+        "        ids[key] = {'class': name, 'results': {row['result']}}\n"
+        "        continue\n"
+        "    duplicates += 1\n"
+        "    known['results'].add(row['result'])\n"
+        "contrary = 0\n"
+        "per_class = {}\n"
+        "for one in ids.values():\n"
+        "    if len(one['results']) > 1:\n"
+        "        contrary += 1\n"
+        "    elif one['class'] not in classes:\n"
+        "        unclassifiable += 1\n"
+        "    else:\n"
+        "        per_class[one['class']] = per_class.get(one['class'], 0) + 1\n"
+        "print(json.dumps({'rows': rows, 'per_class': per_class,\n"
+        "                  'duplicate': duplicates, 'contrary': contrary,\n"
+        "                  'unclassifiable': unclassifiable,\n"
+        "                  'total': sum(per_class.values())}))\n")
+
+    def fold_script(self, key="row['id']", name="row['class']",
+                    classes="one.strip()", filename="fold.py"):
+        """The reference count with one fold applied where a script might apply it."""
+        body = (self.FOLD.replace("@KEY@", key).replace("@NAME@", name)
+                .replace("@CLASS@", classes))
+        return self.script(body, filename)
+
+    def test_a_script_that_folds_any_id_shape_is_refused(self):
+        """r42 (1): ids that differ only in case, spaces, Unicode form or a
+        leading zero are two representatives, and a script that folds them makes
+        one."""
+        folds = {
+            "case": ("row['id'].lower()", "row['class']"),
+            "space": ("row['id'].strip()", "row['class']"),
+            "unicode": ("unicodedata.normalize('NFC', row['id'])",
+                        "row['class']"),
+            "zero": ("row['id'].lstrip('0') or '0'", "row['class']"),
+        }
+        for label, (key, name) in folds.items():
+            with self.subTest(fold=label):
+                script = self.fold_script(key, name, "one.strip()",
+                                          "fold-%s.py" % label)
+                got = run_counts("--corpus", str(CORPUS), "--script",
+                                 str(script))
+                self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+                answer = report(got)
+                self.assertEqual(answer["code"], "count_mis_total")
+                self.assertIn("generated file", answer["detail"])
+
+    def test_a_script_that_folds_a_class_name_is_refused(self):
+        """r42 (1): class names differ only in case or in Unicode form too."""
+        folds = {
+            "case": ("row['class'].lower()", "one.strip().lower()"),
+            "unicode": ("unicodedata.normalize('NFC', row['class'])",
+                        "unicodedata.normalize('NFC', one.strip())"),
+        }
+        for label, (name, classes) in folds.items():
+            with self.subTest(fold=label):
+                script = self.fold_script("row['id']", name, classes,
+                                          "fold-class-%s.py" % label)
+                got = run_counts("--corpus", str(CORPUS), "--script",
+                                 str(script))
+                self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+                answer = report(got)
+                self.assertEqual(answer["code"], "count_mis_total")
+                self.assertIn("generated file", answer["detail"])
+
     def test_the_generated_files_draw_class_names_and_awkward_rows(self):
         import counts
         listed = counts.generated_files()
@@ -806,6 +896,8 @@ class GeneratedSet(JudgedByRows):
                         "the generated files only ever name the corpus' classes")
         self.assertIn("not-object", counts.GENERATED_SHAPES)
         self.assertIn("nonstring", counts.GENERATED_SHAPES)
+        self.assertTrue(counts.GENERATED_ID_PAIRS)
+        self.assertTrue(counts.GENERATED_CLASS_PAIRS)
 
     def record(self, script, rows, classes, **over):
         body = {"schema": "bvh.counts.record/1",
