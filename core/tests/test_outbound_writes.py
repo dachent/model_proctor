@@ -25,7 +25,7 @@ SKIP = ("tests", "fixtures", "__pycache__")
 #: file:line -> what gates the write there. Every row says one of: "gated by",
 #: "ACCEPTED" (a plan row accepts the exception), "OWED" (another lane's), "RED".
 GATED = {
-    "packages/arguspilot/jira_plan.py:766":
+    "packages/arguspilot/jira_plan.py:770":
         "gated by GatedTrackerAdapter: gov/adapters.py builds the transport and "
         "gov/tick.py wraps it in gate.gated_tracker(...) before any call; "
         "jira_plan.publish(live=True) refuses by name",
