@@ -397,17 +397,7 @@
             "packages/arguspilot/tests/test_ops_b_owner_channel.py::OwnerChannel.test_5_a_strangers_go_is_relayed_and_releases_nothing",
             "packages/arguspilot/tests/test_ops_b_owner_channel.py::OwnerChannel.test_11_a_shared_account_takes_nothing_and_writes_one_answer"
           ],
-          "checked_by": {
-            "review": "second-holes7.md",
-            "row": "row 2",
-            "words": "`test_ops_b_owner_channel.py:129` (GO after the placing line) and `:158` (a stranger's GO relayed, nothing released) both go through `self.tick(governor)`; the first asserts the hold released with a `jira:comment:` source, the second a relayed event and the hold still held. `gov/owner_channel.py:750",
-            "test_hash": [
-              "b1f14d5e2160dd8ec6cdd1ed6b3152d656cb83d66371e739fc9b6552a61e1f81",
-              "b1f14d5e2160dd8ec6cdd1ed6b3152d656cb83d66371e739fc9b6552a61e1f81",
-              "b1f14d5e2160dd8ec6cdd1ed6b3152d656cb83d66371e739fc9b6552a61e1f81"
-            ]
-          },
-          "note": "mutation red (audit-1): `author_id=owner` → `author_id=author`; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read after the n66 join of N8 r33 (the closed set of facts for four closing rules): the file changed beside this clause; re-hashed; re-read after the n68 join of O29 r35/r36 (four closing rules narrowed): the file changed beside this clause; re-hashed"
+          "note": "mutation red (audit-1): `author_id=owner` → `author_id=author`; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read after the n66 join of N8 r33 (the closed set of facts for four closing rules): the file changed beside this clause; re-hashed; re-read after the n68 join of O29 r35/r36 (four closing rules narrowed): the file changed beside this clause; re-hashed; named at n69 after O29 r37 (\"the owner's own text is never cut; a page that cannot fit is no page\") changed the alarm rule this part rests on — a fresh reading is needed (J-a)"
         },
         {
           "text": "R20: a scope changed after the G0 manifest is not approved",
@@ -415,7 +405,7 @@
             "packages/arguspilot/tests/test_gov_scope_gate.py::ScopeText.test_a_scope_document_that_moved_stops_the_start_naming_it",
             "packages/arguspilot/tests/test_gov_scope_gate.py::ScopeText.test_the_scope_text_the_pin_approved_lets_the_item_start"
           ],
-          "note": "mutation red (audit-1): `if not approved:` → `if False:`; the S6 leg of the same clause; named at n69 after O29 r37: \"the owner's own text is never cut; a page that cannot fit is no page\" changed the owner-channel rule this part rests on — a fresh reading is needed (J-a)"
+          "note": "mutation red (audit-1): `if not approved:` → `if False:`; the S6 leg of the same clause; n69: this part was demoted in error while naming its neighbour (the stale part was AUT-2#1, not this one); its own file and clause were not touched — it is named until a reader re-checks it"
         },
         {
           "text": "and a transcript line or governor prompt creates no approval",
