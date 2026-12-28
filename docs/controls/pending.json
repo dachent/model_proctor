@@ -3811,17 +3811,6 @@
       ],
       "acceptance_test": "core/tests/test_quarantine_codes.py::SerialRunCodes::test_serial_run_timeout",
       "reason": "S3-O31: the node raises exactly serial_run_timeout on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
-    },
-    {
-      "id": "ctl-serial-run-serial-command-empty",
-      "module": "core/serial_run.py",
-      "owner_step": "S3",
-      "requirement": "CTL-5",
-      "codes": [
-        "serial_command_empty"
-      ],
-      "acceptance_test": "core/tests/test_serial_run.py::Produce::test_an_empty_list_is_a_green_no_op",
-      "reason": "raised by core/serial_run.py:172 in the serial CI leg (one entry, one commit, one command); the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
     }
   ]
 }
