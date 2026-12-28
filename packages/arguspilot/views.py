@@ -417,7 +417,32 @@ def _status_rows(root, db, now, spool_root=None, published=None):
         rows.append(_row("owner_account", "the owner's accounts", UNREADABLE,
                          why=str(exc)))
     else:
-        if figure is None:
+        # LED-4#0 (r24): under one login the drift cannot attribute a keyless
+        # object, and the governor's own reconcile says so once. The status
+        # names that state rather than a per-comment finding nobody can act on.
+        shared = None
+        shared_conn = _open(db)
+        try:
+            shared = _one(shared_conn,
+                          "SELECT count(*) AS n FROM events, json_each("
+                          "events.payload, '$.answer.found') WHERE "
+                          "events.entity_type='spool_request' AND events.seq = ("
+                          "SELECT max(seq) FROM events WHERE "
+                          "entity_type='spool_request' AND json_extract(payload, "
+                          "'$.verb')='reconcile') AND json_extract("
+                          "json_each.value, '$.why')='comment:owner-account'")
+        except sqlite3.Error as exc:
+            rows.append(_row("owner_account", "the owner's accounts",
+                             UNREADABLE, why=str(exc)))
+            shared = None
+        finally:
+            shared_conn.close()
+        if shared is not None and shared["n"]:
+            rows.append(_row("owner_account", "the owner's accounts", UNKNOWN,
+                             why="not checked: the harness writes with the "
+                                 "owner's account, so a keyless object cannot "
+                                 "be told ours from the owner's"))
+        elif figure is None:
             # the channel's own first word: a store where nothing about the
             # owners is written yet is `fresh`, and it is clean in the doctor
             # (OPS-B); NOT_RECORDED is for a figure nobody can record

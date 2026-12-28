@@ -804,7 +804,6 @@ class GatedTrackerAdapter:
         return self._inner.validate_delivery(key, expected)
 
 
-
 class GatedCodeHost:
     """TRK-2's code-host surface; writes gated, reads passed through."""
 

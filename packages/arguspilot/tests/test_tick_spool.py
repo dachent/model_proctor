@@ -119,6 +119,30 @@ class OwnAccount(GovCase):
         self.assertIn("comment:identity-unknown", kinds, answer)
         self.assertNotIn("comment:no-key", kinds, answer)
 
+    def test_a_shared_login_is_one_named_state_at_the_tick_and_in_the_status(self):
+        """LED-4#0 (r24): no separate governor account — the credential is the owner's."""
+        import copy
+        import gov_kit
+        ours = "harness-bot"
+        project = copy.deepcopy(gov_kit.PROJECT)
+        project["tracker"]["owner"] = ours       # the account the project names
+        project["selection"] = {"keys": [TICKET]}
+        governor = self.governor(project=project)
+        governor._raw_tracker.author = ours      # the account it writes as
+        self.say(governor, TICKET, "c-ours-1", ours, "an ordinary comment")
+        self.say(governor, TICKET, "c-ours-2", ours, "another ordinary one")
+        answer = self.reconcile(governor, "tick-o22-shared", TICKET)
+        self.assertTrue(answer.ok, answer)
+        kinds = self.kinds(answer)
+        self.assertEqual(kinds.count("comment:owner-account"), 1, answer)
+        self.assertNotIn("comment:no-key", kinds, answer)
+        import views
+        body = views.status(str(self.roots.state), db_path=str(self.roots.db))
+        row = next(one for one in body["rows"]
+                   if one["name"] == "owner_account")
+        self.assertEqual(row["state"], views.UNKNOWN, row)
+        self.assertIn("writes with the owner's account", row.get("why") or "")
+
 
 if __name__ == "__main__":
     unittest.main()

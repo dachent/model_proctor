@@ -735,6 +735,39 @@ class Restore(_Helpers):
         handed = self.ask(commands, self.put(rid="R3", tickets=["P-1"]))
         self.assertTrue(handed.ok, handed.code)
 
+    def test_an_unreadable_identity_is_no_answer_and_holds_no_restore(self):
+        """LED-4#0 (r24): identity-unknown is "not read", never a drift or a hold."""
+        self.post(AT)
+        self.drill()
+        self.write_comment()
+        self.restore()
+        self.accept()
+        # the platform cannot state the account we write as, and the only
+        # object on the witness is keyless: it might be ours, it might be the
+        # owner's, and nothing says which
+        self.tracker.principal_account = lambda: ""
+        self.tracker.comments = [(ISSUE, ifc.Comment(
+            "k-1", "someone", AT, "a question", None))]
+        commands = self.commands(writer=self.writer(), adapter=self.adapter())
+        asked = self.ask(commands, self.put(rid="Q1", verb="reconcile",
+                                            tickets=[ISSUE]))
+        found = [one.get("why") for one in asked.payload["found"]]
+        self.assertIn("comment:identity-unknown", found, asked.payload)
+        self.assertNotIn(ISSUE, asked.payload["read"],
+                         "an identity that cannot be read is not read")
+        # no answer, so the restored act is not spent by it: the apply is not
+        # refused with the set-aside reason
+        handed = self.ask(commands, self.put(rid="R1", tickets=["P-1"]))
+        self.assertNotIn("the tracker answers for it now",
+                         handed.payload.get("detail") or "", handed.payload)
+        # and the resume reading carries it, not as a read
+        import resume
+        since = resume.since_restore(self.conn, 0)
+        self.assertIn("comment:identity-unknown",
+                      [one.get("why") for one in since["found"]])
+        self.assertNotIn(ISSUE, since["read"])
+
+
     def test_complete_needs_every_ticket_of_this_request(self):
         # b7 / rule 4: P-1 read, ISSUE fails in the same request: not complete
         self.post(AT)

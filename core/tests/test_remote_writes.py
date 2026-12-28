@@ -136,7 +136,7 @@ class Clock:
 
 class Project:
     def __init__(self, root, *, clock=None, settle_seconds=120, repo=REPO,
-                 bot_account=None, lane=LANE):
+                 bot_account=None, owner_account="", lane=LANE):
         self.root = Path(root)
         self.db = self.root / "control.db"
         self.remote_path = self.root / "remote.json"
@@ -156,7 +156,8 @@ class Project:
             self.db, clock=lambda: remote_writes._iso(self.clock.now))
         self.writer = remote_writes.RemoteWriter(
             self.db, lane=lane, policy=POLICY, repo=repo,
-            bot_account=bot_account, settle_seconds=settle_seconds,
+            bot_account=bot_account, owner_account=owner_account,
+            settle_seconds=settle_seconds,
             clock=self.clock, sleep=self.clock.sleep, lease_store=self.leases)
 
     def writer_for(self, *, lane=LANE, settle_seconds=None, clock=None):
@@ -1059,6 +1060,34 @@ class Drift(_Base):
             project.gate.gated_tracker(Unknown(project.remote_path)), "PROJ-1")
         self.assertEqual([found.kind for found in findings],
                          ["comment:identity-unknown"])
+
+    def test_a_shared_login_is_one_state_not_a_finding_per_comment(self):
+        """LED-4#0 (r24): the credential is the owner's own account.
+
+        Every ordinary comment the owner writes is keyless, so a finding per
+        object would flag the owner's own words — one named state instead.
+        """
+        project = Project(Path(tempfile.mkdtemp(dir=self.tmp)),
+                          owner_account="harness-bot")
+        self.addCleanup(project.close)
+
+        class Shared(Remote):
+            def read_comments(self, ticket):
+                return [ifc.Comment("C-1", "harness-bot", "t", body="one",
+                                    key=None),
+                        ifc.Comment("C-2", "harness-bot", "t", body="two",
+                                    key=None),
+                        ifc.Comment("C-3", "a person", "t", body="q",
+                                    key=None)]
+
+            def principal_account(self):
+                return "harness-bot"
+
+        findings = project.writer.drift(
+            project.gate.gated_tracker(Shared(project.remote_path)), "PROJ-1")
+        self.assertEqual([(found.remote_id, found.kind) for found in findings],
+                         [("", "comment:owner-account")])
+        self.assertIn("writes with the owner's account", findings[0].why)
 
 
 class Crash(_Base):

@@ -397,8 +397,23 @@ class Governor:
         if self._writer is None and self.repo and self.page_policy:
             self._writer = remote_writes.RemoteWriter(
                 self.db, lane="governor", policy=self.page_policy,
-                repo=self.repo, gate=self.gate())
+                repo=self.repo, gate=self.gate(),
+                owner_account=self.owner_account())
         return self._writer
+
+    def owner_account(self):
+        """The tracker account the project names as the owner, or "" (LED-4#0).
+
+        Under one login the credential is the owner's own account, and the drift
+        then cannot tell a keyless object of ours from the owner's: it says that
+        once instead of flagging every ordinary owner comment. Reads the project
+        the governor already loaded; no platform call and no config word of ours.
+        """
+        try:
+            import owner_channel
+            return owner_channel.accounts(self)[0] or ""
+        except Exception:                      # noqa: BLE001 - no name, no owner
+            return ""
 
     def gate(self):
         """The gate that wraps the raw adapter, built once the store answers."""

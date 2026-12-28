@@ -65,7 +65,19 @@ KINDS = schema.REMOTE_WRITE_KINDS
 OPEN_STATES = ("INTENDED", "WRITTEN", "OUTCOME_UNKNOWN")
 #: The drift findings that mean the listing was NOT read. An empty listing is
 #: read (an honest ticket with no comments) unless it contradicts a written row.
-LISTING_UNREAD = ("listing:not-checked", "listing:emptied")
+LISTING_UNREAD = ("listing:not-checked", "listing:emptied",
+                  "comment:identity-unknown")
+#: The findings that are **no answer** rather than an answer (LED-4#0): a listing
+#: that failed, and an identity that could not be read. `listing:emptied` is
+#: "not read" for `_drift` too, but it IS an answer — the tracker says the object
+#: is gone — so a restored act is spent on it. `_check_restored` asks this one.
+NOT_AN_ANSWER = ("listing:not-checked", "comment:identity-unknown")
+#: Under one login the credential is the owner's own account: the drift cannot
+#: tell a keyless object of ours from the owner's, and says so **once** instead
+#: of a finding per object (LED-4#0, r24).
+OWNER_ACCOUNT_SHARED = "comment:owner-account"
+OWNER_ACCOUNT_WHY = ("not checked: the harness writes with the owner's account, "
+                     "so a keyless object cannot be told ours from the owner's")
 #: An anchor comment belongs to `anchor.py`: its keys look like an intent key,
 #: and a reconcile leaves them out (named, never counted as an orphan).
 ANCHOR_KEY_PREFIX = KEY_PREFIX + "anchor-"
@@ -373,13 +385,17 @@ class _Probe:
 
 class RemoteWriter:
     def __init__(self, path, *, lane, policy, repo, bot_account=None,
-                 settle_seconds=SETTLE_SECONDS, scanner=None, clock=None,
-                 sleep=None, processes=None, lease_store=None, gate=None,
-                 owner_id=None, created_by=None, scan_timeout=10.0):
+                 owner_account="", settle_seconds=SETTLE_SECONDS, scanner=None,
+                 clock=None, sleep=None, processes=None, lease_store=None,
+                 gate=None, owner_id=None, created_by=None, scan_timeout=10.0):
         self.path = Path(path)
         self.lane = _text(lane, "start", "lane")
         self.repo = _text(repo, "start", "repo")
         self.bot_account = bot_account
+        #: The account the project config names as the tracker's owner
+        #: (`tracker.owner`), as the tick passes it: under one login the drift's
+        #: own account is this one, and a keyless object cannot be attributed.
+        self.owner_account = str(owner_account or "").strip()
         if isinstance(settle_seconds, bool) or not isinstance(
                 settle_seconds, (int, float)):
             raise RemoteWriteRefused("start", ifc.ARGUMENT_MISSING,
@@ -1763,13 +1779,17 @@ class RemoteWriter:
         same thing: it is an honest ticket with no comments and counts as read —
         unless this store holds a written object for that ticket, which an empty
         listing contradicts (`listing:emptied`, not read). `LISTING_UNREAD` is
-        the closed list of the two.
+        that closed list; `NOT_AN_ANSWER` is the part of it that is no answer at
+        all (a failed listing, an unreadable identity), which a restored act may
+        not be spent on.
 
         A keyless object is judged against the account our writes go as, never a
         config word (`_own_account`): one of ours without a key is
         `comment:no-key`, another account's is ordinary, and an account that
         cannot be read is `comment:identity-unknown` — not checked, never
-        "nothing found".
+        "nothing found". Under one login (`owner_account` is that same account)
+        nothing can be attributed: one `comment:owner-account` state says so,
+        never a finding per ordinary comment (LED-4#0, r24).
         """
         self._require_gated(adapter, "drift")
         findings = []
@@ -1810,12 +1830,19 @@ class RemoteWriter:
             return []
         by_key = {}
         own = self._own_account(adapter)
+        owner = str(self.owner_account or "").strip()
+        shared = bool(own and owner and own.casefold() == owner.casefold())
         identity_unknown = False
+        unattributable = False
         for comment in comments:
             key = getattr(comment, "key", None)
             remote_id = str(getattr(comment, "comment_id", ""))
             if not key:
-                if own is not None and \
+                if shared:
+                    # one login: a keyless object may be the owner's ordinary
+                    # comment — one named state, never a finding per object
+                    unattributable = True
+                elif own is not None and \
                         getattr(comment, "author_id", None) == own:
                     findings.append(Drift("", remote_id, "comment:no-key",
                                           "an object by the harness's own "
@@ -1842,11 +1869,14 @@ class RemoteWriter:
                 findings.append(Drift(key, remote_ids[0], "comment:no-intent",
                                       "the object carries a key with no intent "
                                       "row: written outside this path"))
+        if unattributable:
+            findings.append(Drift("", "", OWNER_ACCOUNT_SHARED,
+                                  OWNER_ACCOUNT_WHY))
         if identity_unknown:
             # an object with no key that might be ours: the account our writes
             # go as could not be read, so the judgement was not made — named,
             # never "nothing found" (LED-4#0)
-            findings.append(Drift("", str(ticket_key), "comment:identity-unknown",
+            findings.append(Drift("", "", "comment:identity-unknown",
                                   "the tracker's own account cannot be read, so "
                                   "a keyless object cannot be told ours from "
                                   "another's: not checked"))
