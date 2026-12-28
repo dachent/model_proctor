@@ -710,6 +710,16 @@ class EveryRuleTest(unittest.TestCase):
             "Authorization: Basic " + base64.b64encode(b"ordinary words").decode()
         ).rules, [])
 
+    def test_placeholder_pairs_are_free_and_a_real_pair_is_not(self):
+        """64: `${USER}:${PASS}`, `<user>:<token>`, `%s:%s`, `user:password` are
+        documentation; a user and a real value is still a credential."""
+        for text in ("https://user:password@host", "${USER}:${PASS}@db",
+                     "<user>:<token>@db", "dsn %s:%s@db", "$USER:$PASS"):
+            self.assertEqual(self.mod.scan_text(text).rules, [], text)
+        pair = "admin:" + self.hex
+        self.assertIn("basic-credential",
+                      self.mod.scan_text("curl -u " + pair).rules)
+
     def test_a_credential_in_a_curl_or_a_url_is_seen(self):
         """62: `curl -u` and a URL that carries a user and a password."""
         pair = "admin:" + self.hex

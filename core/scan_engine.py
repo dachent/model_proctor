@@ -299,6 +299,23 @@ def _identifier_value(match, text, rule):
 _ZERO_WIDTH = {0x200b: None, 0x200c: None, 0x200d: None, 0x2060: None, 0xfeff: None}
 
 
+# 64: a pair of placeholders is documentation, not a credential — `${USER}`,
+# `<token>`, `%s`, `$PASS`, or a word that names the role.
+_PLACEHOLDER = re.compile(
+    r"^(?:\$\{?[A-Za-z_]\w*\}?|<[^<>]+>|%[A-Za-z]?|"
+    r"user|username|pass|password|passwd|pwd|token|secret|key|host|url|"
+    r"name|x{1,3}|\*{1,3})$", re.I)
+
+
+def _placeholder_pair(value):
+    """True when both sides of user:password name a role, not a secret (64)."""
+    user, colon, password = (value or "").partition(":")
+    if not colon:
+        return False
+    return bool(_PLACEHOLDER.match(user.strip())
+                and _PLACEHOLDER.match(password.strip()))
+
+
 def _basic_has_secret(value):
     """True when `Authorization: Basic <value>` decodes to user:password (61).
 
@@ -342,7 +359,8 @@ def _scan_one(text, allow, allow_markers, path, reviewed=None):
                     if here_start >= len(indexes):
                         continue
                     start = indexes[here_start]
-                    end = (indexes[here_end - 1] + 1) if here_end > here_start                         else start
+                    end = ((indexes[here_end - 1] + 1)
+                           if here_end > here_start else start)
                 if (rule, start, end) in seen:
                     continue
                 if any(a_start <= here_start and a_end >= here_end
@@ -353,9 +371,12 @@ def _scan_one(text, allow, allow_markers, path, reviewed=None):
                     if not _basic_has_secret(value or ""):
                         continue
                 elif rule == "basic-credential":
-                    # 62: the text is already user:password (curl -u, a URL's own)
+                    # 62: the text is already user:password (curl -u, a URL's own);
+                    # 64: a pair of placeholders is documentation, not a secret
                     user, colon, password = (value or "").partition(":")
                     if not colon or not user or len(password.strip()) < 3:
+                        continue
+                    if _placeholder_pair(value):
                         continue
                 elif value is not None:
                     if _whole_token_marker(value, markers):
