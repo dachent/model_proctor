@@ -987,6 +987,30 @@ def readiness(root, revision):
         proven, lock_why = lock_proof(state)
         if not proven:
             why.append(lock_why)
+    # jc-7 (1): the record is history. The manifest hashes contents, so an ACL
+    # grant on one file leaves every hash matching; only a fresh probe of the
+    # release sees the right that came back. Every start, every file and folder.
+    if folder.is_dir():
+        try:
+            module = _lock_module()
+            probed = module.probe_lock(str(folder))
+            decision = module.decide_lock(dict(probed))
+        except (InstallRefused, release_module.ReleaseRefused) as exc:
+            why.append("lock: the release cannot be probed (%s)"
+                       % (getattr(exc, "detail", None) or exc,))
+        except Exception as exc:                       # noqa: BLE001 - named
+            why.append("lock: the release cannot be probed (%s: %s)"
+                       % (type(exc).__name__, exc))
+        else:
+            if not decision["set"]:
+                why.append("lock: the write right came back after the lock: %s"
+                           % (decision.get("reason") or "not proven"))
+            state = dict(state or {}, **{"reproved": {
+                "set": decision["set"], "reason": decision.get("reason") or "",
+                "entries": {key: decision["entries"].get(key)
+                            for key in ("probed", "folders", "files", "refused",
+                                        "allowed", "allowed_count", "untried",
+                                        "untried_count")}}})
     if body is not None:
         comparison = compare_manifest(body, folder)
         if not comparison.ok and comparison.extra:

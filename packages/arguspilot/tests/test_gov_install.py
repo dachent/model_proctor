@@ -161,19 +161,14 @@ class Installed(GovCase):
         self.fast_lock()
 
     def fast_lock(self):
-        self.addCleanup(setattr, install, "lock_release", REAL_LOCK)
-        def stub(root, folder, revision, principal=None, at=None):
-            record = {"folder": str(folder), "revision": revision,
-                      "acl_applied": True, "locked": True, "targets": 3,
-                      "previous": {}, "at": install._stamp(at),
-                      "attempts": {"write": "refused", "delete": "refused",
-                                   "rename": "refused"}}
-            install.store_lock_state(root, revision, record)
-            return record
-        install.lock_release = stub
+        # jc-7 (1): readiness probes the release again, so a record that claims
+        # a lock the folder does not carry is refused — the fixture locks for
+        # real, with the login that exists here (a stub cannot pass the probe).
+        install.lock_release = REAL_LOCK
 
     def install(self, revision=None, **over):
-        body = {"principal": "EXAMPLE\\lane", "runtime_source": self.runtime,
+        body = {"principal": install._lock_module().current_principal(),
+                "runtime_source": self.runtime,
                 "first_tick": False}
         body.update(over)
         return install.install_release(self.source.path, revision or self.rev1,
@@ -539,12 +534,26 @@ class Extra(Installed):
         self.assertIn("core/json.py", str(caught.exception))
         self.assertIsNone(install.authorized(str(self.gov_root)))
 
+    def add_extra(self, folder, revision):
+        """Put a file into the release that its manifest never saw, and lock on.
+
+        jc-7 (1): the folder really is locked, so the file is added the way a
+        writer with ACL rights would manage it — the lock is taken off, the file
+        written, and the lock applied again; the manifest still does not name
+        it, which is what readiness, point and confirm must say.
+        """
+        module = install._lock_module()
+        state = install.lock_state(str(self.gov_root), revision) or {}
+        module.remove_lock(str(folder), previous=state.get("previous"))
+        (Path(folder) / "core" / "json.py").write_text("foreign" + chr(10),
+                                                       encoding="utf-8")
+        module.set_lock(str(folder))
+
     def test_readiness_and_confirm_name_an_extra_file(self):
         """Red when only the after-lock compare looks: an extra file the folder
         gains later must make readiness, point and confirm refuse too."""
         record = self.install()
-        (Path(record["folder"]) / "core" / "json.py").write_text(
-            "foreign" + chr(10), encoding="utf-8")
+        self.add_extra(record["folder"], self.rev1)
         state = install.readiness(str(self.gov_root), self.rev1)
         self.assertFalse(state["ready"])
         self.assertTrue(any("no manifest names" in why for why in state["why"]),
@@ -552,8 +561,7 @@ class Extra(Installed):
         second = self.install(self.rev2)
         install.point(str(self.gov_root), self.rev2)
         # the extra file is added to the release the switch would confirm
-        (Path(second["folder"]) / "core" / "json.py").write_text(
-            "foreign" + chr(10), encoding="utf-8")
+        self.add_extra(second["folder"], self.rev2)
         rolled = install.confirm(str(self.gov_root), self.rev2,
                                  report={"tick": 1,
                                          "release": {"revision": self.rev2,
@@ -839,6 +847,47 @@ class Start(GovCase):
                         "no board was published")
         self.assertIsNone(definition["environment"].get("PYTHONPYCACHEPREFIX"))
         self.assertTrue(definition["bytecode_off"])
+
+
+def grant_back(path, principal):
+    """Give one file its write right back after the lock (test-only, real ACLs)."""
+    for args in (("/inheritance:r",), ("/remove:d", principal),
+                 ("/grant", "%s:(F)" % principal)):
+        run = subprocess.run(["icacls", str(path), *args], capture_output=True,
+                             text=True)
+        if run.returncode != 0:
+            raise AssertionError("icacls %s failed: %s" % (args, run.stdout))
+
+
+class Reprobe(Installed):
+    """jc-7 (1): readiness probes the lock again; the record is history."""
+
+    def setUp(self):
+        super().setUp()
+        install.lock_release = REAL_LOCK
+
+    def test_a_right_given_back_after_the_lock_is_not_ready(self):
+        """Red when readiness believes the record: a re-granted file is never seen.
+
+        The manifest hashes contents, so an ACL grant leaves it matching; only a
+        probe of the release finds the write right that came back.
+        """
+        record = self.install(principal=install._lock_module().current_principal())
+        self.assertEqual(record["state"], "installed", record)
+        state = install.readiness(str(self.gov_root), self.rev1)
+        self.assertTrue(state["ready"], state["why"])
+        target = Path(record["folder"]) / "core" / "stand_in.py"
+        grant_back(target, record["lock"]["principal"])
+        self.addCleanup(
+            subprocess.run, ["icacls", str(target), "/remove:d",
+                             record["lock"]["principal"]],
+            capture_output=True, text=True)
+        with open(target, "a", encoding="utf-8") as handle:
+            handle.write("")           # the right really is back
+        state = install.readiness(str(self.gov_root), self.rev1)
+        self.assertFalse(state["ready"], "a re-granted file read as ready")
+        self.assertTrue(any("stand_in.py" in why for why in state["why"]),
+                        state["why"])
 
 
 if __name__ == "__main__":

@@ -663,5 +663,23 @@ class EveryEntry(unittest.TestCase):
         self.assertIn("probe outcome possible", result["reason"])
 
 
+    def test_the_decision_needs_a_file_probed_at_all(self):
+        """jc-7 (2): the owner try refused and **no file** — a folder is not a lock.
+
+        `test_an_empty_release_is_never_set` cannot isolate the `files >= 1` term
+        (an empty release also has no owner file, so the owner try is
+        `not_attempted` first). This one fakes the owner try refused and leaves
+        no file: only the term decides.
+        """
+        result = self.mod.decide_lock({
+            "acl_applied": True, "probe": {"outcome": "refused"},
+            "owner_probe": {"outcome": "refused"},
+            "entries": {"probed": 1, "folders": 1, "files": 0, "allowed": [],
+                        "allowed_count": 0, "untried": [],
+                        "untried_count": 0}})
+        self.assertFalse(result["set"], result)
+        self.assertIn("holds no file", result["reason"])
+
+
 if __name__ == "__main__":
     unittest.main()
