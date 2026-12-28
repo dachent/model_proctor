@@ -36,6 +36,7 @@ from gov_kit import GovCase  # noqa: E402
 import clock  # noqa: E402
 import interfaces as ifc  # noqa: E402
 import pages  # noqa: E402
+import remote_writes  # noqa: E402
 
 TICKET = gov_kit.adapter_doubles.TICKET
 REPO = gov_kit.TARGET["repo"]
@@ -152,6 +153,123 @@ class PageSettle(GovCase):
         again = self._settle_rows(self.tick(governor))
         self.assertEqual(again.get("state"), "nothing_open",
                          "a settled row was looked at again: %s" % (again,))
+
+
+class KindsSettle(GovCase):
+    """LED-2#5 and LED-4#7: after **each kind** of remote write, and the window
+    on a kind that is not a page.
+
+    `wiring.settle_writes` groups every open intent by the adapter its object
+    stands on (`remote_writes.adapter_of`) and looks each up in that adapter,
+    for every kind in `remote_writes.KIND_TABLE`; the mission's smoke reached a
+    page alone. Here one intent of each of the four kinds the audit names is left
+    open by a killed writer — its object on the platform, its reply never read —
+    and one tick settles all four, each on its own side, with no second write.
+    The settle window then holds on a `comment` the way the page's node shows it
+    for a page: a living holder's lease is named, and the row settles once it
+    ends.
+    """
+
+    def writer(self, governor, who=None):
+        import remote_writes
+        writer = remote_writes.RemoteWriter(
+            governor.db, lane="governor", policy=governor.page_policy,
+            repo=REPO, gate=governor.gate(), processes=(who or DEAD,),
+            owner_id="governor")
+        self.addCleanup(writer.close)
+        return writer
+
+    def leave_open(self, governor, writer, adapter, kind, key, target, text,
+                   write, lease):
+        intent, how, _result = writer.begin(adapter, kind=kind, target=target,
+                                            body=text, key=key)
+        self.assertEqual(how, "new", key)
+        writer.claim(intent, lease)
+        write(remote_writes.body_with_key(text, key), key)
+        return key
+
+    def lease(self, governor, who=None, ends_in=60):
+        whom = who or DEAD
+        return governor.leases().acquire_remote_write(
+            REPO, "governor/%d/%s/holder" % (whom.pid, whom.created_at),
+            (whom,), int(ends_in))
+
+    def state_of(self, key):
+        row = self.conn.execute("SELECT state FROM remote_write_intents WHERE "
+                                "key=?", (key,)).fetchone()
+        return row["state"] if row is not None else None
+
+    def open_pr(self, host):
+        """A pull request the platform holds: its branch, then the open."""
+        head = gov_kit.adapter_doubles.HEAD_SHA
+        host.refs["topic/settle"] = head
+        return host.open_pr("topic/settle", gov_kit.adapter_doubles.BASE_REF,
+                            "a change", "a body", "bvh:pr-open:settle")
+
+    def test_every_kind_is_looked_up_and_settled_in_one_tick(self):
+        governor = self.governor()
+        writer = self.writer(governor)
+        tracker, host = governor._raw_tracker, governor._raw_code_host
+        number = self.open_pr(host)
+        head = host.pr_state(number).head_sha
+        lease = self.lease(governor)
+        keys = {
+            "comment": self.leave_open(
+                governor, writer, governor.tracker, "comment",
+                "bvh:comment:" + "a" * 16, TICKET, "a comment",
+                lambda body, key: tracker.comment(TICKET, body, key), lease),
+            "field_write": self.leave_open(
+                governor, writer, governor.tracker, "field_write",
+                "bvh:field:" + "b" * 16, TICKET, "an assignment",
+                lambda body, key: tracker.set_field(TICKET, "assignment", body,
+                                                    "0", key), lease),
+            "status_write": self.leave_open(
+                governor, writer, governor.tracker, "status_write",
+                "bvh:transition:" + "c" * 16, TICKET, "a transition",
+                lambda body, key: tracker.transition(TICKET, "VERIFY", "t-1",
+                                                     key), lease),
+            "approval": self.leave_open(
+                governor, writer, governor.code_host, "approval",
+                "bvh:approval:" + "d" * 16, str(number), "an approval",
+                lambda body, key: host.approve(number, head, key), lease),
+        }
+        body = (self.tick(governor).dispatch or {}).get("settled_writes") or {}
+        self.assertEqual(body.get("state"), "swept", body)
+        entries = {one.get("key"): one for one in body.get("settled") or ()}
+        for kind, key in keys.items():
+            with self.subTest(kind=kind):
+                self.assertIn(key, entries, (kind, body))
+                self.assertEqual(entries[key].get("state"), "CONFIRMED",
+                                 (kind, entries[key]))
+                self.assertEqual(entries[key].get("outcome"), "LANDED",
+                                 (kind, entries[key]))
+                self.assertFalse(entries[key].get("sent"),
+                                 (kind, "the settle wrote again"))
+                self.assertEqual(self.state_of(key), "CONFIRMED", kind)
+        # one comment, one field value, one transition: nothing was sent twice
+        self.assertEqual(len([one for one in tracker.comments.get(TICKET, ())
+                              if keys["comment"] in str(one.body)]), 1)
+        again = (self.tick(governor).dispatch or {}).get("settled_writes") or {}
+        self.assertEqual(again.get("state"), "nothing_open", again)
+
+    def test_the_window_holds_on_a_comment_too(self):
+        """LED-4#7: the settle window, on a kind that is not a page."""
+        governor = self.governor()
+        writer = self.writer(governor)
+        live = ifc.ProcessIdentity(os.getpid(),
+                                   ifc.process_creation_time(os.getpid()))
+        self.assertIsNotNone(live.created_at)
+        lease = self.lease(governor, who=live)
+        key = self.leave_open(
+            governor, writer, governor.tracker, "comment",
+            "bvh:comment:" + "e" * 16, TICKET, "a comment",
+            lambda body, k: governor._raw_tracker.comment(TICKET, body, k),
+            lease)
+        body = (self.tick(governor).dispatch or {}).get("settled_writes") or {}
+        entry = (body.get("settled") or [{}])[0]
+        self.assertEqual(entry.get("state"), "WRITTEN", body)
+        self.assertIn("lease_held", str(entry.get("reason")), body)
+        self.assertEqual(self.state_of(key), "WRITTEN", "the window did not hold")
 
 
 if __name__ == "__main__":
