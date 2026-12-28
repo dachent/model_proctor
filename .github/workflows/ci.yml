@@ -18,7 +18,9 @@ jobs:
     # slowest in core/tests. The timeout is a backstop, not a schedule.
     # 60 (S2, train 6): the suites take about 50 minutes one after another, so
     # they run two at a time (about 30); 45 cancelled a run in core/tests.
-    timeout-minutes: 60
+    # 120 (PR 204): the Suite matrix alone took 50.6 minutes before the hook
+    # tests ran, and the seed runner comes after it — still a backstop.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:

@@ -719,7 +719,9 @@ class RunAsWritten(unittest.TestCase):
                                      expect=1))
         self.assertFalse(body["clean"])
         owed = {row["name"] for row in body["not_recorded"]}
-        self.assertTrue({"last_tick", "backup", "anchor"} <= owed, owed)
+        self.assertTrue({"last_tick", "backup", "anchor"} <= owed,
+                        [(row["name"], row["state"], row.get("why"))
+                         for row in body["rows"]])
         states = {row["state"] for row in body["rows"]}
         self.assertTrue(states <= {"OK", "STALE", "UNREADABLE", "NOT_RECORDED",
                                    "UNKNOWN"}, states)
