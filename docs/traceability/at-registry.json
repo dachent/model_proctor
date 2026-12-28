@@ -47,31 +47,41 @@
         },
         {
           "text": "R14 (sprint A/B): a stale A, a changed test file with no declaration, and a re-run after a FAIL give no PASS",
-          "note": "mutation red (audit-1): `flips = sorted(...)` → `flips = []`; S3-O6: the re-run after a FAIL is the same-tree flip (same_tree_flip)",
+          "note": "mutation red (audit-1): `flips = sorted(...)` → `flips = []`; S3-O6: the re-run after a FAIL is the same-tree flip (same_tree_flip); n59: the citation widened to the node the auditor saw red (audit-neon.md row 5); the clause is now shown by every node it names",
           "test": [
-            "core/tests/test_ab_acceptance.py::Attempts.test_green_beside_red_on_one_head_is_a_flip"
+            "core/tests/test_ab_acceptance.py::Attempts.test_green_beside_red_on_one_head_is_a_flip",
+            "core/tests/test_ab_acceptance.py::Admission.test_a_stale_reference_gives_no_verdict",
+            "core/tests/test_ab_acceptance2.py::G3Declarations.test_a_changed_body_with_no_declaration_is_an_undeclared_change"
           ],
           "checked_by": {
-            "review": "second-s3d.md",
-            "row": "reading AB-1#2",
-            "words": "**AGREE with a limit.** `core/tests/test_ab_acceptance.py::Attempts::test_green_beside_red_on_one_head_is_a_flip` builds four scenes of one head — a failure then a success, a success then a failure, a green beside a separate failed run, and failure→lost→green — and each is `same_tree_flip` (`self.fails(name, \"same_tree_flip\")`), so the third item of the clause is shown through the sprint runner's own verdict. **The limit:** the clause names three things; the stale A and the undeclared change are other nodes of the same AT (`stale_a` in this file's `Admission`, and `G1CountsPerArm`'s `undeclared_change`), not this one. **What it would not catch:** a flip whose red run is outside the host's first page, or a red run of *another* workflow beside a green one (the class's \"other workflow\" scene is deliberately not a flip — the pinned check has its own node).",
+            "review": "docs/traceability/reviews/audit-neon.md",
+            "row": "row 5",
+            "words": "Cite alongside `test_ab_acceptance.py::Admission.test_a_stale_reference_gives_no_verdict` and `test_ab_acceptance2.py::G3Declarations.test_a_changed_body_with_no_declaration_is_an_undeclared_change`.",
             "test_hash": [
-              "a917c0406e9d3e6f5a6f2eed3dabfba6c0e0fb42594e5acb7f36f11a8d5d0021"
+              "a917c0406e9d3e6f5a6f2eed3dabfba6c0e0fb42594e5acb7f36f11a8d5d0021",
+              "a917c0406e9d3e6f5a6f2eed3dabfba6c0e0fb42594e5acb7f36f11a8d5d0021",
+              "583a95f99e7fb31a5b688abb645cf1da2d9cc596cee1061ceb841c844f7e2fcc"
             ]
           }
         },
         {
           "text": "R17: for sprint 1 the pinned-check summary and the host's run list stand beside the script's verdict",
           "test": [
-            "core/tests/test_sprint_ab.py::Survivors.test_the_pinned_summary_must_name_the_attempt_the_host_has"
+            "core/tests/test_sprint_ab.py::Survivors.test_the_pinned_summary_must_name_the_attempt_the_host_has",
+            "core/tests/test_ab_acceptance.py::Admission.test_a_stale_reference_gives_no_verdict",
+            "core/tests/test_ab_acceptance2.py::G2ModeAndId.test_a_chmod_in_silence_is_an_undeclared_change",
+            "core/tests/test_ab_acceptance2.py::G3Declarations.test_a_changed_body_with_no_declaration_is_an_undeclared_change"
           ],
-          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); mutation red (audit-1): the whole guard → `if False:`; a pinned summary of another attempt is not believed (pinned_summary_foreign); re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged",
+          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); mutation red (audit-1): the whole guard → `if False:`; a pinned summary of another attempt is not believed (pinned_summary_foreign); re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; n59: the citation widened to the node the auditor saw red (audit-jc.md row 2); the clause is now shown by every node it names",
           "checked_by": {
-            "review": "second-s3a.md",
-            "row": "reading AB-1#3",
-            "words": "**AGREE with a limit.** `test_sprint_ab.py::Survivors::test_the_pinned_summary_must_name_the_attempt_the_host_has` sets the evidence's pinned summary to attempt 2 while the host's run is attempt 1, and the verdict is `NOT_MEASURED` with `pinned_summary_foreign` (`core/sprint_ab.py:714` — the product's own code, not a test stub). Red without the rule: let a foreign attempt's summary be believed and the verdict becomes a pass. **The limit:** the node shows the *pairing* is enforced (a summary of another attempt is foreign); the clause's positive half — the two standing *beside* the script's verdict — is the evidence document's shape, not separately asserted here.",
+            "review": "docs/traceability/reviews/audit-jc.md",
+            "row": "row 2",
+            "words": "The stale A: `test_ab_acceptance::Admission::test_a_stale_reference_gives_no_verdict`; the changed file: `test_ab_acceptance2::G2ModeAndId::test_a_chmod_in_silence_is_an_undeclared_change` (mode) and `G3Declarations::test_a_changed_body_with_no_declaration_is_an_undeclared_change` (content).",
             "test_hash": [
-              "e0e60593f1e9aba2aae63fe11c052b10bd8b8d3de20a8bd614bea522ff198d8e"
+              "e0e60593f1e9aba2aae63fe11c052b10bd8b8d3de20a8bd614bea522ff198d8e",
+              "a917c0406e9d3e6f5a6f2eed3dabfba6c0e0fb42594e5acb7f36f11a8d5d0021",
+              "583a95f99e7fb31a5b688abb645cf1da2d9cc596cee1061ceb841c844f7e2fcc",
+              "583a95f99e7fb31a5b688abb645cf1da2d9cc596cee1061ceb841c844f7e2fcc"
             ]
           }
         },
@@ -216,16 +226,20 @@
         },
         {
           "text": "stand beside the script's verdict",
-          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); mutation red (audit-1): the block → `pass`; S3-O6: the brief carries the trusted part, the pinned check's own summary, what the verdict takes on trust, and the script's verdict; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged",
+          "note": "re-read at n25 after the test files changed (a new node added; the named node is unchanged); mutation red (audit-1): the block → `pass`; S3-O6: the brief carries the trusted part, the pinned check's own summary, what the verdict takes on trust, and the script's verdict; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; n59: the citation widened to the node the auditor saw red (audit-neon.md row 3); the clause is now shown by every node it names",
           "test": [
-            "core/tests/test_sprint_ab.py::Brief.test_the_brief_carries_the_trusted_verdict_beside_the_scripts"
+            "core/tests/test_sprint_ab.py::Brief.test_the_brief_carries_the_trusted_verdict_beside_the_scripts",
+            "packages/arguspilot/tests/test_ab_verdict.py::Brief.test_the_pinned_summary_and_the_host_runs_are_printed_beside_it",
+            "packages/arguspilot/tests/test_ab_verdict.py::Brief.test_the_three_witnesses_are_read_together_and_a_disagreement_fails"
           ],
           "checked_by": {
-            "review": "second-s3d.md",
-            "row": "reading AB-1#13",
-            "words": "**AGREE with a limit.** `core/tests/test_sprint_ab.py::Brief::test_the_brief_carries_the_trusted_verdict_beside_the_scripts` renders the brief from a record with a PASS candidate and asserts: the \"what decides\" line naming the pinned check and the owner's look, the `## Pinned check (its own saved summary)` section with `run-9 attempt 1`, the `## What this verdict takes on trust` section holding every `sprint_ab.TRUSTED` line, the `## Verdict` section with PASS, and the payload's `trusted`. So the trusted part and the script's own verdict do stand in one brief, each named. **The limit:** the record is hand-made and the trusted lines are constants, so the node shows the brief's *shape*; a run whose pinned facts were absent would render the same sections, and nothing here refuses that (the runner's own refusal is another part). **What it would not catch:** a brief whose trusted text survives while the facts it speaks of are gone.",
+            "review": "docs/traceability/reviews/audit-neon.md",
+            "row": "row 3",
+            "words": "Existing node `packages/arguspilot/tests/test_ab_verdict.py::Brief.test_the_pinned_summary_and_the_host_runs_are_printed_beside_it` (and `::test_the_three_witnesses_are_read_together_and_a_disagreement_fails`) goes **RED (`rc=1`)** under the same mutation.",
             "test_hash": [
-              "e0e60593f1e9aba2aae63fe11c052b10bd8b8d3de20a8bd614bea522ff198d8e"
+              "e0e60593f1e9aba2aae63fe11c052b10bd8b8d3de20a8bd614bea522ff198d8e",
+              "c139ae326e87086b46c7006747f4c3111cc69d60f3f31544af163423f9fd4033",
+              "c139ae326e87086b46c7006747f4c3111cc69d60f3f31544af163423f9fd4033"
             ]
           }
         },
@@ -927,16 +941,18 @@
           "test": [
             "core/tests/test_settings_preflight.py::Mandatory.test_unreadable_after_retries",
             "core/tests/test_settings_preflight.py::Mandatory.test_a_configured_ref_no_read_answers_is_refused",
-            "packages/arguspilot/tests/test_gov_settings_gate.py::Reading.test_an_unreadable_mandatory_setting_refuses_the_dispatch"
+            "packages/arguspilot/tests/test_gov_settings_gate.py::Reading.test_an_unreadable_mandatory_setting_refuses_the_dispatch",
+            "packages/arguspilot/tests/test_gov_settings_gate.py::Reading.test_a_setting_whose_outcome_is_not_shown_is_unknown_and_refuses"
           ],
           "note": "mutation red (audit-1): the gate always allows; UNKNOWN comes from the preflight; the tick node shows the dispatch refused; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at the S3-O18 r53 join (83ca0e99): core/hooks_check.py and the three in-project commands changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at n57's guard repair: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after n58's two blank lines: core/project_config.py, core/settings_preflight.py and core/conformance.py regained their main guard, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed",
           "checked_by": {
-            "review": "second-s3a.md",
-            "row": "reading CFG-2#5",
-            "words": "**AGREE.** Three nodes: `Mandatory::test_unreadable_after_retries` (every stated name refused as `unreadable` with state `unknown`, and exactly `MAX_TRIES` attempts), `::test_a_configured_ref_no_read_answers_is_refused` (a configured `refs/heads/release/gone` with no read refused, state `unknown`), and `test_gov_settings_gate.py::Reading::test_an_unreadable_mandatory_setting_refuses_the_dispatch` (the tick's dispatch gate). The preflight is the module the clause names and the third node is the tick. Red without the rule: an unreadable outcome read as \"absent\" or \"not wanted\" and the dispatch starts.",
+            "review": "docs/traceability/reviews/audit-neon.md",
+            "row": "row 21",
+            "words": "Existing node `packages/arguspilot/tests/test_gov_settings_gate.py::Reading.test_a_setting_whose_outcome_is_not_shown_is_unknown_and_refuses` went **RED (`rc=1`)** under the exact same mutation.",
             "test_hash": [
               "35d6978cb7e16ebdef381aa6012fcf49b17e65b998fe483758c7158729352a94",
               "35d6978cb7e16ebdef381aa6012fcf49b17e65b998fe483758c7158729352a94",
+              "3bdd4724f31b1ac95297876c6e73d3987826cf569dcad7d695278a94a96512e1",
               "3bdd4724f31b1ac95297876c6e73d3987826cf569dcad7d695278a94a96512e1"
             ]
           }
@@ -972,15 +988,19 @@
         {
           "text": "Done without governor record flagged",
           "test": [
-            "packages/arguspilot/tests/test_done_ask.py::Record.test_a_done_without_a_record_is_flagged"
+            "packages/arguspilot/tests/test_done_ask.py::Record.test_a_done_without_a_record_is_flagged",
+            "packages/arguspilot/tests/test_wire_closure.py::OneBoardOneFact.test_the_same_board_is_one_event_and_a_new_flag_pages_once",
+            "packages/arguspilot/tests/test_wire_closure.py::DoneDrift.test_a_ticket_done_on_the_tracker_and_not_in_the_ledger_is_reported"
           ],
           "note": "re-read at the S3-N1 r24 merge: the named node is untouched (r24 changed core/remote_writes.py and core/outbound_gate.py, which these tests import and hash; the parts' own carriers did not change); re-hashed; re-read at the S3-train11 join: the named node is unchanged (only added nodes beside it, or a hashed core module the test imports); re-hashed; mutation red (audit-1): `if record is None:` → `if False:`; a Done with no record is flagged done_without_record; re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at the S3-O19/S3-O18 join: the cap and lease rules changed in GOV-6/STO-2, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at the S3-N6 r26 join (2892ed20): core/lease_store.py and core/cap_meter.py changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed",
           "checked_by": {
-            "review": "second-s3a.md",
-            "row": "reading CLO-1#1",
-            "words": "**AGREE.** `test_done_ask.py::Record::test_a_done_without_a_record_is_flagged` observes a tracker DONE with no closure record: `flagged == \"done_without_record\"` and `attribution == \"unattributed\"`, the Done gate's own observation (`done_ask.observe`), whose tick-side report is CLO-4's node. Red without the rule: the flag is empty and the attribution unset.",
+            "review": "docs/traceability/reviews/audit-neon.md",
+            "row": "row 22",
+            "words": "Existing node `packages/arguspilot/tests/test_wire_closure.py::OneBoardOneFact.test_the_same_board_is_one_event_and_a_new_flag_pages_once` (and `::DoneDrift.test_a_ticket_done_on_the_tracker_and_not_in_the_ledger_is_reported`) drives the real governor tick and went **RED (`rc=1`)**.",
             "test_hash": [
-              "2e38d011a0d69d90cd77bb9da32f15219a38a8720d3d7ea89e420a3ba6e018ba"
+              "2e38d011a0d69d90cd77bb9da32f15219a38a8720d3d7ea89e420a3ba6e018ba",
+              "32f0de656598618794911354bb7cdfd644da5594c9efbf2828ec8a4077b61ab8",
+              "32f0de656598618794911354bb7cdfd644da5594c9efbf2828ec8a4077b61ab8"
             ]
           }
         },
@@ -1005,15 +1025,19 @@
           "text": "an acceptance text changed while the governor is down withdraws the ask at the next start",
           "test": [
             "packages/arguspilot/tests/test_closure_invalidate.py::Down.test_a_text_changed_while_the_governor_was_down_withdraws_the_ask",
-            "packages/arguspilot/tests/test_done_ask.py::Record.test_a_done_with_no_record_refuses_the_close"
+            "packages/arguspilot/tests/test_done_ask.py::Record.test_a_done_with_no_record_refuses_the_close",
+            "packages/arguspilot/tests/test_gov_closing_way.py::TextMoved.test_a_changed_text_withdraws_the_ask_and_does_not_close",
+            "packages/arguspilot/tests/test_gov_dispatch.py::Complete.test_a_moved_branch_withdraws_the_ask"
           ],
           "checked_by": {
-            "review": "second-c.md",
-            "row": "row 6",
-            "words": "`closure_invalidate.check` compares the record's acceptance hash, landed commit and verdict through `is_current` and, on a change, answers legs `(\"withdrawn\",\"paged\",\"cleared\")` and clears `store.current`; `done_ask` then refuses `RECORD_UNISSUED`, while the unreadable adapter is `DOUBT` (record kep",
+            "review": "docs/traceability/reviews/audit-neon.md",
+            "row": "row 23",
+            "words": "Existing node `packages/arguspilot/tests/test_gov_closing_way.py::TextMoved.test_a_changed_text_withdraws_the_ask_and_does_not_close` exercises real `gov/closing._withdraw` and went **RED (`rc=1`)**",
             "test_hash": [
               "740535919779db48df2d26286ec745047d892bd6aeccffb2b53aa78226296130",
-              "2e38d011a0d69d90cd77bb9da32f15219a38a8720d3d7ea89e420a3ba6e018ba"
+              "2e38d011a0d69d90cd77bb9da32f15219a38a8720d3d7ea89e420a3ba6e018ba",
+              "28b8c6e3acfa29933d55217f079109f93c066fd4781c1f3c9751960f3efbb129",
+              "83e9008c593442b07c20bdc02bd1e028b8c8fa67271132b12479575564ce745c"
             ]
           },
           "note": "re-read at the S3-N1 r24 merge: the named node is untouched (r24 changed core/remote_writes.py and core/outbound_gate.py, which these tests import and hash; the parts' own carriers did not change); re-hashed; re-read at the S3-train11 join: the named node is unchanged (only added nodes beside it, or a hashed core module the test imports); re-hashed; mutation red (audit-1): the same; the withdrawal is the start check's own CLI; the gate refuses the stale record (the reader's hole 12); re-read at the S3-O6/S3-O5 merge: the lease store's dead-owner reclaim and the remote writer's holding changed here, or the same file gained a case; the named method is unchanged; re-read at the S3-train9 join: a core module this test hashes changed in the join (the lease reclaim, the withdraw-as-a-write, the receipts) or the same file gained a case; the named method is unchanged; re-read at n15: core/remote_writes.py changed in the merge (past its end the ordinary reclaim rule, before it the dead-owner rule); the named method is unchanged; re-read at n16: a module this test hashes changed in the merge (the approval key grammar and the approval hash read, the smoke bundle) or the same file gained a case; the named method is unchanged; re-read at n18: a module this test hashes changed in the merge (the pre-push scan and the hook probe, the withdrawal from the state, launch_gate and jira_plan) or the same file gained a case; the named method is unchanged; re-read at the S3-O19/S3-O18 join: the cap and lease rules changed in GOV-6/STO-2, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read at the S3-N6 r26 join (2892ed20): core/lease_store.py and core/cap_meter.py changed, and this clause's carrier did not; the named method(s) show the same clause; re-hashed; re-read at the n57 join (S3-N6 r27, S3-O20 r20, S3-O18 r54): the lease, status and hook rules changed in STO-2/CTL-4/OPS-1, not in this clause's carrier; the named method(s) show the same clause; re-hashed; re-read after the n59 join (S3-train10, N6 r28/r29, N7 r14, O20 r22, O18 r55): the carrier this clause rests on did not change; the hashed modules moved; the named method(s) show the same clause; re-hashed"
@@ -1167,15 +1191,17 @@
         {
           "text": "under-declared plan re-tiered T3 at merge",
           "test": [
-            "packages/arguspilot/tests/test_tier.py::Merge.test_an_under_declared_plan_is_retiered_t3_at_merge"
+            "packages/arguspilot/tests/test_tier.py::Merge.test_an_under_declared_plan_is_retiered_t3_at_merge",
+            "packages/arguspilot/tests/test_bar_evaluator.py::Tier.test_an_under_declared_tier_is_named"
           ],
-          "note": "mutation red (audit-1): `if TIER_RANK[computed] > TIER_RANK[declared]:` → `if False:`; a T1 plan over a test path is T3, retiered, declared T1",
+          "note": "mutation red (audit-1): `if TIER_RANK[computed] > TIER_RANK[declared]:` → `if False:`; a T1 plan over a test path is T3, retiered, declared T1; n59: the citation widened to the node the auditor saw red (audit-neon.md row 25); the clause is now shown by every node it names",
           "checked_by": {
-            "review": "second-s3a.md",
-            "row": "reading COU-1#0",
-            "words": "**AGREE.** `test_tier.py::Merge::test_an_under_declared_plan_is_retiered_t3_at_merge` gives `tier.merge` a T1 declared plan whose diff touches a test file and gets tier T3, `retiered` true, `declared` T1; the twin with an ordinary path stays T1, and an unreadable diff is T3 never low. `tier.merge` is the module the clause names, and the bar's own use of it (`tier_of` with the project's path classes) is shown by the bar's tier nodes. Red without the rule: the re-tier is what raises the tier.",
+            "review": "docs/traceability/reviews/audit-neon.md",
+            "row": "row 25",
+            "words": "Existing node `packages/arguspilot/tests/test_bar_evaluator.py::Tier.test_an_under_declared_tier_is_named` went **RED (`rc=1`)** when `bar_evaluator.py:434-445` was disabled; cite alongside `test_tier.py::Merge`.",
             "test_hash": [
-              "8e81fa41e8c57221fcfdb83f077708876edb0885f0cb4f0bc19dc40bcbb98cfa"
+              "8e81fa41e8c57221fcfdb83f077708876edb0885f0cb4f0bc19dc40bcbb98cfa",
+              "b11e689fd536881af7ab290fb7cf7292c516290633411db44628bcc0fcbf1e9f"
             ]
           }
         }
@@ -2064,19 +2090,23 @@
           "test": [
             "packages/arguspilot/tests/test_gov_standing.py::Languages.test_the_canary_is_the_register_at_the_base",
             "packages/arguspilot/tests/test_gov_standing.py::Languages.test_the_project_languages_are_the_turn_policy",
-            "packages/arguspilot/tests/test_standing_rules.py::Rule.test_the_canary_reads_the_register_and_names_its_rule"
+            "packages/arguspilot/tests/test_standing_rules.py::Rule.test_the_canary_reads_the_register_and_names_its_rule",
+            "packages/arguspilot/tests/test_wire_turn.py::TurnEnd.test_a_foreign_turn_halts",
+            "packages/arguspilot/tests/test_standing_rules.py::Language"
           ],
           "checked_by": {
-            "review": "second-holes7.md",
-            "row": "row 20",
-            "words": "`test_gov_standing.py:266` reads `report.standing[\"bases\"][BASE_OK][\"canary\"]` from a tick and asserts it is the register's own text at that base (\"STANDING RULES\", its rule line, `LANGUAGE: en, de only`) and not this repository's `AGENTS.md`; `:259` asserts a German turn is not halted because the b",
+            "review": "docs/traceability/reviews/audit-neon.md",
+            "row": "row 40",
+            "words": "Existing nodes `packages/arguspilot/tests/test_wire_turn.py::Turns.test_a_foreign_turn_halts` and `packages/arguspilot/tests/test_standing_rules.py::Language` both went **RED (`rc=1`)** under `foreign = False`.",
             "test_hash": [
               "5f1726d847fa297b941f1cb7f64ca98900cf48792133cefcf44b7b27be66aa26",
               "5f1726d847fa297b941f1cb7f64ca98900cf48792133cefcf44b7b27be66aa26",
+              "1d8f8430418e976e5763635e0265945fbad8b90fd883b5d07e5747a8e37ce415",
+              "932c1fa0a56e99044ec6ae2ba7b159a72b4e965ed78c2dca627f5103c6768f13",
               "1d8f8430418e976e5763635e0265945fbad8b90fd883b5d07e5747a8e37ce415"
             ]
           },
-          "note": "the S9 leg: the tick's report.standing carries the base's own canary; the plan's GOV-5 cell names it only as \"L9c canary\" (too short to be a part), so the step row is quoted"
+          "note": "the S9 leg: the tick's report.standing carries the base's own canary; the plan's GOV-5 cell names it only as \"L9c canary\" (too short to be a part), so the step row is quoted; n59: the citation widened to the node the auditor saw red (audit-neon.md row 40); the clause is now shown by every node it names"
         }
       ]
     },
