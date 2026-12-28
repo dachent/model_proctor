@@ -100,6 +100,7 @@ STATUS_GROUPS = ("workable", "done", "held")
 OPTIONS = ("family", "project", "project_sha256", "tracker_transport",
            "tracker_site", "tracker_account", "tracker_credential",
            "tracker_credential_profile", "tracker_cloud_id",
+           "tracker_owner_account",
            "code_transport",
            "code_credential", "credential_profile", "credential_profiles",
            "session_root", "session_token", "session_transport",
@@ -558,7 +559,10 @@ def _tracker(project, words, options):
             credential=credential,
             project=project_key,
             owner=str(declared.get("owner") or "").strip(),
+            owner_account=str(options.get("tracker_owner_account")
+                              or "").strip(),
             cloud_id=str(options.get("tracker_cloud_id") or "").strip(),
+            states=declared.get("states") or None,
             blocks_link_config=project_config.adapter_link(project),
             done_statuses=words["done"])
     except RuntimeError as exc:

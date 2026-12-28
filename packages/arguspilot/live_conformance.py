@@ -32,6 +32,7 @@ Stdlib only, Python 3.10.
 """
 import argparse
 import json
+import urllib.parse
 import os
 import sys
 import unittest
@@ -73,15 +74,22 @@ class ProjectGuard:
 
     def __call__(self, method, url, headers, body=None):
         if str(method).upper() in ("POST", "PUT", "DELETE", "PATCH"):
-            if not self._inside(str(url), body):
+            if not self._inside(str(url), body, str(method)):
                 raise ifc_guard(
                     "guard", ifc_request_invalid(),
                     "%s %s is outside the owner's test project %s: nothing is "
                     "written" % (method, url.split("?")[0], self.project))
         return self._seam(method, url, headers, body)
 
-    def _inside(self, url, body):
-        path = url.split("?")[0]
+    #: The POSTs that **read**: the enhanced JQL search is POST-only (the
+    #: OpenAPI's `searchAndReconsileIssuesUsingJqlPost`), and a read is not a
+    #: write -- it is let through by name, r24 (6).
+    READS_BY_POST = (BASE + "/search/jql",)
+
+    def _inside(self, url, body, method=""):
+        path = urllib.parse.urlsplit(url).path
+        if str(method).upper() == "POST" and path in self.READS_BY_POST:
+            return True
         if BASE + "/issue" in path and path.endswith("/issue"):
             try:
                 payload = json.loads((body or b"{}").decode("utf-8"))
@@ -187,6 +195,46 @@ def build(argv, *, seam=None):
     return adapter, options["project"]
 
 
+def probe(adapter, ticket, transition_to=""):
+    """One ticket the owner names: read, comment, find it again, read it back.
+
+    r24 (12): a refusal-only run is no live proof. On **one** ticket the owner
+    names this makes the smallest real round trip the ledger needs: read the
+    ticket, write one comment under a fresh intent key, find that key again on
+    the ticket's own comments (`lookup_on`, the path that does not wait for the
+    search), and read the comment back. With `--transition-to <state>` a
+    transition is written and its state read back. The project guard still
+    stands on the seam, so nothing outside that ticket can be written.
+    """
+    import secrets
+    source = "jira:conformance:%s" % secrets.token_hex(4)
+    key = "bvh:conformance:%s" % secrets.token_hex(6)
+    body = "a conformance note (%s)" % source
+    ticket = str(ticket or "").strip()
+    if not ticket:
+        raise SystemExit("--ticket is the one ticket the probe may write on")
+    out = {"ticket": ticket, "source": source, "key": key}
+    view = adapter.read_ticket(ticket)
+    out["read"] = {"state": view.state, "title": view.title}
+    delivery = adapter.comment(ticket, body, key)
+    out["comment"] = {"remote_id": delivery.remote_id, "read_back": delivery.read_back}
+    found = adapter.lookup_on(ticket, key)
+    out["found"] = {"key": found.key, "remote_id": found.remote_id,
+                    "kind": found.kind}
+    carries = [one for one in adapter.read_comments(ticket)
+               if one.key == key]
+    out["comments_with_key"] = len(carries)
+    if transition_to:
+        state = str(transition_to).strip()
+        moved = adapter.transition(ticket, state, source, key + ":transition")
+        out["transition"] = {"to": state, "read_back": moved.read_back,
+                             "mismatch": getattr(moved, "mismatch", None)}
+        out["read_after"] = adapter.read_ticket(ticket).state
+    out["settings"] = [{"name": one.name, "state": one.state, "value": one.value}
+                       for one in adapter.read_settings()]
+    return out
+
+
 def run(adapter, project, *, verbose=False):
     """The halves of the frozen suite a live run may make, once; `(rc, body)`.
 
@@ -247,6 +295,12 @@ def main(argv=None):
     parser.add_argument("--cloud-id", dest="cloud_id", default="",
                         help="the site's cloud id, for the automation API; "
                              "without it the automations stay unknown")
+    parser.add_argument("--ticket", default="",
+                        help="the one ticket the live probe may write on "
+                             "(read, comment, find again, read back)")
+    parser.add_argument("--transition-to", dest="transition_to", default="",
+                        help="also transition the probe's ticket to this state "
+                             "and read it back")
     parser.add_argument("--done-statuses", dest="done_statuses", default="",
                         help="comma-separated done statuses (the project's words)")
     parser.add_argument("-v", "--verbose", action="store_true")
@@ -266,7 +320,16 @@ def main(argv=None):
         print(json.dumps({"state": "refused", "code": exc.code,
                           "detail": (exc.detail or "")[:400]}))
         return EXIT_REFUSED
-    rc, body = run(adapter, project, verbose=args.verbose)
+    body = {"suite": None}
+    if args.ticket:
+        try:
+            body["probe"] = probe(adapter, args.ticket,
+                                  transition_to=args.transition_to)
+        except ifc.InterfaceRefused as exc:
+            print(json.dumps({"state": "refused", "code": exc.code,
+                              "detail": (exc.detail or "")[:400]}, indent=2))
+            return EXIT_REFUSED
+    rc, body["suite"] = run(adapter, project, verbose=args.verbose)
     print(json.dumps(body, indent=2, sort_keys=True))
     return rc
 

@@ -334,6 +334,23 @@ def _answer_of(answered):
     return text.strip() or None
 
 
+def _lookup(adapter, intent, key=None):
+    """The key's object: the intent's own ticket first, the search after (r24 11).
+
+    The ledger knows the ticket every intent was written on, and the enhanced
+    search is documented as not read-after-write; an adapter that offers
+    `lookup_on(ticket, key)` is asked about that ticket's comments **whole**
+    before the search, so a comment written a moment ago is not missed and
+    written twice. An adapter without it answers the frozen `lookup_by_key`.
+    """
+    wanted = key or getattr(intent, "key", None)
+    ticket = getattr(intent, "ticket_key", None)
+    reader = getattr(adapter, "lookup_on", None)
+    if ticket and callable(reader):
+        return reader(ticket, wanted)
+    return adapter.lookup_by_key(wanted)
+
+
 def _answer_required(adapter, intent):
     """Does this write need the platform's own answer before it may confirm?
 
@@ -995,7 +1012,7 @@ class RemoteWriter:
                            f"then reconcile")
         reads = self._ticket_state(adapter, intent) if state is not None else None
         try:
-            found = adapter.lookup_by_key(intent.key)
+            found = _lookup(adapter, intent)
         except ifc.InterfaceRefused as exc:
             if exc.code == ifc.KEY_LOOKUP_MISSING:
                 if listing:
@@ -1443,7 +1460,7 @@ class RemoteWriter:
                                current)
         self._sleep(SETTLE_GAP_SECONDS)
         try:
-            adapter.lookup_by_key(stored.key)
+            _lookup(adapter, stored)
         except ifc.InterfaceRefused as exc:
             if exc.code != ifc.KEY_LOOKUP_MISSING:
                 return self._doubt(stored, f"the second lookup failed "

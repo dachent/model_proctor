@@ -293,7 +293,7 @@ class Mutants(Base):
     GUARDS = (
         ("jira_adapter.py", 'if rows is None:\n            return None'),
         ("jira_adapter.py", 'if intent_key_in(_body_of(row)) == intent_key]'),
-        ("jira_adapter.py", 'if held.state != state and not self._we_moved_it('),
+        ("jira_adapter.py", 'if ticket.state != word and not ours_before:'),
         ("jira_adapter.py", 'if str(expected_version) != before.version:'),
         ("jira_adapter.py", 'if expected_version is None or str(expected_version)'
                             ' != current.version:'),
