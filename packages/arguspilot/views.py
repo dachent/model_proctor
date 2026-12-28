@@ -284,9 +284,12 @@ def _status_rows(root, db, now, spool_root=None, published=None):
     S3-O20: a void is read **once more** in a fresh transaction — the rollback
     freed the log, so the second read holds it no longer than the bound — and a
     second void is the status: unreadable, naming the bound and the seconds it
-    spent. Twice in the package runs the first read of a fresh store was cut by
-    the bound on a loaded machine, and one stalled read should not become a
-    status with no numbers in it.
+    spent. `reread` is the first void's own text (or None): the second read must
+    not hide the first. Twice in the package runs the first read of a fresh
+    store was cut by the bound, and one stalled read should not become a status
+    with no numbers in it.
+
+    Returns `(rows, reread)`.
 
     `published` is the governor's own snapshot payload: the tracker and
     restriction reads are figures only the governor can observe, and it states
@@ -297,6 +300,7 @@ def _status_rows(root, db, now, spool_root=None, published=None):
     conn = _open(db)
     wal_module = _wal_module()
     void = None
+    reread = None
     try:
         for _attempt in (1, 2):
             try:
@@ -304,14 +308,19 @@ def _status_rows(root, db, now, spool_root=None, published=None):
                         conn, "status",
                         wal_module.DEFAULT_READ_BOUND_SECONDS) as read:
                     rows = read(lambda open_conn: _status_body(open_conn, now))
+                reread = None if void is None else str(void)
                 break
             except wal_module.ReadingVoid as exc:
-                void = exc                    # one more read, fresh transaction
+                if void is None:
+                    void = exc                # one more read, fresh transaction
+                    continue
+                refused = ViewRefused("status", "store_unreadable", str(exc))
+                refused.reread = str(void)
+                raise refused from None
             except sqlite3.Error as exc:
-                raise ViewRefused("status", "store_unreadable",
-                                  str(exc)) from None
-        else:
-            raise ViewRefused("status", "store_unreadable", str(void)) from None
+                refused = ViewRefused("status", "store_unreadable", str(exc))
+                refused.reread = None if void is None else str(void)
+                raise refused from None
     finally:
         conn.close()
     for name, bound in (("tracker_read", 120), ("restriction_read", 900)):
@@ -453,7 +462,7 @@ def _status_rows(root, db, now, spool_root=None, published=None):
         if source is not None:
             row["step"] = row.get("step") or source[3]
             row["module"] = row.get("module") or source[4]
-    return rows
+    return rows, reread
 
 
 def lanes(db, now):
@@ -500,8 +509,8 @@ def status(state_root, now=None, db_path=None, spool_root=None):
     snapshot = state_service.read_snapshot(
         root, now=reference.replace(tzinfo=None).strftime("%Y-%m-%dT%H:%M:%S"))
     try:
-        rows = _status_rows(root, db, reference, spool_root=spool_root,
-                            published=snapshot.payload)
+        rows, reread = _status_rows(root, db, reference, spool_root=spool_root,
+                                    published=snapshot.payload)
         rows.extend(probe_rows(root))
         by_lane = lanes(db, reference)
         snap = {"stale": bool(snapshot.stale), "reason": snapshot.reason,
@@ -512,9 +521,11 @@ def status(state_root, now=None, db_path=None, spool_root=None):
                 "rows": [_row(name, label, UNREADABLE, why=exc.detail,
                               step=step, module=module)
                          for name, label, _b, step, module in SOURCES],
+                "reread": getattr(exc, "reread", None),
                 "read_at": reference.strftime("%Y-%m-%dT%H:%M:%S")}
     return {"schema": SCHEMA, "snapshot": snap, "rows": rows,
-            "lanes": by_lane, "read_at": reference.strftime("%Y-%m-%dT%H:%M:%S")}
+            "lanes": by_lane, "reread": reread,
+            "read_at": reference.strftime("%Y-%m-%dT%H:%M:%S")}
 
 
 def probe_rows(state_root, path=None):
@@ -570,6 +581,9 @@ def render_status(answer):
     else:
         lines.append("SNAPSHOT: OK tick %s at %s"
                      % (snap.get("tick"), snap.get("tick_at")))
+    if answer.get("reread"):
+        lines.append("REREAD: the first read of the store was cut; the figures "
+                     "below are the second read (%s)" % answer["reread"])
     for row in answer["rows"]:
         when = row.get("at") or "(no stamp)"
         read = row.get("read_at") or answer.get("read_at") or "unread"

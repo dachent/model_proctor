@@ -158,6 +158,29 @@ class Status(Base):
                          "a stalled first read left the status unreadable: %s"
                          % (tick,))
 
+    def test_a_reread_names_the_cut_and_the_doctor_stays_readable(self):
+        """S3-O20: the second read does not hide the first (reread, one line)."""
+        self.tick()
+        self._fill()
+        quiet = views.status(self.root, now="2026-12-25T10:00:30")
+        self.assertIsNone(quiet.get("reread"),
+                          "a read that was not cut carries no reread")
+        self._stalled("once")
+        answer = views.status(self.root, now="2026-12-25T10:00:30")
+        reread = answer.get("reread") or ""
+        self.assertIn("bound of 5s", reread)
+        self.assertIn("after 100", reread)
+        self.assertEqual(self.row(answer, "last_tick")["state"], "OK")
+        self.assertIn("REREAD", views.render_status(answer))
+        import ops
+        self._stalled("once")                 # the doctor's own read stalls once
+        body = ops.doctor(self.root, now="2026-12-25T10:00:30")
+        self.assertEqual(body.get("reread"), reread)
+        self.assertTrue([one for one in body["rows"]
+                         if one["name"] == "last_tick"
+                         and one["state"] == views.OK], body["rows"][:3])
+        self.assertIn("REREAD", views.render_status(body["status"]))
+
 
     def test_the_last_hour_counts_and_outcome_unknown_are_exact(self):
         from datetime import datetime, timedelta
