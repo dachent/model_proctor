@@ -685,6 +685,45 @@ class Identity(LeaseCase):
         self.assertEqual(self.store.reclaim(supplied.lease_id, (reused,)).state,
                          "reclaimed")
 
+    def patch_processes(self, table, running, created):
+        """One fixed process table, so the rule is proven, not timed."""
+        real = (lease_store._process_table, lease_store._running,
+                ifc.process_creation_time)
+        lease_store._process_table = lambda: dict(table)
+        lease_store._running = lambda pid: running.get(int(pid))
+        ifc.process_creation_time = lambda pid: created.get(int(pid))
+
+        def restore():
+            (lease_store._process_table, lease_store._running,
+             ifc.process_creation_time) = real
+        self.addCleanup(restore)
+
+    def test_a_reused_number_s_children_are_not_our_descendants(self):
+        """r26: proven another process's -- the number now holds "200" and the
+        child "300" was born after it."""
+        self.patch_processes({2000: 1056}, {1056: True, 2000: True},
+                             {1056: "200", 2000: "300"})
+        self.assertEqual(lease_store._descendants([1056], {1056: "100"}),
+                         ([], []),
+                         "a child proven to be the number's new holder's was "
+                         "called ours")
+
+    def test_a_child_older_than_the_new_holder_is_ours(self):
+        """r26 (B1's rule): a child older than the process now at the number
+        cannot be that process's, so it may be our dead process's: held."""
+        self.patch_processes({2000: 1056}, {1056: True, 2000: True},
+                             {1056: "200", 2000: "150"})
+        self.assertEqual(lease_store._descendants([1056], {1056: "100"}),
+                         ([2000], []),
+                         "a child older than the new holder was dropped")
+
+    def test_an_orphan_of_our_own_dead_process_is_still_seen(self):
+        """r26: nothing holds the number, and the child outlived our process."""
+        self.patch_processes({2000: 1056}, {1056: False, 2000: True},
+                             {1056: None, 2000: "200"})
+        self.assertEqual(lease_store._descendants([1056], {1056: "100"}),
+                         ([2000], []))
+
     def test_add_process_never_re_identifies_a_living_process(self):
         child, live = self.spawn()
         lease = self.store.acquire("suite", "ow", "run-1", (live,), 0, None)

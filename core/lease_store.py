@@ -835,13 +835,24 @@ def _process_table():
 
 
 def _descendants(pids, created, depth_cap=32):
-    """Living descendants of `pids` that are younger than their parent.
+    """Living descendants of `pids`, minus the ones the number proves are not.
 
     `created` maps a recorded pid to its creation time. Windows keeps the
     parent id in the child after the parent exits, so this finds a grandchild
-    that outlived its parent — but a number that was reused can make an
-    unrelated, *older* process look like a child, so a candidate whose creation
-    time is not later than its parent's is not a descendant (should-fix 8).
+    that outlived its parent.
+
+    One rule, and it is narrow (r26): a child is **not ours** only when it is
+    proven to belong to the number's new holder -- the process at the parent's
+    pid runs now, its creation time is known and differs from the recorded one,
+    and the child's creation time is known and is not earlier than that holder's
+    (`_proven_holder_child`). In every other case -- the holder is gone, a time
+    cannot be read, the child is older than the holder or older than the recorded
+    parent -- nothing is proven, and the lease is held (B1, round 5).
+
+    The sentence this docstring carried until r26 ("a candidate whose creation
+    time is not later than its parent's is not a descendant", should-fix 8) was
+    too wide: it contradicts B1 -- a child older than the *holder* may be our own
+    dead process's child, and holding is the safe side.
 
     A candidate that is **not running** is dead, not unreadable: a killed
     descendant whose handle is still open must not hold a lease for ever. One
@@ -865,6 +876,9 @@ def _descendants(pids, created, depth_cap=32):
     while queue and depth < depth_cap:
         later = []
         for parent, parent_created in queue:
+            # the process that holds the number *now*, when its time is readable
+            holder = (ifc.process_creation_time(parent)
+                      if parent_created is not None else None)
             for child in children.get(parent, ()):
                 if child in seen:
                     continue
@@ -875,15 +889,34 @@ def _descendants(pids, created, depth_cap=32):
                     unreadable.append(child)
                 elif running is False:
                     pass                      # exited: not a hold, but walk on
+                elif _proven_holder_child(parent_created, holder, child_created):
+                    # proven the number's new holder's: not ours (r26)
+                    pass
                 else:
-                    # in doubt the lease is held: a number that looks reused is
-                    # still treated as the recorded process's child (round 5,
-                    # B1); the lead's release_overdue is the way out
+                    # in doubt the lease is held: a child that cannot be proven
+                    # another process's may be our dead process's (B1, round 5);
+                    # the lead's release_overdue is the way out
                     found.append(child)
                 later.append((child, child_created))
         queue = later
         depth += 1
     return sorted(found), sorted(unreadable)
+
+
+def _proven_holder_child(recorded, holder, child_created):
+    """Is this child **proven** to belong to the number's new holder? (r26)
+
+    Only then is it not ours: the process at the parent's pid runs now, its
+    creation time is known and differs from the recorded one, and the child's
+    creation time is known and is not earlier than that holder's. In every other
+    case nothing is proven -- the holder is gone, a time cannot be read, the
+    child is older than the holder or older than the recorded parent -- and the
+    caller holds the lease (B1).
+    """
+    if not _creation_shape(recorded) or not _creation_shape(holder) \
+            or not _creation_shape(child_created):
+        return False
+    return int(holder) != int(recorded) and int(child_created) >= int(holder)
 
 
 def _creation_shape(value):
