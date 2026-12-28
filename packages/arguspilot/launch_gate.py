@@ -252,7 +252,9 @@ def _hooks(repo, report):
             "hooks_refused", str(repo),
             ["hook_not_shipped: the hook in force is not the harness's own. Set "
              "core.hooksPath to the harness's .githooks, or copy its pre-push "
-             "into yours; a project's own checks belong in its CI"], report)
+             "into yours; a project's own checks belong in its CI. A hook "
+             "installed before an update carries the older digest: copy the "
+             "shipped file again"], report)
     body, code, detail = hooks_check.record_problem(str(repo))
     made = None
     if body is None:

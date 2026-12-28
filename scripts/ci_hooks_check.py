@@ -32,7 +32,7 @@ GOOD_HOOK = """#!/bin/sh
 # the same rule as the shipped hook, resolved the same way
 set -eu
 H=$(git config --get bvh.harness || true)
-exec python "${H:+$H/}core/hooks_check.py" --pre-push --remote "${1:-}"   --url "${2:-}" --repo .
+exec python -B "${H:+$H/}core/hooks_check.py" --pre-push --remote "${1:-}"   --url "${2:-}" --repo .
 """
 
 #: An empty hook: more than whitespace, no rule at all.

@@ -19,12 +19,21 @@ once per clone, and that is the whole setup:
 git -C <repo-root> config core.hooksPath .githooks
 ```
 
-**What it reads.** One command, `python core/hooks_check.py --pre-push`, scans
+**What it reads.** One command, `python -B core/hooks_check.py --pre-push`, scans
 **every commit the push brings** as content — the blobs of `remote..local`, a
 merge against each parent, an annotated tag peeled to its commit; a new branch is
 "what no remote ref has", and a remote commit this repository does not hold is the
-same. A hook that is installed is not yet a hook that refuses; the launch makes the
+same. The `-B` is not decoration: without it the interpreter writes
+`core/__pycache__/*.pyc` into the project, and the next `git add -A` commits
+bytecode that folds a split rule into the whole shape the scan refuses. A hook
+that is installed is not yet a hook that refuses; the launch makes the
 probe's record itself and nobody types anything for it.
+
+**After an update, the hook is copied again.** The launch accepts only the
+harness's own hook, by its digest; a hook installed before an update carries the
+older digest and is refused `hook_not_shipped` until the shipped
+`.githooks/pre-push` is copied into the project again (or `core.hooksPath` points
+at the harness's own folder).
 
 **What is not in it.** The bar's own steps — the registry, the rule register, the
 freeze, the placement, the scope gate and the baseline — compare a tree against its

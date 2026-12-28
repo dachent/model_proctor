@@ -686,6 +686,32 @@ class Push(Base):
             self.commit(repo, "and now it is gone")
         self.refused("removed", build)
 
+    def test_a_push_leaves_no_bytecode_in_the_project(self):
+        """51: the hook's interpreter wrote core/__pycache__ into the project, and
+        the next `git add -A` committed it; `python -B` in the hook is the fix."""
+        for name in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX"):
+            os.environ.pop(name, None)
+        repo = self.project("no-bytecode")
+        (repo / "fine.txt").write_text("an ordinary line\n", encoding="utf-8")
+        self.commit(repo, "nothing to see")
+        done = self.push(repo)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        # the accepted push must leave nothing behind, ignored or not
+        status = git(["status", "--porcelain", "--ignored"], repo)
+        self.assertEqual(status.stdout.strip(), "",
+                         "the push left files in the project:\n" + status.stdout)
+        # and the next `git add -A` must not commit bytecode
+        (repo / "bad.txt").write_text(self.SECRET, encoding="utf-8")
+        self.commit(repo, "a secret")
+        tracked = git(["ls-files"], repo).stdout
+        self.assertNotIn("__pycache__", tracked, tracked)
+        refused = self.push(repo)
+        self.assertNotEqual(refused.returncode, 0,
+                            refused.stdout + refused.stderr)
+        again = git(["status", "--porcelain", "--ignored"], repo)
+        self.assertEqual(again.stdout.strip(), "",
+                         "the refused push left files:\n" + again.stdout)
+
     def test_a_clean_push_lands(self):
         repo = self.project("clean")
         (repo / "fine.txt").write_text("an ordinary line\n", encoding="utf-8")
