@@ -364,12 +364,11 @@ class OverTheSeam(Base):
         # and the token from a reader (S5's `JiraHttpTransport` wraps the callable)
         return jira_adapter.JiraTrackerAdapter(
             transport=double, site=self.SITE, account="agent@example.invalid",
-            credential=lambda: "token", seed=seeds)
+            credential=lambda: "token", project="PROJ", owner="agent",
+            seed=seeds)
 
-    #: The one scenario this adapter still leaves unread — see the node below:
-    #: REST does state who may transition (`/workflows/search` conditions), the
-    #: adapter does not read it yet.
-    UNREACHABLE = ("the tracker conditions are read with their state",)
+    #: Nothing is skipped: every TrackerAdapter scenario runs over this double.
+    UNREACHABLE = ()
 
     def test_the_frozen_suite_is_green_on_jira_over_the_double(self):
         """TRK-2#0: the TrackerAdapter contract, implemented mode, no skip.
@@ -408,21 +407,27 @@ class OverTheSeam(Base):
                     self.fail("a seed is missing: %s" % (exc,))
 
     def test_the_tracker_conditions_are_read_as_far_as_rest_goes(self):
-        """CFG-2 over REST: the done category is stated, the owner rule is not read.
+        """CFG-2 over REST: the done category and the owner rule are both read.
 
-        `GET /status` states each status's category, so `done_statuses` is real.
-        Who may make a transition **is** in REST v3: `GET /workflows/search`
-        with `expand=values.transitions` carries each transition's condition
-        group, and `system:restrict-issue-transition` names the accounts, roles,
-        groups and permissions it allows (this double answers all four scenes in
-        `SettingsScenes`). The adapter does not read that resource yet, so
-        `owner_only:<status>` is `unknown` here — the read is honest about what
-        it looked at, and the gap is the adapter's, not the platform's.
+        `GET /project/{key}/statuses` states each of the project's statuses and
+        its category, so `done_statuses` is real. Who may make a transition is
+        REST v3 too: `GET /workflows/search?expand=values.transitions` carries
+        each transition's condition group, and `system:restrict-issue-transition`
+        names the accounts, roles, groups and permissions it allows
+        (`SettingsScenes` proves the four scenes at the seam). The world's
+        transitions into DONE are each one user rule naming the credential's own
+        account, so `owner_only:DONE` is `present`.
+
+        Red on r23's adapter: it maps a workflow's statuses by an `id` key that
+        `WorkflowReferenceStatus` does not have (the references resolve through
+        the response's top-level `JiraWorkflowStatus` list) and filters
+        workflows by `projects`/`isDefault`, which `JiraWorkflow` does not
+        document either — so the answer is `unknown`, and this node says so.
         """
         adapter = self.adapter()
         stated = {one.name: one.state for one in adapter.read_settings()}
         self.assertEqual(stated.get("done_statuses"), "present", stated)
-        self.assertEqual(stated.get("owner_only:DONE"), "unknown", stated)
+        self.assertEqual(stated.get("owner_only:DONE"), "present", stated)
 
     def test_a_link_to_an_issue_the_credential_cannot_see_is_not_readable(self):
         """The limit: REST filters the link out, so [] is not "no blocker".
@@ -610,17 +615,17 @@ class WorkflowRules(Base):
         self.assertEqual(status, 200)
         top = {one["name"]: one for one in body["statuses"]}
         self.assertEqual(top["Done"]["id"], "4")
-        self.assertEqual(top["Done"]["statusReference"], "ref-done")
+        self.assertEqual(top["Done"]["statusReference"], "4")
         workflow = body["values"][0]
         self.assertEqual(workflow["statuses"],
-                         [{"statusReference": "ref-todo"},
-                          {"statusReference": "ref-progress"},
-                          {"statusReference": "ref-done"}])
+                         [{"statusReference": "1"},
+                          {"statusReference": "3"},
+                          {"statusReference": "4"}])
         for one in workflow["statuses"]:
             self.assertNotIn("id", one)
         done = [one for one in workflow["transitions"]
                 if one["id"] == "31"][0]
-        self.assertEqual(done["toStatusReference"], "ref-done")
+        self.assertEqual(done["toStatusReference"], "4")
         self.assertIn("id", done)
 
     def test_the_transitions_come_only_with_the_expand(self):
@@ -731,6 +736,107 @@ class RuleSummary(Base):
             path="/automation/rule/summary")
         self.assertEqual(status, 404)
         self.assertEqual(body["errorMessages"], ["no such endpoint"])
+
+
+class AutomationSummary(Base):
+    """The Automation API's rule summary: an opaque cursor, `links` and `data`.
+
+    Base paths (developer.atlassian.com/cloud/automation/api/base-paths):
+    `https://api.atlassian.com/automation/public/jira/{cloudid}` and the site's
+    gateway variant `https://{site}/gateway/api/automation/public/jira/{cloudid}`.
+    `GET /rest/v1/rule/summary` pages by `cursor` — "the first call should be
+    made without a cursor", "cursors are returned in the response body and
+    should not be constructed manually" — with `limit` 1 to 100 (default 100).
+    Since 1 August 2025 `links` carries the query parameters, not absolute URLs.
+    A caller who is not a global admin is refused 403.
+    """
+
+    CLOUD = "cloud-1"
+
+    def world(self, rules=3, **over):
+        world = jira_double.suite_world()
+        world["automation_cloud_id"] = self.CLOUD
+        world["automation_rules"] = [
+            {"uuid": "rule-%d" % index, "name": "Rule %d" % index,
+             "state": "ENABLED" if index % 2 else "DISABLED",
+             "labels": [], "created": 1743568964.174,
+             "updated": 1743568964.174, "authorAccountId": "agent",
+             "description": "a rule"}
+            for index in range(1, rules + 1)]
+        world.update(over)
+        return world
+
+    def call(self, double, path, host="api.atlassian.com"):
+        reply = double("GET", "https://%s%s" % (host, path), [AUTH])
+        payload = json.loads(reply.body.decode("utf-8")) if reply.body else None
+        return reply.status, payload, reply
+
+    def summary(self, query=""):
+        return "/automation/public/jira/%s/rest/v1/rule/summary%s" % (
+            self.CLOUD, query)
+
+    def test_the_first_page_carries_data_and_the_next_cursor(self):
+        double = jira_double.JiraHttpDouble(self.world(),
+                                            site="acme.atlassian.net")
+        status, body, _reply = self.call(double, self.summary("?limit=2"))
+        self.assertEqual(status, 200)
+        self.assertEqual(sorted(body), ["data", "links"])
+        self.assertEqual([one["uuid"] for one in body["data"]],
+                         ["rule-1", "rule-2"])
+        self.assertEqual(body["data"][0]["state"], "ENABLED")
+        self.assertTrue(body["links"]["next"].startswith("?cursor="))
+        self.assertIn("limit=2", body["links"]["next"])
+
+    def test_the_returned_cursor_reads_the_next_page(self):
+        double = jira_double.JiraHttpDouble(self.world(),
+                                            site="acme.atlassian.net")
+        _status, first, _reply = self.call(double, self.summary("?limit=2"))
+        status, second, _reply = self.call(double, self.summary(
+            first["links"]["next"]))
+        self.assertEqual(status, 200)
+        self.assertEqual([one["uuid"] for one in second["data"]], ["rule-3"])
+        self.assertIsNone(second["links"]["next"])
+
+    def test_a_cursor_this_api_did_not_issue_is_400(self):
+        double = jira_double.JiraHttpDouble(self.world(),
+                                            site="acme.atlassian.net")
+        status, body, _reply = self.call(double, self.summary("?cursor=mine"))
+        self.assertEqual(status, 400)
+        self.assertIn("cursor", body["errorMessages"][0])
+
+    def test_a_limit_outside_one_to_a_hundred_is_400(self):
+        double = jira_double.JiraHttpDouble(self.world(),
+                                            site="acme.atlassian.net")
+        self.assertEqual(self.call(double, self.summary("?limit=0"))[0], 400)
+        self.assertEqual(self.call(double, self.summary("?limit=101"))[0], 400)
+
+    def test_the_gateway_base_path_answers_the_same_way(self):
+        double = jira_double.JiraHttpDouble(self.world(),
+                                            site="acme.atlassian.net")
+        status, body, _reply = self.call(
+            double, "/gateway/api" + self.summary("?limit=2"),
+            host="acme.atlassian.net")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(body["data"]), 2)
+
+    def test_a_caller_who_is_not_a_global_admin_is_403(self):
+        double = jira_double.JiraHttpDouble(self.world(automation_admin=False),
+                                            site="acme.atlassian.net")
+        status, body, _reply = self.call(double, self.summary())
+        self.assertEqual(status, 403)
+        self.assertIn("global admin", body["errorMessages"][0])
+
+    def test_the_rule_service_failing_is_500(self):
+        double = jira_double.JiraHttpDouble(self.world(automation_broken=True),
+                                            site="acme.atlassian.net")
+        self.assertEqual(self.call(double, self.summary())[0], 500)
+
+    def test_an_unknown_cloud_id_is_404(self):
+        double = jira_double.JiraHttpDouble(self.world(),
+                                            site="acme.atlassian.net")
+        status, _body, _reply = self.call(
+            double, "/automation/public/jira/other/rest/v1/rule/summary")
+        self.assertEqual(status, 404)
 
 
 if __name__ == "__main__":

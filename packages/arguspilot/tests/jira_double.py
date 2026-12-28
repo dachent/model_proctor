@@ -27,10 +27,14 @@ where it is used — never what this repository's adapter happens to expect. Bas
 | `GET /myself` | the account the credential belongs to (`accountId`); 401 without one |
 | any request, rate limited | **429** with **`Retry-After` as a header** (and `X-RateLimit-*`), never a body field |
 
-This file's OpenAPI (`swagger-v3.v3.json`) has **no automation-rule resource**: the
-paths with "automation" in them are none, and the paged rule list above is the
-documented rule surface. A summary "with a cursor" is not something REST v3
-states, so the double does not invent one.
+This file's OpenAPI (`swagger-v3.v3.json`) has **no automation-rule resource**:
+the paths with "automation" in them are none. The rules a transition carries are
+the paged list above; what runs them (the Automation API, a public API of its
+own, `https://api.atlassian.com/automation/public/jira/{cloudid}` or the site's
+`/gateway/api/automation/public/jira/{cloudid}`) answers `GET /rest/v1/rule/summary`
+paged by an **opaque cursor** in `links.next` (query parameters only since
+2025-08-11), `data[]` a list of `RuleSummary` and `links` both required, 403 to
+a caller who is not a global admin; `limit` is 1 to 100.
 
 A **403** and a **409** happen only when the test sets them (`forbidden`,
 `conflict`): the platform's own answers for a right the credential lacks and for
@@ -40,8 +44,10 @@ Test code only: nothing here is imported by the product, no socket is opened.
 """
 from __future__ import annotations
 
+import base64
 import copy
 import json
+import re
 import sys
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -185,6 +191,12 @@ class JiraHttpDouble:
             world.get("workflow_statuses") or [])
         self.can_administer = bool(world.get("can_administer", True))
         self.rule_config = copy.deepcopy(world.get("rule_config") or [])
+        self.automation_cloud_id = str(world.get("automation_cloud_id")
+                                        or "cloud-1")
+        self.automation_rules = copy.deepcopy(
+            world.get("automation_rules") or [])
+        self.automation_admin = bool(world.get("automation_admin", True))
+        self.automation_broken = bool(world.get("automation_broken", False))
         for key, ticket in (world.get("tickets") or {}).items():
             if key in self.hidden:
                 continue
@@ -242,6 +254,9 @@ class JiraHttpDouble:
             return _reply(401, {"errorMessages": ["Unauthorized"]})
         if parts.scheme != "https":
             return _reply(400, {"errorMessages": ["https only"]})
+        automation = self._automation_path(parts.path)
+        if automation is not None:
+            return self._automation(method, parts, automation)
         if self.bad_gateway:
             return _reply(502, None,
                           (("Content-Type", "text/html"),))
@@ -277,6 +292,8 @@ class JiraHttpDouble:
         if rest == ["field"] and method == "GET":
             return _reply(200, [{"id": one["id"], "name": name, "custom": True}
                                 for name, one in sorted(self.fields.items())])
+        if rest[:1] == ["project"] and len(rest) == 2 and method == "GET":
+            return self._project(rest[1])
         if rest[:1] == ["project"] and len(rest) == 3 \
                 and rest[2] == "statuses" and method == "GET":
             return self._project_statuses(rest[1])
@@ -329,51 +346,77 @@ class JiraHttpDouble:
                 .get("key")) not in self.hidden_links]
         return _reply(200, found)
 
-    #: The JQL this double understands: `field operator "value"`, optionally
-    #: followed by `order by`. The OpenAPI file on `jql`: "this parameter
-    #: requires a **bounded query**. A bounded query is a query with a search
-    #: restriction" — `order by key desc` is its own example of an unbounded one,
-    #: and a bare key has no restriction at all.
+    #: The JQL this double understands: one or more `field operator value`
+    #: clauses joined by AND, then an optional `order by`. The OpenAPI file on
+    #: `jql`: "this parameter requires a **bounded query**. A bounded query is a
+    #: query with a search restriction" — `order by key desc` is its own example
+    #: of an unbounded one, and a bare key has no restriction at all.
     OPERATORS = ("not in", "!~", "!=", ">=", "<=", "~", "=", ">", "<", "in")
+    CLAUSE_FIELDS = ("text", "comment", "summary", "description", "key",
+                     "project", "status", "updated", "created", "resolution")
 
     @classmethod
-    def _bounded(cls, jql):
-        """(field, operator, value) of the one restriction, or None if unbounded."""
+    def _clauses(cls, jql):
+        """{field: (operator, value)} of every restriction, or None if unbounded."""
         head = " ".join(str(jql or "").split())
         if not head:
             return None
-        head = head.split(" order by ")[0].strip()
-        padded = " %s " % head
-        for operator in cls.OPERATORS:
-            marker = " %s " % operator
-            if marker in padded:
-                field, _sep, value = padded.partition(marker)
-                field, value = field.strip(), value.strip()
-                if not field or not value:
-                    return None
-                if value.startswith('"') and value.endswith('"'):
-                    return field, operator, value.strip('"')
-                if operator in ("in", "not in") and value.startswith("(") \
-                        and value.endswith(")"):
-                    first = value[1:-1].split(",")[0].strip().strip('"')
-                    if first:
-                        return field, operator, first
+        head = re.split(r"\s+order\s+by\s+", head, flags=re.IGNORECASE)[0].strip()
+        if not head:
+            return None
+        head = head.replace("(", " ").replace(")", " ")
+        out = {}
+        for part in re.split(r"\s+and\s+", head, flags=re.IGNORECASE):
+            part = part.strip()
+            if not part:
+                continue
+            found = None
+            padded = " %s " % part
+            for operator in cls.OPERATORS:
+                marker = " %s " % operator
+                if marker in padded:
+                    field, _sep, value = padded.partition(marker)
+                    found = (field.strip().lower(), operator, value.strip())
+                    break
+            if found is None:
                 return None
-        return None
+            field, operator, value = found
+            if field not in cls.CLAUSE_FIELDS:
+                return None
+            if len(value) >= 2 and value.startswith('"') and value.endswith('"'):
+                value = value[1:-1]
+            elif operator in ("in", "not in") and value.startswith("(") \
+                    and value.endswith(")"):
+                first = value[1:-1].split(",")[0].strip().strip('"')
+                if not first:
+                    return None
+                value = first
+            elif not re.match(r"^-?\d+$", value):
+                return None
+            out[field] = (operator, value)
+        return out or None
 
     def _search_jql(self, sent):
         jql = str(sent.get("jql") or "")
-        clause = self._bounded(jql)
-        if clause is None:
+        clauses = self._clauses(jql)
+        if clauses is None:
             # 400: not a query the platform would run
             return _reply(400, {"errorMessages": [
                 "The JQL query is not a bounded, well-formed query: %r" % (jql,)]})
-        _field, _operator, needle = clause
+        needles = [(clauses[name][1], name) for name in
+                   ("text", "comment", "summary", "description")
+                   if name in clauses]
         keys = [key for key in sorted(self.issues)
-                if needle and any(needle in text_of(one["body"])
-                                  and int(one.get("_seq") or 0)
-                                  <= self.search_floor
-                                  for one in self._comment_rows.get(key, ()))]
+                if all(needle and any(needle in text_of(one["body"])
+                                      and int(one.get("_seq") or 0)
+                                      <= self.search_floor
+                                      for one in self._comment_rows.get(key, ()))
+                       for needle, _field in needles)]
+        if "key" in clauses:
+            keys = [key for key in keys if key == clauses["key"][1]]
+        if "project" in clauses:
+            keys = [key for key in keys
+                    if key.split("-")[0] == clauses["project"][1]]
         fields = sent.get("fields") or []
         size = int(sent.get("maxResults") or self.page)
         token = str(sent.get("nextPageToken") or "0")
@@ -543,13 +586,106 @@ class JiraHttpDouble:
             issue["fields"][name] = value
         return _reply(204, None)
 
+    def _project(self, key):
+        """GET /project/{key} — the project's own id (workflows are read by it)."""
+        project = self.projects.get(key)
+        if not isinstance(project, dict):
+            return self._missing_project(key)
+        return _reply(200, {"id": str(project.get("id") or ""), "key": key,
+                            "name": project.get("name") or key,
+                            "projectTypeKey": project.get("type") or "software"})
+
+    def _missing_project(self, key):
+        return _reply(404, {"errorMessages": [
+            "No project could be found with key '%s'." % key]})
+
+    #: The Automation REST API's base paths (developer.atlassian.com/cloud/
+    #: automation/api/base-paths): `https://api.atlassian.com/automation/public/
+    #: {product}/{cloudid}` and the site's own gateway variant.
+    AUTOMATION_BASES = ("/gateway/api/automation/public/jira/",
+                        "/automation/public/jira/")
+
+    def _automation_path(self, path):
+        """(cloud id, the rest of the path) for an Automation API call, or None."""
+        for base in self.AUTOMATION_BASES:
+            if path.startswith(base):
+                rest = [one for one in path[len(base):].split("/") if one]
+                if len(rest) >= 2:
+                    return rest[0], rest[1:]
+        return None
+
+    def _automation(self, method, parts, route):
+        """`GET /rest/v1/rule/summary` — rule summaries, paged by an opaque cursor.
+
+        The Automation API's own words: the first call is made "without a
+        cursor", "cursors are returned in the response body and should not be
+        constructed manually", `limit` is 1 to 100 (default 100), and the answer
+        is a `RuleSummaryResponse` — `{"links": {"self"/"next"/"prev"}, "data":
+        [RuleSummary]}`, both required; since 1 August 2025 `links` carries the
+        query parameters only (e.g. `?cursor=…&limit=100`), not absolute URLs.
+        A caller who is not a global admin is refused 403.
+        """
+        cloud_id, rest = route
+        if cloud_id != self.automation_cloud_id:
+            return _reply(404, {"errorMessages": ["unknown cloud id"]})
+        if not self.automation_admin:
+            return _reply(403, {"errorMessages": [
+                "User is not authenticated, or user is not a global admin."]})
+        if self.automation_broken:
+            return _reply(500, {"errorMessages": ["the rule service failed"]})
+        if method != "GET" or rest != ["rest", "v1", "rule", "summary"]:
+            return _reply(404, {"errorMessages": ["no such endpoint"]})
+        query = {key: one[0] for key, one in parse_qs(parts.query).items()}
+        try:
+            limit = int(query.get("limit") or 100)
+        except ValueError:
+            return _reply(400, {"errorMessages": ["limit must be a number"]})
+        if not 1 <= limit <= 100:
+            return _reply(400, {"errorMessages": [
+                "limit must be between 1 and 100"]})
+        start, ok = self._cursor_offset(query.get("cursor") or "")
+        if not ok:
+            return _reply(400, {"errorMessages": [
+                "the cursor was not issued by this API"]})
+        chunk = self.automation_rules[start:start + limit]
+        answer = {"links": {"self": "?limit=%d" % limit,
+                            "next": None, "prev": None},
+                  "data": [dict(one) for one in chunk]}
+        if start + len(chunk) < len(self.automation_rules):
+            answer["links"]["next"] = "?cursor=%s&limit=%d" % (
+                self._cursor_token(start + len(chunk)), limit)
+        if start > 0:
+            answer["links"]["prev"] = "?cursor=%s&limit=%d" % (
+                self._cursor_token(max(start - limit, 0)), limit)
+        return _reply(200, answer)
+
+    @staticmethod
+    def _cursor_token(offset):
+        return base64.b64encode(
+            json.dumps({"offset": int(offset)}).encode("utf-8")).decode("ascii")
+
+    def _cursor_offset(self, token):
+        """(offset, True) for a token this double issued, else (0, False)."""
+        if not token:
+            return 0, True
+        try:
+            found = json.loads(base64.b64decode(token.encode("ascii"))
+                               .decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return 0, False
+        offset = found.get("offset") if isinstance(found, dict) else None
+        if not isinstance(offset, int) or offset < 0 \
+                or offset > len(self.automation_rules):
+            return 0, False
+        return offset, True
+
     def _project_statuses(self, key):
         """GET /project/{key}/statuses — the project's own statuses, by type."""
-        if key not in self.projects:
-            return _reply(404, {"errorMessages": [
-                "No project could be found with key '%s'." % key]})
+        project = self.projects.get(key)
+        if not isinstance(project, dict):
+            return self._missing_project(key)
         rows = []
-        for issue_type in self.projects[key]:
+        for issue_type in project.get("issue_types") or ():
             rows.append({"id": issue_type.get("id"), "name": issue_type.get("name"),
                          "statuses": [dict(one) for one in
                                       issue_type.get("statuses") or ()]})
@@ -660,14 +796,18 @@ def suite_world():
     blocked = {"type": {"name": "Blocks"}, "inwardIssue": {"key": "PROJ-3"}}
     cycle_a = {"type": {"name": "Blocks"}, "inwardIssue": {"key": "PROJ-8"}}
     cycle_b = {"type": {"name": "Blocks"}, "inwardIssue": {"key": "PROJ-7"}}
+    owner_rule = {"operation": "ALL", "conditions": [
+        {"id": "cond-owner", "ruleKey": "system:restrict-issue-transition",
+         "parameters": {"accountIds": ["agent"]}}]}
+    statuses = [{"id": "1", "name": "CODING", "category": "indeterminate"},
+                {"id": "2", "name": "VERIFY", "category": "indeterminate"},
+                {"id": "3", "name": "REVIEW", "category": "indeterminate"},
+                {"id": "4", "name": "DONE", "category": "done"}]
     return {
         "account": "agent",
         "fields": {"assignment": {"id": "customfield_10001", "writable": True},
                    "readonly": {"id": "customfield_10002", "writable": False}},
-        "statuses": [{"name": "CODING", "category": "indeterminate"},
-                     {"name": "VERIFY", "category": "indeterminate"},
-                     {"name": "REVIEW", "category": "indeterminate"},
-                     {"name": "DONE", "category": "done"}],
+        "statuses": statuses,
         "transitions": {"CODING": [{"id": "11", "to": "VERIFY"},
                                    {"id": "21", "to": "REVIEW"},
                                    {"id": "31", "to": "DONE"}],
@@ -675,6 +815,30 @@ def suite_world():
                         "REVIEW": [{"id": "31", "to": "DONE"}]},
         "settings": [{"name": "done_statuses", "state": "present",
                       "value": "DONE"}],
+        # the project, its statuses and the workflow that leads into DONE: the
+        # transition into DONE is the owner's alone (one user rule naming the
+        # credential's own account), so `owner_only:DONE` is read, not guessed
+        "projects": {"PROJ": {
+            "id": "10000", "name": "Project",
+            "issue_types": [{
+                "id": "10000", "name": "Task",
+                "statuses": [{"id": one["id"], "name": one["name"],
+                              "statusCategory": {"key": one["category"]}}
+                             for one in statuses]}]}},
+        "workflow_statuses": [{"id": one["id"], "name": one["name"],
+                               "reference": one["id"],
+                               "category": one["category"]}
+                              for one in statuses],
+        "workflows": [{
+            "id": "wf-1", "name": "Software Simplified Workflow",
+            "statuses": [{"reference": one["id"]} for one in statuses],
+            "transitions": [
+                {"id": "11", "name": "Start progress", "to": "2"},
+                {"id": "21", "name": "Review", "to": "3"},
+                {"id": "31", "name": "Done", "to": "4",
+                 "conditions": copy.deepcopy(owner_rule)},
+                {"id": "32", "name": "Done", "to": "4",
+                 "conditions": copy.deepcopy(owner_rule)}]}],
         "tickets": {
             "PROJ-1": {"status": "CODING", "comments": [
                 {"body": "plan: PROJ-1 d1\nbvh:seeded-plan", "by": "agent"}]},
@@ -748,29 +912,32 @@ def condition_world(*, account_ids=("agent",), role_ids=(), group_ids=(),
                          {"name": "Done", "category": "done"},
                          # the site carries a status of another project too
                          {"name": "Waiting for Support", "category": "new"}]
-    world["projects"] = {"PROJ": [{
-        "id": "10001", "name": "Task",
-        "statuses": [{"id": "1", "name": "To Do",
-                      "statusCategory": {"key": "new"}},
-                     {"id": "3", "name": "In Progress",
-                      "statusCategory": {"key": "indeterminate"}},
-                     {"id": "4", "name": "Done",
-                      "statusCategory": {"key": "done"}}]}]}
+    world["projects"] = {"PROJ": {
+        "id": "10001", "name": "Project",
+        "issue_types": [{
+            "id": "10001", "name": "Task",
+            "statuses": [{"id": "1", "name": "To Do",
+                          "statusCategory": {"key": "new"}},
+                         {"id": "3", "name": "In Progress",
+                          "statusCategory": {"key": "indeterminate"}},
+                         {"id": "4", "name": "Done",
+                          "statusCategory": {"key": "done"}}]}]}}
+    # a status's `statusReference` is opaque; here it is the status's own id
     world["workflow_statuses"] = [
-        {"id": "1", "name": "To Do", "reference": "ref-todo", "category": "new"},
-        {"id": "3", "name": "In Progress", "reference": "ref-progress",
+        {"id": "1", "name": "To Do", "reference": "1", "category": "new"},
+        {"id": "3", "name": "In Progress", "reference": "3",
          "category": "indeterminate"},
-        {"id": "4", "name": "Done", "reference": "ref-done", "category": "done"}]
+        {"id": "4", "name": "Done", "reference": "4", "category": "done"}]
     world["workflows"] = [{
         "id": "wf-1", "name": "Software Simplified Workflow",
-        "statuses": [{"reference": "ref-todo"},
-                     {"reference": "ref-progress"},
-                     {"reference": "ref-done"}],
+        "statuses": [{"reference": "1"},
+                     {"reference": "3"},
+                     {"reference": "4"}],
         "transitions": [
-            {"id": "21", "name": "Start progress", "to": "ref-progress"},
-            {"id": "31", "name": "Done", "to": "ref-done",
+            {"id": "21", "name": "Start progress", "to": "3"},
+            {"id": "31", "name": "Done", "to": "4",
              "conditions": copy.deepcopy(group)},
-            {"id": "32", "name": "Done", "to": "ref-done",
+            {"id": "32", "name": "Done", "to": "4",
              "conditions": {"operation": "ALL", "conditions": [
                  {"id": "cond-2", "ruleKey": "system:restrict-issue-transition",
                   "parameters": {"permissionKeys": ["TRANSITION_ISSUES"]}}]}}]}]
