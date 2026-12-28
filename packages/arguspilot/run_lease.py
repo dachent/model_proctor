@@ -844,6 +844,10 @@ def main(given=None):
         if args.json:
             print(json.dumps(report, indent=2))
         else:
+            if not report["held"]:
+                # neon finding 12c: a valid invocation answered with nothing at
+                # all; the absence of a lease is a fact the verb states
+                print("no lease is held")
             for one in report["held"]:
                 print(f"held {one['id']} {one['kind']} {one['scope']}")
             for row in report["overdue"]:

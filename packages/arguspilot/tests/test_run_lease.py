@@ -1590,6 +1590,18 @@ class Overdue(unittest.TestCase):
             with self.assertRaises(state_schema.SchemaRefused):
                 run_lease.status(str(folder))
 
+    def test_status_with_no_lease_held_says_so(self):
+        """neon finding 12c: the plain status printed nothing at all."""
+        with _temp(prefix="lease-status-none-") as tmp:
+            db = Path(tmp) / "control.db"
+            lease_store.LeaseStore(db, create=True).close()
+            done = subprocess.run(
+                [sys.executable, str(CLI), "status", "--db", str(db)],
+                capture_output=True, text=True, timeout=180)
+            self.assertEqual(done.returncode, run_lease.EXIT_OK,
+                             done.stdout + done.stderr)
+            self.assertIn("no lease is held", done.stdout)
+
 
 class Interrupted(unittest.TestCase):
     """The launcher's own wait interrupted after the child started: its own code.
