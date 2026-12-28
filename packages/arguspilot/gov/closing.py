@@ -736,11 +736,18 @@ def _page(governor, ticket, record):
         # is refused by name and one incident is opened so the owner is told
         _page_incident(governor, ticket, why)
         return ""
+    # r38: the question fits again -- this ticket's page incident is closed, so
+    # it does not outlive the page it was opened for
+    _page_clear(governor, ticket)
     return text
 
 
 def _page_incident(governor, ticket, why):
-    """One incident for a question no tracker comment can hold (r37)."""
+    """One incident for a question no tracker comment can hold (r37).
+
+    `open_incident` answers the row already open on this lane and target, so a
+    second tick under the same too-long page writes nothing.
+    """
     import incidents_store
     store = governor.store()
     conn = store.connection()
@@ -752,6 +759,30 @@ def _page_incident(governor, ticket, why):
     except Exception:                          # noqa: BLE001 - the no-page stands
         return None
     return identifier
+
+
+def _page_clear(governor, ticket):
+    """Close this ticket's page incident: the question fits now (r38)."""
+    import incidents_store
+    store = governor.store()
+    conn = store.connection()
+    try:
+        rows = [one for one in incidents_store.open_incidents(conn)
+                if str(one.get("lane")) == PAGE_INCIDENT_LANE
+                and str(one.get("target")) == str(ticket)]
+    except Exception:                          # noqa: BLE001 - nothing to close
+        return 0
+    closed = 0
+    for row in rows:
+        try:
+            with store.unit(conn):
+                incidents_store.close_incident(
+                    conn, str(row.get("id")), "the question fits again",
+                    "closing:done_page")
+        except Exception:                      # noqa: BLE001 - stays open, named
+            continue
+        closed += 1
+    return closed
 
 
 def _open_asks(governor, ticket):

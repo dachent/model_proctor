@@ -261,7 +261,9 @@ class Bounded(GovCase):
         # that was cut says so instead of carrying SQLite's bare "interrupted"
         void = caught.exception
         self.assertEqual(void.bound, 0.1)
-        self.assertGreaterEqual(void.spent, 0.4)
+        # one clock step is allowed: Windows' monotonic clock ticks in
+        # steps of 15.6 ms, so 0.4 s may read as 0.39 s
+        self.assertGreaterEqual(void.spent, 0.4 - 0.0156)
         self.assertIn("bound of 0.1s", str(void))
         self.assertIn("after %.1fs" % void.spent, str(void))
         busy, size = self._free_log()
