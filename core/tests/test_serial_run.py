@@ -20,6 +20,7 @@ touches the harness repository or the network.
 Run: python -m unittest discover -s core/tests -p "test_serial_run.py" -v
 """
 import json
+import hashlib
 import os
 import shutil
 import subprocess
@@ -168,6 +169,22 @@ def alone(outcome="passed", sha=ENTRY_COMMIT):
             "outcome": outcome, "run_alone": True}
 
 
+def digest(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+JUDGED = "e" * 40
+
+
+def record(runs, head=JUDGED, list_sha=None):
+    """A record as the CI leg writes it: bound to a head and to the list."""
+    return {"schema": serial_run.SCHEMA, "generated_at": "2026-12-28T00:00:00Z",
+            "repo": {"head": head},
+            "list": {"path": "docs/controls/serial.json",
+                     "sha256": list_sha or DIGEST_ONE},
+            "runs": runs}
+
+
 class Read(unittest.TestCase):
     """The gate: the record decides, and nothing else does."""
 
@@ -175,25 +192,30 @@ class Read(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="serial-gate-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
-    def gate(self, record=None, broken=False):
+    def gate(self, runs=None, broken=False, extra=(), head=JUDGED, root=None,
+             list_sha=None):
         history_path = self.tmp / "history.json"
         history_path.write_text(json.dumps(history()), encoding="utf-8")
         serial_path = self.tmp / "serial.json"
         serial_path.write_text(json.dumps([entry()]), encoding="utf-8")
         record_path = self.tmp / "serial-run.json"
-        extra = []
+        argv = ["--history", str(history_path), "--serial", str(serial_path),
+                "--head", head]
+        if root is not None:
+            argv += ["--root", str(root)]
         if broken:
             record_path.write_text("{not json", encoding="utf-8")
-            extra = ["--alone", str(record_path)]
-        elif record is not None:
-            record_path.write_text(json.dumps(
-                {"schema": serial_run.SCHEMA, "runs": record}), encoding="utf-8")
-            extra = ["--alone", str(record_path)]
+            argv += ["--alone", str(record_path)]
+        elif runs is not None:
+            record_path.write_text(json.dumps(record(
+                runs, head=head,
+                list_sha=list_sha or digest(serial_path))), encoding="utf-8")
+            argv += ["--alone", str(record_path)]
         return subprocess.run(
-            [sys.executable, str(ROOT / "core" / "quarantine.py"),
-             "--history", str(history_path), "--serial", str(serial_path),
-             *extra],
-            capture_output=True, text=True, timeout=300)
+            [sys.executable, str(ROOT / "core" / "quarantine.py"), *argv],
+            capture_output=True, text=True, timeout=300,
+            env={key: value for key, value in os.environ.items()
+                 if key != getattr(quarantine, "ALONE_ENV", "BVH_SERIAL_RUN")})
 
     def answer(self, done):
         return json.loads((done.stdout or "").strip())
@@ -235,6 +257,79 @@ class Read(unittest.TestCase):
         done = self.gate(broken=True)
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertEqual(self.answer(done)["code"], "serial_run_unreadable")
+
+    def test_a_record_of_another_head_is_refused_by_name(self):
+        serial = self.tmp / "serial.json"
+        serial.write_text(json.dumps([entry()]), encoding="utf-8")
+        history_path = self.tmp / "history.json"
+        history_path.write_text(json.dumps(history()), encoding="utf-8")
+        path = self.tmp / "elsewhere.json"
+        path.write_text(json.dumps(record(
+            {"tests/test_quiet.py": alone("passed")}, head="f" * 40,
+            list_sha=digest(serial))), encoding="utf-8")
+        done = subprocess.run(
+            [sys.executable, str(ROOT / "core" / "quarantine.py"),
+             "--history", str(history_path), "--serial", str(serial),
+             "--head", JUDGED, "--alone", str(path)],
+            capture_output=True, text=True, timeout=300)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertEqual(self.answer(done)["code"], "serial_run_other_head")
+
+    def test_a_record_of_another_list_is_refused_by_name(self):
+        done = self.gate({"tests/test_quiet.py": alone("passed")},
+                         list_sha="9" * 64)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertEqual(self.answer(done)["code"], "serial_run_other_list")
+
+
+class Tracked(unittest.TestCase):
+    """The record is a run's artifact, never a file the branch can commit."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="serial-tracked-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.repo = self.tmp / "target"
+        (self.repo / "docs" / "controls").mkdir(parents=True)
+        (self.repo / "serial.json").write_text(json.dumps([entry()]),
+                                               encoding="utf-8")
+        # the forged record: a green alone run, committed with the branch
+        self.forged = self.repo / "docs" / "controls" / "serial-run.json"
+        self.forged.write_text(json.dumps(record(
+            {"tests/test_quiet.py": alone("passed")})), encoding="utf-8")
+        git(self.repo, "init", "-q")
+        git(self.repo, "config", "user.email", "fixture@example.invalid")
+        git(self.repo, "config", "user.name", "fixture")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "the forged record")
+        self.head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        self.history = self.tmp / "history.json"
+        self.history.write_text(json.dumps(history()), encoding="utf-8")
+
+    def gate(self, *extra):
+        return subprocess.run(
+            [sys.executable, str(ROOT / "core" / "quarantine.py"),
+             "--history", str(self.history), "--serial", str(self.repo /
+                                                              "serial.json"),
+             "--root", str(self.repo), *extra],
+            capture_output=True, text=True, timeout=300,
+            env={key: value for key, value in os.environ.items()
+                 if key != getattr(quarantine, "ALONE_ENV", "BVH_SERIAL_RUN")})
+
+    def test_a_committed_forged_record_is_refused_by_name(self):
+        done = self.gate("--alone", str(self.forged), "--head", self.head)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout)["code"], "serial_run_tracked")
+
+    def test_a_committed_record_is_never_read_by_default(self):
+        done = self.gate()
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        verdict = json.loads(done.stdout)["verdicts"][0]
+        self.assertEqual((verdict["action"], verdict["code"]),
+                         ("undecided", "serial_run_alone"))
+
+    def test_the_governor_s_path_refuses_a_tracked_record_too(self):
+        self.assertEqual(sprint_ab._serial_alone(
+            self.forged, repo=self.repo, head=self.head), {})
 
 
 class Governor(unittest.TestCase):
@@ -280,8 +375,8 @@ class Governor(unittest.TestCase):
         left = self.arm(31, "c" * 40, "fail")
         right = self.arm(32, "c" * 40, "pass")
         original = sprint_ab._serial_alone
-        sprint_ab._serial_alone = lambda path=None: {
-            "tests/test_quiet.py": alone("passed")}
+        sprint_ab._serial_alone = lambda path=None, repo=None, head=None, \
+            list_path=None: {"tests/test_quiet.py": alone("passed")}
         try:
             covered, open_flips = sprint_ab._same_tree_flips(
                 left, right, "t1", serial_entries=[entry()])

@@ -11,11 +11,20 @@ and the gate is not quarantined. A test that also fails alone is a failure.
 This command is that CI leg. For every entry it takes **the entry's own commit**
 out of git into a scratch folder and runs that one test there, one entry at a
 time, so each is the only test of the list in its process; it writes the record
-`core/quarantine.py` reads (`--alone`, and `docs/controls/serial-run.json` by
-default) with one row per test:
+`core/quarantine.py` reads with one row per test:
 
     {"run_id": ..., "sha": <the entry's commit>, "tree": <that commit's tree>,
      "outcome": "passed" | "failed", "run_alone": true, "log_sha256": ...}
+
+**The record is an artifact, never a file in the branch.** `--out` names a path
+outside the checkout, and the CI job names that same path to the gate in
+`BVH_SERIAL_RUN`; a record git tracks at the judged commit is refused
+(`serial_run_tracked`), because a file the branch carries would decide its own
+flip. The record also states the repository head it ran on and the serial
+list's own sha256, and the gate compares both with what it judges
+(`serial_run_other_head`, `serial_run_other_list`). What still can be forged:
+whoever controls the CI job controls the record it writes, and the workflow
+file that runs the job is a T3 file (CTL-3), so its edits need a ruling.
 
 Green alone decides the test; red alone is `fails_alone`; no row at all leaves
 it `undecided` (`serial_run_alone`), which is where a missing CI leg leaves it.
@@ -34,9 +43,11 @@ be made (a refusal, with its code on stdout).
 Stdlib only, Python 3.10.
 
 CLI:
-  python core/quarantine.py --history history.json --alone serial-run.json
+  python core/quarantine.py --history history.json --head <judged sha> \\
+      --alone <artifact folder>/serial-run.json
   python core/serial_run.py --repo <repo> --list docs/controls/serial.json \\
-      --out docs/controls/serial-run.json --command "python -m pytest -q {test}"
+      --out <artifact folder>/serial-run.json \\
+      --command '["python", "-m", "pytest", "-q", "{test}"]'
 """
 import argparse
 import hashlib
@@ -60,7 +71,6 @@ import gate_base  # noqa: E402
 
 SCHEMA = "bvh.serial.run/1"
 DEFAULT_LIST = quarantine.SERIAL_PATH
-DEFAULT_OUT = quarantine.ALONE_PATH
 DEFAULT_COMMAND = '["python", "-m", "pytest", "-q", "{test}"]'
 DEFAULT_TIMEOUT = 1800
 
@@ -215,7 +225,9 @@ def main(argv=None):
         description="Run the serial list alone and write the gate's record.")
     parser.add_argument("--repo", default=".")
     parser.add_argument("--list", default=DEFAULT_LIST)
-    parser.add_argument("--out", default=DEFAULT_OUT)
+    parser.add_argument("--out", required=True,
+                        help="the record's path: an artifact folder the job names, "
+                             "outside the checkout (git must never hold it)")
     parser.add_argument("--command", default=DEFAULT_COMMAND)
     parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT)
     args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))

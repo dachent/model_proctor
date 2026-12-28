@@ -491,22 +491,27 @@ def _serial_entries():
         return []
 
 
-def _serial_alone(path=None):
-    """The serial job's record, from its own path, or `{}` when there is none.
+def _serial_alone(path=None, repo=None, head=None, list_path=None):
+    """The serial job's record, from the artifact its job named, or `{}`.
 
-    CI writes it (`core/serial_run.py`), and the A/B gate reads the same record
-    the bar's CLI reads, so a serial entry's flip is decided by the run the plan
-    asks for instead of staying undecided. An unreadable record comes back empty
-    on purpose: the flip then stays **open**, which quarantines the gate -- a
-    broken file never becomes a pass. The CLI refuses it by name.
+    CI writes it (`core/serial_run.py`) outside the checkout and names it in
+    `BVH_SERIAL_RUN`; the A/B gate reads the same record the bar's CLI reads, so
+    a serial entry's flip is decided by the run the plan asks for instead of
+    staying undecided. The record is bound to the head and the list being
+    judged, and a record git tracks at that commit is refused -- an empty answer
+    here leaves the flip **open**, which quarantines the gate: a forged or
+    broken record is never a pass. The CLI refuses each by name.
     """
     if path is None:
-        path = Path(_HERE).parent / quarantine.ALONE_PATH
+        path = quarantine.alone_path(repo)
+    if path is None:
+        return {}
     path = Path(path)
     if not path.is_file():
         return {}
     try:
-        return quarantine.load_alone(path)
+        return quarantine.load_alone(path, repo=repo, head=head,
+                                     list_path=list_path)
     except Exception:                                    # noqa: BLE001 - empty
         return {}
 
@@ -519,13 +524,18 @@ def _same_tree_flips(a: Dict[str, Any], r: Dict[str, Any], tree,
     Covered is a serial entry whose own alone-run decided it, or an accepted
     waiver; open is everything else, and an open flip quarantines the gate. The
     alone-run is the CI leg's for that test (`alone_runs`, read from its own
-    record when not given), so a tested entry is decided by the run alone.
+    artifact when not given and bound to this run's head and list), so a tested
+    entry is decided by the run alone.
     """
     first = results_of(a)
     again = results_of(r)
     entries = _serial_entries() if serial_entries is None else serial_entries
     if alone_runs is None:
-        alone_runs = _serial_alone()
+        repo = Path(_HERE).parent
+        list_path = repo / quarantine.SERIAL_PATH
+        alone_runs = _serial_alone(
+            repo=repo, head=str(r.get("sha") or ""),
+            list_path=list_path if list_path.is_file() else None)
     waived = waived or {}
     covered, open_flips = [], []
     for name in sorted(first):
