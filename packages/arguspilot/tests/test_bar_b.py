@@ -122,7 +122,7 @@ class Base(unittest.TestCase):
         self.hook(host, body)
         return self._hook.tick()
 
-    def hook(self, host, body=None):
+    def hook(self, host, body=None, writer=None):
         """The shipped builder over the bed's config, kept for a second tick."""
         import bar_hook
         import suite
@@ -131,7 +131,8 @@ class Base(unittest.TestCase):
             body["db"] = str(self.bed.roots.db)
         self._hook = bar_hook.build({"bar": json.loads(json.dumps(body))},
                                     host=host, conn=self.bed.conn,
-                                    writer=suite.Writer(), ledger=self.bed.conn,
+                                    writer=writer or suite.Writer(),
+                                    ledger=self.bed.conn,
                                     page=self.page, posted=self.posted,
                                     state_root=str(self.bed.roots.state))
         return self._hook

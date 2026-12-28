@@ -132,6 +132,68 @@ class Reading(GovCase):
                       report.dispatch["settings"]["detail"], report.dispatch)
 
 
+class Retried(GovCase):
+    """MRG-4 R24 (S3-N7 r14): three tries inside the tick, then once a minute.
+
+    A setting that cannot be read is tried three times within the minute before
+    it counts as UNKNOWN -- and a single failed read is not one: the second try
+    answers and dispatch goes on. After a refusal, the cadence's own bound
+    (`SETTINGS_RETRY_S`) makes the next reading one try a minute.
+    """
+
+    def governor_failing(self, times, ref="main"):
+        governor = self.governor()
+        host = governor._raw_code_host
+        answers = host.read_settings
+        left = {"n": int(times)}
+
+        def read_settings(one):
+            if one == ref and left["n"] > 0:
+                left["n"] -= 1
+                raise ifc.InterfaceRefused("CodeHost", "read_settings",
+                                           ifc.ADAPTER_UNKNOWN,
+                                           "the host states nothing for main")
+            return answers(one)
+
+        host.read_settings = read_settings
+        return governor, left
+
+    def test_one_failed_read_is_retried_inside_the_tick(self):
+        governor, left = self.governor_failing(1)
+        dispatch = self.tick(governor).dispatch
+        self.assertEqual([one["target"] for one in dispatch["started"]],
+                         ["t-1"], dispatch)
+        self.assertEqual(dispatch["settings"]["state"], "ok", dispatch["settings"])
+        self.assertEqual(dispatch["settings"]["tries"].get("main"), 2,
+                         dispatch["settings"].get("tries"))
+        self.assertEqual(left["n"], 0)
+
+    def test_three_failures_stop_dispatch_and_record_the_count(self):
+        governor, left = self.governor_failing(99)
+        dispatch = self.tick(governor).dispatch
+        self.assertEqual(dispatch["started"], [], dispatch)
+        self.assertEqual(dispatch["settings"]["state"], "refused",
+                         dispatch["settings"])
+        self.assertEqual(dispatch["settings"]["tries"].get("main"), 3,
+                         dispatch["settings"].get("tries"))
+        self.assertEqual(left["n"] < 99, True, left)
+
+    def test_the_first_good_read_after_a_refusal_is_one_try_and_starts(self):
+        import gov.wiring as wiring
+        self.addCleanup(setattr, wiring, "SETTINGS_RETRY_S",
+                        wiring.SETTINGS_RETRY_S)
+        wiring.SETTINGS_RETRY_S = 0              # the minute has passed
+        governor, left = self.governor_failing(99)
+        self.assertEqual(self.tick(governor).dispatch["started"], [])
+        left["n"] = 0                            # the host answers again
+        dispatch = self.tick(governor).dispatch
+        self.assertEqual([one["target"] for one in dispatch["started"]],
+                         ["t-1"], dispatch)
+        self.assertEqual(dispatch["settings"]["state"], "ok", dispatch["settings"])
+        self.assertEqual(dispatch["settings"]["tries"].get("main"), 1,
+                         dispatch["settings"].get("tries"))
+
+
 class Twin(GovCase):
     """The same kit with a readable project starts its lane."""
 

@@ -676,8 +676,10 @@ class Hook:
                     "detail": str(exc)[:300], "grants": []}
 
     #: The states a withdraw is "done" in: the host showed it gone, or the
-    #: failure is queued (`pending_revokes`) and paged for the next call.
-    WITHHELD = ("revoked", "already", "revoke_failed")
+    #: failure is queued (`pending_revokes`) and paged for the next call; and a
+    #: withdrawal that met a later approval of ours (`superseded`, S3-N7) is a
+    #: finished act -- there is nothing left for a later tick to try.
+    WITHHELD = ("revoked", "already", "revoke_failed", "superseded")
 
     @staticmethod
     def _grant_ended(one, register):
@@ -1005,11 +1007,38 @@ class Hook:
                               getattr(exc, "code", None) or "unknown")))
         entry.setdefault("stale_revoked", []).append(answer.as_dict())
         if answer.state == "revoke_failed":
-            self.pending_revokes.append((int(number), str(head), code))
+            self._queue_revoke(number, head, code)
             self._page(refusal.make("revoke_failed", str(number),
                                     "the host did not show it gone: retried"),
                        "revoke_failed:%s:%s" % (number, head))
+        else:
+            # it landed (or was moot: a later approval of ours stands): the
+            # queue holds no copy of this withdrawal any more
+            self._dequeue_revoke(number, head)
         return answer
+
+    def _queue_revoke(self, number, head, code):
+        """One entry per withdrawal: the same (number, head) is queued once.
+
+        S3-N7 (finding 4): a failing tick used to append the same tuple again and
+        again -- and a second reason for the same withdrawal made a second entry
+        too -- while a landed withdrawal left a stale copy behind. Two reasons for
+        one (number, head) are one withdrawal: the queue keeps the first, and the
+        tuple carries the code it was queued under. The queue is the withdrawal's
+        memory, not a log.
+        """
+        entry = (int(number), str(head or ""), str(code))
+        if not any(int(one[0]) == entry[0] and str(one[1] or "") == entry[1]
+                   for one in self.pending_revokes):
+            self.pending_revokes.append(entry)
+        return entry
+
+    def _dequeue_revoke(self, number, head):
+        """Drop every queued copy of this withdrawal (whatever reason it carried)."""
+        self.pending_revokes = [
+            one for one in self.pending_revokes
+            if not (int(one[0]) == int(number)
+                    and str(one[1] or "") == str(head or ""))]
 
     def _page(self, reason, key):
         if self.page is None:
