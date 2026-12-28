@@ -2825,6 +2825,71 @@ class CaseTwin(_Registered):
         self.assertIn(str(one), str(caught.exception))
 
 
+class Codes(_Registered):
+    """The four codes of a close the pending file owed a node (r21).
+
+    Each is reached on the shipped path — `copy_to_custody` / `close_session`
+    over a real store and a real log — and the node names the exact code; before
+    this the only place these codes were named was `docs/controls/pending.json`.
+    """
+
+    def test_scan_required_is_the_code_of_a_close_with_no_screener(self):
+        self.log([prompt("m-1")])
+        with self.assertRaises(owner_count.CountRefused) as caught:
+            owner_count.copy_to_custody(self.control, SESSION, self.log_path,
+                                        self.custody)
+        self.assertEqual(caught.exception.code, "scan_required")
+        self.assertEqual(sorted((Path(self.custody) / owner_count.STAGING_DIR)
+                                .glob("*.log"))
+                         if (Path(self.custody) / owner_count.STAGING_DIR)
+                         .is_dir() else [], [], "a staged file was left")
+
+    def test_staging_unusable_is_the_code_of_a_root_that_cannot_hold_it(self):
+        self.log([prompt("m-1")])
+        self.custody.mkdir(parents=True, exist_ok=True)
+        (self.custody / owner_count.STAGING_DIR).write_bytes(
+            b"a file where the staging folder must be")
+        with self.assertRaises(owner_count.CountRefused) as caught:
+            owner_count.copy_to_custody(self.control, SESSION, self.log_path,
+                                        self.custody, screen=clean)
+        self.assertEqual(caught.exception.code, "staging_unusable")
+        self.assertIn(owner_count.STAGING_DIR, str(caught.exception))
+
+    def test_staging_unreadable_is_the_code_of_a_staged_file_that_changed(self):
+        self.log([prompt("m-1")])
+
+        def screen(path):
+            # the staged file goes before the place: the bytes hashed again are
+            # not there, and nothing unscreened may be placed
+            os.unlink(path)
+            return {"state": "clean"}
+
+        closed = owner_count.close_session(self.control, self.tconn, SESSION,
+                                           self.log_path, self.custody,
+                                           screen=screen)
+        self.assertEqual(closed["copy"]["state"], "withheld", closed["copy"])
+        self.assertEqual(closed["copy"]["why"], "staging_unreadable",
+                         closed["copy"])
+        self.assertEqual(self.copies(), [])
+
+    def test_staging_held_is_the_code_of_a_file_another_close_holds(self):
+        self.log([prompt("m-1")])
+        path = owner_count._staging_path(self.custody, SESSION)
+        holder = owner_count._hold(path)              # the other close's lock
+        self.addCleanup(owner_count._release, holder,
+                        owner_count._lock_path(path))
+        original = owner_count._staging_path
+        owner_count._staging_path = lambda custody, session: path
+        try:
+            with self.assertRaises(owner_count.CountRefused) as caught:
+                owner_count.copy_to_custody(self.control, SESSION,
+                                            self.log_path, self.custody,
+                                            screen=clean)
+        finally:
+            owner_count._staging_path = original
+        self.assertEqual(caught.exception.code, "staging_held")
+
+
 class Staging(_Registered):
     """STO-4 r17: one staging name per close, this project's own folder only,
     the bytes placed are the bytes screened, and a dead close's file is swept.

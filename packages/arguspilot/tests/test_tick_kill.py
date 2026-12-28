@@ -233,6 +233,21 @@ class KillAfterTheWrite(unittest.TestCase):
         keys = [one.get("key") for one in rows]
         self.assertEqual(len(rows), before + 1, rows)
         self.assertEqual(len(keys), len(set(keys)), "one condition, one key")
+        # the second page was really tried while the key was still there: the
+        # restart's own report names the key as settled, and the platform still
+        # holds exactly one object under it, so the look-up found what it wrote
+        key = rows[-1]["key"]              # the page the kill landed in
+        self.assertTrue(str(key).startswith("bvh:page:release_changed:"), key)
+        tried = []
+        for one in (first, second):
+            settled = ((one.get("report") or {}).get("dispatch") or {}).get(
+                "settled_writes") or {}
+            tried.extend(entry.get("key") for entry in settled.get("settled") or ())
+        self.assertIn(key, tried,
+                      "the restart did not try the key: %s" % (tried,))
+        self.assertEqual(len([one for one in world.tracker.all_rows()
+                              if one.get("key") == key]), 1,
+                         "the key was not on the platform, or was written again")
         intents = world.rows("SELECT state, COUNT(*) AS n FROM "
                              "remote_write_intents WHERE kind='page' "
                              "GROUP BY state")

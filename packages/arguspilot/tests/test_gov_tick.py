@@ -122,7 +122,21 @@ class Restart(GovCase):
         self.assertGreater(
             self.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0],
             before, "the restart wrote nothing")
-        self.assertTrue(two.heartbeat, "the restarted tick wrote no beat")
+        # the beat's content, not only its presence: one completed tick's line,
+        # the restarted tick's own number, in the file the dead-man reads
+        beat = two.heartbeat or {}
+        local = beat.get("local") or {}
+        self.assertEqual(local.get("state"), "written", beat)
+        self.assertEqual(int(local.get("tick") or 0), two.tick, beat)
+        path = Path(local.get("path") or "")
+        self.assertTrue(path.is_file(), beat)
+        lines = [line for line in path.read_text(encoding="utf-8").splitlines()
+                 if line.strip()]
+        last = json.loads(lines[-1])
+        self.assertEqual(int(last.get("tick")), two.tick, last)
+        self.assertEqual(last.get("stage"), "tick_complete", last)
+        self.assertTrue(str(last.get("ts") or "").endswith("Z"), last)
+        self.assertEqual(int(last.get("pid")), os.getpid(), last)
         rows = self.conn.execute("SELECT COUNT(*) FROM session_counts WHERE "
                                  "sid=?", (sid,)).fetchone()[0]
         self.assertEqual(rows, 1, "the session was closed twice")
