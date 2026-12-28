@@ -8,9 +8,11 @@ the CI repeat is the rule itself: a scratch repository, one hook that refuses th
 seeded file and passes the clean one, then the same repository with an empty hook
 — the shipped `core/hooks_check.py` must accept the first and refuse the second.
 
-Exit 0 only when both hold; any other answer is printed with its code and 1.
+Exit 0 only when both hold; any other answer is printed with its code and 1. An
+argument this script does not take is refused with a usage line and exit 2.
 Stdlib and git only.
 """
+import argparse
 import importlib.util
 import json
 import os
@@ -122,14 +124,19 @@ def run(folder=None, good_hook=None):
 
 
 def main(argv=None):
-    folder = None
-    hook_file = None
-    args = list(sys.argv[1:] if argv is None else argv)
-    for index, one in enumerate(args):
-        if one == "--in" and index + 1 < len(args):
-            folder = args[index + 1]
-        if one == "--hook-file" and index + 1 < len(args):
-            hook_file = args[index + 1]
+    parser = argparse.ArgumentParser(
+        prog="ci_hooks_check",
+        description="the hooks check repeated on a scratch repository (CTL-4)")
+    parser.add_argument("--in", dest="folder", metavar="FOLDER", default=None,
+                        help="the scratch folder (default: a temporary one)")
+    parser.add_argument("--hook-file", dest="hook_file", metavar="FILE",
+                        default=None,
+                        help="the hook body to prove with (default: the pair)")
+    # an unknown flag is refused with this usage line and exit 2 (neon 12a):
+    # before this the loop took anything for good and ran the check anyway
+    args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
+    folder = args.folder
+    hook_file = args.hook_file
     hook_text = None
     if hook_file:
         try:

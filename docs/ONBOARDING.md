@@ -89,10 +89,11 @@ rule it broke.
 python core/project_config.py --config <config-file>
 ```
 
-Onboard it. This validates the config again, creates the store and records what
-it read. Exit 0 writes `<state-root>/init.json` with the config's sha256; a
-second init on the same state root refuses with `already_initialized` and exit 1,
-because it would overwrite the record of the first.
+Onboard it. This validates the config again, creates the state root if it is not
+there, creates the store and records what it read. Exit 0 writes
+`<state-root>/init.json` with the config's sha256; a second init on the same
+state root refuses with `already_initialized` and exit 1, because it would
+overwrite the record of the first.
 
 ```powershell
 arguspilot init --state <state-root> --config <config-file>
@@ -331,7 +332,7 @@ brackets.
 | The project's A/B settings tighten the gate and do not disable it. | `python packages/arguspilot/ab_spec.py --check-policy <policy-file>` | exit 0; the file is a `bvh.ab.policy/1` document — `packages/arguspilot/ab_policy.json` is the shipped one and an example of every key | agent |
 | The local channels are probed from the monitor's own context. | `arguspilot probes --state <state-root>` | exit 0, and no channel reads `unknown`; the record lands at `<state-root>/probes.json`, which is the file `doctor` reads (`--out <record-file>` keeps a copy elsewhere) | agent |
 | The doctor is clean. | `arguspilot doctor --state <state-root>` | exit 0 | agent |
-| A governor release is installed and authorized. | `python scripts/install.py --governor-release <revision> --gov-root <gov-root> --state-root <state-root> --project <config-file>` | exit 0 installed and authorized; 2 refused; 3 installed but the lock unproven; 4 the new release's first tick did not complete | agent |
+| A governor release is installed and authorized. | `python scripts/install.py --governor-release <revision> --gov-root <gov-root> --state-root <state-root> --project <config-file> --credentials <credentials-file> --transports <transports-file>` (a dry run: `--family fake` instead of the two files) | exit 0 installed and authorized; 2 refused; 3 installed but the lock unproven; 4 the new release's first tick did not complete | agent |
 | The governor starts by itself. | none: the scheduled task is registered by you | the governor's task exists and has restarted it at least once | owner |
 | Gate before general delivery is passed. | none | you have recorded it | owner |
 
@@ -345,6 +346,40 @@ config, and an install without it would copy the release and then roll back
 (`argument_missing`, exit 2, nothing written). A fixture's governor — CI and the
 smoke legs — adds `--family fake`, which builds the test stand-ins and needs no
 transport or credential; never on a project.
+
+**The two machine-local files the `kimi-code` family needs.** Without them the
+row above installs and then exits 4: the release's first tick refuses with
+`code.host needs a credential: the block names no credential_profile and no
+code_credential reader`. Both files are JSON, both hold **names, never a
+value** — the credential itself is printed by the command the file names, at the
+moment it is used, from the machine's own vault.
+
+* `--credentials <credentials-file>`: the profile's name and, for that name, the
+  argv that prints each credential (the vault entry is named in that argv):
+
+```json
+{
+  "profile": "acme-governor",
+  "profiles": {
+    "acme-governor": ["pwsh", "-NoProfile", "-File",
+                      "C:/Tools/acme-credential.ps1", "gov-code-host"]
+  }
+}
+```
+
+* `--transports <transports-file>`: the `module:attr` names of this machine's
+  transport functions — `tracker_transport`, `code_transport`, and optionally
+  `session_transport`; nothing else is accepted:
+
+```json
+{
+  "tracker_transport": "acme_hosts:tracker_from_profile",
+  "code_transport": "acme_hosts:code_from_profile"
+}
+```
+
+A dry run needs neither file: `--family fake` with the same row builds the test
+stand-ins, and the first tick completes against them.
 
 **The read-file the settings preflight judges.** `settings_preflight.py --input`
 takes a recorded read of the platform — schema `bvh.settings-preflight/v1`, the

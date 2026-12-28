@@ -159,6 +159,17 @@ def init(state_root, *, config_path=None, db_path=None, holder="ops-init",
     except Exception as exc:                        # noqa: BLE001
         code = getattr(exc, "code", None) or "config_invalid"
         raise OpsRefused("init", code, str(exc)) from None
+    # §1's command names a state root that does not exist yet; onboarding makes
+    # it (neon finding 5b). A path a file occupies is refused by name, never a
+    # traceback, and nothing is written before this.
+    target_root = Path(state_root)
+    if not target_root.is_dir():
+        try:
+            target_root.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise OpsRefused("init", "state_missing",
+                             "%s cannot be made a folder (%s)"
+                             % (target_root, type(exc).__name__)) from None
     root = _state(state_root)
     target = root / "init.json"
     if target.exists():

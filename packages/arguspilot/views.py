@@ -465,6 +465,27 @@ def _status_rows(root, db, now, spool_root=None, published=None):
     return rows, reread
 
 
+def _bounded(db, what, call):
+    """`call(conn)` inside one `wal.reader` read of `db` (OPS/M3, same bound).
+
+    `lanes`, `_runs` and `evidence` are shipped reads of `control.db` like the
+    status figures: a raw connection would hold a read transaction with no
+    bound, so each goes through the reader and a cut is named as in status
+    (`store_unreadable`, the void's own text with its bound and seconds).
+    """
+    wal_module = _wal_module()
+    conn = _open(db)
+    try:
+        try:
+            with wal_module.reader(conn, what,
+                                   wal_module.DEFAULT_READ_BOUND_SECONDS) as read:
+                return read(call)
+        except (wal_module.ReadingVoid, sqlite3.Error) as exc:
+            raise ViewRefused(what, "store_unreadable", str(exc)) from None
+    finally:
+        conn.close()
+
+
 def lanes(db, now):
     """One entry per bound session: its lane, its session, the last turn's age.
 
@@ -473,8 +494,7 @@ def lanes(db, now):
     the session id and the time it was checked. A lane with no turn yet carries
     `at: null, age: null` — the honest absence, never a guess at activity.
     """
-    conn = _open(db)
-    try:
+    def read(conn):
         rows = [dict(one) for one in conn.execute(
             "SELECT sid, lane, state FROM sessions WHERE lane IS NOT NULL "
             "AND lane != '' ORDER BY lane, sid")]
@@ -483,10 +503,9 @@ def lanes(db, now):
                 "SELECT entity_id, MAX(at) AS at FROM events WHERE "
                 "entity_type='turn_check' GROUP BY entity_id"):
             stamps[str(one["entity_id"])] = one["at"]
-    except sqlite3.Error as exc:
-        raise ViewRefused("status", "store_unreadable", str(exc)) from None
-    finally:
-        conn.close()
+        return rows, stamps
+
+    rows, stamps = _bounded(db, "status", read)
     out = []
     for row in rows:
         at = stamps.get(str(row["sid"]))
@@ -508,6 +527,7 @@ def status(state_root, now=None, db_path=None, spool_root=None):
     db = Path(db_path) if db_path else root / "control.db"
     snapshot = state_service.read_snapshot(
         root, now=reference.replace(tzinfo=None).strftime("%Y-%m-%dT%H:%M:%S"))
+    reread = None
     try:
         rows, reread = _status_rows(root, db, reference, spool_root=spool_root,
                                     published=snapshot.payload)
@@ -516,12 +536,15 @@ def status(state_root, now=None, db_path=None, spool_root=None):
         snap = {"stale": bool(snapshot.stale), "reason": snapshot.reason,
                 "tick": snapshot.tick, "tick_at": snapshot.tick_at}
     except ViewRefused as exc:
+        # a cut first read is stated even when a later part is the one refused
+        # (neon finding 10b): the exception's own reread wins, then the local one
+        carried = getattr(exc, "reread", None)
         return {"schema": SCHEMA, "snapshot": {"stale": True,
                                                "reason": exc.code},
                 "rows": [_row(name, label, UNREADABLE, why=exc.detail,
                               step=step, module=module)
                          for name, label, _b, step, module in SOURCES],
-                "reread": getattr(exc, "reread", None),
+                "reread": carried if carried is not None else reread,
                 "read_at": reference.strftime("%Y-%m-%dT%H:%M:%S")}
     return {"schema": SCHEMA, "snapshot": snap, "rows": rows,
             "lanes": by_lane, "reread": reread,
@@ -610,13 +633,9 @@ def render_status(answer):
 
 
 def _runs(db):
-    conn = _open(db)
-    try:
-        rows = conn.execute(
-            "SELECT started_at, ended_at FROM runs "
-            "WHERE started_at IS NOT NULL AND ended_at IS NOT NULL").fetchall()
-    finally:
-        conn.close()
+    rows = _bounded(db, "eta", lambda conn: conn.execute(
+        "SELECT started_at, ended_at FROM runs "
+        "WHERE started_at IS NOT NULL AND ended_at IS NOT NULL").fetchall())
     good, named = [], []
     for index, row in enumerate(rows, 1):
         start, end = _time(row["started_at"]), _time(row["ended_at"])
@@ -768,8 +787,8 @@ def render_tracker(answer):
 def evidence(state_root, db_path=None):
     """The ledger's own evidence rows, by id and hash."""
     db = Path(db_path) if db_path else Path(state_root) / "control.db"
-    conn = _open(db)
-    try:
+
+    def read(conn):
         receipts = [dict(one) for one in conn.execute(
             "SELECT id, ticket_key, acceptance_item, artifact_hash, "
             "evidence_hash, terminal_status, issued_at FROM receipts "
@@ -793,10 +812,9 @@ def evidence(state_root, db_path=None):
                 body = {"unreadable": True}
             asks.append({"id": row["id"], "subject": row["entity_id"],
                          "at": row["at"], "text_hash": body.get("text_hash")})
-    except sqlite3.Error as exc:
-        raise ViewRefused("evidence", "store_unreadable", str(exc)) from None
-    finally:
-        conn.close()
+        return receipts, verdicts, asks
+
+    receipts, verdicts, asks = _bounded(db, "evidence", read)
     return {"schema": SCHEMA, "verb": "evidence", "receipts": receipts,
             "verdicts": verdicts, "asks": asks}
 
