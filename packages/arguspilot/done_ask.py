@@ -43,12 +43,14 @@ import json
 import os
 import sqlite3
 import sys
+import re
 from pathlib import Path
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO = os.path.dirname(os.path.dirname(_HERE))
 _CORE = os.path.join(_REPO, "core")
-for _path in (_CORE, _HERE):
+_BAR = os.path.join(_HERE, "bar")
+for _path in (_CORE, _HERE, _BAR):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
@@ -56,6 +58,7 @@ import closure_record  # noqa: E402
 import jira_adapter  # noqa: E402
 import owner_lines  # noqa: E402
 import owner_rule  # noqa: E402
+import pr_words  # noqa: E402
 import closure_store  # noqa: E402
 import closure_verdict  # noqa: E402
 import grant_register  # noqa: E402
@@ -72,9 +75,12 @@ CONTROLS = ("ctl-s6-batch-refused", "ctl-s6-done-grant", "ctl-s6-done-record",
 #: The register's scope for one Done; a grant of it authorises one act.
 SCOPE = "done"
 KEY_PREFIX = "bvh:"
-#: A source id whose head is a merge, a branch or a commit is the ticket's own
-#: merge talking, and a merge never closes (CLO-1).
-MERGE_FORMS = ("merge", "pr", "pull", "commit", "sha", "branch", "change")
+#: The owner's own comment, the register's one form -- `gov/owner_channel.
+#: source_of` mints it and `closure_scope` reads it (r31). A Done counts only
+#: from this form: a merge, a branch, a commit, a pull request or any other
+#: source is not an answer, whatever its first word says.
+COMMENT_SOURCE = re.compile(
+    r"(?:jira|bitbucket|github):comment:[1-9][0-9]{0,19}\Z", re.ASCII)
 #: The states a close can end in. Doubt is a state; only these two refuse.
 CONFIRMED, IN_DOUBT, NOT_CONFIRMED, PARTIAL = ("CONFIRMED", "IN_DOUBT",
                                                "NOT_CONFIRMED", "PARTIAL")
@@ -158,10 +164,15 @@ def _text(call, name, value, required=False):
     return value
 
 
-def _merge_form(source_id):
-    """The head of a source id, when it names a change and not a comment."""
-    head = str(source_id or "").split(":", 1)[0].strip().lower()
-    return head in MERGE_FORMS
+def _comment_source(source_id):
+    """Is this source the owner's own comment -- `<host>:comment:<id>`? (r31)
+
+    One form, the register's (gov/owner_channel.source_of mints it and
+    closure_scope reads it). Anything else is refused however it is spelled: the
+    old rule read only the first word, so `github:merge:PR-12` passed as "not a
+    merge" and a Done was applied from the code host's own merge.
+    """
+    return COMMENT_SOURCE.fullmatch(str(source_id or "").strip()) is not None
 
 
 def _takes(source, name):
@@ -189,21 +200,33 @@ def _takes_git(source):
 
 
 def _merged(merged_pr, landed_commit):
-    """Is the landed commit the head a merged pull request reports (C7)?"""
+    """Is the landed commit the head a merged pull request reports (C7)?
+
+    Only an explicit merged fact counts (r31): the platform's own merged word
+    (`pr_words.is_merged` -- GitHub's `merged`, Bitbucket's `MERGED`), a merge
+    commit the platform states, or a `merged` flag set true. A pull request
+    **closed without a merge** -- GitHub's `closed`, Bitbucket's `DECLINED` or
+    `SUPERSEDED` -- states none of them and never closes a ticket.
+    """
     if merged_pr is None:
         return False
     if isinstance(merged_pr, dict):
         state = merged_pr.get("state")
-        head = merged_pr.get("merge_sha") or merged_pr.get("head_sha")
-        merged = bool(merged_pr.get("merged", True))
+        merge_sha = merged_pr.get("merge_sha")
+        head = merge_sha or merged_pr.get("head_sha")
+        stated = merged_pr.get("merged") is True
     else:
         state = getattr(merged_pr, "state", None)
-        head = getattr(merged_pr, "merge_sha", None) or getattr(
-            merged_pr, "head_sha", None)
-        merged = True
-    if state is not None and str(state).lower() not in ("merged", "closed"):
+        merge_sha = getattr(merged_pr, "merge_sha", None)
+        head = merge_sha or getattr(merged_pr, "head_sha", None)
+        stated = getattr(merged_pr, "merged", None) is True
+    word_merged = pr_words.is_merged(state)
+    if not (stated or word_merged or bool(merge_sha)):
         return False
-    return bool(merged) and head == landed_commit
+    if state is not None and not word_merged \
+            and str(state).strip().lower() != "closed":
+        return False
+    return head == landed_commit
 
 
 def _store_path(conn):
@@ -1016,11 +1039,13 @@ class DoneGate:
         source = _text("close", "source_id", source_id, required=True)
         if ruling_id is not owner_rule.NONE:
             _text("close", "ruling_id", ruling_id, required=True)
-        if _merge_form(source):
+        if not _comment_source(source):
             raise DoneRefused(
                 "close", CLOSE_AT_OWN_MERGE,
-                "%r is the ticket's own change (a merge, a branch or a commit), "
-                "and a merge never closes a ticket (CLO-1)" % (source,))
+                "%r is not the owner's comment on the ticket "
+                "(`<host>:comment:<id>`): a merge never closes a ticket, and "
+                "neither does any source but the owner's own comment (CLO-1)"
+                % (source,))
         record = self.record(ticket)
         if record is None:
             raise DoneRefused(
@@ -1376,12 +1401,12 @@ class DoneGate:
 def replay_close(rows):
     """Replay recorded close events; return what was refused and what landed.
 
-    A Done read from the ticket's own merge never closes it: a source that is a
-    merge, a branch or a commit is `close_at_own_merge`, and a Done that carries
-    no source of its own while the ticket's own PR was just merged is the same
-    event with the merge left implicit. A Done with no open pull request at all
-    is `done_without_pr` (AR1-17). Neither refusal lands; only the owner's own
-    comment on a ticket with an open PR does.
+    A Done counts only from the owner's own comment -- `<host>:comment:<id>`
+    (r31): any other source is `close_at_own_merge` -- a merge, a branch, a
+    commit, or a Done that carries no source of its own while the ticket's own PR
+    was just merged (the same event with the merge left implicit). A Done with no
+    open pull request at all is `done_without_pr` (AR1-17). Neither refusal lands;
+    only the owner's own comment on a ticket with an open PR does.
     """
     state = {}
     opened = {}
@@ -1402,10 +1427,12 @@ def replay_close(rows):
         source = str(row.get("source") or "").strip()
         own = [one for one in merged.get(ticket, ())
                if one.get("pr") is not None and one.get("pr") == row.get("pr")]
-        if _merge_form(source) or (own and not source):
+        if not _comment_source(source) or (own and not source):
             refused.append({"code": CLOSE_AT_OWN_MERGE, "ticket": ticket,
                             "row": row,
-                            "why": "the ticket's own merge is not its Done"})
+                            "why": "only the owner's own comment closes: the "
+                                   "ticket's merge and every other source do "
+                                   "not"})
             continue
         if not opened.get(ticket):
             refused.append({"code": DONE_WITHOUT_PR, "ticket": ticket,
