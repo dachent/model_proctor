@@ -18,7 +18,7 @@ jobs:
     # slowest in core/tests. The timeout is a backstop, not a schedule.
     # 60 (S2, train 6): the suites take about 50 minutes one after another, so
     # they run two at a time (about 30); 45 cancelled a run in core/tests.
-    # 120 (PR 204): the Suite matrix alone took 50.6 minutes before the hook
+    # 120 (PR 204): the suites' own matrix took 50.6 minutes before the hook
     # tests ran, and the seed runner comes after it — still a backstop.
     timeout-minutes: 120
     steps:
@@ -252,7 +252,7 @@ jobs:
         # the rule, run here as the cell's own leg
         shell: pwsh
         run: |
-          python -m unittest discover -s core/tests -p "test_shipped_callers.py" -k test_a_module_reached_with_its_result_unused_declares_its_delta
+          python -m unittest core.tests.test_shipped_callers.TheTree.test_a_module_reached_with_its_result_unused_declares_its_delta
           if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Recompute the bundle's hashes and head (S-E2Eb)
         # Also on a red run: a bundle that exists is evidence either way, and a
