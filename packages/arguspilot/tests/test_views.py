@@ -181,6 +181,37 @@ class Status(Base):
                          and one["state"] == views.OK], body["rows"][:3])
         self.assertIn("REREAD", views.render_status(body["status"]))
 
+    def test_every_shipped_store_read_is_bounded(self):
+        """M3 (neon finding 10a): lanes, eta and evidence go through the reader.
+
+        Each is a shipped read of `control.db`; before this they opened a raw
+        connection and held a read transaction with no bound at all.
+        """
+        self.tick()
+        self._stalled("always")
+        now = views._now("2026-12-25T10:00:30")
+        db = self.root / "control.db"
+        for name, call in (
+                ("lanes", lambda: views.lanes(db, now)),
+                ("eta", lambda: views.eta(self.root, 3)),
+                ("evidence", lambda: views.evidence(self.root))):
+            with self.assertRaises(views.ViewRefused) as caught:
+                call()
+            self.assertEqual(caught.exception.code, "store_unreadable", name)
+            self.assertIn("cut by its bound of 5s",
+                          caught.exception.detail, name)
+
+    def test_a_refused_later_part_does_not_erase_the_reread(self):
+        """M3 (neon finding 10b): a cut first read stays stated when lanes() fails."""
+        self.tick()
+        self.conn.execute("DROP TABLE sessions")
+        self.conn.commit()
+        self._stalled("once")
+        answer = views.status(self.root, now="2026-12-25T10:00:30")
+        self.assertEqual(answer["snapshot"]["reason"], "store_unreadable",
+                         answer["snapshot"])
+        self.assertIn("bound of 5s", answer.get("reread") or "")
+
 
     def test_the_last_hour_counts_and_outcome_unknown_are_exact(self):
         from datetime import datetime, timedelta

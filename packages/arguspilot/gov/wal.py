@@ -33,6 +33,7 @@ travels in the record, where it changes.
 Stdlib only, Python 3.10.
 """
 import contextlib
+import math
 import os
 import sys
 import time
@@ -103,9 +104,11 @@ def read_bound_of(config):
     if value is None:
         return DEFAULT_READ_BOUND_SECONDS
     if isinstance(value, bool) \
-            or not isinstance(value, (int, float)) or not value > 0:
+            or not isinstance(value, (int, float)) \
+            or (isinstance(value, float) and not math.isfinite(value)) \
+            or not value > 0:
         raise WalRefused("read_bound", ifc.REQUEST_INVALID,
-                         "%s is a positive number of seconds, not %r"
+                         "%s is a finite positive number of seconds, not %r"
                          % (READ_BOUND_KEY, value))
     return value
 
@@ -146,9 +149,11 @@ def reader(store, what="the store", bound_seconds=DEFAULT_READ_BOUND_SECONDS):
     """
     if isinstance(bound_seconds, bool) \
             or not isinstance(bound_seconds, (int, float)) \
+            or (isinstance(bound_seconds, float)
+                and not math.isfinite(bound_seconds)) \
             or not bound_seconds > 0:
         raise WalRefused("reader", ifc.ARGUMENT_MISSING,
-                         "a bound is a positive number of seconds")
+                         "a bound is a finite positive number of seconds")
     conn = store.connection() if hasattr(store, "connection") else store
     if not hasattr(conn, "execute"):
         raise WalRefused("reader", ifc.ARGUMENT_MISSING,
