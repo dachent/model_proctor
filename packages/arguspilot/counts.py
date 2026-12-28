@@ -9,16 +9,20 @@ is refused.
 
 **The control corpus.** A folder with `rows.jsonl` (one JSON object per line),
 `classes.txt` (one declared class per line) and `expected.json`, the known answer.
-The row form: a row is `{"id": ..., "class": ..., "result": ...}`; a row that
-stands for an awkward shape carries `"mark": "duplicate" | "contrary" |
-"unclassifiable"`. The tool counts those marks itself and refuses a corpus whose
-`expected.json` disagrees with its own rows (`count_corpus_unfit`): a corpus that
-cannot tell a miscounting script from a counting one proves nothing. So a corpus
-must carry **at least one row of each awkward shape**; one with none, or with
-one shape missing, is refused. The candidate is handed a **copy of the rows**
-in a scratch folder of its own, under a neutral name, **with every `mark`
-stripped**, with that folder as its working directory and a clean environment —
-never the corpus's path, its folder, its answer or its labels.
+The row form: a row is `{"id": ..., "class": ..., "result": ...}`; a row may
+carry `"mark"`, a reader's label only — a script never sees it. The corpus is
+judged by **this module's own counter** (`count_rows`) over its own rows, never
+by its marks and never by its document's word: `expected.json` must equal what
+`count_rows` gives, field by field (`count_corpus_unfit` otherwise), so a corpus
+that cannot tell a miscounting script from a counting one proves nothing. It must
+carry **at least one duplicate, one contrary and one unclassifiable row, one line
+that is malformed JSON, one representative of a class `classes.txt` does not
+declare, and one counted row of every declared class** — and a derived corpus
+(every second row, blank lines dropped first) that is not empty and whose totals
+differ from the whole's. The candidate is handed a **copy of the rows** in a
+scratch folder of its own, under a neutral name, **with every `mark` stripped**,
+with that folder as its working directory and a clean environment — never the
+corpus's path, its folder, its answer or its labels.
 
 **Two corpora.** The script is judged twice: on the corpus and on a **derived**
 one — the same rows with every second row left out, a fixed positional rule —
@@ -70,6 +74,7 @@ CLI:
       --register <row.json>
 """
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -137,12 +142,13 @@ def _counts(value, what):
 def read_corpus(corpus):
     """(folder, classes, rows, expected) with the corpus fit to judge a script.
 
-    The corpus's own answer is checked against the rows themselves: every row
-    that stands for an awkward shape carries `mark` in `MARKS` (the row form is
-    stated in the module docstring), the tool counts those marks, and a corpus
-    whose `expected.json` disagrees with its own rows is refused. So a corpus of
-    one plain row cannot claim to carry a duplicate, a contrary and an
-    unclassifiable row.
+    The corpus is judged by this module's own counter: `expected.json` must equal
+    `count_rows` over the corpus's own rows, field by field — the marks are a
+    reader's labels, and a script never sees them (r28). It must exercise every
+    rule the counter has: a duplicate, a contrary, an unclassifiable row (with
+    one malformed line and one undeclared class among them), one counted row of
+    every declared class, and a derived corpus that is not empty and whose totals
+    differ from the whole's.
     """
     folder = _absolute(corpus)
     sources = [gate_base.Source("expected", str(folder / EXPECTED_NAME),
@@ -188,50 +194,54 @@ def read_corpus(corpus):
             for name, value in per_class.items()):
         raise Refused("count_corpus_unfit",
                       "the corpus's per_class is not a mapping of class to count")
-    if sum(per_class.values()) != expected["total"]:
+    # r28: the corpus is judged by the module's own counter — never by its marks
+    # (labels on rows a script never sees) and never by its document's word. The
+    # answer must be exactly what `count_rows` gives over the corpus's own rows.
+    answer = count_rows(lines, classes)
+    for key in ("rows", "total") + tuple(SHAPES):
+        if expected.get(key) != answer[key]:
+            raise Refused("count_corpus_unfit",
+                          "the corpus's %s is %r; count_rows over its own rows "
+                          "gives %r" % (key, expected.get(key), answer[key]))
+    if expected["per_class"] != answer["per_class"]:
         raise Refused("count_corpus_unfit",
-                      "the corpus's per_class adds up to %d, not to its total %d"
-                      % (sum(per_class.values()), expected["total"]))
-    marks = {shape: 0 for shape in SHAPES}
-    plain = 0
-    for line in lines:
-        if not line.strip():
-            continue
-        try:
-            row = json.loads(line)
-        except (ValueError, RecursionError) as exc:
-            raise Refused("count_corpus_unfit",
-                          "a row is not JSON: %s" % type(exc).__name__) from None
-        if not isinstance(row, dict) or "mark" not in row:
-            plain += 1
-            continue
-        if row["mark"] not in SHAPES:
-            raise Refused("count_corpus_unfit",
-                          "a row is marked %r, which is none of %s"
-                          % (row["mark"], list(SHAPES)))
-        marks[row["mark"]] += 1
-    for shape, counted in sorted(marks.items()):
-        if counted != expected[shape]:
-            raise Refused("count_corpus_unfit",
-                          "the corpus says %d %s row(s); its own rows are marked "
-                          "%d" % (expected[shape], shape, counted))
+                      "the corpus's per_class is %r; count_rows over its own rows "
+                      "gives %r" % (expected["per_class"], answer["per_class"]))
+    unknown = sorted(set(answer["per_class"]) - set(classes))
+    if unknown:
+        raise Refused("count_corpus_unfit",
+                      "the corpus counts class(es) %s that %s does not declare"
+                      % (unknown, CLASSES_NAME))
     for shape in SHAPES:
-        if marks[shape] < 1:
+        if answer[shape] < 1:
             # the control's own note: a corpus with no awkward row cannot tell a
             # miscounting script from a counting one, so it is refused
             raise Refused("count_corpus_unfit",
                           "the corpus holds no %s row; one without it proves "
                           "nothing about a script" % shape)
-    if plain + sum(marks.values()) != expected["rows"]:
+    kinds = _unclassifiable_kinds(lines, classes)
+    if kinds["malformed"] < 1:
         raise Refused("count_corpus_unfit",
-                      "the corpus names %d rows; it holds %d"
-                      % (expected["rows"], plain + sum(marks.values())))
-    accounted = sum(expected[part] for part in
-                    ("duplicate", "contrary", "unclassifiable", "total"))
-    if accounted != expected["rows"]:
+                      "the corpus holds no line that is malformed JSON; the "
+                      "counter's unclassifiable case needs one to exercise it")
+    if kinds["undeclared_class"] < 1:
         raise Refused("count_corpus_unfit",
-                      "the corpus's own answer does not add up: %d rows, %d "
-                      "accounted" % (expected["rows"], accounted))
+                      "the corpus holds no representative of an undeclared class; "
+                      "the counter's class rule needs one to exercise it")
+    for name in classes:
+        if answer["per_class"].get(name, 0) < 1:
+            raise Refused("count_corpus_unfit",
+                          "the corpus counts no row of the declared class %r; "
+                          "every declared class needs one" % (name,))
+    derived = count_rows(derive(lines), classes)
+    if derived["rows"] < 1:
+        raise Refused("count_corpus_unfit",
+                      "the derived corpus (every second row, blanks dropped) is "
+                      "empty: its check would prove nothing")
+    if derived["total"] == answer["total"]:
+        raise Refused("count_corpus_unfit",
+                      "the derived corpus does not change the total (%d): its "
+                      "check would prove nothing" % (answer["total"],))
     return folder, classes, folder / ROWS_NAME, expected
 
 
@@ -266,9 +276,42 @@ def derive(lines):
 
     The rule is positional on purpose: its answer cannot be read off the
     corpus's own document, and a script that prints constants passes the corpus
-    and fails here (neon 19a).
+    and fails here (neon 19a). Blank lines are not rows and are dropped **before**
+    the positional rule: a corpus with blanks at every even index would otherwise
+    derive an empty corpus, and the derived check would prove nothing (r28).
     """
-    return [line for index, line in enumerate(lines) if index % 2 == 0]
+    rows = [line for line in lines if line.strip()]
+    return [line for index, line in enumerate(rows) if index % 2 == 0]
+
+
+def _unclassifiable_kinds(lines, classes):
+    """Which kinds of unclassifiable row the corpus holds, in `count_rows`' order.
+
+    A line that is not JSON at all is `malformed`; a representative whose class
+    `classes.txt` does not declare is `undeclared_class`. Both must be present
+    for a corpus to exercise the counter's two unclassifiable rules (r28).
+    """
+    malformed = 0
+    undeclared = 0
+    ids = set()
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            malformed += 1
+            continue
+        if not isinstance(row, dict) or not all(
+                isinstance(row.get(key), str) and row.get(key)
+                for key in ("id", "class", "result")):
+            continue                     # a row that is no row: neither kind
+        if row["id"] in ids:
+            continue                     # a duplicate is no representative
+        ids.add(row["id"])
+        if row["class"] not in classes:
+            undeclared += 1
+    return {"malformed": malformed, "undeclared_class": undeclared}
 
 
 def count_rows(lines, classes):
@@ -493,20 +536,44 @@ def check_record(record, corpus, expected):
         raise Refused("count_record_invalid",
                       "the record's classes are not a list of names")
     rows_path = _absolute(rows)
-    answer = run_script(path, rows_path, classes)
-    # 2b. its row count is the file's own real count, never the record's word:
-    #     a script that fabricates a total for a one-row file is refused (20)
+    # r28 (c): the project's rows are read through the gate — an empty file is
+    # CTL-2's refusal with its counts, never a count of zero rows
+    data = gate_base.read_required([gate_base.Source("rows", str(rows_path),
+                                                     kind="bytes")])
+    raw = data.value("rows")
     try:
-        real = len([one for one in rows_path.read_text(
-            encoding="utf-8").splitlines() if one.strip()])
-    except (OSError, UnicodeDecodeError) as exc:
+        lines = raw.decode("utf-8").splitlines()
+    except UnicodeDecodeError as exc:
         raise Refused("count_record_invalid",
-                      "the record's rows cannot be read: %s"
-                      % type(exc).__name__) from None
-    apart = []
-    if answer["rows"] != real:
-        apart.append("rows: the script counted %r; %s holds %d"
-                     % (answer["rows"], rows, real))
+                      "the record's rows are not UTF-8: %s" % exc) from None
+    # (c) the control corpus's own rows are never a project's count: by digest,
+    # whatever path or name the record gives them
+    if hashlib.sha256(raw).hexdigest() == sha256_file(corpus_rows):
+        raise Refused("count_record_invalid",
+                      "the record's rows are the control corpus's own %s: the "
+                      "project's count is its own rows', never the corpus's"
+                      % ROWS_NAME)
+    # (c) a stated script sha256 must be the script's own digest
+    stated = script.get("sha256") if isinstance(script, dict) else None
+    if stated is not None:
+        if not isinstance(stated, str) or not stated.strip():
+            raise Refused("count_record_invalid",
+                          "the record's script sha256 is not a digest")
+        actual = sha256_file(path)
+        if stated.strip().lower() != actual:
+            raise Refused("count_record_invalid",
+                          "the record names script sha256 %s; the script at %s is "
+                          "%s" % (stated.strip()[:12], path, actual[:12]))
+    answer = run_script(path, rows_path, classes, lines=lines)
+    # (b) the script's answer must equal the module's own counter on the same
+    # rows, field by field: a script that is right on the corpus and wrong on a
+    # project row (a cross-class duplicate, a malformed line) is refused here,
+    # never certified by its own word
+    counted = count_rows(lines, classes)
+    apart = ["%s: the script says %r; count_rows over the same rows says %r"
+             % (part, answer.get(part), counted[part])
+             for part in ("rows",) + CHECKED
+             if answer.get(part) != counted[part]]
     # 3. the record must say what that run said
     measured = {part: answer[part] for part in CHECKED}
     for part in CHECKED:
