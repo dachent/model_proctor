@@ -506,12 +506,11 @@ class Reclaim(LeaseCase):
         self.assertEqual(self.store.reclaim(lease.lease_id, ()).state,
                          "reclaimed")
 
-    def test_a_reused_number_with_a_living_child_holds(self):
-        """B1 (round 5): in doubt the lease is held, not freed.
-
-        The recorded parent is gone, its number is now a younger process, and
-        an older child of the recorded process is alive: the lease is held, and
-        the lead's release_overdue is the way out.
+    def test_a_reused_number_with_a_living_child_does_not_hold(self):
+        """r25 (the lead's ruling, changing B1's expectation): the number was
+        reused -- the process there now is not the one recorded -- so a child
+        hanging below it is not our descendant and does not hold the lease. An
+        orphan that must be seen is a **recorded** process (asserted below).
         """
         root_pid, child_pid = 41001, 41002
         real_table = lease_store._process_table
@@ -544,10 +543,15 @@ class Reclaim(LeaseCase):
         lease = self.store.acquire("suite", "reused", "run-1",
                                    (ifc.ProcessIdentity(root_pid, "5000"),), 0,
                                    None)
-        self.refuse(ifc.LEASE_CHILD_ALIVE, self.store.reclaim, lease.lease_id, ())
-        self.assertEqual(self.held("reused"), [lease.lease_id])
-        self.assertEqual(self.store.release_overdue(
-            lease.lease_id, "lead-1", "the way out", ()).state, "released")
+        self.assertEqual(self.store.reclaim(lease.lease_id, ()).state,
+                         "reclaimed", "a reused number's child held the lease")
+        # the same orphan, recorded in the lease, is still seen
+        recorded = self.store.acquire(
+            "suite", "reused-recorded", "run-1",
+            (ifc.ProcessIdentity(root_pid, "5000"),
+             ifc.ProcessIdentity(child_pid, "1000")), 0, None)
+        self.refuse(ifc.LEASE_CHILD_ALIVE, self.store.reclaim,
+                    recorded.lease_id, ())
 
     def test_a_snapshot_that_cannot_be_taken_holds(self):
         """Should-fix 7: a failed walk is unreadable, never 'no children'."""
@@ -684,6 +688,43 @@ class Identity(LeaseCase):
                                       None)
         self.assertEqual(self.store.reclaim(supplied.lease_id, (reused,)).state,
                          "reclaimed")
+
+    def patch_processes(self, table, running, created):
+        """One deterministic process table: no real pids, no real times."""
+        real = (lease_store._process_table, lease_store._running,
+                ifc.process_creation_time)
+        lease_store._process_table = lambda: dict(table)
+        lease_store._running = lambda pid: running.get(int(pid))
+        ifc.process_creation_time = lambda pid: created.get(int(pid))
+
+        def restore():
+            (lease_store._process_table, lease_store._running,
+             ifc.process_creation_time) = real
+        self.addCleanup(restore)
+
+    def test_a_reused_number_s_children_are_not_our_descendants(self):
+        """r25: the number was reused (another creation time), so the processes
+        hanging below it now are not children of the process we recorded."""
+        self.patch_processes({2000: 1056}, {1056: True, 2000: True},
+                             {1056: "200", 2000: "300"})
+        self.assertEqual(lease_store._descendants([1056], {1056: "100"}),
+                         ([], []),
+                         "a reused pid's child was called our descendant")
+
+    def test_an_orphan_of_our_own_dead_process_is_still_seen(self):
+        """r25: our process is gone and its child, created after it, outlived it."""
+        self.patch_processes({2000: 1056}, {1056: False, 2000: True},
+                             {1056: None, 2000: "200"})
+        self.assertEqual(lease_store._descendants([1056], {1056: "100"}),
+                         ([2000], []))
+
+    def test_a_candidate_older_than_its_parent_is_no_descendant(self):
+        """should-fix 8, as the docstring states it: a number reused by an older
+        process is not a child."""
+        self.patch_processes({2000: 1056}, {1056: False, 2000: True},
+                             {1056: None, 2000: "50"})
+        self.assertEqual(lease_store._descendants([1056], {1056: "100"}),
+                         ([], []))
 
     def test_add_process_never_re_identifies_a_living_process(self):
         child, live = self.spawn()

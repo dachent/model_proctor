@@ -865,6 +865,15 @@ def _descendants(pids, created, depth_cap=32):
     while queue and depth < depth_cap:
         later = []
         for parent, parent_created in queue:
+            if parent_created is not None:
+                # r25: the number may have been reused. A process at that pid
+                # whose creation time is not the recorded one is not the process
+                # we recorded, so the children hanging below it now are not ours
+                # (an orphan of our own dead process is still walked -- there is
+                # no process at the pid, and it is younger than what we recorded)
+                current = ifc.process_creation_time(parent)
+                if current is not None and current != parent_created:
+                    continue
             for child in children.get(parent, ()):
                 if child in seen:
                     continue
@@ -875,6 +884,12 @@ def _descendants(pids, created, depth_cap=32):
                     unreadable.append(child)
                 elif running is False:
                     pass                      # exited: not a hold, but walk on
+                elif parent_created is not None and _creation_shape(
+                        child_created) and _creation_shape(parent_created)                         and int(child_created) <= int(parent_created):
+                    # should-fix 8, as the docstring states it: a candidate that
+                    # is not younger than its parent was a number reused, not a
+                    # descendant
+                    pass
                 else:
                     # in doubt the lease is held: a number that looks reused is
                     # still treated as the recorded process's child (round 5,
