@@ -690,6 +690,8 @@ class Push(Base):
         """51: the hook's interpreter wrote core/__pycache__ into the project, and
         the next `git add -A` committed it; `python -B` in the hook is the fix."""
         for name in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX"):
+            if name in os.environ:
+                self.addCleanup(os.environ.__setitem__, name, os.environ[name])
             os.environ.pop(name, None)
         repo = self.project("no-bytecode")
         (repo / "fine.txt").write_text("an ordinary line\n", encoding="utf-8")
