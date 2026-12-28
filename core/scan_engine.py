@@ -81,6 +81,8 @@ RULES = (
     # assembled: this module must not carry the shape its own rule names
     ("pgp-private-key",
      r"-----BEGIN PGP PRIVATE " + _WORD + " BLOCK-----"),
+    ("basic-auth",
+     r'(?i)authorization\s*:\s*basic\s+(?P<value>[A-Za-z0-9+/=]{8,})'),
     ("bearer-token",
      r"(?i)(?<![A-Za-z0-9])bearer\s+(?P<value>[A-Za-z0-9._~+/=-]{20,})"),
     # A closing quote or bracket between the name and the sign is part of the
@@ -89,7 +91,7 @@ RULES = (
      r'(?i)aws_?secret_?access_?key\b\s*[\\"\'\]\)}]*\s*[=:]\s*[\\"\']*'
      r'(?P<value>[A-Za-z0-9/+=]{40})'),
     ("provider-key-assignment",
-     r'(?i)\b(?:api[_-]?key|apikey|access[_-]?token|client[_-]?secret)'
+     r'(?i)(?<![A-Za-z0-9])(?:api[_-]?key|apikey|access[_-]?token|client[_-]?secret)'
      r'\b\s*[\\"\'\]\)}]*\s*[=:]\s*[\\"\']*'
      r'(?P<value>[A-Za-z0-9_\-/+=]{20,})'),
 )
@@ -280,28 +282,63 @@ def _identifier_value(match, text, rule):
     return "_" in value
 
 
+# The invisible characters a copy can carry inside a token (61): stripped for
+# matching only, and the finding's place is the original text's.
+_ZERO_WIDTH = {0x200b: None, 0x200c: None, 0x200d: None, 0x2060: None, 0xfeff: None}
+
+
+def _basic_has_secret(value):
+    """True when `Authorization: Basic <value>` decodes to user:password (61).
+
+    The decoded form decides, so ordinary words after `Basic` stay free: no
+    colon, no hit; a user and a password of at least three characters is a
+    credential in plain text.
+    """
+    import base64
+    try:
+        raw = base64.b64decode(value + "=" * (-len(value) % 4), validate=True)
+        decoded = raw.decode("utf-8", "replace")
+    except (ValueError, UnicodeDecodeError):
+        return False
+    user, colon, password = decoded.partition(":")
+    return bool(colon) and bool(user) and len(password.strip()) >= 3
+
+
 def _scan_one(text, allow, allow_markers, path, reviewed=None):
+    source = text.translate(_ZERO_WIDTH)
+    indexes = None
+    if len(source) != len(text):
+        indexes = [i for i, ch in enumerate(text) if ord(ch) not in _ZERO_WIDTH]
     allow_patterns, markers = _allow_patterns(allow, allow_markers)
     allow_spans = [match.span() for _name, allow_re in allow_patterns
-                   for match in allow_re.finditer(text)]
+                   for match in allow_re.finditer(source)]
     starts = _line_starts(text)
     findings = []
     for rule, pattern in _COMPILED:
-        for match in pattern.finditer(text):
-            start, end = match.span()
-            if any(a_start <= start and a_end >= end
+        for match in pattern.finditer(source):
+            here_start, here_end = match.span()
+            start, end = here_start, here_end
+            if indexes is not None:
+                if here_start >= len(indexes):
+                    continue
+                start = indexes[here_start]
+                end = (indexes[here_end - 1] + 1) if here_end > here_start else start
+            if any(a_start <= here_start and a_end >= here_end
                    for a_start, a_end in allow_spans):
                 continue
             value = match.groupdict().get("value")
-            if value is not None:
+            if rule == "basic-auth":
+                if not _basic_has_secret(value or ""):
+                    continue
+            elif value is not None:
                 if _whole_token_marker(value, markers):
                     continue
-                if _identifier_value(match, text, rule):
+                if _identifier_value(match, source, rule):
                     continue
             else:
                 # 59: the vendors' published example tokens are free whole, by
                 # name; a marker inside a random part is still a hit (58)
-                token = text[start:end]
+                token = source[here_start:here_end]
                 if token in EXAMPLES:
                     continue
                 # 58 (a): a marker frees a shaped match only as a WHOLE piece —
