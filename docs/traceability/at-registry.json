@@ -2123,9 +2123,10 @@
         {
           "text": "over-cap dispatch refused",
           "test": [
-            "packages/arguspilot/tests/test_gov_join.py::K4CapAfterStart"
+            "packages/arguspilot/tests/test_gov_join.py::K4CapAfterStart",
+            "core/tests/test_cap_meter.py::SameSecond.test_an_ended_start_in_the_readings_own_second_does_not_eat_the_cap"
           ],
-          "note": "the cap after a start: three starts, no fourth on the next tick; named again at the S3-O19 join: a start records its own reading (core/cap_meter.py), which is this node's clause; a fresh reading is needed (J-c)"
+          "note": "the cap after a start: three starts, no fourth on the next tick; named again at the S3-O19 join: a start records its own reading (core/cap_meter.py), which is this node's clause; a fresh reading is needed (J-c); J-c's second-s3q reading (at 126a7602): DISAGREE on the citation only — `_at_the_reading` off leaves K4CapAfterStart green, and the rule is carried by `test_cap_meter.py::SameSecond.test_an_ended_start_in_the_readings_own_second_does_not_eat_the_cap` (Ran 2, FAILED 1 under the same mutation); the node is added beside the old one and the part is named for a fresh reading"
         },
         {
           "text": "injected free space below the 50 GB floor pauses dispatch in one tick",
@@ -2134,15 +2135,15 @@
             "packages/arguspilot/tests/test_gov_caps.py::Pause"
           ],
           "checked_by": {
-            "review": "second-abde.md",
-            "row": "row 16",
-            "words": "`test_quota.py::TickTest` — `decide_tick` pauses at 49 GB with `disk_floor`/`floor == 50 GB`, pauses at exactly 50 GB, recovers at 51 GB, pauses an over-quota `wt` class with `class_quota`/`cap == 30 GB` and ends that class's lease; drop any term from `quota.decide_tick` and its own test fails, and ",
+            "review": "docs/traceability/reviews/second-s3q.md",
+            "row": "The changed rules - GOV-6#6",
+            "words": "at `quota.py:122` `elif free_bytes <= floor:` -> `elif False and free_bytes <= floor:`: `Ran 1 test in 0.231s FAILED (failures=1)`",
             "test_hash": [
               "ca5dc7c2ac233a3713ebc3b651b731c2b83166d0e9282e2aa7bfee634183ee61",
               "048c37699a14a8a16c1eb0bfc1386163f4b9bbac28b9fcd16dc4e0a439432d43"
             ]
           },
-          "note": "the S1b leg of the floor; its own rows name the floor, not the cap; re-read at the S3-O19/S3-O18 join: the cap and lease rules changed in GOV-6/STO-2, not in this clause's carrier; the named method(s) show the same clause; re-hashed"
+          "note": "the S1b leg of the floor; its own rows name the floor, not the cap; re-read at the S3-O19/S3-O18 join: the cap and lease rules changed in GOV-6/STO-2, not in this clause's carrier; the named method(s) show the same clause; re-hashed; J-c's second-s3q reading: AGREE, with his mutation at quota.py:122 (the cap's own disk term was a wrong root and left the node green)"
         },
         {
           "text": "a governor write over a class quota refused at write",
