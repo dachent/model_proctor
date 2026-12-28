@@ -54,10 +54,14 @@ MARKERS = (
                 r"\b"),
      "Jira: processing smart commits (KEY-1 #<transition>, #comment, #time)"),
     ("skip_ci", re.compile(r"\[skip[ -]ci\]|\[ci[ -]skip\]|\[no[ -]ci\]|"
-                           r"\[skip[ -]actions\]|\*\*\*NO_CI\*\*\*|"
+                           r"\[skip[ -]actions\]|\[actions[ -]skip\]|"
+                           r"\*\*\*NO_CI\*\*\*|"
                            r"\bskip-checks\s*:\s*true\b", re.IGNORECASE),
-     "GitHub Actions: skipping workflow runs ([skip ci], [skip-ci], ***NO_CI***, "
-     "skip-checks: true)"),
+     "the documented skip directives, whole (r34): GitHub Actions -- [skip ci], "
+     "[ci skip], [no ci], [skip actions], [actions skip] and a skip-checks: "
+     "true line (docs.github.com, 'Skipping workflow runs'); Bitbucket "
+     "Pipelines -- [skip ci] and [ci skip] (support.atlassian.com); Azure "
+     "Pipelines -- ***NO_CI*** (learn.microsoft.com)"),
     ("done_marker", re.compile(r"(?<![A-Za-z0-9_])#(?:done|close|wontfix)\b",
                                re.IGNORECASE),
      "the plan's closure markers (#done, #close, #wontfix): a transition is not a "
@@ -66,11 +70,29 @@ MARKERS = (
 CHECK_NAME = "governor-bar"
 #: "Not given" is not "read and empty": the inputs are compared against this.
 UNSET = object()
-#: The states a job name may carry after its last colon (`name:state`).
-JOB_STATES = ("success", "failure", "skipped", "cancelled", "canceled",
-              "neutral", "pending", "timed_out", "action_required",
-              "startup_failure", "error", "stale", "in_progress", "queued",
-              "completed")
+#: Every state a job name may carry after its last colon, and its class (r34):
+#: "good" (the job ran and did not fail), "bad" (it failed, was cancelled or
+#: could not start) or "unfinished" (it has not concluded). **One table**, so no
+#: state is without a class, and `canceled` and `cancelled` are both bad.
+#: The words are the adapters' own: GitHub's check-run conclusions and job
+#: statuses (`success`, `failure`, `neutral`, `cancelled`, `skipped`,
+#: `timed_out`, `action_required`, `startup_failure`, and `stale` (no result); `queued`,
+#: `in_progress`, `waiting`, `requested`, `pending`), Bitbucket's pipeline
+#: states (`completed` alone is not a result; its FAILED/ERROR/STOPPED arrive
+#: through `bar/hosts.py` PIPELINE_RESULT) and the fake host's own words.
+#: Sources: docs.github.com "About status checks" and the workflow-syntax
+#: `conclusion` list; support.atlassian.com Bitbucket Pipelines states.
+JOB_STATES = {
+    "success": "good", "neutral": "good", "skipped": "good",
+    "failure": "bad", "error": "bad", "timed_out": "bad",
+    "cancelled": "bad", "canceled": "bad", "action_required": "bad",
+    "startup_failure": "bad",
+    "stale": "unfinished",
+    "queued": "unfinished", "requested": "unfinished", "waiting": "unfinished",
+    "in_progress": "unfinished", "pending": "unfinished", "completed": "unfinished",
+}
+#: The states that say the job failed: the "bad" class of the one table.
+FAILED_STATES = tuple(name for name, kind in JOB_STATES.items() if kind == "bad")
 
 
 class Verdict(NamedTuple):
@@ -123,16 +145,14 @@ def _job_state(entry):
 
 
 #: The job states that say the job **failed**, in the words the adapters
-#: themselves use: GitHub's check-run and job conclusions (`failure`,
-#: `timed_out`, `cancelled`, `action_required`, `startup_failure`) and its legacy
-#: commit statuses (`error`, `failure`); Bitbucket's pipelines, whose FAILED and
-#: ERROR both arrive as `failure` and whose STOPPED arrives as `cancelled`
-#: (`bar/hosts.py` PIPELINE_RESULT); and the fake host's own words in the tests.
-#: Everything else — `success`, `green`, `skipped`, `neutral`, `stale`, `queued`,
-#: `in_progress`, `pending`, `<<none>>`, an empty state — says nothing about the
-#: job's result, so an earlier run that states one is not a red.
-FAILED_STATES = ("failure", "error", "timed_out", "cancelled",
-                 "action_required", "startup_failure")
+#: themselves use: the "bad" class of `JOB_STATES` above (GitHub's check-run and
+#: job conclusions `failure`, `timed_out`, `cancelled`/`canceled`,
+#: `action_required`, `startup_failure`; its legacy commit statuses
+#: `error` and `failure`; Bitbucket's FAILED and ERROR, whose STOPPED arrives as
+#: `cancelled` through `bar/hosts.py` PIPELINE_RESULT). Everything else --
+#: `success`, `skipped`, `neutral`, `queued`, `in_progress`, `pending`,
+#: `completed`, `<<none>>`, an empty state -- says nothing about the job's
+#: result, so an earlier run that states one is not a red.
 
 
 def _say_failed(state):

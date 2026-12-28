@@ -873,9 +873,11 @@ class Hook:
         import refs as refs_module
         number = int(getattr(pr, "number", 0))
         try:
-            # a base this module cannot read is refused by name, never judged
-            # as a step PR (MRG-5, reviewer's row 4)
-            refs_module.is_main(getattr(pr, "base_ref", ""), "bar_hook")
+            # a base this module cannot name is refused by name, never judged
+            # as a step PR (MRG-5, r34): one known prefix, then a declared name
+            # (main, or the registered sprint branch), letter for letter
+            refs_module.declared(getattr(pr, "base_ref", ""), self._declared(),
+                                 "bar_hook")
         except Exception as exc:                   # noqa: BLE001 - named
             code = getattr(exc, "code", None) or "ref_unknown"
             return {"number": number, "approved": False,
@@ -991,17 +993,30 @@ class Hook:
             raise ifc.InterfaceRefused("CodeHost", "pr_text",
                                        ifc.ADAPTER_UNKNOWN, str(exc))
 
+    def _declared(self):
+        """The base names this hook's project declares (r34).
+
+        `main` and the sprint branches: the bases the bar config names (it reads
+        each every tick) and the registered sprint branch, one entry each.
+        """
+        names = ["main"] + [str(one) for one in self.bases]
+        if self.registered_branch:
+            names.append(self.registered_branch)
+        return tuple(dict.fromkeys(names))
+
     def _expect_tree(self, pr):
         """Into `main` the tree test; into a sprint branch the compare.
 
-        The base is read through `refs.is_main`, the one place a spelling of
-        `main` is resolved (MRG-5, reviewer's row 4): `refs/heads/main` and
-        `origin/main` are the admission's base. A ref this module cannot read is
-        not main here — `_one` refuses that PR by name before it is judged.
+        The base is read through `refs.declared`, the one place a spelling of a
+        declared base is resolved (MRG-5, r34): `refs/heads/main` and
+        `origin/main` are the admission's base, and the registered sprint branch
+        is a step PR's. A base that names neither is not read here --
+        `_one` refuses that PR by name before it is judged.
         """
         import refs
         try:
-            return refs.is_main(getattr(pr, "base_ref", ""), "bar_hook")
+            return refs.declared(getattr(pr, "base_ref", ""), self._declared(),
+                                 "bar_hook") == "main"
         except Exception:                          # noqa: BLE001 - _one names it
             return False
 

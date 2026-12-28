@@ -177,6 +177,90 @@ class _One(object):
         self.python = python
 
 
+class SkipWords(Base):
+    """r34 (1): the documented skip directives, whole, through the shipped bar.
+
+    GitHub Actions' list ([skip ci], [ci skip], [no ci], [skip actions],
+    [actions skip], a skip-checks: true line), Bitbucket Pipelines' two and Azure
+    Pipelines' ***NO_CI*** are all refusals; the one the bar knew nothing of was
+    `[actions skip]`.
+    """
+
+    def cli(self, scene):
+        path = self.write("scene.json", scene)
+        return run(str(PKG / "bar" / "bar_evaluator.py"), "check", "--scene",
+                   str(path))
+
+    def green(self, **over):
+        return self.scene(run={"status": "success",
+                               "jobs": ["suites:success", "registry:success"],
+                               "started_at": "2026-12-24T10:00:00Z"},
+                          approvals=["owner-acct", "gov-bot"], **over)
+
+    DIRECTIVES = ("[skip ci]", "[ci skip]", "[no ci]", "[skip actions]",
+                  "[actions skip]", "skip-checks: true", "***NO_CI***")
+
+    def test_every_documented_directive_is_a_skip(self):
+        for text in self.DIRECTIVES:
+            with self.subTest(directive=text):
+                done = self.cli(self.green(commit_message="urgent %s" % text))
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn("skip_ci", document(done)["codes"])
+                body = self.cli(self.green(pr_body="see below\n%s" % text))
+                self.assertEqual(body.returncode, 1, body.stdout + body.stderr)
+                self.assertIn("skip_ci", document(body)["codes"])
+
+    def test_a_message_with_no_directive_is_clean(self):
+        done = self.cli(self.green(commit_message="a plain message"))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(document(done)["codes"], [])
+
+    def test_the_governor_path_reads_actions_skip(self):
+        """The hook evaluates the same read: [actions skip] is a skip there too."""
+        import decision
+        scene = self.green(commit_message="urgent patch [actions skip]")
+        host = suite.SceneHost(scene)
+        read, bar, _unread, _stock = decision.read_all(
+            host, host.number, suite.stores_for(scene, host),
+            cfg={"contains": None})
+        one = evaluator.evaluate(read, bar)
+        self.assertIn("skip_ci", one.codes, one.text())
+
+
+class TheStateTable(EarlierRuns):
+    """r34 (1): one table of job states, each with its class.
+
+    Every state is good, bad or unfinished -- so no state is without a class --
+    and `canceled` and `cancelled` are both bad; the failed set is that table's
+    bad class, not a second list.
+    """
+
+    def test_every_state_has_one_class(self):
+        table = evaluator.JOB_STATES
+        self.assertTrue(table)
+        for name, kind in table.items():
+            self.assertIn(kind, ("good", "bad", "unfinished"), name)
+        for kind in ("good", "bad", "unfinished"):
+            self.assertTrue([name for name, one in table.items() if one == kind],
+                            kind)
+
+    def test_the_failed_set_is_the_bad_class(self):
+        self.assertEqual(
+            sorted(evaluator.FAILED_STATES),
+            sorted(name for name, kind in evaluator.JOB_STATES.items()
+                   if kind == "bad"))
+        self.assertIn("canceled", evaluator.FAILED_STATES)
+        self.assertIn("cancelled", evaluator.FAILED_STATES)
+
+    def test_a_canceled_earlier_job_is_red_through_the_bar(self):
+        done = self.cli(self.green(runs=[{
+            "status": "success",
+            "jobs": ["suites:canceled", "registry:success"],
+            "started_at": "2026-12-24T09:00:00Z"}]))
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("run_earlier_red", document(done)["codes"])
+
+
 class StatedCount(Base):
     """MRG-4: the count the value states; unknown is never clean; a missing ref."""
 
@@ -229,6 +313,42 @@ class StatedCount(Base):
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("setting_changed", document(done).get("reasons", [{}])[0]
                       .get("code", ""))
+
+    def test_a_state_only_present_setting_states_a_positive_count(self):
+        """r34 (2): with only `present` onboarded, the value still has to state a
+        positive count -- the real host's "required: None", a zero and a disabled
+        or bypassed rule never read as present-and-clean."""
+        for value, code in (("required: None", "setting_unknown"),
+                            ("0 required", "setting_changed"),
+                            ("disabled (bypass enabled)", "setting_unknown"),
+                            ("bypass enabled", "setting_unknown")):
+            with self.subTest(value=value):
+                done = self.cli(self.settings(
+                    expected={"main": {"required_approvals": "present"}},
+                    refs={"main": [["required_approvals", "present", value]]}))
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn(code,
+                              [one["code"]
+                               for one in document(done)["reasons"]])
+        # the twin: a positive count is clean, and a state setting stays prose
+        clean = self.cli(self.settings(
+            expected={"main": {"required_approvals": "present",
+                               "no_direct_push": "present"}},
+            refs={"main": [["required_approvals", "present", "required: 2"],
+                           ["no_direct_push", "present", "owner only"]]}))
+        self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+
+    def test_the_governor_path_reads_the_same_state_only_values(self):
+        for value, code in (("required: None", "setting_unknown"),
+                            ("0 required", "setting_changed"),
+                            ("disabled (bypass enabled)", "setting_unknown")):
+            with self.subTest(value=value):
+                reader = drift_module.Reader(
+                    read=lambda ref, value=value: [
+                        ifc.SettingView("required_approvals", "present", value)],
+                    expected={"main": {"required_approvals": "present"}})
+                one = reader.tick(now=1000.0, refs=("main",))
+                self.assertIn(code, one.codes, (value, one.as_dict()))
 
     def test_the_same_words_and_count_are_clean(self):
         done = self.cli(self.settings(
@@ -355,13 +475,22 @@ class IntoMain(Base):
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("ab_verdict_missing", document(done)["codes"])
 
-    def test_a_case_sensitive_main_is_another_branch(self):
-        """`MAIN` is not `main` on a case-sensitive host: the step path judges it."""
-        done = self.cli(self.scene(base_ref="MAIN"))
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertNotIn("verdict_failed", document(done)["codes"])
+    def test_an_unknown_base_is_refused_never_a_step_pr(self):
+        """r34 (3): one declared name after one known prefix, letter for letter.
 
-    def test_the_governor_path_takes_the_admission_route(self):
+        `MAIN` is not `main`; `refs/remotes/upstream/main` names no declared
+        remote; `origin/origin/main` carries the prefix twice. Each is an unknown
+        base, refused by name -- not a step PR that may pass.
+        """
+        for spelling in ("MAIN", "refs/heads/MAIN", "refs/remotes/upstream/main",
+                         "origin/origin/main", "refs/remotes/origin",
+                         "integration/other"):
+            with self.subTest(base=spelling):
+                done = self.cli(self.scene(base_ref=spelling))
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn("ref_unknown", document(done)["codes"])
+
+    def test_the_governor_path_refuses_an_unknown_base(self):
         import bar_hook
 
         class Pr(object):
@@ -374,3 +503,11 @@ class IntoMain(Base):
         self.assertFalse(hook._expect_tree(Pr()))
         Pr.base_ref = "refs/tags/v1"
         self.assertFalse(hook._expect_tree(Pr()))
+        # the declared sprint branch is a declared name, so it is a step PR
+        hook.registered_branch = "integration/s2"
+
+        class Step(object):
+            number = 2
+            base_ref = "integration/s2"
+
+        self.assertFalse(hook._expect_tree(Step()))

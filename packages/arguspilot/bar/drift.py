@@ -139,11 +139,23 @@ def stated_count(value):
     match = re.search(r"required\s*[:=]\s*(\d+)", text)
     if match is not None:
         return int(match.group(1))
+    match = re.search(r"\b(\d+)\s+required\b", text)
+    if match is not None:
+        return int(match.group(1))            # "0 required": the number first
     if re.fullmatch(r"\d+", text):
         return int(text)
     if text in OFF_WORDS:
         return 0
     return None
+
+
+#: The settings whose value is a count (r34): the adapter's own vocabulary
+#: (`bar/hosts.py` read_settings) -- `required_approvals` states
+#: `required: <n>`, `required_checks` states `strict: <b>; required: <n>`. For
+#: these a present value must state a positive count, so an unreadable or
+#: zero-effect value (`required: None`, `0 required`, `disabled`, `bypass
+#: enabled`) is never clean, whatever the project onboarded. No count = refused.
+COUNT_SETTINGS = ("required_approvals", "required_checks")
 
 
 def _wanted(wanted):
@@ -456,6 +468,16 @@ class Reader:
                 # the count is the same.
                 count = stated_count(value)
                 wanted_count = stated_count(want_value)
+                if name in COUNT_SETTINGS and count is None:
+                    # r34: a count setting that states no count is UNKNOWN, never
+                    # clean -- "required: None", "disabled (bypass enabled)" and
+                    # every other value outside the adapter's vocabulary
+                    out.append(refusal.make(
+                        "setting_unknown", "%s %s" % (ref, name),
+                        "states present and its value states no count: %r -- a "
+                        "count setting that cannot state its count is not clean"
+                        % (value,)))
+                    continue
                 if count == 0:
                     out.append(refusal.make("setting_changed", "%s %s" % (ref, name),
                                             "stated present, and its value says "
