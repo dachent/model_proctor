@@ -30,7 +30,6 @@
     {
       "family": "publish",
       "controls": [
-        "s10-count-mis-total",
         "s10-count-no-script"
       ],
       "owner_step": "S3-O23",
