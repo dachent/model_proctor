@@ -10,6 +10,7 @@ passing.
 """
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -123,6 +124,27 @@ class Outside(Base):
             self.skipTest("mklink /J is not available: %s" % made.stderr)
         self.assertFalse(self.mod.outside_repository(
             self.repo, link / "docs" / "serial.json"))
+
+    def test_a_worktree_s_common_dir_is_inside_too(self):
+        """61 (2a): a linked worktree's common dir and its siblings are inside."""
+        link = self.tmp / "linked"
+        made = subprocess.run(["git", "-C", str(self.repo), "worktree", "add",
+                               "-q", "--detach", str(link)],
+                              capture_output=True, text=True)
+        if made.returncode != 0:
+            self.skipTest("git worktree is not available: %s" % made.stderr)
+        self.addCleanup(subprocess.run,
+                        ["git", "-C", str(self.repo), "worktree", "remove",
+                         "--force", str(link)], capture_output=True)
+        common = subprocess.run(
+            ["git", "-C", str(link), "rev-parse", "--git-common-dir"],
+            capture_output=True, text=True).stdout.strip()
+        common_path = Path(common) if os.path.isabs(common) else Path(link) / common
+        self.assertFalse(self.mod.outside_repository(
+            link, common_path / "config"))
+        # this checkout's own HEAD is inside too, and a sibling's admin dir
+        self.assertFalse(self.mod.outside_repository(
+            link, common_path / "worktrees"))
 
     def test_a_folder_git_cannot_answer_for_is_undecided(self):
         plain = self.tmp / "plain"

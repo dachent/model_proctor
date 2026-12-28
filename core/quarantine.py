@@ -202,16 +202,26 @@ def _under(real, base):
 
 
 def git_dir_of(repo):
-    """The git directory git names for this folder, real, or None."""
-    try:
-        done = subprocess.run(
-            ["git", "-C", str(repo), "rev-parse", "--absolute-git-dir"],
-            capture_output=True, text=True, timeout=60)
-    except OSError:
-        return None
-    if done.returncode != 0 or not done.stdout.strip():
-        return None
-    return _real(done.stdout.strip())
+    """The git directories git names for this folder, real; [] when it names none.
+
+    61 (2a): a linked worktree's own admin dir is `.git/worktrees/<name>`; the
+    COMMON dir (`.git/`) and every sibling worktree's admin dir are not under
+    it, so both are returned: a record inside any of them is inside.
+    """
+    dirs = []
+    for option in ("--absolute-git-dir", "--git-common-dir"):
+        try:
+            done = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", option],
+                capture_output=True, text=True, timeout=60)
+        except OSError:
+            return []
+        if done.returncode != 0 or not done.stdout.strip():
+            return []
+        value = done.stdout.strip()
+        dirs.append(_real(Path(value) if os.path.isabs(value)
+                          else Path(repo) / value))
+    return dirs
 
 
 def outside_repository(repo, path):
@@ -230,10 +240,12 @@ def outside_repository(repo, path):
         return None
     if _under(real, real_repo):
         return False
-    git_dir = git_dir_of(repo)
-    if git_dir is None:
+    git_dirs = git_dir_of(repo)
+    if not git_dirs:
         return None
-    return not _under(real, git_dir)
+    # 61 (2a): the worktree's own admin dir AND the common dir, which is where a
+    # linked worktree's siblings live
+    return not any(_under(real, one) for one in git_dirs)
 
 
 def load_alone(path, repo=None, head=None, list_path=None):
@@ -251,8 +263,9 @@ def load_alone(path, repo=None, head=None, list_path=None):
         if outside is False:
             raise QuarantineRefused(
                 "serial_run_tracked",
-                "%s lies inside %s (or its git directory): a record the branch "
-                "can carry is not a CI run" % (path, repo))
+                "%s lies inside %s (or its git directory); no record was read: "
+                "a record the branch can carry is not a CI run"
+                % (path, repo))
         if outside is None:
             raise QuarantineRefused(
                 "serial_run_undecided",
