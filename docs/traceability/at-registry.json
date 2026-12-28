@@ -1356,15 +1356,7 @@
           "test": [
             "core/tests/test_quarantine.py::Flip"
           ],
-          "note": "read (reread-J-b2.md, row J-b2 r2 (CTL-5#1)): `\"action\": \"quarantine\"` → `\"action\": \"allow\"` on that line; the reader numbered the ids one off; entered by the plan's words; n23: refuted by a run case — neon-s3 finding 1: `RestHost.pages` drops page 2+ of GitHub's dict-wrapped endpoints, so `runs_for_commit` misses an earlier failed run; the flip is not quarantined. Named, not checked.",
-          "checked_by": {
-            "review": "reread-J-b2.md",
-            "row": "row J-b2 r2 (CTL-5#1)",
-            "words": "`\"action\": \"quarantine\"` → `\"action\": \"allow\"` on that line",
-            "test_hash": [
-              "3afda99249c4b64b0fabcf6990c51c0b1d4c180061eb0b697bfe322ac2d7cc33"
-            ]
-          }
+          "note": "read (reread-J-b2.md, row J-b2 r2 (CTL-5#1)): `\"action\": \"quarantine\"` → `\"action\": \"allow\"` on that line; the reader numbered the ids one off; entered by the plan's words; n23: refuted by a run case — neon-s3 finding 1: `RestHost.pages` drops page 2+ of GitHub's dict-wrapped endpoints, so `runs_for_commit` misses an earlier failed run; the flip is not quarantined. Named, not checked.; named at n65: O27 changed the serial record's own read (quarantine/serial_run); the flip rules rest on it — a fresh reading is needed (J-a)"
         },
         {
           "text": "R14: a green sprint B run after a failed one on the same head is not a PASS",
@@ -1386,59 +1378,28 @@
           "test": [
             "core/tests/test_quarantine.py::Serial"
           ],
-          "checked_by": {
-            "review": "second-abde.md",
-            "row": "row 20",
-            "words": "`test_quarantine.py` — `Flip` (same tree → `quarantine`/`same_tree_flip`; another tree → `allow`/`repaired_on_another_tree`; exact case compare; one commit on two trees → `run_inconsistent`), `Retrigger`, `Failures`, `Serial` (the alone-run rules), `List`, `History`, `Cli` all exist, and every code ",
-            "test_hash": [
-              "3afda99249c4b64b0fabcf6990c51c0b1d4c180061eb0b697bfe322ac2d7cc33"
-            ]
-          }
+          "note": "named at n65: O27 changed the serial record's own read (quarantine/serial_run); the flip rules rest on it — a fresh reading is needed (J-a)"
         },
         {
           "text": "the earlier red run is never approved",
           "test": [
             "core/tests/test_quarantine.py::Flip"
           ],
-          "note": "read (reread-J-b2.md, row J-b2 r4 (CTL-5#4)): `!=` → `==` (a same-tree green becomes a repair); the reader numbered the ids one off; entered by the plan's words; n23: refuted by a run case — neon-s3 finding 1 (case 1.1b): the earlier red run on page 2 is missed and the head can be approved; named, not checked.",
-          "checked_by": {
-            "review": "reread-J-b2.md",
-            "row": "row J-b2 r4 (CTL-5#4)",
-            "words": "`!=` → `==` (a same-tree green becomes a repair)",
-            "test_hash": [
-              "3afda99249c4b64b0fabcf6990c51c0b1d4c180061eb0b697bfe322ac2d7cc33"
-            ]
-          }
+          "note": "read (reread-J-b2.md, row J-b2 r4 (CTL-5#4)): `!=` → `==` (a same-tree green becomes a repair); the reader numbered the ids one off; entered by the plan's words; n23: refuted by a run case — neon-s3 finding 1 (case 1.1b): the earlier red run on page 2 is missed and the head can be approved; named, not checked.; named at n65: O27 changed the serial record's own read (quarantine/serial_run); the flip rules rest on it — a fresh reading is needed (J-a)"
         },
         {
           "text": "a test that fails alone stays a failure",
           "test": [
             "core/tests/test_quarantine.py::Serial.test_a_test_that_also_fails_alone_stays_a_failure"
           ],
-          "note": "J read it at 3c86c63f (reread-J-a3.md, row CTL-5#5): half 1 \"fails alone is seen\": `alone[\"outcome\"] == \"failed\"` → `== \"load-failed\"`; half 2 \"stays a failure\": the record's `\"action\": \"failed\"` → `\"quarantine\"`; n26 (neon audit-2 row 10): the cited class tests `both_runs_failed`, not the alone run; the right node is Serial's, and `if alone[\"outcome\"] == \"failed\":` -> `if False:` reds it (Ran 1, FAILED 1). Named: the reader's words name the other class",
-          "checked_by": {
-            "review": "reread-J-a3.md",
-            "row": "row CTL-5#5",
-            "words": "half 1 \"fails alone is seen\": `alone[\"outcome\"] == \"failed\"` → `== \"load-failed\"`; half 2 \"stays a failure\": the record's `\"action\": \"failed\"` → `\"quarantine\"`",
-            "test_hash": [
-              "3afda99249c4b64b0fabcf6990c51c0b1d4c180061eb0b697bfe322ac2d7cc33"
-            ]
-          }
+          "note": "J read it at 3c86c63f (reread-J-a3.md, row CTL-5#5): half 1 \"fails alone is seen\": `alone[\"outcome\"] == \"failed\"` → `== \"load-failed\"`; half 2 \"stays a failure\": the record's `\"action\": \"failed\"` → `\"quarantine\"`; n26 (neon audit-2 row 10): the cited class tests `both_runs_failed`, not the alone run; the right node is Serial's, and `if alone[\"outcome\"] == \"failed\":` -> `if False:` reds it (Ran 1, FAILED 1). Named: the reader's words name the other class; named at n65: O27 changed the serial record's own read (quarantine/serial_run); the flip rules rest on it — a fresh reading is needed (J-a)"
         },
         {
           "text": "any other same-tree flip quarantines the gate",
           "test": [
             "core/tests/test_quarantine.py::Flip"
           ],
-          "note": "read (reread-J-b2.md, row J-b2 r5 (CTL-5#6)): `\"action\": \"quarantine\"` → `\"action\": \"undecided\"`; the reader numbered the ids one off; entered by the plan's words; n23: refuted by a run case — neon-s3 finding 1: a same-tree flip whose failed run sits on page 2 is not seen, so it does not quarantine the gate; named, not checked.",
-          "checked_by": {
-            "review": "reread-J-b2.md",
-            "row": "row J-b2 r5 (CTL-5#6)",
-            "words": "`\"action\": \"quarantine\"` → `\"action\": \"undecided\"`",
-            "test_hash": [
-              "3afda99249c4b64b0fabcf6990c51c0b1d4c180061eb0b697bfe322ac2d7cc33"
-            ]
-          }
+          "note": "read (reread-J-b2.md, row J-b2 r5 (CTL-5#6)): `\"action\": \"quarantine\"` → `\"action\": \"undecided\"`; the reader numbered the ids one off; entered by the plan's words; n23: refuted by a run case — neon-s3 finding 1: a same-tree flip whose failed run sits on page 2 is not seen, so it does not quarantine the gate; named, not checked.; named at n65: O27 changed the serial record's own read (quarantine/serial_run); the flip rules rest on it — a fresh reading is needed (J-a)"
         }
       ]
     },
@@ -2568,30 +2529,22 @@
             "row": "row 30",
             "words": "the rule nodes are real and substantial: `core/tests/test_merge_train.py:846 TreadmillTest` (order by readiness then dependency, unknown/held chains), `:1831 DropTest`, `:2086 IntegrationRunTest` (the composed head run once with the integration base), `:2968 EjectTest` (eject the first red with its ",
             "test_hash": [
-              "2edd776993d0870fdcd8a0381a7270bb6de6c3aca21a6a68a16c7f9a704b47c4",
-              "2edd776993d0870fdcd8a0381a7270bb6de6c3aca21a6a68a16c7f9a704b47c4",
-              "2edd776993d0870fdcd8a0381a7270bb6de6c3aca21a6a68a16c7f9a704b47c4",
-              "2edd776993d0870fdcd8a0381a7270bb6de6c3aca21a6a68a16c7f9a704b47c4",
-              "2edd776993d0870fdcd8a0381a7270bb6de6c3aca21a6a68a16c7f9a704b47c4",
-              "2edd776993d0870fdcd8a0381a7270bb6de6c3aca21a6a68a16c7f9a704b47c4"
+              "6a234a7a98744976cb200a67217eeee048287bee08813bb0c35e7813e916bd67",
+              "6a234a7a98744976cb200a67217eeee048287bee08813bb0c35e7813e916bd67",
+              "6a234a7a98744976cb200a67217eeee048287bee08813bb0c35e7813e916bd67",
+              "6a234a7a98744976cb200a67217eeee048287bee08813bb0c35e7813e916bd67",
+              "6a234a7a98744976cb200a67217eeee048287bee08813bb0c35e7813e916bd67",
+              "6a234a7a98744976cb200a67217eeee048287bee08813bb0c35e7813e916bd67"
             ]
           },
-          "note": "the earlier reader's class names ConflictTest and BaseRefTest do not exist; the rules are these, and the composed-tree run is IntegrationRunTest (the reader's citation gap)"
+          "note": "the earlier reader's class names ConflictTest and BaseRefTest do not exist; the rules are these, and the composed-tree run is IntegrationRunTest (the reader's citation gap); re-read after the n65 joins (O27 r?: the serial record read moved): the hashed modules moved, this clause's carrier did not; re-hashed"
         },
         {
           "text": "R24: a test that reads the base ref through a helper, green in its PR, fails in the B run whose base is the frozen head",
           "test": [
             "core/tests/test_merge_train.py::DropTest.test_base_ref_test_green_in_its_pr_fails_on_the_frozen_base"
           ],
-          "note": "the base-ref test is green in its PR and red on the frozen base; pr/2 ejected",
-          "checked_by": {
-            "review": "second-s3b.md",
-            "row": "reading MRG-3#1",
-            "words": "`core/tests/test_merge_train.py:2058::DropTest::test_base_ref_test_green_in_its_pr_fails_on_the_frozen_base`: PR 2 adds a test that reads a file through the base ref; it is green on its own entry run (the assertion names that run), and red once PR 1's file is on the composed base — the train records a red attempt, ejects PR 2, and the base afterwards carries PR 1's file and not PR 2's. That is the train module's composed-base rule (the clause names the train). Test each PR on its own base instead and the composed run is green with no eject — red.",
-            "test_hash": [
-              "2edd776993d0870fdcd8a0381a7270bb6de6c3aca21a6a68a16c7f9a704b47c4"
-            ]
-          }
+          "note": "the base-ref test is green in its PR and red on the frozen base; pr/2 ejected; n65: E2E-B r19 sharpened this node — in its own PR run the base ref is the frozen base (`BASE_REF_SHA=<base>` in the log, never the PR head) and the run takes the base the train names, never the host default; the words \"whose base is the frozen head\" are shown now; named until a reader other than the writer sees it red"
         },
         {
           "text": "S5: a push goes through while a full run holds the suite lease",
@@ -2629,14 +2582,14 @@
             "packages/arguspilot/tests/test_wire_d.py::LandThroughTheTick.test_a_conflicting_pr_is_ejected_and_the_rest_lands",
             "core/tests/test_merge_train.py::EjectTest.test_third_pr_ejected_with_its_dependent_and_the_rest_land"
           ],
-          "note": "the land through the tick (the reader's own gap); train 8 built it; for a second reader; n61: the citation is the eject the rule names (audit-ja2: red under the same cut)",
+          "note": "the land through the tick (the reader's own gap); train 8 built it; for a second reader; n61: the citation is the eject the rule names (audit-ja2: red under the same cut); re-read after the n65 joins (O27 r?: the serial record read moved): the hashed modules moved, this clause's carrier did not; re-hashed",
           "checked_by": {
             "review": "docs/traceability/reviews/audit-ja2.md",
             "row": "the tally",
             "words": "test_third_pr_ejected_with_its_dependent_and_the_rest_land",
             "test_hash": [
               "01f0574021684ed6ac6c65cdea8ad3ccedab3872a87b31fe9573c2bf0724954b",
-              "2edd776993d0870fdcd8a0381a7270bb6de6c3aca21a6a68a16c7f9a704b47c4"
+              "6a234a7a98744976cb200a67217eeee048287bee08813bb0c35e7813e916bd67"
             ]
           }
         },
