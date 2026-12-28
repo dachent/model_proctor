@@ -32,11 +32,6 @@ CORE = ROOT / "core"
 SKIP = {"interfaces.py", "contract_suite.py"}
 
 UNREACHABLE = {
-    ("core/seed_runner.py", "files_from_no_root"):
-        "47: the registry refuses a `files_from` row it cannot resolve to a "
-        "repository before any run (`control_registry --check`), so a checked "
-        "tree never reaches the runner's own guard; it is the second line for a "
-        "caller that builds a tree by hand",
     ("core/state_schema.py", "migration_incomplete"):
         "guards a migration that half-applies; `apply_migrations` writes the "
         "version marker with its statements, so no fixture can leave it behind",
