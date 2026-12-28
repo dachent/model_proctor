@@ -572,6 +572,37 @@ class Shapes(Base):
         self.assertEqual(answer["code"], "inputs_incomplete")
         self.assertEqual(answer["counts"]["failed"], 1)
 
+    def test_a_relative_rows_path_is_bound_to_the_judged_tree(self):
+        """1d: a relative `rows` resolves against the run's tree, never the cwd."""
+        import test_counts
+        work = Path(self.out())
+        work.mkdir(parents=True, exist_ok=True)
+        inside = work / "project-rows.jsonl"
+        inside.write_text('{"id": "p1", "class": "unit", "result": "pass"}\n',
+                          encoding="utf-8", newline="\n")
+        outside = work.parent / "elsewhere-rows.jsonl"
+        outside.write_text('{"id": "x1", "class": "unit", "result": "pass"}\n',
+                           encoding="utf-8", newline="\n")
+        run_path = work / "run.json"
+        run_path.write_text("{}", encoding="utf-8")
+
+        def record(rows):
+            return {"schema": "bvh.counts.record/1",
+                    "corpus": {"path": str(test_counts.CORPUS)},
+                    "script": {"path": str(test_counts.GOOD)},
+                    "rows": rows, "classes": ["unit"],
+                    "total": 1, "per_class": {"unit": 1}}
+
+        row = publish_gate._count_checked(record("project-rows.jsonl"),
+                                          str(test_counts.CORPUS),
+                                          str(run_path))
+        self.assertEqual(row["rows"], 1, row)
+        with self.assertRaises(publish_gate.Refused) as caught:
+            publish_gate._count_checked(record("../elsewhere-rows.jsonl"),
+                                        str(test_counts.CORPUS), str(run_path))
+        self.assertEqual(caught.exception.code, "publish_count_unchecked")
+        self.assertIn("outside the judged tree", caught.exception.detail)
+
     def test_a_count_is_judged_by_count_rows_on_the_gates_own_path(self):
         """r28: the gate's count check is the module's own counter, field by field.
 

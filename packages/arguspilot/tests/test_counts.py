@@ -14,9 +14,13 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PKG = HERE.parent
+if str(PKG) not in sys.path:
+    sys.path.insert(0, str(PKG))
 CORPUS = HERE / "fixtures" / "count-corpus"
 COUNTS = PKG / "counts.py"
 GOOD = CORPUS / "count_rows.py"
+#: The harness's own count script (`scripts/count_rows.py`), the shipped one.
+SHIPPED_SCRIPT = HERE.parents[2] / "scripts" / "count_rows.py"
 WRONG = (CORPUS / "wrong_duplicate.py", CORPUS / "wrong_contrary.py",
          CORPUS / "wrong_sum.py", CORPUS / "wrong_category.py")
 
@@ -592,6 +596,100 @@ class JudgedByRows(Base):
         got = run_counts("--corpus", str(CORPUS), "--record", str(record))
         self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
         self.assertEqual(report(got)["code"], "count_record_invalid")
+
+
+    def test_the_corpus_rows_by_content_not_by_bytes_are_refused(self):
+        """1b: the markless copy is the corpus's content, and is no project's rows."""
+        lines = (CORPUS / "rows.jsonl").read_text(encoding="utf-8").splitlines()
+        markless = []
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                markless.append(line)
+                continue
+            if isinstance(row, dict):
+                row = {key: value for key, value in row.items() if key != "mark"}
+                markless.append(json.dumps(row, sort_keys=True))
+            else:
+                markless.append(line)
+        rows = self.rows_file("markless.jsonl", "\n".join(markless) + "\n")
+        record = self.folder() / "count.json"
+        record.write_text(json.dumps({
+            "schema": "bvh.counts.record/1", "script": {"path": str(GOOD)},
+            "rows": str(rows), "classes": ["unit", "integration"],
+            "total": 4, "per_class": {"unit": 3, "integration": 1},
+            "duplicate": 2, "contrary": 1, "unclassifiable": 3}),
+            encoding="utf-8")
+        got = run_counts("--corpus", str(CORPUS), "--record", str(record))
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        self.assertEqual(report(got)["code"], "count_record_invalid")
+
+    def test_a_rows_file_of_blank_lines_is_refused_with_its_counts(self):
+        """1c: no non-blank line is CTL-2's empty input, never a count of zero."""
+        rows = self.rows_file("blank.jsonl", "\n\n")
+        record = self.folder() / "count.json"
+        record.write_text(json.dumps({
+            "schema": "bvh.counts.record/1", "script": {"path": str(GOOD)},
+            "rows": str(rows), "classes": ["unit"],
+            "total": 0, "per_class": {}}), encoding="utf-8")
+        got = run_counts("--corpus", str(CORPUS), "--record", str(record))
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        answer = report(got)
+        self.assertEqual(answer["code"], "inputs_incomplete", answer)
+        self.assertIn("input_empty", answer["detail"])
+        self.assertEqual(answer["counts"]["failed"], 1, answer)
+
+
+class OneCorpus(Base):
+    """r30: one corpus, pinned by content; the script judged on generated rows."""
+
+    def test_a_project_corpus_of_its_own_is_refused_by_name(self):
+        """A fit corpus, built by a project, is not the harness's own."""
+        import shutil
+        folder = self.folder() / "own"
+        shutil.copytree(str(CORPUS), str(folder))
+        rows = (folder / "rows.jsonl").read_text(encoding="utf-8").splitlines()
+        rows.append('{"id": "c8", "class": "unit", "result": "pass"}')
+        (folder / "rows.jsonl").write_text("\n".join(rows) + "\n",
+                                           encoding="utf-8", newline="\n")
+        expected = json.loads((folder / "expected.json").read_text(
+            encoding="utf-8"))
+        expected.update(rows=11, per_class={"unit": 4, "integration": 1},
+                        total=5)
+        (folder / "expected.json").write_text(json.dumps(expected),
+                                              encoding="utf-8", newline="\n")
+        got = run_counts("--corpus", str(folder), "--script", str(GOOD))
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        answer = report(got)
+        self.assertEqual(answer["code"], "count_corpus_unfit")
+        self.assertIn("not this harness's control corpus", answer["detail"])
+
+    def test_a_script_that_fails_a_generated_sequence_is_not_registered(self):
+        """The corpus alone misses a cross-class duplicate and a contrary unknown."""
+        buggy = self.folder() / "bug2.py"
+        buggy.write_text(JudgedByRows.BUGGY_LAST_CLASS, encoding="utf-8",
+                         newline="\n")
+        got = run_counts("--corpus", str(CORPUS), "--script", str(buggy))
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        answer = report(got)
+        self.assertEqual(answer["code"], "count_mis_total")
+        self.assertIn("generated file", answer["detail"])
+
+    def test_the_shipped_script_counts_a_duplicate_of_an_undeclared_class(self):
+        """r30 (3): the script added the duplicates to unclassifiable twice."""
+        import counts
+        rows = self.folder() / "dup-undeclared.jsonl"
+        rows.write_text('{"id": "d1", "class": "unknown", "result": "pass"}\n'
+                        '{"id": "d1", "class": "unknown", "result": "pass"}\n'
+                        '{"id": "d2", "class": "unit", "result": "pass"}\n',
+                        encoding="utf-8", newline="\n")
+        lines = rows.read_text(encoding="utf-8").splitlines()
+        want = counts.count_rows(lines, ["unit", "integration"])
+        answer = counts.run_script(SHIPPED_SCRIPT, rows, ["unit", "integration"])
+        self.assertEqual(answer, want)
 
 
 if __name__ == "__main__":

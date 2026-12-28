@@ -158,7 +158,9 @@ class Shop:
     def count_record(self, corpus=None):
         """A `bvh.counts.record/1`: the script's answer on the project's rows."""
         folder = Path(corpus or self.corpus)
-        _f, classes, _corpus_rows, _expected = counts.read_corpus(folder)
+        # the classes come from the shop's own corpus copy; the record names the
+        # folder under test, which the gate judges by its content
+        _f, classes, _corpus_rows, _expected = counts.read_corpus(self.corpus)
         rows = self.project_rows()
         lines = rows.read_text(encoding="utf-8").splitlines()
         answer = counts.count_rows(lines, classes)
@@ -223,14 +225,28 @@ class PublishCount(unittest.TestCase):
         self.assertEqual(permission["count"]["total"], 2)
         self.assertEqual(permission["count"]["rows"], 2)
 
-    def test_a_count_measured_on_another_corpus_is_refused(self):
+    def test_a_corpus_of_other_content_is_refused_by_name(self):
+        """r30: one corpus, by content — a copy of it is fine, another is not."""
+        import shutil
         other = copy_corpus(self.shop.dir / "elsewhere" / "corpus")
+        rows = (other / "rows.jsonl").read_text(encoding="utf-8").splitlines()
+        rows.append('{"id": "c9", "class": "unit", "result": "pass"}')
+        (other / "rows.jsonl").write_text("\n".join(rows) + "\n",
+                                          encoding="utf-8", newline="\n")
         record = self.shop.count_record(corpus=other)
         with self.assertRaises(publish_gate.Refused) as caught:
             self.shop.decide(self.config, self.shop.document(with_count=record))
         self.assertEqual(caught.exception.code, "publish_count_unchecked")
-        self.assertIn("not on the corpus the config at main names",
+        self.assertIn("not this harness's control corpus",
                       caught.exception.detail)
+        # the pinned corpus itself, copied elsewhere, is still the one corpus
+        same = shutil.copytree(str(CORPUS), str(self.shop.dir / "copy"))
+        row = self.shop.count_record(corpus=Path(same))
+        publish, _parked, code, _detail, permission = self.shop.decide(
+            self.config, self.shop.document(with_count=row))
+        self.assertTrue(publish)
+        self.assertEqual(code, "publish_allowed")
+        self.assertEqual(permission["count"]["total"], 2)
 
     def test_a_count_whose_totals_the_script_does_not_agree_with_is_refused(self):
         record = self.shop.count_record()

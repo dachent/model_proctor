@@ -657,5 +657,65 @@ class BytecodeTest(unittest.TestCase):
         self.assertEqual(bad, [], "a compiled module names a refused shape")
 
 
+class EveryRuleTest(unittest.TestCase):
+    """61: each shaped rule in bare, NAME_-prefixed, JSON, quoted and export form."""
+
+    def setUp(self):
+        self.mod = load_engine()
+        self.hex = "%032x" % 0x0123456789abcdef0123456789abcdef
+        self.cases = {
+            "aws-access-key-id": "AKIA" + "A" * 16,
+            "github-token": "ghp_" + "a" * 36,
+            "openai-style-key": "sk-" + "a" * 36,
+            "slack-token": "xoxb-" + "1" * 12,
+            "google-api-key": "AIza" + "a" * 35,
+            "bearer-token": "Bearer " + "a" * 30,
+            "provider-key-assignment": "api_key = " + self.hex,
+            "aws-secret-access-key": "aws_secret_access_key = " + "A" * 40,
+        }
+
+    def test_every_rule_in_every_form(self):
+        for rule, token in self.cases.items():
+            forms = {"bare": token,
+                     "NAME_": "PROD_" + token,
+                     "json": '{"k": "%s"}' % token,
+                     "quotes": '"%s"' % token,
+                     "export": "export K=" + token}
+            for label, text in forms.items():
+                self.assertIn(rule, self.mod.scan_text(text).rules,
+                              "%s %s: %r" % (rule, label, text))
+
+    def test_a_prefixed_environment_name_is_a_hit(self):
+        """61: `FIREWORKS_API_KEY=` — `\\b` failed after the underscore."""
+        for name in ("FIREWORKS_API_KEY", "AZURE_CLIENT_SECRET",
+                     "OAUTH_ACCESS_TOKEN"):
+            self.assertIn("provider-key-assignment", self.mod.scan_text(
+                "%s=%s" % (name, self.hex)).rules, name)
+            self.assertIn("provider-key-assignment", self.mod.scan_text(
+                '{"%s": "%s"}' % (name, self.hex)).rules, name)
+
+    def test_basic_auth_decides_on_the_decoded_form(self):
+        import base64
+        good = base64.b64encode(("admin:" + self.hex).encode()).decode()
+        self.assertIn("basic-auth", self.mod.scan_text(
+            "Authorization: Basic " + good).rules)
+        self.assertEqual(self.mod.scan_text(
+            "Authorization: Basic credentials_here").rules, [])
+        self.assertEqual(self.mod.scan_text(
+            "Authorization: Basic " + base64.b64encode(b"ordinary words").decode()
+        ).rules, [])
+
+    def test_an_invisible_character_does_not_hide_a_key(self):
+        text = "note sk-\u200b" + "a" * 30 + " tail"
+        result = self.mod.scan_text(text)
+        self.assertIn("openai-style-key", result.rules)
+        finding = result.findings[0]
+        # the place is the original text's, the zero-width character included
+        self.assertEqual(finding.column, 6)
+        self.assertEqual(text[finding.column - 1:
+                              finding.column - 1 + finding.length],
+                         "sk-\u200b" + "a" * 30)
+
+
 if __name__ == "__main__":
     unittest.main()

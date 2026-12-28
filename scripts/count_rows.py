@@ -66,7 +66,10 @@ def count(lines, classes):
             continue
         representative = rows[0]
         if representative["class"] not in classes:
-            unclassifiable += len(rows)
+            # the representative alone is unclassifiable: its later rows are the
+            # duplicates already counted, and counting them again broke
+            # rows == duplicate + contrary + unclassifiable + total (r30)
+            unclassifiable += 1
             continue
         answer["per_class"][representative["class"]] = \
             answer["per_class"].get(representative["class"], 0) + 1

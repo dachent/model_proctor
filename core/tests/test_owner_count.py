@@ -2696,6 +2696,135 @@ class Ids(_Registered):
         self.assertEqual(self.copies(), [])
 
 
+class CaseTwin(_Registered):
+    """STO-4 r19: two ids that differ only in case are two sessions, two folders.
+
+    `second-s4e.md` finding 1: `ABC` and `abc` are one folder and one marker file
+    on a case-insensitive volume, so one session's copy lands in the other's
+    folder and the second marker overwrites the first. The **name** of a session's
+    path is the lower-case id for a lower-case id, and the lower-case id plus a
+    short digest of the original for any id with a capital: two names, two paths.
+    """
+
+    def register(self, *sids):
+        for sid in sids:
+            self.control.execute(
+                "INSERT INTO sessions(sid, name, state, lane) VALUES(?, ?, "
+                "'active', ?)", (sid, ">> s1/lane", "s1/lane"))
+        self.control.commit()
+
+    def close_both(self):
+        self.log([prompt("m-1")])
+        self.register("ABC", "abc")
+        return [owner_count.close_session(self.control, self.tconn, sid,
+                                          self.log_path, self.custody,
+                                          screen=clean)
+                for sid in ("ABC", "abc")]
+
+    def test_the_names_of_a_case_twin_differ(self):
+        lower = owner_count.path_name("abc")
+        upper = owner_count.path_name("ABC")
+        self.assertEqual(lower, "abc")
+        self.assertNotEqual(lower, upper, "one name for two sessions")
+        self.assertTrue(upper.startswith("abc-"), upper)
+        self.assertEqual(upper, upper.lower(), upper)
+        self.assertEqual(owner_count.path_name("ABC"), upper,
+                         "the name is not stable")
+        self.assertEqual(owner_count.path_name("Abc") == upper, False,
+                         "two capital spellings share one name")
+        for one in (lower, upper, owner_count.path_name("Abc")):
+            self.assertEqual(owner_count.session_component(one), one)
+
+    def test_the_twin_closed_first_does_not_take_the_other_s_place(self):
+        """The lead's hole: with `abc` closed first, `ABC` must not land in its
+        folder — on a case-insensitive volume `(root/"ABC").is_dir()` is true
+        because `abc` exists, and the old folder counts only by its exact name."""
+        self.log([prompt("m-1")])
+        self.register("ABC", "abc")
+        lower = owner_count.close_session(self.control, self.tconn, "abc",
+                                          self.log_path, self.custody,
+                                          screen=clean)
+        upper = owner_count.close_session(self.control, self.tconn, "ABC",
+                                          self.log_path, self.custody,
+                                          screen=clean)
+        self.assertNotEqual(
+            os.path.normcase(str(Path(lower["copy"]["path"]).parent)),
+            os.path.normcase(str(Path(upper["copy"]["path"]).parent)),
+            "the capital id landed in the lower-case twin's folder")
+        self.assertIn(owner_count.path_name("abc"), lower["copy"]["path"])
+        self.assertIn(owner_count.path_name("ABC"), upper["copy"]["path"])
+
+    def test_the_evidence_index_does_not_read_a_twin_s_store(self):
+        """The third old-name lookup: `exact_child`, which the pass's index uses
+        (r20). The index's own query filters by sid, so the naming rule is what
+        is shown here: `abc` on disk is not `ABC`."""
+        self.custody.mkdir(parents=True, exist_ok=True)
+        twin = self.custody / "abc"
+        twin.mkdir()
+        self.assertIsNone(owner_count.exact_child(self.custody, "ABC"),
+                          "a twin's folder answered the capital id's name")
+        self.assertEqual(owner_count.exact_child(self.custody, "abc"), twin)
+        own = self.custody / "XYZ"
+        own.mkdir()
+        self.assertEqual(owner_count.exact_child(self.custody, "XYZ"), own)
+
+    def test_an_old_folder_counts_only_by_its_exact_name(self):
+        """`_session_folder`'s literal case: `abc` on disk is not `ABC`'s old one."""
+        self.custody.mkdir(parents=True, exist_ok=True)
+        (self.custody / "abc").mkdir()
+        self.assertEqual(
+            os.path.normcase(str(owner_count._session_folder(self.custody,
+                                                             "ABC"))),
+            os.path.normcase(str(self.custody / owner_count.path_name("ABC"))),
+            "a twin's folder was taken for the capital id's old one")
+        (self.custody / "LEG").mkdir()
+        self.assertEqual(owner_count._session_folder(self.custody, "LEG"),
+                         self.custody / "LEG",
+                         "an exact old folder was not found")
+
+    def test_two_case_twins_close_into_two_folders_and_two_rows(self):
+        closed = self.close_both()
+        paths = [Path(one["copy"]["path"]) for one in closed]
+        self.assertNotEqual(os.path.normcase(str(paths[0].parent)),
+                            os.path.normcase(str(paths[1].parent)),
+                            "one custody folder holds both sessions")
+        self.assertEqual(self.copies()[0]["path"] == self.copies()[1]["path"],
+                         False, "one row names both")
+        for one, sid in zip(closed, ("ABC", "abc")):
+            self.assertIn(owner_count.path_name(sid), one["copy"]["path"])
+
+    def test_an_existing_capital_id_folder_is_found(self):
+        """A close made before the rule: its literal folder is used, not lost."""
+        self.log([prompt("m-1")])
+        self.register("LEG")
+        legacy = Path(self.custody) / "LEG"
+        legacy.mkdir(parents=True)
+        closed = owner_count.close_session(self.control, self.tconn, "LEG",
+                                           self.log_path, self.custody,
+                                           screen=clean)
+        self.assertEqual(Path(closed["copy"]["path"]).parent, legacy)
+
+    def test_an_existing_capital_id_folder_with_a_note_is_named(self):
+        """A note that names another folder is refused by name, never doubled."""
+        self.log([prompt("m-1")])
+        self.register("PIN")
+        one = Path(self.custody) / "PIN"
+        one.mkdir(parents=True)
+        (one / "an-earlier-copy.jsonl").write_bytes(b"a close's own bytes")
+        other = Path(self.custody) / "PIN-other"
+        other.mkdir(parents=True)
+        timestamp = "1970-01-01T00:00:00.000000"
+        self.control.execute("BEGIN IMMEDIATE")
+        owner_count._record_custody_folder(self.control, "PIN", str(one),
+                                           timestamp)
+        self.control.execute("COMMIT")
+        with self.assertRaises(owner_count.CountRefused) as caught:
+            owner_count.close_session(self.control, self.tconn, "PIN",
+                                      self.log_path, other, screen=clean)
+        self.assertEqual(caught.exception.code, "custody_folder_changed")
+        self.assertIn(str(one), str(caught.exception))
+
+
 class Staging(_Registered):
     """STO-4 r17: one staging name per close, this project's own folder only,
     the bytes placed are the bytes screened, and a dead close's file is swept.

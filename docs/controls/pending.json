@@ -3613,6 +3613,215 @@
       ],
       "acceptance_test": "core/tests/test_control_registry.py::FilesFrom::test_no_root_no_files_from",
       "reason": "47: the registry refuses a `files_from` row it cannot resolve to a repository before any run (`control_registry --check`), so a checked tree never reaches the runner's own guard; the unit test names it, and no seed reaches it without a tree built by hand"
+    },
+    {
+      "id": "ctl-owner-count-scan-required",
+      "module": "core/owner_count.py",
+      "owner_step": "S3",
+      "requirement": "LED-6",
+      "codes": [
+        "scan_required"
+      ],
+      "acceptance_test": "core/tests/test_owner_count.py::Staging::test_a_close_with_no_screener_is_refused_by_name",
+      "reason": "raised by core/owner_count.py:1463; the close's own screen refuses it — the path is core/tests/test_owner_count.py::Staging.test_a_close_with_no_screener_is_refused_by_name (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+    },
+    {
+      "id": "ctl-owner-count-staging-held",
+      "module": "core/owner_count.py",
+      "owner_step": "S3",
+      "requirement": "LED-6",
+      "codes": [
+        "staging_held"
+      ],
+      "acceptance_test": "core/tests/test_owner_count.py::Staging::test_a_second_close_of_the_session_cannot_change_what_the_first_places",
+      "reason": "raised by core/owner_count.py:801; the close's own screen refuses it — the path is core/tests/test_owner_count.py::Staging (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+    },
+    {
+      "id": "ctl-owner-count-staging-unreadable",
+      "module": "core/owner_count.py",
+      "owner_step": "S3",
+      "requirement": "LED-6",
+      "codes": [
+        "staging_unreadable"
+      ],
+      "acceptance_test": "core/tests/test_owner_count.py::Staging::test_the_sweep_takes_a_dead_closes_file_and_leaves_a_live_one",
+      "reason": "raised by core/owner_count.py:910; the close's own screen refuses it — the path is core/tests/test_owner_count.py::Staging (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+    },
+    {
+      "id": "ctl-owner-count-staging-unusable",
+      "module": "core/owner_count.py",
+      "owner_step": "S3",
+      "requirement": "LED-6",
+      "codes": [
+        "staging_unusable"
+      ],
+      "acceptance_test": "core/tests/test_owner_count.py::Staging::test_a_failed_place_removes_the_staged_copy_and_the_next_close_places",
+      "reason": "raised by core/owner_count.py:687; the close's own screen refuses it — the path is core/tests/test_owner_count.py::Staging (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+    },
+    {
+      "id": "ctl-quarantine-serial-run-other-head",
+      "module": "core/quarantine.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_run_other_head"
+      ],
+      "acceptance_test": "core/tests/test_serial_run.py::Read::test_a_record_of_another_head_is_refused_by_name",
+      "reason": "raised by core/quarantine.py:293 when the serial record disagrees with the list or the head; the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+    },
+    {
+      "id": "ctl-quarantine-serial-run-other-list",
+      "module": "core/quarantine.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_run_other_list"
+      ],
+      "acceptance_test": "core/tests/test_serial_run.py::Read::test_a_record_of_another_list_is_refused_by_name",
+      "reason": "raised by core/quarantine.py:306 when the serial record disagrees with the list or the head; the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+    },
+    {
+      "id": "ctl-quarantine-serial-run-tracked",
+      "module": "core/quarantine.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_run_tracked"
+      ],
+      "acceptance_test": "core/tests/test_serial_run.py::Tracked::test_the_governor_s_path_refuses_a_tracked_record_too",
+      "reason": "raised by core/quarantine.py:264 when the serial record disagrees with the list or the head; the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+    },
+    {
+      "id": "ctl-quarantine-serial-run-unbound",
+      "module": "core/quarantine.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_run_unbound"
+      ],
+      "acceptance_test": "core/tests/test_serial_run.py::Governor::test_without_a_record_the_flip_stays_open",
+      "reason": "raised by core/quarantine.py:433 when the serial record disagrees with the list or the head; the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+    },
+    {
+      "id": "ctl-quarantine-serial-run-undecided",
+      "module": "core/quarantine.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_run_undecided"
+      ],
+      "acceptance_test": "core/tests/test_serial_run.py::Read::test_no_run_at_all_stays_undecided",
+      "reason": "raised by core/quarantine.py:270 when the serial record disagrees with the list or the head; the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+    },
+    {
+      "id": "ctl-quarantine-serial-run-unreadable",
+      "module": "core/quarantine.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_run_unreadable"
+      ],
+      "acceptance_test": "core/tests/test_serial_run.py::Read::test_a_broken_record_is_refused_by_name",
+      "reason": "raised by core/quarantine.py:280 when the serial record disagrees with the list or the head; the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+    },
+    {
+      "id": "ctl-serial-run-serial-archive-failed",
+      "module": "core/serial_run.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_archive_failed"
+      ],
+      "acceptance_test": "core/tests/test_serial_run.py::Produce::test_a_commit_the_repository_does_not_hold_is_refused",
+      "reason": "raised by core/serial_run.py:122 in the serial CI leg (one entry, one commit, one command); the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+    },
+    {
+      "id": "ctl-serial-run-serial-command-empty",
+      "module": "core/serial_run.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_command_empty"
+      ],
+      "acceptance_test": "core/tests/test_serial_run.py::Produce::test_an_empty_list_is_a_green_no_op",
+      "reason": "raised by core/serial_run.py:172 in the serial CI leg (one entry, one commit, one command); the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+    },
+    {
+      "id": "ctl-serial-run-serial-command-failed",
+      "module": "core/serial_run.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_command_failed"
+      ],
+      "acceptance_test": "core/tests/test_serial_run.py::Produce::test_a_leg_where_everything_passes_exits_zero",
+      "reason": "raised by core/serial_run.py:183 in the serial CI leg (one entry, one commit, one command); the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+    },
+    {
+      "id": "ctl-serial-run-serial-command-invalid",
+      "module": "core/serial_run.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_command_invalid"
+      ],
+      "acceptance_test": "core/tests/test_serial_run.py::Produce::test_an_unusable_list_is_refused_not_read_as_empty",
+      "reason": "raised by core/serial_run.py:142 in the serial CI leg (one entry, one commit, one command); the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+    },
+    {
+      "id": "ctl-serial-run-serial-commit-missing",
+      "module": "core/serial_run.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_commit_missing"
+      ],
+      "acceptance_test": "core/tests/test_serial_run.py::Produce::test_a_commit_the_repository_does_not_hold_is_refused",
+      "reason": "raised by core/serial_run.py:114 in the serial CI leg (one entry, one commit, one command); the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+    },
+    {
+      "id": "ctl-serial-run-serial-entry-not-under-head",
+      "module": "core/serial_run.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_entry_not_under_head"
+      ],
+      "acceptance_test": "core/tests/test_serial_run.py::Produce::test_an_entry_not_under_the_judged_head_is_refused_by_name",
+      "reason": "raised by core/serial_run.py:217 in the serial CI leg (one entry, one commit, one command); the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+    },
+    {
+      "id": "ctl-serial-run-serial-record-unwritable",
+      "module": "core/serial_run.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_record_unwritable"
+      ],
+      "acceptance_test": "core/tests/test_serial_run.py::Produce::test_the_head_the_job_names_is_the_one_recorded",
+      "reason": "raised by core/serial_run.py:276 in the serial CI leg (one entry, one commit, one command); the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+    },
+    {
+      "id": "ctl-serial-run-serial-repo-unreadable",
+      "module": "core/serial_run.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_repo_unreadable"
+      ],
+      "acceptance_test": "core/tests/test_serial_run.py::Produce::test_an_unusable_list_is_refused_not_read_as_empty",
+      "reason": "raised by core/serial_run.py:95 in the serial CI leg (one entry, one commit, one command); the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+    },
+    {
+      "id": "ctl-serial-run-serial-run-timeout",
+      "module": "core/serial_run.py",
+      "owner_step": "S3",
+      "requirement": "CTL-5",
+      "codes": [
+        "serial_run_timeout"
+      ],
+      "acceptance_test": "core/tests/test_serial_run.py::Produce::test_a_leg_where_everything_passes_exits_zero",
+      "reason": "raised by core/serial_run.py:179 in the serial CI leg (one entry, one commit, one command); the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
     }
   ]
 }

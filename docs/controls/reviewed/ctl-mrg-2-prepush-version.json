@@ -1,0 +1,11 @@
+{
+  "at": "2026-12-28T17:21:01Z",
+  "code": "environment_failure",
+  "control": "ctl-mrg-2-prepush-version",
+  "ran": "python packages/arguspilot/bar/manifest.py prepush --root <tree> --run --paths <tree>/paths.json (S11f reviewer r7 run at a7a77b34, exit 1)",
+  "refused": true,
+  "reviewer": "outside reader, other model family",
+  "schema": "bvh.controls.reviewed/1",
+  "seed_sha256": "fcfb5a98a0ab14481a05845bbe719ee466be02f9f8d5c63fe2765ec690b9b082",
+  "violation": "After confirming the r5 attack (python='3') is now refused under both Python 3.10.21 and Python 3.14.7 with environment_failure, tested unseen version-pin bypass attempts through manifest.py prepush --run: (1) wrong patch pin python='3.10.20' on 3.10.21, (2) trailing dot python='3.10.', (3) prerelease python='3.10rc1', (4) four-part python='3.10.21.0', and (5) Unicode digits python='\\u0663.\\u0661\\u0660' under Python 3.14.7; all exited 1 with code environment_failure and 0 steps executed."
+}

@@ -6,7 +6,6 @@
       "family": "merge",
       "controls": [
         "ctl-mrg-1-required-jobs",
-        "ctl-mrg-2-prepush-version",
         "ctl-mrg-4-restriction-drift",
         "ctl-mrg-5-admission-needs-verdict"
       ],
@@ -24,7 +23,6 @@
     {
       "family": "done",
       "controls": [
-        "ctl-s6-close-at-own-merge",
         "ctl-s6-closed-route",
         "ctl-s6-finding-hold"
       ],
