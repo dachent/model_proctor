@@ -65,7 +65,7 @@ class Identity(Base):
     def test_the_account_is_answered_by_account_id(self):
         status, body, _reply = self.call(self.double())
         self.assertEqual(status, 200)
-        self.assertEqual(body["accountId"], "agent")
+        self.assertEqual(body["accountId"], "harness-bot")
 
 
 class Search(Base):
@@ -237,7 +237,7 @@ class Comments(Base):
             double, "POST", "/issue/PROJ-1/comment",
             body={"body": jira_double.adf("a comment")})
         self.assertEqual(status, 201)
-        self.assertEqual(row["author"]["accountId"], "agent")
+        self.assertEqual(row["author"]["accountId"], "harness-bot")
 
 
 class Transitions(Base):
@@ -297,7 +297,7 @@ class Changelog(Base):
         self.assertEqual(page["total"], 1)
         item = page["values"][0]["items"][0]
         self.assertEqual((item["field"], item["toString"]), ("status", "VERIFY"))
-        self.assertEqual(page["values"][0]["author"]["accountId"], "agent")
+        self.assertEqual(page["values"][0]["author"]["accountId"], "harness-bot")
 
 
 class Metadata(Base):
@@ -364,9 +364,10 @@ class OverTheSeam(Base):
         # the shipped construction: the callable, the site and account as names,
         # and the token from a reader (S5's `JiraHttpTransport` wraps the callable)
         return jira_adapter.JiraTrackerAdapter(
-            transport=double, site=self.SITE, account="agent@example.invalid",
+            transport=double, site=self.SITE,
+            account="harness-bot@example.invalid",
             credential=lambda: "token", project="PROJ", owner="agent",
-            seed=seeds)
+            owner_account="agent", seed=seeds)
 
     #: Nothing is skipped: every TrackerAdapter scenario runs over this double.
     UNREACHABLE = ()
@@ -470,10 +471,14 @@ def owner_only(group, owner):
     if rule.get("ruleKey") != "system:restrict-issue-transition":
         return False
     parameters = rule.get("parameters") or {}
-    return (list(parameters.get("accountIds") or []) == [owner]
-            and not parameters.get("roleIds")
-            and not parameters.get("groupIds")
-            and not parameters.get("permissionKeys"))
+
+    def listed(name):
+        return [one.strip() for one in str(parameters.get(name) or "").split(",")
+                if one.strip()]
+
+    return (listed("accountIds") == [owner]
+            and not listed("roleIds") and not listed("groupIds")
+            and not listed("permissionKeys"))
 
 
 class EditMeta(Base):
@@ -646,12 +651,12 @@ class WorkflowRules(Base):
         self.assertEqual(group["operation"], "ALL")
         rule = group["conditions"][0]
         self.assertEqual(rule["ruleKey"], "system:restrict-issue-transition")
-        self.assertEqual(rule["parameters"], {"accountIds": ["agent"]})
+        self.assertEqual(rule["parameters"], {"accountIds": "agent"})
         second = [one for one in body["values"][0]["transitions"]
                   if one["id"] == "32"][0]
         self.assertEqual(
             second["conditions"]["conditions"][0]["parameters"],
-            {"permissionKeys": ["TRANSITION_ISSUES"]})
+            {"permissionKeys": "TRANSITION_ISSUES"})
 
     def test_a_credential_without_administration_is_403(self):
         status, body, _reply = self.call(
@@ -685,7 +690,7 @@ class SettingsScenes(Base):
         group = self.group(account_ids=(), role_ids=("Administrators",))
         self.assertFalse(owner_only(group, self.OWNER))
         self.assertEqual(group["conditions"][0]["parameters"]["roleIds"],
-                         ["Administrators"])
+                         "Administrators")
 
     def test_operation_any_or_a_nested_group_is_not_the_single_rule(self):
         self.assertFalse(owner_only(self.group(operation="ANY"), self.OWNER))
@@ -793,8 +798,9 @@ class OneGovernorTick(Base):
             jira_double.condition_world(), site="acme.atlassian.net")
         tracker = jira_adapter.JiraTrackerAdapter(
             transport=double, site="https://acme.atlassian.net",
-            account="agent@example.invalid", credential=lambda: "token",
-            project="PROJ", owner="agent", done_statuses=["Done"])
+            account="harness-bot@example.invalid", credential=lambda: "token",
+            project="PROJ", owner="agent", owner_account="agent",
+            done_statuses=["Done"])
         target = {"key": "t-1", "lane": "s3/lane-a", "repo": "example/name",
                   "tracker_ticket": "PROJ-1", "base_ref": "integration/s1",
                   "data_policy": {"scan": "secret-engine/v1", "fail_closed": True},
@@ -843,6 +849,171 @@ class OneGovernorTick(Base):
         text = jira_double.text_of(page["comments"][0]["body"])
         self.assertIn("route_refused", text)
         self.assertIn("bvh:page:closure_drift", text)
+
+
+
+class _LedgerBase(Base):
+    """A control store, the gate, the writer and the double's real adapter."""
+
+    def world(self, **over):
+        world = jira_double.condition_world()
+        world["tickets"]["PROJ-7"] = {"status": "In Progress"}
+        world.update(over)
+        return world
+
+    def project(self, owner_comment=None):
+        import gov_kit
+        import grant_register
+        import ledger as ledger_module
+        import lease_store
+        import outbound_gate
+        import remote_writes
+        import selftest_gate
+        os.environ[selftest_gate.ENV] = jira_adapter.selftest_token()
+        self.addCleanup(os.environ.pop, selftest_gate.ENV, None)
+        roots = gov_kit.Roots()
+        self.addCleanup(roots.close)
+        conn = roots.migrated_store()
+        world = self.world()
+        if owner_comment is not None:
+            world["tickets"]["PROJ-7"]["comments"] = [owner_comment]
+        double = jira_double.JiraHttpDouble(world, site="acme.atlassian.net")
+        adapter = jira_adapter.JiraTrackerAdapter(
+            transport=double, site="https://acme.atlassian.net",
+            account="harness-bot@example.invalid", credential=lambda: "token",
+            project="PROJ", owner="agent", owner_account="agent",
+            done_statuses=["Done"])
+        policy = {"scan": "secret-engine/v1", "fail_closed": False}
+        gate = outbound_gate.OutboundGate(conn=conn, lane="s3j/probe",
+                                          policy=policy)
+        ledger = ledger_module.Ledger(conn=conn)
+        register = grant_register.AuthorityRegister(ledger)
+        leases = lease_store.LeaseStore(roots.db)
+        writer = remote_writes.RemoteWriter(
+            roots.db, lane="s3j/probe", policy=policy, repo="example/name",
+            settle_seconds=30, sleep=lambda seconds: None,
+            lease_store=leases)
+        self.addCleanup(writer.close)
+        return roots, conn, double, gate, gate.gated_tracker(adapter), writer, register
+
+
+class PageAboutTheSubject(_LedgerBase):
+    """A page about PROJ-7 written on the page ticket (r25 1, through the writer).
+
+    The intent's `target` is the page ticket; `ticket_key` is the subject and
+    carries nothing. A kill after the POST leaves the object on the platform and
+    the ledger without its result; once the platform has caught up
+    (`SETTLE_SECONDS` passed) the restart's settle must read the **target** and
+    confirm, so the page is one comment and never written again.
+    """
+
+    PAGE = "PROJ-1"
+    SUBJECT = "PROJ-7"
+    KEY = "bvh:page:s3j-page-1"
+    BODY = "a page about PROJ-7, written on the page ticket"
+
+    def test_one_comment_and_the_intent_confirms_from_the_target(self):
+        _roots, _conn, double, _gate, gated, writer, _register = self.project()
+        first = writer.send(gated, self.call, kind="comment", target=self.PAGE,
+                            body=self.BODY, key=self.KEY,
+                            ticket_key=self.SUBJECT, ttl_seconds=60)
+        self.assertTrue(first.sent)
+        # the kill left no result row; the platform catches up after the window
+        double.advance()
+        outcomes = writer.reconcile(gated)
+        self.assertEqual(len(outcomes), 1, outcomes)
+        passed = [one for one in writer.intents() if one.key == self.KEY]
+        self.assertEqual(len(passed), 1)
+        self.assertEqual(passed[0].state, "CONFIRMED", passed[0])
+        self.assertEqual(len(double._comment_rows.get(self.PAGE) or []), 1,
+                         "the page was written twice")
+        self.assertEqual(double._comment_rows.get(self.SUBJECT) or [], [])
+
+    @staticmethod
+    def call(watched, intent_key):
+        return watched.comment(PageAboutTheSubject.PAGE,
+                               PageAboutTheSubject.BODY, intent_key)
+
+
+class ClosingToDone(_LedgerBase):
+    """PROJ-7 closed to the platform's own word, through the shipped wrapper.
+
+    The ask is the owner's DONE line (`done_ask.done_line`); the answer is a
+    comment authored by the owner's accountId (`jira:comment:<id>`); the write is
+    `TransitionWrapper.transition`, which goes through the writer's lookup, the
+    adapter's transition, its read-back and the ledger's record. The platform
+    calls its status "Done"; the harness state is "DONE" -- the one map the
+    adapter owns (r25 2).
+    """
+
+    TICKET = "PROJ-7"
+    RECORD = "abcdef012345"
+
+    def close(self, wrapper, intent_key, state="DONE"):
+        return wrapper.transition(self.TICKET, state, source_id="jira:comment:1000",
+                                  intent_key=intent_key, ticket_key=self.TICKET,
+                                  record_hash=self.RECORD)
+
+    def wrapper(self, double, gated, writer, register):
+        import transition_wrapper
+        return transition_wrapper.TransitionWrapper(
+            writer, gated, owner_account="agent", register=register)
+
+    def test_the_close_lands_in_the_platforms_own_word(self):
+        _roots, _conn, double, _gate, gated, writer, register = self.project(
+            owner_comment={"body": "DONE %s %s" % (self.TICKET, self.RECORD),
+                           "by": "agent"})
+        wrapper = self.wrapper(double, gated, writer, register)
+        out = self.close(wrapper, "bvh:close-1")
+        self.assertTrue(out.confirmed,
+                        "%s %s %s" % (out.state, out.code, out.why))
+        self.assertEqual(out.observed, "Done")
+        self.assertEqual(double.issues[self.TICKET]["fields"]["status"]["name"],
+                         "Done")
+        self.assertEqual(len(double._history_rows.get(self.TICKET) or []), 1)
+        notes = [one for one in double._comment_rows.get(self.TICKET) or []
+                 if "bvh:close-1" in jira_double.text_of(one["body"])]
+        self.assertEqual(len(notes), 1)
+        intents = [one for one in writer.intents() if one.key == "bvh:close-1"]
+        self.assertEqual([one.state for one in intents], ["CONFIRMED"])
+
+    def test_a_kill_before_the_transition_writes_it_once(self):
+        _roots, _conn, double, _gate, gated, writer, register = self.project(
+            owner_comment={"body": "DONE %s %s" % (self.TICKET, self.RECORD),
+                           "by": "agent"})
+        double.transition_failures = 1
+        wrapper = self.wrapper(double, gated, writer, register)
+        first = self.close(wrapper, "bvh:close-2")
+        self.assertEqual(double.issues[self.TICKET]["fields"]["status"]["name"],
+                         "In Progress",
+                         "%s %s %s" % (first.state, first.code, first.why))
+        self.assertFalse(first.confirmed)
+        double.advance()
+        writer.reconcile(gated)
+        again = self.close(wrapper, "bvh:close-2")
+        self.assertTrue(again.confirmed,
+                        "%s %s %s" % (again.state, again.code, again.why))
+        self.assertEqual(len(double._history_rows.get(self.TICKET) or []), 1)
+
+    def test_a_kill_after_the_transition_does_not_move_it_twice(self):
+        _roots, _conn, double, _gate, gated, writer, register = self.project(
+            owner_comment={"body": "DONE %s %s" % (self.TICKET, self.RECORD),
+                           "by": "agent"})
+        double.transition_drop = 1
+        wrapper = self.wrapper(double, gated, writer, register)
+        first = self.close(wrapper, "bvh:close-3")
+        # the board moved, the caller never heard the answer -- which it only
+        # can if the harness state DONE went out as the platform's word "Done"
+        self.assertEqual(double.issues[self.TICKET]["fields"]["status"]["name"],
+                         "Done",
+                         "%s %s %s" % (first.state, first.code, first.why))
+        self.assertFalse(first.confirmed)
+        double.advance()
+        writer.reconcile(gated)
+        again = self.close(wrapper, "bvh:close-3")
+        self.assertTrue(again.confirmed,
+                        "%s %s %s" % (again.state, again.code, again.why))
+        self.assertEqual(len(double._history_rows.get(self.TICKET) or []), 1)
 
 
 class AutomationSummary(Base):

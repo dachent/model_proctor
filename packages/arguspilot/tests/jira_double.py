@@ -197,6 +197,10 @@ class JiraHttpDouble:
             world.get("automation_rules") or [])
         self.automation_admin = bool(world.get("automation_admin", True))
         self.automation_broken = bool(world.get("automation_broken", False))
+        # a transition service that fails before the write, and a reply lost
+        # after it: the two states a kill leaves (r36)
+        self.transition_failures = int(world.get("transition_failures") or 0)
+        self.transition_drop = int(world.get("transition_drop") or 0)
         for key, ticket in (world.get("tickets") or {}).items():
             if key in self.hidden:
                 continue
@@ -485,6 +489,11 @@ class JiraHttpDouble:
         issue = self.issues.get(key)
         if issue is None:
             return self._missing(key)
+        if self.transition_failures > 0:
+            # the platform never performed the transition
+            self.transition_failures -= 1
+            return _reply(500, {"errorMessages": [
+                "the transition service failed; nothing was moved"]})
         status = issue["fields"]["status"]["name"]
         wanted = str((sent.get("transition") or {}).get("id") or "")
         offered = {one["id"]: one for one in self.transitions.get(status) or []}
@@ -504,6 +513,10 @@ class JiraHttpDouble:
         self._history_rows.setdefault(key, []).append(
             {"field": "status", "from": status, "to": target["to"],
              "by": self.account})
+        if self.transition_drop > 0:
+            # the transition landed; the reply never reached the caller
+            self.transition_drop -= 1
+            return _reply(502, None, (("Content-Type", "text/html"),))
         return _reply(204, None)
 
     def _editmeta(self, key):
@@ -798,13 +811,14 @@ def suite_world():
     cycle_b = {"type": {"name": "Blocks"}, "inwardIssue": {"key": "PROJ-7"}}
     owner_rule = {"operation": "ALL", "conditions": [
         {"id": "cond-owner", "ruleKey": "system:restrict-issue-transition",
-         "parameters": {"accountIds": ["agent"]}}]}
+         "parameters": {"accountIds": "agent"}}]}
     statuses = [{"id": "1", "name": "CODING", "category": "indeterminate"},
                 {"id": "2", "name": "VERIFY", "category": "indeterminate"},
                 {"id": "3", "name": "REVIEW", "category": "indeterminate"},
                 {"id": "4", "name": "DONE", "category": "done"}]
     return {
-        "account": "agent",
+        # the credential is the harness's own account; the owner is a person
+        "account": "harness-bot",
         "fields": {"assignment": {"id": "customfield_10001", "writable": True},
                    "readonly": {"id": "customfield_10002", "writable": False}},
         "statuses": statuses,
@@ -891,15 +905,17 @@ def condition_world(*, account_ids=("agent",), role_ids=(), group_ids=(),
 
     `second` is a second condition group nested under `conditionGroups`.
     """
+    # the documented shape of a rule's parameters: a comma-separated list in a
+    # string ({"accountIds": "allow-reporter,5e68ac137d64450d01a77fa0"})
     parameters = {}
     if account_ids:
-        parameters["accountIds"] = list(account_ids)
+        parameters["accountIds"] = ",".join(account_ids)
     if role_ids:
-        parameters["roleIds"] = list(role_ids)
+        parameters["roleIds"] = ",".join(role_ids)
     if group_ids:
-        parameters["groupIds"] = list(group_ids)
+        parameters["groupIds"] = ",".join(group_ids)
     if permission_keys:
-        parameters["permissionKeys"] = list(permission_keys)
+        parameters["permissionKeys"] = ",".join(permission_keys)
     group = {"operation": operation,
              "conditions": [{"id": "cond-1",
                              "ruleKey": "system:restrict-issue-transition",
@@ -940,7 +956,7 @@ def condition_world(*, account_ids=("agent",), role_ids=(), group_ids=(),
             {"id": "32", "name": "Done", "to": "4",
              "conditions": {"operation": "ALL", "conditions": [
                  {"id": "cond-2", "ruleKey": "system:restrict-issue-transition",
-                  "parameters": {"permissionKeys": ["TRANSITION_ISSUES"]}}]}}]}]
+                  "parameters": {"permissionKeys": "TRANSITION_ISSUES"}}]}}]}]
     world["rule_config"] = [{
         "workflow": "Software Simplified Workflow",
         "conditions": [{"id": "rule-1",
