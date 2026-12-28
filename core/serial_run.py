@@ -168,9 +168,6 @@ def _run_one(repo, entry, command, timeout):
         temp.mkdir()
         argv = [str(one).replace("{test}", entry["test"])
                 for one in _command(command)]
-        if not argv:
-            raise Refused("serial_command_empty",
-                          "the command names no program")
         started = time.time()
         try:
             done = subprocess.run(argv, cwd=str(tree), capture_output=True,

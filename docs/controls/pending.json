@@ -381,7 +381,7 @@
       "acceptance_test": "harnesses/kimi-code/loop/tests/test_loop.py::HookTestCase::test_installed_gate_returns_a_decision",
       "codes": [],
       "raises": "exit status",
-      "reason": "the plan's S7a row does not name this hook: the link is mine — the hook is what the per-lane durable session host of 4.3 S7a runs before a spawn. It refuses by exit status, not a code, and is not a python CLI"
+      "reason": "the plan's S7a row does not name this hook: the link is mine \u2014 the hook is what the per-lane durable session host of 4.3 S7a runs before a spawn. It refuses by exit status, not a code, and is not a python CLI"
     },
     {
       "id": "ctl-definitional-adjudication-open",
@@ -759,7 +759,7 @@
       "module": "core/incidents_store.py",
       "owner_step": "S7a",
       "acceptance_test": "core/tests/test_incidents_store.py::SourceFidelityTest::test_a_row_with_another_lane_than_its_source_refuses",
-      "reason": "plan 4.3 S7a: an imported incident row must agree with its source — its lane, its target, its status — or import_row_invalid refuses it",
+      "reason": "plan 4.3 S7a: an imported incident row must agree with its source \u2014 its lane, its target, its status \u2014 or import_row_invalid refuses it",
       "codes": [
         "import_row_mismatch"
       ]
@@ -1266,7 +1266,7 @@
       "module": "core/state_service.py",
       "owner_step": "S7a",
       "acceptance_test": "core/tests/test_state_service.py::EnvelopeTest::test_a_request_carrying_a_negative_revision_is_a_stale_request",
-      "reason": "plan 4.3 S7a: the state service refuses a request whose register revision is negative — one the register never had — as a stale request before the governor acts; the comparison with the current revision is the governor's, which is why this stays pending. The service is a library with no check CLI",
+      "reason": "plan 4.3 S7a: the state service refuses a request whose register revision is negative \u2014 one the register never had \u2014 as a stale request before the governor acts; the comparison with the current revision is the governor's, which is why this stays pending. The service is a library with no check CLI",
       "codes": [
         "stale_revision"
       ]
@@ -1390,8 +1390,8 @@
       "codes": [
         "document_shape"
       ],
-      "acceptance_test": "core/tests/test_quarantine.py::Shape::test_a_run_row_that_is_not_an_object_is_document_shape",
-      "reason": "plan 4.3 S4: the path that ships this control refuses document_shape through quarantine.py; the module itself is a library or a check CLI that prints no code a seed could name"
+      "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_document_shape",
+      "reason": "S3-O31: the node raises exactly document_shape on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
     },
     {
       "id": "ctl-quarantine-duplicate-test-rows",
@@ -1401,8 +1401,8 @@
       "codes": [
         "duplicate_test_rows"
       ],
-      "acceptance_test": "core/tests/test_quarantine.py::History::test_the_same_test_twice_is_refused",
-      "reason": "plan 4.3 S4: the path that ships this control refuses duplicate_test_rows through quarantine.py; the module itself is a library or a check CLI that prints no code a seed could name"
+      "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_duplicate_test_rows",
+      "reason": "S3-O31: the node raises exactly duplicate_test_rows on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
     },
     {
       "id": "ctl-quarantine-history-empty",
@@ -1412,8 +1412,8 @@
       "codes": [
         "history_empty"
       ],
-      "acceptance_test": "core/tests/test_quarantine.py::History::test_an_empty_history_is_refused",
-      "reason": "plan 4.3 S4: the path that ships this control refuses history_empty through quarantine.py; the module itself is a library or a check CLI that prints no code a seed could name"
+      "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_history_empty",
+      "reason": "S3-O31: the node raises exactly history_empty on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
     },
     {
       "id": "ctl-quarantine-run-outcome-unknown",
@@ -1423,8 +1423,8 @@
       "codes": [
         "run_outcome_unknown"
       ],
-      "acceptance_test": "core/tests/test_quarantine.py::History::test_an_unknown_outcome_is_refused",
-      "reason": "plan 4.3 S4: the path that ships this control refuses run_outcome_unknown through quarantine.py; the module itself is a library or a check CLI that prints no code a seed could name"
+      "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_run_outcome_unknown",
+      "reason": "S3-O31: the node raises exactly run_outcome_unknown on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
     },
     {
       "id": "ctl-quarantine-serial-entry-duplicate",
@@ -1434,8 +1434,8 @@
       "codes": [
         "serial_entry_duplicate"
       ],
-      "acceptance_test": "core/tests/test_quarantine.py::List::test_two_entries_for_one_test_are_refused",
-      "reason": "plan 4.3 S4: the path that ships this control refuses serial_entry_duplicate through quarantine.py; the module itself is a library or a check CLI that prints no code a seed could name"
+      "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_serial_entry_duplicate",
+      "reason": "S3-O31: the node raises exactly serial_entry_duplicate on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
     },
     {
       "id": "ctl-quarantine-serial-list-unreadable",
@@ -1445,8 +1445,8 @@
       "codes": [
         "serial_list_unreadable"
       ],
-      "acceptance_test": "core/tests/test_quarantine.py::List::test_a_missing_serial_list_is_refused_not_read_as_empty",
-      "reason": "plan 4.3 S4: the path that ships this control refuses serial_list_unreadable through quarantine.py; the module itself is a library or a check CLI that prints no code a seed could name"
+      "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_serial_list_unreadable",
+      "reason": "S3-O31: the node raises exactly serial_list_unreadable on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
     },
     {
       "id": "ctl-remote-writes-illegal-transition",
@@ -2382,7 +2382,7 @@
       "codes": [
         "test_unreadable"
       ],
-      "reason": "plan 4.3 S6: a cited test that is not in the tree is test_unreadable — the report never claims a test it cannot hash"
+      "reason": "plan 4.3 S6: a cited test that is not in the tree is test_unreadable \u2014 the report never claims a test it cannot hash"
     },
     {
       "id": "ctl-usage-argument-missing",
@@ -2423,7 +2423,7 @@
       "module": "core/usage_log.py",
       "owner_step": "S7a",
       "acceptance_test": "core/tests/test_usage_log.py::Refused::test_a_busy_store_is_lock_held",
-      "reason": "plan 4.3 S7a: a busy store is lock_held — a refusal to retry, never a write taken as landed",
+      "reason": "plan 4.3 S7a: a busy store is lock_held \u2014 a refusal to retry, never a write taken as landed",
       "codes": [
         "lock_held"
       ]
@@ -2503,7 +2503,7 @@
       "module": "core/usage_log.py",
       "owner_step": "S7a",
       "acceptance_test": "core/tests/test_usage_log.py::Refused::test_an_absent_row_is_usage_unknown",
-      "reason": "plan 4.3 S7a: an absent usage row is usage_unknown, never a zero — a missing reading is not a free call",
+      "reason": "plan 4.3 S7a: an absent usage row is usage_unknown, never a zero \u2014 a missing reading is not a free call",
       "codes": [
         "usage_unknown"
       ]
@@ -3623,7 +3623,7 @@
         "scan_required"
       ],
       "acceptance_test": "core/tests/test_owner_count.py::Staging::test_a_close_with_no_screener_is_refused_by_name",
-      "reason": "raised by core/owner_count.py:1463; the close's own screen refuses it — the path is core/tests/test_owner_count.py::Staging.test_a_close_with_no_screener_is_refused_by_name (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+      "reason": "raised by core/owner_count.py:1463; the close's own screen refuses it \u2014 the path is core/tests/test_owner_count.py::Staging.test_a_close_with_no_screener_is_refused_by_name (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
     },
     {
       "id": "ctl-owner-count-staging-held",
@@ -3634,7 +3634,7 @@
         "staging_held"
       ],
       "acceptance_test": "core/tests/test_owner_count.py::Staging::test_a_second_close_of_the_session_cannot_change_what_the_first_places",
-      "reason": "raised by core/owner_count.py:801; the close's own screen refuses it — the path is core/tests/test_owner_count.py::Staging (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+      "reason": "raised by core/owner_count.py:801; the close's own screen refuses it \u2014 the path is core/tests/test_owner_count.py::Staging (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
     },
     {
       "id": "ctl-owner-count-staging-unreadable",
@@ -3645,7 +3645,7 @@
         "staging_unreadable"
       ],
       "acceptance_test": "core/tests/test_owner_count.py::Staging::test_the_sweep_takes_a_dead_closes_file_and_leaves_a_live_one",
-      "reason": "raised by core/owner_count.py:910; the close's own screen refuses it — the path is core/tests/test_owner_count.py::Staging (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+      "reason": "raised by core/owner_count.py:910; the close's own screen refuses it \u2014 the path is core/tests/test_owner_count.py::Staging (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
     },
     {
       "id": "ctl-owner-count-staging-unusable",
@@ -3656,7 +3656,7 @@
         "staging_unusable"
       ],
       "acceptance_test": "core/tests/test_owner_count.py::Staging::test_a_failed_place_removes_the_staged_copy_and_the_next_close_places",
-      "reason": "raised by core/owner_count.py:687; the close's own screen refuses it — the path is core/tests/test_owner_count.py::Staging (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+      "reason": "raised by core/owner_count.py:687; the close's own screen refuses it \u2014 the path is core/tests/test_owner_count.py::Staging (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
     },
     {
       "id": "ctl-quarantine-serial-run-other-head",
@@ -3666,8 +3666,8 @@
       "codes": [
         "serial_run_other_head"
       ],
-      "acceptance_test": "core/tests/test_serial_run.py::Read::test_a_record_of_another_head_is_refused_by_name",
-      "reason": "raised by core/quarantine.py:293 when the serial record disagrees with the list or the head; the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+      "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_serial_run_other_head",
+      "reason": "S3-O31: the node raises exactly serial_run_other_head on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
     },
     {
       "id": "ctl-quarantine-serial-run-other-list",
@@ -3677,8 +3677,8 @@
       "codes": [
         "serial_run_other_list"
       ],
-      "acceptance_test": "core/tests/test_serial_run.py::Read::test_a_record_of_another_list_is_refused_by_name",
-      "reason": "raised by core/quarantine.py:306 when the serial record disagrees with the list or the head; the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+      "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_serial_run_other_list",
+      "reason": "S3-O31: the node raises exactly serial_run_other_list on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
     },
     {
       "id": "ctl-quarantine-serial-run-tracked",
@@ -3688,8 +3688,8 @@
       "codes": [
         "serial_run_tracked"
       ],
-      "acceptance_test": "core/tests/test_serial_run.py::Tracked::test_the_governor_s_path_refuses_a_tracked_record_too",
-      "reason": "raised by core/quarantine.py:264 when the serial record disagrees with the list or the head; the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+      "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_serial_run_tracked",
+      "reason": "S3-O31: the node raises exactly serial_run_tracked on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
     },
     {
       "id": "ctl-quarantine-serial-run-unbound",
@@ -3699,8 +3699,8 @@
       "codes": [
         "serial_run_unbound"
       ],
-      "acceptance_test": "core/tests/test_serial_run.py::Governor::test_without_a_record_the_flip_stays_open",
-      "reason": "raised by core/quarantine.py:433 when the serial record disagrees with the list or the head; the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+      "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_serial_run_unbound",
+      "reason": "S3-O31: the node raises exactly serial_run_unbound on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
     },
     {
       "id": "ctl-quarantine-serial-run-undecided",
@@ -3710,8 +3710,8 @@
       "codes": [
         "serial_run_undecided"
       ],
-      "acceptance_test": "core/tests/test_serial_run.py::Read::test_no_run_at_all_stays_undecided",
-      "reason": "raised by core/quarantine.py:270 when the serial record disagrees with the list or the head; the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+      "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_serial_run_undecided",
+      "reason": "S3-O31: the node raises exactly serial_run_undecided on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
     },
     {
       "id": "ctl-quarantine-serial-run-unreadable",
@@ -3721,8 +3721,8 @@
       "codes": [
         "serial_run_unreadable"
       ],
-      "acceptance_test": "core/tests/test_serial_run.py::Read::test_a_broken_record_is_refused_by_name",
-      "reason": "raised by core/quarantine.py:280 when the serial record disagrees with the list or the head; the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+      "acceptance_test": "core/tests/test_quarantine_codes.py::QuarantineCodes::test_serial_run_unreadable",
+      "reason": "S3-O31: the node raises exactly serial_run_unreadable on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
     },
     {
       "id": "ctl-serial-run-serial-archive-failed",
@@ -3732,19 +3732,8 @@
       "codes": [
         "serial_archive_failed"
       ],
-      "acceptance_test": "core/tests/test_serial_run.py::Produce::test_a_commit_the_repository_does_not_hold_is_refused",
-      "reason": "raised by core/serial_run.py:122 in the serial CI leg (one entry, one commit, one command); the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
-    },
-    {
-      "id": "ctl-serial-run-serial-command-empty",
-      "module": "core/serial_run.py",
-      "owner_step": "S3",
-      "requirement": "CTL-5",
-      "codes": [
-        "serial_command_empty"
-      ],
-      "acceptance_test": "core/tests/test_serial_run.py::Produce::test_an_empty_list_is_a_green_no_op",
-      "reason": "raised by core/serial_run.py:172 in the serial CI leg (one entry, one commit, one command); the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+      "acceptance_test": "core/tests/test_quarantine_codes.py::SerialRunCodes::test_serial_archive_failed",
+      "reason": "S3-O31: the node raises exactly serial_archive_failed on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
     },
     {
       "id": "ctl-serial-run-serial-command-failed",
@@ -3754,8 +3743,8 @@
       "codes": [
         "serial_command_failed"
       ],
-      "acceptance_test": "core/tests/test_serial_run.py::Produce::test_a_leg_where_everything_passes_exits_zero",
-      "reason": "raised by core/serial_run.py:183 in the serial CI leg (one entry, one commit, one command); the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+      "acceptance_test": "core/tests/test_quarantine_codes.py::SerialRunCodes::test_serial_command_failed",
+      "reason": "S3-O31: the node raises exactly serial_command_failed on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
     },
     {
       "id": "ctl-serial-run-serial-command-invalid",
@@ -3765,8 +3754,8 @@
       "codes": [
         "serial_command_invalid"
       ],
-      "acceptance_test": "core/tests/test_serial_run.py::Produce::test_an_unusable_list_is_refused_not_read_as_empty",
-      "reason": "raised by core/serial_run.py:142 in the serial CI leg (one entry, one commit, one command); the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+      "acceptance_test": "core/tests/test_quarantine_codes.py::SerialRunCodes::test_serial_command_invalid",
+      "reason": "S3-O31: the node raises exactly serial_command_invalid on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
     },
     {
       "id": "ctl-serial-run-serial-commit-missing",
@@ -3776,8 +3765,8 @@
       "codes": [
         "serial_commit_missing"
       ],
-      "acceptance_test": "core/tests/test_serial_run.py::Produce::test_a_commit_the_repository_does_not_hold_is_refused",
-      "reason": "raised by core/serial_run.py:114 in the serial CI leg (one entry, one commit, one command); the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+      "acceptance_test": "core/tests/test_quarantine_codes.py::SerialRunCodes::test_serial_commit_missing",
+      "reason": "S3-O31: the node raises exactly serial_commit_missing on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
     },
     {
       "id": "ctl-serial-run-serial-entry-not-under-head",
@@ -3787,8 +3776,8 @@
       "codes": [
         "serial_entry_not_under_head"
       ],
-      "acceptance_test": "core/tests/test_serial_run.py::Produce::test_an_entry_not_under_the_judged_head_is_refused_by_name",
-      "reason": "raised by core/serial_run.py:217 in the serial CI leg (one entry, one commit, one command); the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+      "acceptance_test": "core/tests/test_quarantine_codes.py::SerialRunCodes::test_serial_entry_not_under_head",
+      "reason": "S3-O31: the node raises exactly serial_entry_not_under_head on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
     },
     {
       "id": "ctl-serial-run-serial-record-unwritable",
@@ -3798,8 +3787,8 @@
       "codes": [
         "serial_record_unwritable"
       ],
-      "acceptance_test": "core/tests/test_serial_run.py::Produce::test_the_head_the_job_names_is_the_one_recorded",
-      "reason": "raised by core/serial_run.py:276 in the serial CI leg (one entry, one commit, one command); the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+      "acceptance_test": "core/tests/test_quarantine_codes.py::SerialRunCodes::test_serial_record_unwritable",
+      "reason": "S3-O31: the node raises exactly serial_record_unwritable on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
     },
     {
       "id": "ctl-serial-run-serial-repo-unreadable",
@@ -3809,8 +3798,8 @@
       "codes": [
         "serial_repo_unreadable"
       ],
-      "acceptance_test": "core/tests/test_serial_run.py::Produce::test_an_unusable_list_is_refused_not_read_as_empty",
-      "reason": "raised by core/serial_run.py:95 in the serial CI leg (one entry, one commit, one command); the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+      "acceptance_test": "core/tests/test_quarantine_codes.py::SerialRunCodes::test_serial_repo_unreadable",
+      "reason": "S3-O31: the node raises exactly serial_repo_unreadable on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
     },
     {
       "id": "ctl-serial-run-serial-run-timeout",
@@ -3820,8 +3809,8 @@
       "codes": [
         "serial_run_timeout"
       ],
-      "acceptance_test": "core/tests/test_serial_run.py::Produce::test_a_leg_where_everything_passes_exits_zero",
-      "reason": "raised by core/serial_run.py:179 in the serial CI leg (one entry, one commit, one command); the path is core/tests/test_serial_run.py::Read (the node named is the nearest shipped path; a node that raises this exact code is owed) (the node named is the nearest shipped path; a node that raises this exact code is owed)"
+      "acceptance_test": "core/tests/test_quarantine_codes.py::SerialRunCodes::test_serial_run_timeout",
+      "reason": "S3-O31: the node raises exactly serial_run_timeout on the shipped path (red with the raise cut); the earlier name was the nearest node, not this code"
     }
   ]
 }
