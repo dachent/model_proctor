@@ -227,6 +227,68 @@ class SkipWords(Base):
         self.assertIn("skip_ci", one.codes, one.text())
 
 
+class DocumentedWords(Base):
+    """r43 (1): every commit-message word the platforms document, one text each.
+
+    The cases are read from `bar_evaluator.COMMIT_WORDS` -- the table the
+    markers are built from -- so a documented word cannot be missing from the
+    bar and a word the table does not name is not tested here.
+    """
+
+    def cli(self, scene):
+        path = self.write("scene.json", scene)
+        return run(str(PKG / "bar" / "bar_evaluator.py"), "check", "--scene",
+                   str(path))
+
+    def green(self, **over):
+        return self.scene(run={"status": "success",
+                               "jobs": ["suites:success", "registry:success"],
+                               "started_at": "2026-12-24T10:00:00Z"},
+                          approvals=["owner-acct", "gov-bot"], **over)
+
+    def test_every_documented_word_refuses(self):
+        for action, platform, word, example in evaluator.COMMIT_WORDS:
+            with self.subTest(platform=platform, word=word):
+                done = self.cli(self.green(commit_message=example))
+                self.assertEqual(done.returncode, 1,
+                                 (action, word, done.stdout, done.stderr))
+                self.assertIn("smart_commit", document(done)["codes"],
+                              (action, word))
+
+    def test_the_table_names_every_action_the_page_documents(self):
+        actions = {one[0] for one in evaluator.COMMIT_WORDS
+                   if one[1] == "bitbucket"}
+        self.assertEqual(actions, {"resolve an issue", "reopen an issue",
+                                   "mark an issue on hold",
+                                   "mark an issue wontfix",
+                                   "mark an issue invalid",
+                                   "link to a changeset for the issue"})
+        # the page's own examples that carry a noun before the number
+        words = {one[2] for one in evaluator.COMMIT_WORDS}
+        for word in ("reopen", "hold", "wontfix", "invalidate", "see"):
+            self.assertIn(word, words)
+
+    def test_a_colon_without_a_space_is_the_same_keyword(self):
+        for text in ("fixes:#12", "closes:#12", "resolve:#12"):
+            with self.subTest(text=text):
+                done = self.cli(self.green(commit_message=text))
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn("smart_commit", document(done)["codes"])
+
+    def test_a_lower_case_jira_key_refuses_too(self):
+        """Jira's smart-commit page does not state that a lower-case key is
+        processed; refusing one costs a rewording, so it refuses."""
+        for text in ("proj-12 #resolve", "proj_a-12 #comment fixed"):
+            with self.subTest(text=text):
+                done = self.cli(self.green(commit_message=text))
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn("smart_commit", document(done)["codes"])
+
+    def test_an_ordinary_sentence_is_still_clean(self):
+        done = self.cli(self.green(commit_message="this prefix #12 is a sentence"))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+
 class SmartKey(Base):
     """r39 (1): a project key is spelled once, in project_config.KEY_PATTERNS."""
 
