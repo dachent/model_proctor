@@ -670,7 +670,8 @@ class DoneGate:
         # issued -- an owning ticket that has gone DONE since owns nothing
         import closure_residual
         unowned = [one for one in reading.rows
-                   if one.open and not closure_residual.owned_by(
+                   if one.open and one.source != "council"
+                   and not closure_residual.owned_by(
                        self._conn, one.owner_ticket, ticket)]
         if unowned:
             raise DoneRefused(

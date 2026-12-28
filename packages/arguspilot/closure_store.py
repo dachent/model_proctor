@@ -706,13 +706,13 @@ class ClosureStore:
                       at=""):
         """Close a finding, when the finding's own facts allow it (CLO-3 R24).
 
-        The closed set (r33): a finding whose source is exactly `council` is the
-        lead's to close with a reason; any other source is closed only while it
-        names an owning ticket that this store holds and is not DONE
-        (`closure_residual.owned_by`). Everything else is `finding_not_closable`:
-        no source spelling is trimmed or folded, a reason alone closes no runner,
-        review, disproof or CI finding, and a finding with no open owner ticket
-        has no carrier for "its own evidence" here and stays open until one is.
+        The closed set (r33, narrowed by r35): a finding whose source is exactly
+        `council` is the lead's to close with a reason; **every other source
+        stays open**. It does not hold while its owner ticket is open and holds
+        again when the owner is DONE (`closure_invalidate.inventory`), and no
+        shipped step closes it on its evidence: the row names no run, test or
+        receipt to close it by. A reason alone closes no runner, review,
+        disproof or CI finding -- `finding_not_closable`.
         """
         conn = conn if conn is not None else self._conn
         _text("close_finding", "finding_id", finding_id, required=True)
@@ -760,23 +760,21 @@ class ClosureStore:
             return written
 
     def _refuse_unclosable(self, conn, finding_id, current):
-        """Only the two facts of CLO-3 R24 close a finding (r33)."""
+        """Only a council finding is closed by a reason (CLO-3 R24; r35).
+
+        Every other source stays open: it does not hold while its owner ticket is
+        open, and it holds again when the owner is DONE. No shipped step closes
+        one on its evidence -- the runner writes the finding, and no run, test or
+        receipt is named in the row to close it by (named in the report).
+        """
         if current.source == "council":
             return                       # the lead's, with the reason above
-        owner = current.owner_ticket
-        if isinstance(owner, str) and owner.strip():
-            try:
-                import closure_residual
-                if closure_residual.owned_by(conn, owner, current.ticket_key):
-                    return
-            except Exception:            # noqa: BLE001 - an unreadable owner holds
-                pass
         raise ClosureRefused(
             "close_finding", "finding_not_closable",
-            f"finding {finding_id!r} has source {current.source!r} and no open "
-            f"owning ticket of this store: only a council finding is closed by "
-            f"the lead's reason alone (CLO-3 R24); any other is closed by its "
-            f"own evidence or while its owning ticket is open")
+            f"finding {finding_id!r} has source {current.source!r}: only a "
+            f"council finding is closed by a reason (CLO-3 R24); a "
+            f"{current.source!r} finding stays open and does not hold while an "
+            f"owning ticket is open")
 
     def _finding_revision(self, conn, finding_id):
         rows = self._events(conn, FINDING_ENTITY, finding_id, "findings")

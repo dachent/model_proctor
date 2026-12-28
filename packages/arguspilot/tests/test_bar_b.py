@@ -801,6 +801,21 @@ class Trees(Base):
         self.assertTrue(one["approved"], one)
         self.assertEqual(one["attempt"]["state"], "approved")
 
+    def test_a_hotfix_into_main_without_a_verdict_is_refused(self):
+        """r36 (4): a hotfix into main is an admission and needs the verdict; the
+        break-glass merge is the owner's own, never the bar's."""
+        state = self.state()
+        self.bed.receipt(self.head_tree)
+        state.branches["main"] = self.base_sha
+        number = next(iter(state.prs))
+        state.prs[number]["base_ref"] = "main"
+        state.prs[number]["base"] = self.base_sha
+        state.prs[number]["head_ref"] = "integration/s2"
+        one = self.answer(self.hook(state, admission=True).tick())
+        self.assertFalse(one["approved"], one)
+        self.assertTrue({"verdict_missing", "ab_verdict_missing"}
+                        & set(one["codes"]), one)
+
     def admission(self, state):
         state.branches["main"] = self.base_sha
         number = next(iter(state.prs))

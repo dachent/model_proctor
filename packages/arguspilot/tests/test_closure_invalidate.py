@@ -565,32 +565,44 @@ class Down(Base):
 
 class Findings(Base):
     def open_finding(self, world, finding_id="F-1", source="governor",
-                     owner=SECOND):
+                     owner=None):
         return world.store.record_finding(
             world.conn, finding_id, TICKET, source, "a finding",
             owner_ticket=owner, at=closure_record.SCENE_NOW)
+
+    def refusal_of(self, world, request=("F-1",)):
+        """The close's own code for a held finding, from either of its two passes."""
+        with self.assertRaises(Exception) as caught:
+            world.do_close(findings_request=list(request))
+        code = getattr(caught.exception, "code", None)
+        self.assertIn(code, (closure_invalidate.FINDING_MISSING,
+                             done_ask.RESIDUAL_UNOWNED), str(caught.exception))
+        return code
 
     def test_a_finding_absent_from_the_close_request_refuses_close(self):
         world = self.world()
         world.issue()
         self.open_finding(world)
         refused = self.assertRefused(
-            closure_invalidate.FINDING_MISSING, world.do_close,
-            findings_request=[])
+            closure_invalidate.FINDING_MISSING, closure_invalidate.refuse,
+            world.conn, TICKET, [], store=world.store)
         self.assertIn("F-1", refused.detail)
+        self.refusal_of(world, [])
         self.assertEqual(world.ledger.current_state(world.conn, "ticket",
                                                     TICKET), "INTEGRATE")
         self.assertEqual(world.tracker.keys, {})
-        # the twin: the same close, the finding named
-        closed = world.do_close(findings_request=["F-1"])
-        self.assertTrue(closed.confirmed, closed.as_dict())
+        # named in the request, the inventory holds nothing; the closer's own
+        # owner rule still refuses, because the finding has no owner ticket
+        # (r35: an ownerless finding holds wherever it is asked from)
+        self.assertEqual(closure_invalidate.inventory(
+            world.conn, TICKET, ["F-1"], store=world.store).absent, ())
+        self.refusal_of(world, ["F-1"])
 
     def test_an_open_finding_of_the_runner_holds(self):
         world = self.world()
         world.issue()
         self.open_finding(world, "F-2", source="runner")
-        self.assertRefused(closure_invalidate.FINDING_MISSING, world.do_close,
-                           findings_request=["F-1"])
+        self.refusal_of(world)
 
     def test_every_open_source_but_council_holds(self):
         """r31 (13): plan CLO-3 R11 names the runner's or governor's findings --
@@ -599,10 +611,7 @@ class Findings(Base):
             world = self.world()
             world.issue()
             self.open_finding(world, "F-2", source=source)
-            refused = self.assertRefused(closure_invalidate.FINDING_MISSING,
-                                         world.do_close,
-                                         findings_request=["F-1"])
-            self.assertIn("F-2", refused.detail)
+            self.refusal_of(world)
             self.assertEqual(world.ledger.current_state(world.conn, "ticket",
                                                         TICKET), "INTEGRATE")
             self.assertEqual(world.tracker.keys, {})
@@ -626,8 +635,43 @@ class Findings(Base):
             other = self.world()
             other.issue()
             self.open_finding(other, "F-3", source=source)
-            self.assertRefused(closure_invalidate.FINDING_MISSING,
-                               other.do_close, findings_request=["F-1"])
+            self.refusal_of(other)
+
+    def test_an_owned_finding_does_not_hold_while_its_owner_is_open(self):
+        """r35 (1): an owned finding of any source stays open and holds nothing
+        while its owner is open; when the owner goes DONE it holds again."""
+        world = self.world()
+        world.issue()
+        world.conn.execute("UPDATE tickets SET state='CODING' WHERE key=?",
+                           (SECOND,))
+        world.conn.commit()
+        self.open_finding(world, "F-1", source="review", owner=SECOND)
+        found = closure_invalidate.inventory(world.conn, TICKET, [])
+        self.assertEqual(found.holding, ())          # open, and it holds nothing
+        self.assertEqual([one.finding_id for one in
+                          closure_invalidate.inventory(
+                              world.conn, TICKET, []).closed], [])
+        world.conn.execute("UPDATE tickets SET state='DONE' WHERE key=?",
+                           (SECOND,))
+        world.conn.commit()
+        again = closure_invalidate.inventory(world.conn, TICKET, [])
+        self.assertEqual([one.finding_id for one in again.holding], ["F-1"])
+        # the close refuses it again -- through the closer's own residual pass,
+        # whose owner read is the same function
+        with self.assertRaises(Exception) as caught:
+            world.do_close(findings_request=["F-9"])
+        self.assertIn(getattr(caught.exception, "code", None),
+                      (closure_invalidate.FINDING_MISSING,
+                       done_ask.RESIDUAL_UNOWNED))
+
+    def test_the_findings_gate_strips_its_ticket(self):
+        """r35 (2): `--ticket "PROJ-7 "` is the ticket `PROJ-7`."""
+        world = self.world()
+        world.issue()
+        self.open_finding(world, "F-1", source="review", owner=None)
+        found = closure_invalidate.inventory(world.conn, " %s " % TICKET, [])
+        self.assertEqual(found.ticket, TICKET)
+        self.assertEqual([one.finding_id for one in found.holding], ["F-1"])
 
     def test_an_unreadable_finding_store_refuses_close_with_counts(self):
         world = self.world()
@@ -661,28 +705,22 @@ class Council(Base):
                                   world.store.findings(
                                       world.conn, TICKET).rows[0].revision,
                                   at=closure_record.SCENE_NOW)
-        # a governor finding the lead closed with a reason holds nothing either
+        # r35: no other source is closed by a reason, so this one stays open and
+        # holds nothing while its owner is open (the rule the node proves)
         world.store.record_finding(world.conn, "F-9", TICKET, "governor",
                                    "the suite was slow", owner_ticket=SECOND,
                                    at=closure_record.SCENE_NOW)
-        world.store.close_finding(world.conn, "F-9", "lead",
-                                  "the slowdown was the runner's, not the code's",
-                                  world.store.findings(
-                                      world.conn, TICKET).rows[1].revision,
-                                  at=closure_record.SCENE_NOW)
         found = closure_invalidate.inventory(world.conn, TICKET, [],
                                              store=world.store)
         self.assertEqual([one.finding_id for one in found.holding], [])
-        self.assertEqual(sorted(one.finding_id for one in found.closed),
-                         ["C-1", "F-9"])
+        self.assertEqual([one.finding_id for one in found.closed], ["C-1"])
         self.assertEqual(found.absent, ())
         # listed in the ask, and the close goes through
         ask = world.ask(TICKET, findings_request=[])
         self.assertTrue(ask.delivered, ask.as_dict())
         body = world.bodies(needle="findings:")[-1]
         self.assertIn("C-1 (council, closed: reads as a duplicate of F-0)", body)
-        self.assertIn("F-9 (governor, closed: the slowdown was the runner's, "
-                      "not the code's)", body)
+        self.assertNotIn("F-9", body)
         closed = world.do_close(findings_request=[])
         self.assertTrue(closed.confirmed, closed.as_dict())
 
@@ -786,7 +824,7 @@ class Shipped(unittest.TestCase):
         self.addCleanup(world.close)
         world.issue()
         world.store.record_finding(world.conn, "F-1", TICKET, "governor",
-                                   "a finding", owner_ticket=SECOND,
+                                   "a finding",
                                    at=closure_record.SCENE_NOW)
         env = dict(__import__("os").environ, TEMP=str(world.directory),
                    TMP=str(world.directory), TMPDIR=str(world.directory),
@@ -812,7 +850,6 @@ class Shipped(unittest.TestCase):
         world.issue()
         world.store.record_finding(world.conn, "F-7", TICKET, "review",
                                    "the reviewer's finding",
-                                   owner_ticket=SECOND,
                                    at=closure_record.SCENE_NOW)
         env = dict(__import__("os").environ, TEMP=str(world.directory),
                    TMP=str(world.directory), TMPDIR=str(world.directory),

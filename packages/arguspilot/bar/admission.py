@@ -153,7 +153,8 @@ def check(read, record, cfg=None, *, waivers=None):
     # Anything else, other letter case included, is an unknown base: refused by
     # name, never "not main" (which would let it pass as a step PR).
     try:
-        into_main = refs.declared(pr.base_ref, (MAIN,), call="admission") == MAIN
+        into_main = refs.declared(pr.base_ref, names=(MAIN,),
+                              call="admission") == MAIN
     except Exception as exc:                       # noqa: BLE001 - named
         log.add("ref_unknown", pr.base_ref,
                 "the base cannot be read as a declared name (%s): %s"

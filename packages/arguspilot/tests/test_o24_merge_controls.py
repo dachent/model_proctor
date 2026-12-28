@@ -490,6 +490,47 @@ class IntoMain(Base):
                 self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                 self.assertIn("ref_unknown", document(done)["codes"])
 
+    def test_a_call_name_is_never_a_remote(self):
+        """r36 (2): names, remotes and call are keyword-only after `ref`.
+
+        A third positional argument once passed the call's own name into
+        `remotes`, declaring a remote literally called `bar_hook`; a bare string
+        as `remotes` would be read letter by letter. Both refuse now.
+        """
+        import refs
+        self.assertEqual(refs.declared("refs/heads/main", names=("main",)),
+                         "main")
+        with self.assertRaises(TypeError):
+            refs.declared("main", ("main",))            # positional `names`
+        with self.assertRaises(Exception) as caught:
+            refs.declared("main", names=("main",), remotes="bar_hook")
+        self.assertEqual(getattr(caught.exception, "code", None),
+                         ifc.ARGUMENT_MISSING)
+        with self.assertRaises(Exception) as caught:
+            refs.declared("bar_hook/main", names=("main",))
+        self.assertEqual(getattr(caught.exception, "code", None), "ref_unknown")
+        # a remote that is declared does strip, and only once
+        self.assertEqual(refs.declared("upstream/main", names=("main",),
+                                       remotes=["upstream"]), "main")
+
+    def test_a_config_base_outside_the_judged_set_is_refused_by_name(self):
+        """r36 (2)/(3): the bar judges `main` and `integration/...`, and says so.
+
+        `bar_hook/main` is here because the call's own name was once passed as
+        the remotes argument: a config base of that spelling, or a remote called
+        `bar_hook`, is refused at the door and never reaches a PR's judgment.
+        """
+        import bar_hook
+        for base in ("release/1", "develop", "bar_hook/main"):
+            with self.subTest(base=base):
+                body = {"bases": [base], "refs": [base],
+                        "account": "acc-gov"}
+                with self.assertRaises(Exception) as caught:
+                    bar_hook.build({"bar": body}, host=object())
+                self.assertEqual(getattr(caught.exception, "code", None),
+                                 "base_unknown", str(caught.exception))
+                self.assertIn("named limit", str(caught.exception))
+
     def test_the_governor_path_refuses_an_unknown_base(self):
         import bar_hook
 
