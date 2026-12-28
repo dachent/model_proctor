@@ -397,6 +397,11 @@ def _withdrawn_after_a_move(host, pr, head, key, view, read, outcome_path,
                        reason=refusal.make("push_in_window", int(pr.number), why),
                        writer=writer, settle=settle)
     tried = tuple(first) + tuple(withdrawn.reasons)
+    if withdrawn.state == "superseded":
+        # a later approval of ours stands at the head the request now carries:
+        # this attempt is moot, and nothing was deleted (S3-N7)
+        return record(outcome_path, Attempt("superseded", key, head, tried,
+                                            _after_view(view, read), sent, None))
     if withdrawn.state != "revoked":
         return record(outcome_path, Attempt(
             "revoke_failed", key, head,
@@ -407,6 +412,50 @@ def _withdrawn_after_a_move(host, pr, head, key, view, read, outcome_path,
     return record(outcome_path, Attempt("revoked", key, head, tried,
                                        _after_view(view, read), sent,
                                        withdrawn.delivery))
+
+
+def _standing_approval(writer, host, number, head):
+    """Our own confirmed approval at the head the request now carries, if any.
+
+    A Bitbucket approval belongs to the request, so a DELETE ends whatever we
+    approved there. It is made only when no approval of ours stands at the head
+    the request *now* carries (S3-N7): the ledger -- never the host -- is the
+    evidence that one does, a `CONFIRMED` approval row whose key names that head.
+    The act this withdrawal ends (the same head) is not "later". A request or a
+    ledger that cannot be read is not "no approval": the act refuses by name and
+    is retried.
+    """
+    listing = getattr(writer, "intents", None) if writer is not None else None
+    if not callable(listing):
+        return None
+    try:
+        current = head_of(getattr(host.pr_state(int(number)), "head_sha", ""))
+    except Exception as exc:                       # noqa: BLE001 - by its words
+        raise refusal.BarRefused(
+            "revoke", getattr(exc, "code", None) or ifc.ADAPTER_UNKNOWN,
+            "the request cannot be read, so what it now carries is not "
+            "known: %s" % (str(exc)[:200],)) from None
+    try:
+        rows = list(listing())
+    except Exception as exc:                       # noqa: BLE001 - a read, refused
+        raise refusal.BarRefused(
+            "revoke", "intent_unread",
+            "the intent store could not be read (%s: %s)"
+            % (getattr(exc, "code", None) or type(exc).__name__,
+               str(exc)[:200])) from None
+    for one in rows:
+        if str(getattr(one, "kind", "")) != "approval":
+            continue
+        if str(getattr(one, "state", "")).upper() != "CONFIRMED":
+            continue
+        bar = parse_key(str(getattr(one, "key", "")))
+        if bar is None or bar.number != int(number) or bar.state != APPROVED:
+            continue
+        if head_of(bar.head) == head_of(head):
+            continue                               # the act this withdrawal ends
+        if head_of(bar.head) == current:
+            return bar.head
+    return None
 
 
 def _earlier_withdrawal(writer, key):
@@ -549,6 +598,20 @@ def _withdraw(host, number, head, *, reason, writer=None, settle=None):
     # approval, and the row could only end NOT_FOUND -- "may be written again" --
     # for a write that did land (r17); and a withdrawal that does not count the
     # approval it ends mints the approval's own occasion again (r20 (13)).
+    try:
+        standing = _standing_approval(writer, host, number, head)
+    except refusal.BarRefused as exc:
+        return Attempt("revoke_failed", base, head,
+                       (reason, refusal.make(exc.code, number, exc.detail)))
+    if standing is not None:
+        # S3-N7: a later approval of ours stands at the head the request now
+        # carries -- deleting it would end an approval this act never gave
+        return Attempt(
+            "superseded", base, head,
+            (reason, refusal.make("approval_superseded", number,
+                                  "a later approval of ours stands at %s: "
+                                  "nothing is deleted" % head_of(standing)[:12])),
+            {}, False, None)
     _settle_open_approvals(writer, host, number, head)
     try:
         key = _occasion_key(writer, base, key_for(number, head))

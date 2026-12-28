@@ -273,6 +273,30 @@ class Refused(Bed):
         self.assertTrue(hook.pending_revokes, hook.pending_revokes)
         host.check.pop("revoke")
 
+    def test_the_queue_holds_a_withdrawal_once_and_empties_when_it_lands(self):
+        """S3-N7 (finding 4): each (number, head, code) is queued once, however
+        many ticks fail, and the queue is empty once the withdrawal lands."""
+        self.bed.receipt("tree-head")
+        self.grant(expires=_stamp(6))
+        host = self.host()
+        hook = self.hook_for(host)
+        self.assertTrue(self.answer(hook.tick())["approved"])
+        host.check["revoke"] = True
+        time.sleep(7)
+        for tick in (1, 2, 3):
+            report = hook.tick()
+            self.assertIsNone(report.get("refused"), report.get("refused"))
+            self.assertEqual(len(hook.pending_revokes), 1,
+                             "tick %d queued %s" % (tick, hook.pending_revokes))
+            self.assertEqual([list(one)[:1] for one in hook.pending_revokes],
+                             [[1]], hook.pending_revokes)
+        host.check.pop("revoke")
+        hook.tick()                          # the withdrawal lands
+        self.assertEqual(hook.pending_revokes, [],
+                         "a stale entry survived the landing: %s"
+                         % (hook.pending_revokes,))
+        self.assertEqual(host.approved, {}, "the withdrawal never landed")
+
     def test_a_drift_that_raises_keeps_the_queue(self):
         """r23 (4): the queue is taken before drift, so a raise in drift does not
         wipe the withdrawal it was going to retry."""

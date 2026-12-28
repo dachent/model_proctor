@@ -700,6 +700,132 @@ class WithdrawalRow(unittest.TestCase):
                          % (world.failure_checks(),))
 
 
+class PushInWindow(unittest.TestCase):
+    """S3-N7: a Bitbucket withdrawal ends the request's approval, or says why not.
+
+    A Bitbucket approval belongs to the **request**, so a push inside the window
+    does not move it out of reach: the DELETE is made unless a later approval of
+    ours stands at the head the request now carries (the ledger's holder decides
+    that, never the host), and "revoked" is claimed only after the platform
+    answered the DELETE and the re-read shows our account no longer approving.
+    GitHub is unchanged: its approval is the check at the head, and a move is
+    settled by the blocking check there.
+    """
+
+    MOVED = "c" * 40
+
+    def move(self, world, head=None):
+        """The platform pushes the pull request to another head."""
+        head = head or self.MOVED
+        world.state.prs[world.number]["head"] = head
+        world.state.branches["topic"] = head
+        return head
+
+    def test_a_push_between_the_approval_and_the_re_read_is_a_withdrawal(self):
+        """Red when the withdrawal is claimed and the approval is still live."""
+        world = World(self, "bitbucket")
+        original = world.host.approve
+
+        def approve(number, head, key):
+            answer = original(number, head, key)     # the approval lands at A
+            self.move(world)                         # the push follows it
+            return answer
+
+        world.host.approve = approve
+        one = world.approve()
+        self.assertEqual(one.state, "revoked", one.as_dict())
+        self.assertEqual(world.approvals(), [],
+                         "the governor's approval still stands on the "
+                         "unevaluated head: %s" % (world.approvals(),))
+        head = world.host.pr_state(world.number).head_sha
+        self.assertEqual(head, self.MOVED)
+
+    def test_a_push_before_approve_s_own_re_read_still_ends_it(self):
+        """Red when the rollback answers "the request has left the head" and
+        leaves the approval it gave a moment ago standing."""
+        world = World(self, "bitbucket")
+        inner = double.bitbucket(world.state)
+
+        def transport(method, url, headers, payload):
+            answer = inner(method, url, headers, payload)
+            if method == "POST" and url.endswith("/approve"):
+                self.move(world)                     # the push, mid-approve
+            return answer
+
+        world.host = world.make_host(transport=transport)
+        one = world.approve()
+        self.assertNotEqual(one.state, "approved", one.as_dict())
+        self.assertEqual(world.approvals(), [],
+                         "the rollback left the approval standing: %s"
+                         % (world.approvals(),))
+
+    def test_a_push_at_the_delete_still_ends_it(self):
+        """Red when the DELETE is skipped "because the head moved" after the read."""
+        world = World(self, "bitbucket")
+        inner = double.bitbucket(world.state)
+
+        def transport(method, url, headers, payload):
+            if method == "DELETE" and url.endswith("/approve"):
+                self.move(world)                     # the push, at the DELETE
+            return inner(method, url, headers, payload)
+
+        world.host = world.make_host(transport=transport)
+        world.approve()
+        one = world.withdraw()
+        self.assertEqual(one.state, "revoked", one.as_dict())
+        self.assertEqual(world.approvals(), [], world.approvals())
+
+    def test_a_later_approval_of_ours_at_the_new_head_stays(self):
+        """Red when a stale withdrawal for the old head deletes the approval a
+        later act gave at the head the request now carries."""
+        world = World(self, "bitbucket")
+        world.approve()                              # A
+        moved = self.move(world)                     # the push
+        gone = approval.revoke(world.gated(), world.number, HEAD,
+                               reason=refusal.make("base_moved", world.number,
+                                                   "a base move"),
+                               writer=world.writer, settle=30)
+        self.assertEqual(gone.state, "revoked", gone.as_dict())
+        self.assertEqual(world.approvals(), [], world.approvals())
+        later = world.approve()                      # B, a later act of ours
+        self.assertEqual(later.state, "approved", later.as_dict())
+        self.assertTrue(world.approvals(), "the later approval never landed")
+        # the stale withdrawal for A is sent again (a retry): B's approval stays
+        again = approval.revoke(world.gated(), world.number, HEAD,
+                                reason=refusal.make("base_moved", world.number,
+                                                    "a base move, retried"),
+                                writer=world.writer, settle=30)
+        self.assertEqual(again.state, "superseded", again.as_dict())
+        self.assertIn("later approval", str(again.reasons), again.as_dict())
+        self.assertTrue(world.approvals(),
+                        "the stale withdrawal deleted the newer head's approval")
+        self.assertEqual(world.host.pr_state(world.number).head_sha, moved)
+
+    def test_a_failed_delete_leaves_the_approval_and_claims_nothing(self):
+        world = World(self, "bitbucket")
+        world.approve()
+        world.state.delete_status = 500
+        one = world.withdraw()
+        self.assertNotEqual(one.state, "revoked", one.as_dict())
+        self.assertTrue(world.approvals(), "the approval is not the delete's")
+        self.assertNotEqual(world.rows()[-1]["state"], "CONFIRMED", world.rows())
+
+    def test_github_is_unchanged(self):
+        """A GitHub approval is the check at the head: a move is a blocking check."""
+        world = World(self, "github")
+        original = world.host.approve
+
+        def approve(number, head, key):
+            answer = original(number, head, key)
+            self.move(world)
+            return answer
+
+        world.host.approve = approve
+        one = world.approve()
+        self.assertEqual(one.state, "revoked", one.as_dict())
+        self.assertEqual(len(world.failure_checks()), 1, world.failure_checks())
+
+
 class Answered(unittest.TestCase):
     """r22 (5a): on Bitbucket a withdrawal is confirmed only when the platform
     **answered** the DELETE and the absence is read after it.

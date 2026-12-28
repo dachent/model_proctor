@@ -168,17 +168,38 @@ class WithdrawalProof(unittest.TestCase):
                          approval.fact_hash(1, HEAD, approval.WITHDRAWN))
 
     def test_an_old_head_is_never_deleted_off_a_newer_approval(self):
+        """Finding 5's scene, on the caller that now makes the decision (S3-N7).
+
+        The host weighs no heads and reads no ledger: the DELETE is always made,
+        and the caller that holds the approval's row says "keep". Here that
+        caller is `approval.revoke`: the withdrawal for the old head ends the
+        approval given there, a later act approves the new head, and a stale
+        withdrawal for the old head answers `superseded` -- nothing is deleted
+        (`test_bar_approval_hosts.PushInWindow` holds the same scene from the
+        approval's side).
+        """
+        import refusal
+        import test_bar_approval_hosts as hosted
         state = double.platform()
         a_pr(state, BASE_SHA)
-        host = bb(state)
-        host.approve(1, BASE_SHA, key(head=BASE_SHA))
-        state.prs[1] = dict(state.prs[1], head=HEAD)
-        host.revoke_approval(1, key(head=BASE_SHA, withdrawn=True))
-        old_head = host.lookup_by_key(key(head=BASE_SHA, withdrawn=True))
-        self.assertEqual(old_head.body_hash,
-                         approval.fact_hash(1, BASE_SHA, approval.WITHDRAWN))
-        host.approve(1, HEAD, key())
-        host.revoke_approval(1, key(head=BASE_SHA, withdrawn=True))
+        world = hosted.World(self, "bitbucket", state=state)
+        self.assertEqual(world.approve().state, "approved")
+        self.assertTrue(world.approvals(), "the first approval never landed")
+        state.prs[world.number] = dict(state.prs[world.number], head=HEAD)
+        state.branches["feature"] = HEAD
+        gone = approval.revoke(world.gated(), world.number, BASE_SHA,
+                               reason=refusal.make("base_moved", world.number,
+                                                   "the head moved"),
+                               writer=world.writer, settle=30)
+        self.assertEqual(gone.state, "revoked", gone.as_dict())
+        self.assertEqual(world.approvals(), [], world.approvals())
+        later = world.approve()                      # a newer act, at HEAD
+        self.assertEqual(later.state, "approved", later.as_dict())
+        again = approval.revoke(world.gated(), world.number, BASE_SHA,
+                                reason=refusal.make("base_moved", world.number,
+                                                    "the old head, again"),
+                                writer=world.writer, settle=30)
+        self.assertEqual(again.state, "superseded", again.as_dict())
         self.assertTrue([one for one in state.reviews[1]
                          if one["state"] == "APPROVED"],
                         "a withdrawal for an old head took a newer approval")

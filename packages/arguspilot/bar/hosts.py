@@ -2130,55 +2130,58 @@ class BitbucketHost(RestHost):
             % (int(getattr(reply, "status", 0) or 0), state.head_sha[:12]))
 
     def revoke_approval(self, number, intent_key):
-        """The withdrawal, at the head the key names and never on another.
+        """The withdrawal: one DELETE on the request, and the re-read that confirms it.
 
-        A pull request has **one** approval whatever its head, so a DELETE while
-        it stands on a newer head would end an approval this act never gave: the
-        head is read first, the DELETE happens only at the key's own head, and a
-        moved head is settled by this act's own blocking status there -- "not in
-        force any more", which is the fact (finding 5). The status is written
-        before the DELETE so a kill between the two leaves the intent findable.
-
-        The answer is the delivery's `read_back` (r22): an absence on Bitbucket is
-        the whole evidence of a withdrawal, so it is confirmed only when the
-        platform *answered* the DELETE. A DELETE that failed, or one whose answer
-        never came back, raises or returns no answer -- the write stays open and
-        the next sweep sends it again (a repeated DELETE at one head is safe). A
-        head the request has left makes no DELETE, and says so as its answer.
+        A Bitbucket approval belongs to the **request**, whatever its head, so a
+        DELETE ends what this account approved there. That is what a withdrawal
+        wants: whoever asks for it has already decided that no approval of ours is
+        to stand -- the ledger's holder (`approval._withdraw`) makes that decision
+        and does **not** call this method when a later approval of ours stands at
+        the head the request now carries; `approve`'s own rollback, which gave the
+        approval a moment ago, always does. The host weighs no heads and reads no
+        ledger: it posts the withdrawal's own status at the head the act was given
+        at (before the DELETE, so a kill between the two leaves the intent
+        findable), sends the DELETE, and confirms **only by the platform's answer
+        and a re-read** (r22, S3-N7): "revoked" when the DELETE was answered (a
+        404 is an answer: there was no approval to end) and the re-read shows this
+        account no longer approving; a DELETE that failed, one whose answer never
+        came back, or a re-read that still shows our approval, is a refusal -- the
+        write stays open and the next sweep sends it again (a repeated DELETE is
+        safe).
         """
         if not intent_key:
             _refuse("revoke_approval", ifc.INTENT_KEY_REQUIRED)
         if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
             _refuse("revoke_approval", ifc.ARGUMENT_MISSING, "number")
         head = self._approved(number, intent_key, "revoke_approval")
-        at_head = _same_head(self.pr_state(int(number)).head_sha, head)
+        mine = self.identity("revoke_approval")
         self.post_check(head, CHECK_NAME, BLOCKING,
                         "the bar withdrew its verdict %s" % (intent_key or ""),
                         intent_key)
-        if not at_head:
-            return self._delivery(
-                "revoked", intent_key, number,
-                "the request has left %s: the withdrawal stands by its status, "
-                "and no DELETE was made" % (head[:12],))
         try:
             reply = self.call("DELETE", "%s/pullrequests/%d/approve"
                               % (self.api, int(number)), None,
                               call="revoke_approval")
         except NotThere:
             # the platform's own answer for "there was no approval to end"
-            return self._delivery(
-                "revoked", intent_key, number,
-                "the platform stated there was no approval to delete at %s"
-                % (head[:12],))
-        status = int(getattr(reply, "status", 0) or 0)
-        if status < 200 or status >= 300:
+            reply = None
+        status = 0 if reply is None else int(getattr(reply, "status", 0) or 0)
+        if reply is not None and (status < 200 or status >= 300):
             _refuse("revoke_approval", ifc.CHECK_REFUSED,
                     "the platform answered the DELETE with %d: the approval may "
                     "still stand, so nothing is confirmed" % status)
+        state = self.pr_state(int(number))
+        approving = [str(one) for one in (getattr(state, "approvals", ()) or ())]
+        if str(mine) in approving:
+            _refuse("revoke_approval", ifc.CHECK_REFUSED,
+                    "the DELETE was answered but %r still approves at %s: "
+                    "nothing is confirmed" % (mine, state.head_sha[:12]))
         return self._delivery(
             "revoked", intent_key, number,
-            "the platform answered the DELETE with %d: the approval is gone at %s"
-            % (status, head[:12]))
+            ("the platform stated there was no approval to delete at %s"
+             % (head[:12],)) if reply is None else
+            ("the platform answered the DELETE with %d; the re-read shows %r no "
+             "longer approving at %s" % (status, mine, state.head_sha[:12])))
 
     def lookup_by_key(self, intent_key):
         key = _text(intent_key, "lookup_by_key", "intent_key")
