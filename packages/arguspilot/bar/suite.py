@@ -358,17 +358,22 @@ def evaluate_scene(scene, injections=None):
     read, bar, _unread, _stock = decision.read_all(host, host.number, domains,
                                                    cfg=cfg)
     base = scene.get("base_ref") or BASE_REF
-    # MRG-5 (reviewer's row 4): "into main" is `refs.is_main`, the one place a
-    # spelling of main is resolved (`refs/heads/main`, `origin/main`), so an
-    # admission PR cannot pass as a step PR by spelling its base differently.
-    # A base that cannot be read is refused by name, and a scene that does not
-    # state its A/B verdict is refused too: a missing verdict is not a PASS.
+    # MRG-5 (reviewer's rows 4 and r34): the base is compared with the names the
+    # project declares -- `main` and the sprint branches -- after removing ONE
+    # known prefix. A base that is no declared name refuses by name (an unknown
+    # base is never "not main", which would let it pass as a step PR), and a
+    # scene that does not state its A/B verdict is refused too: a missing
+    # verdict is not a PASS.
+    names = [MAIN, BASE_REF]
+    sprint = str(scene.get("sprint") or "")
+    if sprint:
+        names.append("integration/%s" % sprint)
     try:
-        admission_pr = refs.is_main(base, "evaluate_scene")
+        admission_pr = refs.declared(base, names, "evaluate_scene") == MAIN
     except Exception as exc:                       # noqa: BLE001 - named
         raise refusal.BarRefused(
             "evaluate_scene", getattr(exc, "code", None) or "ref_unknown",
-            "the scene's base %r cannot be read as a ref" % (base,)) from None
+            "the scene's base %r names no declared base" % (base,)) from None
     if admission_pr:
         if "ab_verdict" not in scene:
             raise refusal.BarRefused(
