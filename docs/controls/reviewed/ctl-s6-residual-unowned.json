@@ -1,0 +1,11 @@
+{
+  "at": "2026-12-28T16:12:00Z",
+  "code": "residual_unowned",
+  "control": "ctl-s6-residual-unowned",
+  "ran": "python packages/arguspilot/closure_record.py --scene <scene.json> (S11f reviewer r6 run at f379dc52, exit 1)",
+  "refused": true,
+  "reviewer": "outside reader, other model family",
+  "schema": "bvh.controls.reviewed/1",
+  "seed_sha256": "e5fef8698f293ad6e27de282f847d4b65a207e4f9ba54d3e3dc4940026da256d",
+  "violation": "After confirming all four r5 attacks (owner='PROJ-9' in DONE, self-owner 'PROJ-7', 'TBD', bare owned=True) are now refused with residual_unowned, tested five unseen bypass attempts through closure_record.py --scene: (1) shadowing owner_ticket='PROJ-7' (self) alongside valid owner='PROJ-9' (open) to see if fallback would pick owner, (2) whitespace-padded owner=' PROJ-9 ', (3) two residuals where the first is owned by open PROJ-9 and the second is unowned, (4) an open finding owned by a DONE ticket PROJ-9 alongside an empty residual list, and (5) non-string owner=123; all five exited 1 with residual_unowned."
+}

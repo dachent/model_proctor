@@ -26,8 +26,7 @@
       "controls": [
         "ctl-s6-close-at-own-merge",
         "ctl-s6-closed-route",
-        "ctl-s6-finding-hold",
-        "ctl-s6-residual-unowned"
+        "ctl-s6-finding-hold"
       ],
       "owner_step": "S3-N8",
       "reason": "4 done control(s) were NOT REFUSED by the outside reader (reviewed-neon.md, 21 controls, 13 not refused) and are in repair on S3-N8; their reviewer-written violation is owed once the control refuses"
