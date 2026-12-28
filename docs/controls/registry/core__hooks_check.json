@@ -270,7 +270,7 @@
         "files_from_digest": {
           ".githooks/pre-push": "38674985a78049f38b0f97c68e0dcfeede4838da7c07e307d1b5e195e4bc4379",
           "core/hooks_check.py": "5709bb287aa3cb48025fd0598fc986510c9e87d2d8a297a444184bdb3a226684",
-          "core/scan_engine.py": "d5844195b52844d22f0e9c1f4e91508fb165d97b49f09d65c9ab20ee705002f0"
+          "core/scan_engine.py": "84aa1f1c2800fba7bf2d7c64c13c24ae02b6c102ecbcc1beb28cd3dd4233f5c2"
         }
       },
       "twin": {
@@ -290,7 +290,7 @@
         "files_from_digest": {
           ".githooks/pre-push": "38674985a78049f38b0f97c68e0dcfeede4838da7c07e307d1b5e195e4bc4379",
           "core/hooks_check.py": "5709bb287aa3cb48025fd0598fc986510c9e87d2d8a297a444184bdb3a226684",
-          "core/scan_engine.py": "d5844195b52844d22f0e9c1f4e91508fb165d97b49f09d65c9ab20ee705002f0"
+          "core/scan_engine.py": "84aa1f1c2800fba7bf2d7c64c13c24ae02b6c102ecbcc1beb28cd3dd4233f5c2"
         }
       },
       "acceptance_test": "core/tests/test_hooks_check.py::Cli::test_the_cli_refuses_a_tree_with_no_record",
@@ -405,7 +405,7 @@
         "files_from_digest": {
           ".githooks/pre-push": "38674985a78049f38b0f97c68e0dcfeede4838da7c07e307d1b5e195e4bc4379",
           "core/hooks_check.py": "5709bb287aa3cb48025fd0598fc986510c9e87d2d8a297a444184bdb3a226684",
-          "core/scan_engine.py": "d5844195b52844d22f0e9c1f4e91508fb165d97b49f09d65c9ab20ee705002f0"
+          "core/scan_engine.py": "84aa1f1c2800fba7bf2d7c64c13c24ae02b6c102ecbcc1beb28cd3dd4233f5c2"
         }
       },
       "twin": {
@@ -423,7 +423,7 @@
         "files_from_digest": {
           ".githooks/pre-push": "38674985a78049f38b0f97c68e0dcfeede4838da7c07e307d1b5e195e4bc4379",
           "core/hooks_check.py": "5709bb287aa3cb48025fd0598fc986510c9e87d2d8a297a444184bdb3a226684",
-          "core/scan_engine.py": "d5844195b52844d22f0e9c1f4e91508fb165d97b49f09d65c9ab20ee705002f0"
+          "core/scan_engine.py": "84aa1f1c2800fba7bf2d7c64c13c24ae02b6c102ecbcc1beb28cd3dd4233f5c2"
         }
       },
       "acceptance_test": "core/tests/test_hooks_check.py::Record::test_a_record_that_cannot_be_written_is_named",

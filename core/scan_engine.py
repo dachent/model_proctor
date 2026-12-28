@@ -81,10 +81,22 @@ RULES = (
     # assembled: this module must not carry the shape its own rule names
     ("pgp-private-key",
      r"-----BEGIN PGP PRIVATE " + _WORD + " BLOCK-----"),
+    # 62: the same forms the table drives — JSON (`{"Authorization": "Basic …"}`),
+    # a header list, `curl -H`; the DECODED user:password decides, so ordinary
+    # words after Basic stay free
     ("basic-auth",
-     r'(?i)authorization\s*:\s*basic\s+(?P<value>[A-Za-z0-9+/=]{8,})'),
+     r'(?i)[\"\']?authorization[\"\']?\s*[=:]\s*[\"\']?basic\s+[\"\']?'
+     r'(?P<value>[A-Za-z0-9+/=]{8,})'),
+    # 62: `curl -u`, and a URL that carries a user and a password before its host
+    ("basic-credential",
+     r'(?i)(?:curl\s[^\n]{0,80}?(?<![A-Za-z0-9])-u\s+[\"\']?|'
+     r'(?<![A-Za-z0-9])[a-z][a-z0-9+.-]{1,12}://)'
+     r'(?P<value>[^:/\s@\"\']+:[^@\s/\"\']{3,})'),
+    # 62: the value follows a space in every real form (bare, JSON, a header
+    # list, curl -H); a quote is part of the text, not of the token
     ("bearer-token",
-     r"(?i)(?<![A-Za-z0-9])bearer\s+(?P<value>[A-Za-z0-9._~+/=-]{20,})"),
+     r"(?i)(?<![A-Za-z0-9])bearer\s+"
+     r"(?P<value>[A-Za-z0-9._~+/=-]{20,})"),
     # A closing quote or bracket between the name and the sign is part of the
     # name's form (JSON, a dict, a subscript), and a space may sit before it.
     ("aws-secret-access-key",
@@ -287,6 +299,23 @@ def _identifier_value(match, text, rule):
 _ZERO_WIDTH = {0x200b: None, 0x200c: None, 0x200d: None, 0x2060: None, 0xfeff: None}
 
 
+# 64: a pair of placeholders is documentation, not a credential — `${USER}`,
+# `<token>`, `%s`, `$PASS`, or a word that names the role.
+_PLACEHOLDER = re.compile(
+    r"^(?:\$\{?[A-Za-z_]\w*\}?|<[^<>]+>|%[A-Za-z]?|"
+    r"user|username|pass|password|passwd|pwd|token|secret|key|host|url|"
+    r"name|x{1,3}|\*{1,3})$", re.I)
+
+
+def _placeholder_pair(value):
+    """True when both sides of user:password name a role, not a secret (64)."""
+    user, colon, password = (value or "").partition(":")
+    if not colon:
+        return False
+    return bool(_PLACEHOLDER.match(user.strip())
+                and _PLACEHOLDER.match(password.strip()))
+
+
 def _basic_has_secret(value):
     """True when `Authorization: Basic <value>` decodes to user:password (61).
 
@@ -305,54 +334,74 @@ def _basic_has_secret(value):
 
 
 def _scan_one(text, allow, allow_markers, path, reviewed=None):
-    source = text.translate(_ZERO_WIDTH)
-    indexes = None
-    if len(source) != len(text):
-        indexes = [i for i, ch in enumerate(text) if ord(ch) not in _ZERO_WIDTH]
+    # 63: BOTH readings are scanned — the original text and, only when an
+    # invisible character is there, the text with the zero-width set stripped.
+    # Stripping alone loses a key whose only separator is that character
+    # (`note​` + key), so the union is taken, one finding per place.
+    stripped = text.translate(_ZERO_WIDTH)
+    passes = [(text, None)]
+    if len(stripped) != len(text):
+        passes.append((stripped,
+                       [i for i, ch in enumerate(text)
+                        if ord(ch) not in _ZERO_WIDTH]))
     allow_patterns, markers = _allow_patterns(allow, allow_markers)
-    allow_spans = [match.span() for _name, allow_re in allow_patterns
-                   for match in allow_re.finditer(source)]
     starts = _line_starts(text)
     findings = []
-    for rule, pattern in _COMPILED:
-        for match in pattern.finditer(source):
-            here_start, here_end = match.span()
-            start, end = here_start, here_end
-            if indexes is not None:
-                if here_start >= len(indexes):
+    seen = set()
+    for source, indexes in passes:
+        allow_spans = [match.span() for _name, allow_re in allow_patterns
+                       for match in allow_re.finditer(source)]
+        for rule, pattern in _COMPILED:
+            for match in pattern.finditer(source):
+                here_start, here_end = match.span()
+                start, end = here_start, here_end
+                if indexes is not None:
+                    if here_start >= len(indexes):
+                        continue
+                    start = indexes[here_start]
+                    end = ((indexes[here_end - 1] + 1)
+                           if here_end > here_start else start)
+                if (rule, start, end) in seen:
                     continue
-                start = indexes[here_start]
-                end = (indexes[here_end - 1] + 1) if here_end > here_start else start
-            if any(a_start <= here_start and a_end >= here_end
-                   for a_start, a_end in allow_spans):
-                continue
-            value = match.groupdict().get("value")
-            if rule == "basic-auth":
-                if not _basic_has_secret(value or ""):
+                if any(a_start <= here_start and a_end >= here_end
+                       for a_start, a_end in allow_spans):
                     continue
-            elif value is not None:
-                if _whole_token_marker(value, markers):
+                value = match.groupdict().get("value")
+                if rule == "basic-auth":
+                    if not _basic_has_secret(value or ""):
+                        continue
+                elif rule == "basic-credential":
+                    # 62: the text is already user:password (curl -u, a URL's own);
+                    # 64: a pair of placeholders is documentation, not a secret
+                    user, colon, password = (value or "").partition(":")
+                    if not colon or not user or len(password.strip()) < 3:
+                        continue
+                    if _placeholder_pair(value):
+                        continue
+                elif value is not None:
+                    if _whole_token_marker(value, markers):
+                        continue
+                    if _identifier_value(match, source, rule):
+                        continue
+                else:
+                    # 59: the vendors' published example tokens are free whole, by
+                    # name; a marker inside a random part is still a hit (58)
+                    token = source[here_start:here_end]
+                    if token in EXAMPLES:
+                        continue
+                    # 58 (a): a marker frees a shaped match only as a WHOLE piece —
+                    # its start, its end or between two separators — never a
+                    # substring of the random part (`ghp_aaaaDUMMYaaaa` is a key).
+                    window = token.lower()
+                    pieces = re.split(r"[^a-z0-9]+", window)
+                    if any(marker in pieces for marker in markers):
+                        continue
+                if _reviewed(reviewed, path, rule, text[start:end]):
                     continue
-                if _identifier_value(match, source, rule):
-                    continue
-            else:
-                # 59: the vendors' published example tokens are free whole, by
-                # name; a marker inside a random part is still a hit (58)
-                token = source[here_start:here_end]
-                if token in EXAMPLES:
-                    continue
-                # 58 (a): a marker frees a shaped match only as a WHOLE piece —
-                # its start, its end or between two separators — never a
-                # substring of the random part (`ghp_aaaaDUMMYaaaa` is a key).
-                window = token.lower()
-                pieces = re.split(r"[^a-z0-9]+", window)
-                if any(marker in pieces for marker in markers):
-                    continue
-            if _reviewed(reviewed, path, rule, text[start:end]):
-                continue
-            line, column = _position(starts, start)
-            findings.append(Finding(rule, path=path, line=line, column=column,
-                                   length=end - start))
+                seen.add((rule, start, end))
+                line, column = _position(starts, start)
+                findings.append(Finding(rule, path=path, line=line, column=column,
+                                       length=end - start))
     findings.sort(key=lambda f: (f.line, f.column, f.rule))
     return findings
 

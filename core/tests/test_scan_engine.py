@@ -699,11 +699,47 @@ class EveryRuleTest(unittest.TestCase):
         good = base64.b64encode(("admin:" + self.hex).encode()).decode()
         self.assertIn("basic-auth", self.mod.scan_text(
             "Authorization: Basic " + good).rules)
+        for form in ('{"Authorization": "Basic %s"}',
+                     "Host: x\r\nAuthorization: Basic %s\r\nAccept: */*",
+                     "curl -H 'Authorization: Basic %s' https://x"):
+            self.assertIn("basic-auth", self.mod.scan_text(
+                form % good).rules, form)
         self.assertEqual(self.mod.scan_text(
             "Authorization: Basic credentials_here").rules, [])
         self.assertEqual(self.mod.scan_text(
             "Authorization: Basic " + base64.b64encode(b"ordinary words").decode()
         ).rules, [])
+
+    def test_placeholder_pairs_are_free_and_a_real_pair_is_not(self):
+        """64: `${USER}:${PASS}`, `<user>:<token>`, `%s:%s`, `user:password` are
+        documentation; a user and a real value is still a credential."""
+        for text in ("https://user:password@host", "${USER}:${PASS}@db",
+                     "<user>:<token>@db", "dsn %s:%s@db", "$USER:$PASS"):
+            self.assertEqual(self.mod.scan_text(text).rules, [], text)
+        pair = "admin:" + self.hex
+        self.assertIn("basic-credential",
+                      self.mod.scan_text("curl -u " + pair).rules)
+
+    def test_a_credential_in_a_curl_or_a_url_is_seen(self):
+        """62: `curl -u` and a URL that carries a user and a password."""
+        pair = "admin:" + self.hex
+        self.assertIn("basic-credential", self.mod.scan_text(
+            "curl -u " + pair + " https://x").rules)
+        # assembled: this file must not carry the shape its own rule names
+        self.assertIn("basic-credential", self.mod.scan_text(
+            "https://" + "admin:" + self.hex + "@db.example/x").rules)
+        self.assertEqual(self.mod.scan_text("see https://example.invalid/x").rules,
+                         [])
+
+    def test_bearer_in_the_same_forms(self):
+        """62: a quoted value (JSON, a header list, curl -H) is still the value."""
+        token = "a" * 30
+        for form in ("Authorization: Bearer %s",
+                     '{"Authorization": "Bearer %s"}',
+                     'curl -H "Authorization: Bearer %s"',
+                     "Host: x\r\nAuthorization: Bearer %s\r\n"):
+            self.assertIn("bearer-token", self.mod.scan_text(
+                form % token).rules, form)
 
     def test_an_invisible_character_does_not_hide_a_key(self):
         text = "note sk-\u200b" + "a" * 30 + " tail"
@@ -715,6 +751,30 @@ class EveryRuleTest(unittest.TestCase):
         self.assertEqual(text[finding.column - 1:
                               finding.column - 1 + finding.length],
                          "sk-\u200b" + "a" * 30)
+
+    def test_an_invisible_character_is_no_hiding_place_for_any_rule(self):
+        """63: before, inside and after a token, for every rule — union of both
+        readings; a key whose only separator is that character is found too."""
+        import base64
+        zero = "\u200b"
+        b64 = base64.b64encode(("admin:" + self.hex).encode()).decode()
+        cases = dict(self.cases)
+        cases["basic-auth"] = "Authorization: Basic " + b64
+        cases["basic-credential"] = "curl -u " + ("admin:" + self.hex)
+        for rule, token in cases.items():
+            head = token.split(" ")[0]
+            for where, text in (
+                    ("before", zero + token),
+                    ("before-after", head + zero + token[len(head):]),
+                    ("inside", token[:len(token) // 2] + zero
+                     + token[len(token) // 2:]),
+                    ("after", token + zero + "tail")):
+                self.assertIn(rule, self.mod.scan_text(text).rules,
+                              "%s %s: %r" % (rule, where, text))
+        # one finding per place, never two
+        result = self.mod.scan_text("sk-\u200b" + "a" * 30)
+        places = [(f.rule, f.column, f.length) for f in result.findings]
+        self.assertEqual(len(places), len(set(places)), places)
 
 
 if __name__ == "__main__":
